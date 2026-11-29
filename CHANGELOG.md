@@ -14,6 +14,16 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.5.36] - 2026-11-29
+
+### Added
+
 - Recipients can open one selected shared note or chat, read-only, through `GET /api/todo/shared/item`.
 
 - The todo share icon manages both public links and private recipients. Owners can edit or revoke each share and choose its chats, notes, and links. Reapply `migration/4422_todo_share.sql` before deploying the host.
