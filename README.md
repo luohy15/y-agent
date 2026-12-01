@@ -6,12 +6,11 @@ Hand over a task from your phone, tablet, or desktop. Let the agent work in the 
 
 ```mermaid
 flowchart LR
-  Device["Desktop / tablet / phone"] -->|Web or Telegram| Y["y-agent"]
+  Device["Desktop / tablet / phone"] -->|Web or Gateway| Y["y-agent"]
   Y --> DB[("PostgreSQL<br/>task records")]
   Y --> CLI["Agent CLI<br/>Claude Code / Codex / Pi / Antigravity"]
   CLI --> Node["Execution node<br/>files and workspace"]
-  CLI --> Relay["Self-hosted relay"]
-  Relay --> Models["DeepSeek (default)<br/>Claude, GPT, Grok, and others"]
+  CLI --> Models["DeepSeek (default)<br/>Claude, GPT, Grok, and others"]
 ```
 
 I keep the default workspace on EC2 and use y-agent as one entry point. Telegram is another way into the same system, not a separate mobile agent. Code, notes, task records, and results stay in my own workspace rather than belonging to a particular chat window. Switching devices doesn't mean introducing the project all over again.
@@ -24,16 +23,24 @@ These are the layers of my deployment, not services in a linear pipeline:
 
 | Layer | Role | My setup |
 | --- | --- | --- |
-| Client | Hand over tasks and read results | y-agent web UI, with Telegram as a chat input interface |
+| Client | Hand over tasks and read results | y-agent web UI, with Telegram and WeChat as chat input interfaces |
 | Memory | Keep project context and task state | Files on the execution node; structured records in PostgreSQL on RDS |
 | Runtime | Read code, edit files, run commands | Claude Code, Codex, Pi, or Antigravity, one backend per chat |
 | Choosing the machine | Run the process and workspace | An execution node: the default EC2 box, or another machine I register |
-| Gateway | Connect and forward model requests | A self-hosted relay: my fork of [claude-relay-service](https://github.com/luohy15/claude-relay-service) |
-| Models | Supply model capabilities | DeepSeek as the default, plus Claude, GPT, Grok, and other models behind the relay |
+| Gateway | Carry chat input and proactive notices | The channel gateway over my per-user Telegram and WeChat bindings |
+| Models | Supply model capabilities | DeepSeek as the default, plus Claude, GPT, Grok, and other models from configured endpoints |
 
-Files and database records are read and written as work needs them. They aren't a stop every model request passes through. The three choices stay separate: which agent CLI runs the task, which machine it runs on, and which model answers. Other model sources depend on the configured gateway, interface compatibility, and provider subscription terms; a subscription isn't a general-purpose API entitlement. The relay is a separate service, not bundled with y-agent. Model context still leaves the workspace for inference.
+Files and database records are read and written as work needs them. They aren't a stop every model request passes through. The three choices stay separate: which agent CLI runs the task, which machine it runs on, and which model answers. Other model sources depend on the configured endpoint, interface compatibility, and provider subscription terms; a subscription isn't a general-purpose API entitlement. Model context still leaves the workspace for inference.
 
-Under the hood, a React web UI and Telegram feed a FastAPI API. The API queues work through SQS to a worker, which starts the chat's backend in a `tmux` session on the chat's execution node (the EC2 box by default, over SSH) and streams results back into chat records. API, worker, and admin jobs deploy with AWS SAM/Lambda; PostgreSQL holds structured state. Local development uses Celery with a filesystem broker instead of SQS.
+Under the hood, a React web UI and Telegram or WeChat feed a FastAPI API. The API queues work through SQS to a worker, which starts the chat's backend in a `tmux` session on the chat's execution node (the EC2 box by default, over SSH) and streams results back into chat records. API, worker, and admin jobs deploy with AWS SAM/Lambda; PostgreSQL holds structured state. Local development uses Celery with a filesystem broker instead of SQS.
+
+## Gateway
+
+Telegram and WeChat are channels into the same agent, not separate bots. The gateway carries both directions: inbound messages and media from a bound channel become a normal turn in the same workspace, and proactive text (routine alerts, reminders, todo awaiting and SLA notices) goes out through the same path. Each user binds their own Telegram account or WeChat bot, and the gateway panel and `y gateway channels status` show that user's bindings and health.
+
+Delivery prefers the channel set with `y gateway config --channel <telegram|wechat|default>` and falls back to the other when the preferred one is unavailable. `y gateway send` sends one proactive message through that path. `y gateway send --reply-chat <chat_id>` prefixes the delivered text with `/<chat_id> `, and the same prefix on a later reply, on either channel, routes it back to that chat instead of the manager thread. `y telegram send` remains the explicit Telegram escape hatch for images and diagnostics.
+
+Images and files from either channel arrive as attachments on the turn; a voice note is transcribed into the message body and kept in the user's Voice archive. WeChat notifications are text-only. See the [channel gateway](docs/prd/channel-gateway.md) and [notification gateway](docs/prd/notify-gateway.md) PRDs.
 
 ## Backends and models
 
@@ -42,7 +49,7 @@ Under the hood, a React web UI and Telegram feed a FastAPI API. The API queues w
 Four agent CLI backends are supported:
 
 - **Claude Code, Codex, and Pi** run through a bot's connection entries: an ordered list of backend, endpoint, and model. The first entry is the preferred one, and a bot can list a second backend that points at the same model over a different protocol.
-- **Antigravity** (`agy`) runs on the node's own Google login, with no relay key.
+- **Antigravity** (`agy`) runs on the node's own Google login, with no model endpoint key.
 
 My current default bot runs a DeepSeek model on the Claude Code harness, and the tier 1 and tier 2 pools both point at it. Anthropic models are not enabled in my current configuration; the harness itself is model-agnostic.
 
@@ -66,7 +73,7 @@ This is my personal system, not a hosted service or a supported product. It is n
 If you're an advanced user who wants to deploy your own, use this project as a reference, not a turnkey installation guide. It assumes:
 
 - An execution node (the default EC2 box or another registered machine) with one agent CLI installed and logged in: Claude Code, Codex, Pi, or Antigravity.
-- A model endpoint the bot's connection entries can reach: the self-hosted relay, or another compatible endpoint.
+- A model endpoint the bot's connection entries can reach: any compatible endpoint.
 - PostgreSQL for structured state.
 - AWS SAM for the managed deployment; local development uses Celery with a filesystem broker.
 
