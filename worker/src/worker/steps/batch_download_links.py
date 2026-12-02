@@ -28,6 +28,7 @@ DEFAULT_BATCH_SIZE = 50
 DEFAULT_RATE_LIMIT = 10
 DEFAULT_MAX_FAILS = 5
 DEFAULT_DOWNLOAD_TIMEOUT = 120
+DOWNLOAD_ATTEMPTS = 2
 
 
 def _markdown_from_feed(item: dict, feed_indexes: dict | None) -> str | None:
@@ -85,53 +86,63 @@ async def _load_feed_indexes(pending: list[dict]) -> dict:
     return dict(zip(feed_ids, pairs, strict=True))
 
 
+async def _download_attempt(
+    item: dict, url: str, timeout: int, feed_indexes: dict | None, attempt: int
+) -> dict | None:
+    """Run one download attempt; return the router result, or None on crash.
+
+    A usable feed body is written as-is; a feed failure does not fall through
+    to a page fetch in the same attempt.
+    """
+    user_id = item["user_id"]
+    link_id = item["link_id"]
+    activity_id = item.get("activity_id")
+    try:
+        markdown = _markdown_from_feed(item, feed_indexes)
+        if markdown is not None:
+            return await write_markdown(user_id, url, markdown, link_id, timeout=timeout)
+        return await route_and_download(
+            user_id, url, timeout=timeout, link_id=link_id, activity_id=activity_id
+        )
+    except Exception as e:
+        logger.exception(
+            "batch_download_links attempt {}/{} crashed for link={} url={}: {}",
+            attempt, DOWNLOAD_ATTEMPTS, link_id, url, e,
+        )
+        return None
+
+
 async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = None) -> str:
     """Download a single link/activity, write content, update status.
 
     `item` keys: user_id, link_id, base_url, url, activity_id (optional),
     source_feed_id (link-level only). Returns 'success' or 'error'.
-    A usable feed body is written as-is; failure counts as a normal download
-    failure and does not fall through to a page fetch in the same attempt.
+    Each picked link gets up to DOWNLOAD_ATTEMPTS immediate attempts; the
+    failure counter and terminal status are written once, after the last one.
     """
-    user_id = item["user_id"]
     link_id = item["link_id"]
     url = item["url"]
-    activity_id = item.get("activity_id")
     link_service.update_download_status(link_id, "downloading", url=url)
 
-    try:
-        markdown = _markdown_from_feed(item, feed_indexes)
-        if markdown is not None:
-            result = await write_markdown(user_id, url, markdown, link_id, timeout=timeout)
-        else:
-            result = await route_and_download(user_id, url, timeout=timeout, link_id=link_id, activity_id=activity_id)
-    except Exception as e:
-        logger.exception("batch_download_links download crashed for link={} url={}: {}", link_id, url, e)
-        link_repo.increment_crawl_fail_count(link_id)
-        link_service.update_download_status(link_id, "failed", url=url)
-        return "error"
-
-    method = result.get("method_used")
-    if result.get("status") != "done":
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        result = await _download_attempt(item, url, timeout, feed_indexes, attempt)
+        if result is not None and result.get("status") == "done":
+            logger.info(
+                "batch_download_links ok link={} url={} method={} path={} title={!r} attempt={}/{}",
+                link_id, url, result.get("method_used"), result.get("path"),
+                (result.get("title") or "")[:80], attempt, DOWNLOAD_ATTEMPTS,
+            )
+            return "success"
+        method = None if result is None else result.get("method_used")
+        reason = "crashed" if result is None else result.get("error")
         logger.warning(
-            "batch_download_links failed link={} url={} method={}: {}",
-            link_id, url, method, result.get("error"),
+            "batch_download_links attempt {}/{} failed link={} url={} method={}: {}",
+            attempt, DOWNLOAD_ATTEMPTS, link_id, url, method, reason,
         )
-        link_repo.increment_crawl_fail_count(link_id)
-        link_service.update_download_status(link_id, "failed", url=url)
-        return "error"
 
-    try:
-        logger.info(
-            "batch_download_links ok link={} url={} method={} path={} title={!r}",
-            link_id, url, method, result.get("path"), (result.get("title") or "")[:80],
-        )
-        return "success"
-    except Exception as e:
-        logger.exception("batch_download_links persist crashed for link={}: {}", link_id, e)
-        link_repo.increment_crawl_fail_count(link_id)
-        link_service.update_download_status(link_id, "failed", url=url)
-        return "error"
+    link_repo.increment_crawl_fail_count(link_id)
+    link_service.update_download_status(link_id, "failed", url=url)
+    return "error"
 
 
 def _self_invoke() -> bool:
