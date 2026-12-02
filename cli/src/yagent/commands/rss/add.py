@@ -8,10 +8,10 @@ from yagent.api_client import api_request
 @click.option("--title", "-t", default=None, help="Feed title")
 @click.option(
     "--type", "-T", "feed_type",
-    type=click.Choice(["rss", "scrape"]),
+    type=click.Choice(["rss", "scrape", "x"]),
     default="rss",
     show_default=True,
-    help="Feed type. 'scrape' parses HTML via CSS selectors.",
+    help="Feed type. 'scrape' parses HTML via CSS selectors; 'x' follows an X profile.",
 )
 @click.option("--item-selector", default=None, help="(scrape) CSS selector matching each item")
 @click.option("--title-selector", default=None, help="(scrape) CSS selector for item title within item")

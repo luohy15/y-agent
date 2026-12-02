@@ -1,4 +1,6 @@
+import re
 from typing import Any, Dict, Optional
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
@@ -7,7 +9,13 @@ from storage.service import rss_feed as rss_feed_service
 
 router = APIRouter(prefix="/rss-feed")
 
-_ALLOWED_FEED_TYPES = {'rss', 'scrape'}
+_ALLOWED_FEED_TYPES = {'rss', 'scrape', 'x'}
+
+_X_HOSTS = {'x.com', 'twitter.com', 'mobile.twitter.com'}
+_X_RESERVED_HANDLES = {
+    "i", "home", "explore", "search", "settings", "notifications", "messages",
+    "compose", "intent", "share", "hashtag", "login", "signup",
+}
 
 
 def _get_user_id(request: Request) -> int:
@@ -23,6 +31,34 @@ def _validate_feed_type(feed_type: Optional[str]) -> Optional[str]:
             detail=f"feed_type must be one of {sorted(_ALLOWED_FEED_TYPES)}",
         )
     return feed_type
+
+
+def _validate_x_url(url: str) -> None:
+    """Require an X/Twitter profile URL; posts, lists and other paths are rejected."""
+    candidate = url.strip()
+    if "://" not in candidate:
+        candidate = f"https://{candidate}"
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        parsed = None
+    host = (parsed.hostname or "").lower() if parsed else ""
+    if host.startswith("www."):
+        host = host[4:]
+    segments = [segment for segment in parsed.path.split("/") if segment] if parsed else []
+    handle = segments[0] if segments else ""
+    valid = (
+        host in _X_HOSTS
+        and bool(segments)
+        and not (len(segments) > 1 and segments[1].lower() in ("status", "statuses"))
+        and handle.lower() not in _X_RESERVED_HANDLES
+        and re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle) is not None
+    )
+    if not valid:
+        raise HTTPException(
+            status_code=400,
+            detail="feed_type='x' requires an X profile URL such as https://x.com/<handle>",
+        )
 
 
 def _validate_scrape_config(
@@ -105,6 +141,8 @@ async def create_feed(req: CreateFeedRequest, request: Request):
     if not url:
         raise HTTPException(status_code=400, detail="url is required")
     feed_type = _validate_feed_type(req.feed_type) or 'rss'
+    if feed_type == 'x':
+        _validate_x_url(url)
     _validate_scrape_config(feed_type, req.scrape_config)
     feed = rss_feed_service.add_feed(
         user_id,
@@ -128,6 +166,8 @@ async def update_feed(req: UpdateFeedRequest, request: Request):
         if not existing:
             raise HTTPException(status_code=404, detail="Feed not found")
         effective_type = feed_type or existing.feed_type or 'rss'
+        if effective_type == 'x':
+            _validate_x_url(existing.url)
         effective_config = req.scrape_config if req.scrape_config is not None else existing.scrape_config
         _validate_scrape_config(effective_type, effective_config)
     feed = rss_feed_service.update_feed(user_id, req.rss_feed_id, **fields)

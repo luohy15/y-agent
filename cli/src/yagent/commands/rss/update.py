@@ -8,9 +8,10 @@ from yagent.api_client import api_request
 @click.option("--title", "-t", default=None, help="New feed title")
 @click.option(
     "--type", "-T", "feed_type",
-    type=click.Choice(["rss", "scrape"]),
+    type=click.Choice(["rss", "scrape", "x"]),
     default=None,
-    help="Switch feed type. When switching to 'scrape', supply --item-selector.",
+    help="Switch feed type. 'x' expects the existing URL to be an X profile. "
+         "When switching to 'scrape', supply --item-selector.",
 )
 @click.option("--item-selector", default=None, help="(scrape) CSS selector matching each item")
 @click.option("--title-selector", default=None, help="(scrape) CSS selector for item title within item")
@@ -39,8 +40,10 @@ def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, lin
     ]
     cfg = {k: v for k, v in scrape_opts if v}
     if cfg:
-        if feed_type == "rss":
-            raise click.UsageError("scrape selector options cannot be combined with --type rss")
+        if feed_type in ("rss", "x"):
+            raise click.UsageError(
+                f"scrape selector options cannot be combined with --type {feed_type}"
+            )
         payload["scrape_config"] = cfg
     elif feed_type == "scrape":
         raise click.UsageError(

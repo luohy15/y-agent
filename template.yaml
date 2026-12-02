@@ -133,6 +133,12 @@ Parameters:
     NoEcho: true
     Default: ""
 
+  XApiBearerToken:
+    Type: String
+    Description: App-only bearer token for the official X API v2 user timeline (RSS feed type x). Empty skips x feeds.
+    NoEcho: true
+    Default: ""
+
   RelayCredentialMode:
     Type: String
     Description: >
@@ -541,6 +547,7 @@ Resources:
           Y_AGENT_TIMEZONE: Asia/Shanghai
           OXYLABS_USERNAME: !Ref OxylabsUsername
           OXYLABS_PASSWORD: !Ref OxylabsPassword
+          X_API_BEARER_TOKEN: !Ref XApiBearerToken
           CRAWLER_RATE_LIMIT: "10"
           Y_AGENT_MCP_GATEWAY_URL: !Ref McpGatewayUrl
           Y_AGENT_MODULE_MAINTAINER_USER_ID: !Ref ModuleMaintainerUserId

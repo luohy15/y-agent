@@ -7,6 +7,10 @@ table.
 
 - feed_type='rss': HTTP GET feed.url -> bytes (already XML)
 - feed_type='scrape': HTTP GET feed.url -> BeautifulSoup selectors -> render RSS XML
+- feed_type='x': official X API v2 user timeline (app-only bearer) -> render RSS XML.
+  Each poll merges into the already-staged document (guid dedupe, bounded window) so
+  a stage-2 read that lands after the next tick still sees the previous posts;
+  `scrape_config.x_since_id` advances only after the S3 write succeeds.
 
 Failures, retry counts, and cooldown all live here; stage 2 has no failure
 concept.
@@ -14,10 +18,12 @@ concept.
 
 import asyncio
 import os
+import re
 import time
-from email.utils import format_datetime
+from email.utils import format_datetime, parsedate_to_datetime
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import urlsplit
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -26,7 +32,7 @@ from loguru import logger
 from storage.service import pipeline_lock as pipeline_lock_service
 from storage.service import rss_feed as rss_feed_service
 
-from worker.link_downloader import s3_put
+from worker.link_downloader import s3_get, s3_put
 from worker.steps._scrape_extract import BROWSER_HEADERS, extract_scrape_items, fetch_html
 
 
@@ -84,6 +90,280 @@ def _build_rss_xml(feed, items: list[dict]) -> bytes:
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
 
+X_API_BASE_URL = "https://api.x.com/2"
+X_STAGED_ITEM_LIMIT = 200
+_X_HOSTS = {"x.com", "twitter.com", "mobile.twitter.com"}
+_X_RESERVED_HANDLES = {
+    "i", "home", "explore", "search", "settings", "notifications", "messages",
+    "compose", "intent", "share", "hashtag", "login", "signup",
+}
+
+
+def _x_handle(url: str) -> Optional[str]:
+    """Return the profile handle of an X/Twitter profile URL, else None."""
+    candidate = url.strip()
+    if "://" not in candidate:
+        candidate = f"https://{candidate}"
+    try:
+        parsed = urlsplit(candidate)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host not in _X_HOSTS:
+        return None
+    segments = [segment for segment in parsed.path.split("/") if segment]
+    if not segments:
+        return None
+    handle = segments[0]
+    if len(segments) > 1 and segments[1].lower() in ("status", "statuses"):
+        return None
+    if handle.lower() in _X_RESERVED_HANDLES:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_]{1,15}", handle):
+        return None
+    return handle
+
+
+def _x_created_ms(value: Optional[str]) -> Optional[int]:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return int(parsed.timestamp() * 1000)
+
+
+def _x_items(posts: list[dict], handle: str) -> list[dict]:
+    items = []
+    for post in posts or []:
+        post_id = post.get("id")
+        if not post_id:
+            continue
+        url = f"https://x.com/{handle}/status/{post_id}"
+        text = " ".join((post.get("text") or "").split())
+        items.append({
+            "guid": url,
+            "url": url,
+            "title": text or url,
+            "published_at": _x_created_ms(post.get("created_at")),
+        })
+    return items
+
+
+def _x_newest_id(posts: list[dict]) -> Optional[str]:
+    ids = [int(post["id"]) for post in posts or []
+           if str(post.get("id") or "").isdigit()]
+    return str(max(ids)) if ids else None
+
+
+def _x_next_config(config: Optional[dict], newest_id: Optional[str]) -> Optional[dict]:
+    """Merged scrape_config for the next poll, or None when nothing new arrived."""
+    if not newest_id:
+        return None
+    return {**(config or {}), "x_since_id": newest_id}
+
+
+def _xml_previous_items(xml: Optional[bytes]) -> list[dict]:
+    """Read the items already staged under rss/<feed_id>.xml."""
+    if not xml:
+        return []
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        logger.warning("fetch_rss_xml staged xml is not parseable; rebuilding from this poll")
+        return []
+    items = []
+    for item_el in root.iter("item"):
+        link = (item_el.findtext("link") or "").strip()
+        guid = (item_el.findtext("guid") or "").strip()
+        if not link and not guid:
+            continue
+        published_at = None
+        raw_date = item_el.findtext("pubDate")
+        if raw_date:
+            try:
+                parsed = parsedate_to_datetime(raw_date)
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                published_at = int(parsed.timestamp() * 1000)
+            except (TypeError, ValueError):
+                published_at = None
+        items.append({
+            "guid": guid or link,
+            "url": link or guid,
+            "title": item_el.findtext("title") or link or guid,
+            "published_at": published_at,
+        })
+    return items
+
+
+def _merge_items(new_items: list[dict], previous_items: list[dict]) -> list[dict]:
+    """Newest-first, guid-deduped union bounded to X_STAGED_ITEM_LIMIT.
+
+    New items win on a duplicate guid so an edited post keeps its latest text.
+    """
+    merged: dict[str, dict] = {}
+    for item in [*new_items, *previous_items]:
+        key = item.get("guid") or item.get("url")
+        if not key or key in merged:
+            continue
+        merged[key] = item
+    ordered = sorted(
+        merged.values(),
+        key=lambda item: item.get("published_at") or 0,
+        reverse=True,
+    )
+    return ordered[:X_STAGED_ITEM_LIMIT]
+
+
+def _x_headers(bearer: str) -> dict:
+    return {"Authorization": f"Bearer {bearer}"}
+
+
+async def _x_lookup_user(client: httpx.AsyncClient, bearer: str, handle: str) -> Optional[dict]:
+    try:
+        resp = await client.get(
+            f"{X_API_BASE_URL}/users/by/username/{handle}",
+            headers=_x_headers(bearer),
+            params={"user.fields": "name,username"},
+        )
+    except Exception as e:
+        logger.error("fetch_rss_xml x user lookup error for {}: {}", handle, e)
+        return None
+    if resp.status_code >= 400:
+        logger.error("fetch_rss_xml x user lookup HTTP {} for {}: {}",
+                     resp.status_code, handle, resp.text[:200])
+        return None
+    try:
+        return resp.json().get("data")
+    except ValueError:
+        logger.error("fetch_rss_xml x user lookup non-json response for {}", handle)
+        return None
+
+
+async def _x_search_posts(client: httpx.AsyncClient, bearer: str, handle: str,
+                          since_id: Optional[str], limit: int) -> Optional[list[dict]]:
+    """Fallback when the app-only bearer is rejected on the user timeline."""
+    params = {
+        "query": f"from:{handle} -is:retweet",
+        "max_results": limit,
+        "post.fields": "created_at",
+    }
+    if since_id:
+        params["since_id"] = since_id
+    try:
+        resp = await client.get(
+            f"{X_API_BASE_URL}/tweets/search/recent",
+            headers=_x_headers(bearer), params=params,
+        )
+    except Exception as e:
+        logger.error("fetch_rss_xml x search error for {}: {}", handle, e)
+        return None
+    if resp.status_code >= 400:
+        logger.error("fetch_rss_xml x search HTTP {} for {}: {}",
+                     resp.status_code, handle, resp.text[:200])
+        return None
+    try:
+        return resp.json().get("data") or []
+    except ValueError:
+        logger.error("fetch_rss_xml x search non-json response for {}", handle)
+        return None
+
+
+async def _x_posts(client: httpx.AsyncClient, bearer: str, x_user_id: str, handle: str,
+                   since_id: Optional[str], limit: int) -> Optional[list[dict]]:
+    params = {
+        "max_results": limit,
+        "exclude": "retweets",
+        "post.fields": "created_at",
+    }
+    if since_id:
+        params["since_id"] = since_id
+    try:
+        resp = await client.get(
+            f"{X_API_BASE_URL}/users/{x_user_id}/tweets",
+            headers=_x_headers(bearer), params=params,
+        )
+    except Exception as e:
+        logger.error("fetch_rss_xml x timeline error for {}: {}", handle, e)
+        return None
+    if resp.status_code in (401, 403):
+        logger.warning("fetch_rss_xml x timeline rejected HTTP {} for {}; trying recent search",
+                       resp.status_code, handle)
+        return await _x_search_posts(client, bearer, handle, since_id, limit)
+    if resp.status_code >= 400:
+        logger.error("fetch_rss_xml x timeline HTTP {} for {}: {}",
+                     resp.status_code, handle, resp.text[:200])
+        return None
+    try:
+        return resp.json().get("data") or []
+    except ValueError:
+        logger.error("fetch_rss_xml x timeline non-json response for {}", handle)
+        return None
+
+
+async def _x_to_xml(client: httpx.AsyncClient, user_id: int, feed, bearer: str):
+    """Return (xml, config, newest_id).
+
+    xml is None when the fetch failed; an empty poll returns (None, config, None)
+    so the caller keeps the already-staged document.
+    """
+    handle = _x_handle(feed.url)
+    if not handle:
+        logger.error("fetch_rss_xml feed={} is not an X profile url: {}",
+                     feed.rss_feed_id, feed.url)
+        return None, None, None
+
+    config = dict(feed.scrape_config or {})
+    config.setdefault("x_handle", handle)
+    x_user_id = config.get("x_user_id")
+    if not x_user_id:
+        user = await _x_lookup_user(client, bearer, handle)
+        if not user or not user.get("id"):
+            return None, None, None
+        x_user_id = user["id"]
+        config["x_user_id"] = x_user_id
+        config["x_handle"] = handle
+        title = None if feed.title else (user.get("name") or handle)
+        try:
+            updated = rss_feed_service.update_feed(
+                user_id, feed.rss_feed_id, title=title, scrape_config=config,
+            )
+        except Exception:
+            logger.exception("fetch_rss_xml feed={} x config write failed", feed.rss_feed_id)
+            updated = None
+        if updated is not None:
+            feed = updated
+        elif title:
+            feed.title = title
+
+    since_id = config.get("x_since_id")
+    posts = await _x_posts(
+        client, bearer, x_user_id, handle, since_id,
+        limit=20 if not since_id else 100,
+    )
+    if posts is None:
+        return None, None, None
+
+    new_items = _x_items(posts, handle)
+    if not new_items:
+        return None, config, None
+
+    try:
+        previous_xml = s3_get(_xml_s3_key(user_id, feed.rss_feed_id))
+    except Exception:
+        logger.exception("fetch_rss_xml feed={} staged xml read failed", feed.rss_feed_id)
+        return None, None, None
+
+    merged = _merge_items(new_items, _xml_previous_items(previous_xml))
+    return _build_rss_xml(feed, merged), config, _x_newest_id(posts)
+
+
 async def _fetch_rss_xml(client: httpx.AsyncClient, url: str) -> Optional[bytes]:
     try:
         resp = await client.get(url, follow_redirects=True)
@@ -119,11 +399,25 @@ async def _process_feed(client: httpx.AsyncClient, user_id: int, feed) -> dict:
         return {"feed_id": feed.rss_feed_id, "skipped": "cooldown"}
 
     feed_type = feed.feed_type or 'rss'
+    x_config: Optional[dict] = None
+    x_newest_id: Optional[str] = None
     try:
         if feed_type == 'rss':
             xml = await _fetch_rss_xml(client, feed.url)
         elif feed_type == 'scrape':
             xml = await _scrape_to_xml(client, feed)
+        elif feed_type == 'x':
+            bearer = (os.environ.get("X_API_BEARER_TOKEN") or "").strip()
+            if not bearer:
+                logger.warning("fetch_rss_xml feed={} skipped: X_API_BEARER_TOKEN is not set",
+                               feed.rss_feed_id)
+                return {"feed_id": feed.rss_feed_id, "skipped": "no x bearer token"}
+            xml, x_config, x_newest_id = await _x_to_xml(client, user_id, feed, bearer)
+            if xml is None and x_config is not None:
+                rss_feed_service.record_fetch_success(feed.rss_feed_id)
+                logger.info("fetch_rss_xml feed={} x poll empty; staged xml kept",
+                            feed.rss_feed_id)
+                return {"feed_id": feed.rss_feed_id, "skipped": "no new x posts"}
         else:
             rss_feed_service.record_fetch_failure(feed.rss_feed_id)
             return {"feed_id": feed.rss_feed_id, "error": f"unknown feed_type {feed_type}"}
@@ -142,6 +436,17 @@ async def _process_feed(client: httpx.AsyncClient, user_id: int, feed) -> dict:
         logger.exception("fetch_rss_xml feed={} s3 upload error", feed.rss_feed_id)
         rss_feed_service.record_fetch_failure(feed.rss_feed_id)
         return {"feed_id": feed.rss_feed_id, "error": f"s3 upload error: {e}"}
+
+    if feed_type == 'x':
+        next_config = _x_next_config(x_config, x_newest_id)
+        if next_config is not None:
+            try:
+                rss_feed_service.update_feed(
+                    user_id, feed.rss_feed_id, scrape_config=next_config,
+                )
+            except Exception:
+                logger.exception("fetch_rss_xml feed={} x since_id write failed",
+                                 feed.rss_feed_id)
 
     rss_feed_service.record_fetch_success(feed.rss_feed_id)
     logger.info("fetch_rss_xml feed={} user={} type={} bytes={}",
