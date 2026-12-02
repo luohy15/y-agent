@@ -14,9 +14,19 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Added
 
+- **X account feeds**: an RSS feed can now follow an X profile through the official X API v2 user timeline (`y rss add --type x https://x.com/<handle>`). Post, list and other non-profile URLs are rejected. Set `X_API_BEARER_TOKEN` to enable it; an empty value skips X feeds.
+
 ### Changed
 
+- **README refresh (4525)**: the README now describes the four agent CLI backends (`claude_code`, `codex`, `pi`, `agy`), the channel gateway, the current default setup, and the execution-node choice.
+
 ### Fixed
+
+- Link downloads get one immediate retry before being counted as a failure, so a transient error no longer marks the link failed or advances its failure count on the first attempt.
+
+- **RSS fetch failure (4539)**: the stage-1 XML upload no longer raises `AttributeError` on every fetch, which previously auto-paused each feed after three consecutive failures.
+
+- **Launch preflight (4529)**: housekeeping failures during a detached launch (reset, stale markers, images, advisory MCP staging scan) now log a warning instead of aborting the launch. Only a surviving stale tmux session still aborts, and errors carry the phase with a clean retry message.
 
 ### Removed
 
