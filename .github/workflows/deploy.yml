@@ -72,6 +72,7 @@ jobs:
         env:
           CONFIG: ${{ secrets.CONFIG }}
           Y_AGENT_WECHAT_BRIDGE_KEY: ${{ secrets.WECHAT_BRIDGE_KEY }}
+          X_API_BEARER_TOKEN: ${{ secrets.X_API_BEARER_TOKEN }}
         run: |
           echo "$CONFIG" | jq -r 'to_entries | .[] | "\(.key)=\(.value)"' >> $GITHUB_ENV
           echo "$CONFIG" | jq -r '.[]' | while read -r value; do
@@ -80,6 +81,10 @@ jobs:
           if [ -n "$Y_AGENT_WECHAT_BRIDGE_KEY" ]; then
             echo "::add-mask::$Y_AGENT_WECHAT_BRIDGE_KEY"
             echo "Y_AGENT_WECHAT_BRIDGE_KEY=$Y_AGENT_WECHAT_BRIDGE_KEY" >> $GITHUB_ENV
+          fi
+          if [ -n "$X_API_BEARER_TOKEN" ]; then
+            echo "::add-mask::$X_API_BEARER_TOKEN"
+            echo "X_API_BEARER_TOKEN=$X_API_BEARER_TOKEN" >> $GITHUB_ENV
           fi
 
       - name: Export dependencies
