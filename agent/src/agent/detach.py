@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -166,6 +167,46 @@ class StagingLockUnavailable(RuntimeError):
         super().__init__(
             f"staging lock unavailable for chat {chat_id} ({cause}); "
             f"nothing was uploaded, staged, or started."
+        )
+
+
+class LaunchPreflightError(RuntimeError):
+    """A launch preflight step failed and the launch must not continue.
+
+    `phase` names the step so the worker can render a plain retry message
+    instead of a raw SSH error. The command and its stderr stay in the log.
+    """
+
+    def __init__(self, phase: str, detail: str):
+        self.phase = phase
+        self.detail = detail
+        super().__init__(f"launch preflight failed during {phase}: {detail}")
+
+
+_SECRET_ASSIGNMENT_RE = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|PASSWD)[A-Z0-9_]*)=(\S+)"
+)
+
+
+def _redact_command(command: str, limit: int = 500) -> str:
+    """Render a remote command for a log line with credential-looking values masked."""
+    redacted = _SECRET_ASSIGNMENT_RE.sub(r"\1=***", command)
+    return redacted if len(redacted) <= limit else redacted[: limit - 3] + "..."
+
+
+def _run_preflight(client, phase: str, command: str, session_name: str = "") -> None:
+    """Run one advisory preflight command; a failure is logged, never raised.
+
+    The log line carries the phase, the redacted command and the SSH error
+    together, so a recurrence names the producer instead of a bare `find` exit
+    (todo 4529).
+    """
+    try:
+        _ssh_exec(client, command)
+    except Exception as exc:
+        logger.warning(
+            "launch preflight phase '%s' failed on %s; command=%s; error=%s",
+            phase, session_name or "?", _redact_command(command), exc,
         )
 
 
@@ -352,6 +393,9 @@ class DetachBackendSpec:
     # the staged home survives a process crash until the tail has copied the
     # rollout back (the tail removes it after syncing).
     trap_cleanup: Optional[Callable[[], str]] = None
+    # The exact remote staging root this launch created, recorded by setup.
+    # Backend cleanup removes only this path (todo 4529).
+    staging_root: Optional[str] = None
     initial_stdout_lines: int = 5
     initial_wait_seconds: float = INITIAL_ID_WAIT_SECONDS
     # Free bytes the launch requires under the node's run dir after the GC.
@@ -565,25 +609,54 @@ async def _start_detached_tmux(
             # home, so it never touches a launch that holds the lock.
             # The reaper reads /proc, so it does not run on macOS.
             if node.reaper:
+                reap_cmd = _reap_orphan_wrappers_cmd()
                 try:
-                    reaped = _ssh_exec(client, _reap_orphan_wrappers_cmd()).strip()
+                    reaped = _ssh_exec(client, reap_cmd).strip()
                     if reaped and reaped != "reaped=0":
                         logger.warning("reaped orphaned session wrappers on launch of %s: %s", session_name, reaped)
                 except Exception as exc:
-                    logger.warning("orphaned session wrapper reap failed on launch of %s: %s", session_name, exc)
+                    logger.warning(
+                        "orphaned session wrapper reap failed on launch of %s; command=%s; error=%s",
+                        session_name, _redact_command(reap_cmd), exc,
+                    )
 
-            # 1. Stale session cleanup, then drop this attempt's log files
-            # before any preflight (including the missing-cwd path below) so a
-            # previous run's stderr cannot be read as this failure.
+            # 1a. Stale session teardown is the one fatal preflight step: a
+            # session that survives would run beside this launch. The kill
+            # script exits nonzero only for a surviving process group; the
+            # `&& echo` keeps that exit out of `_ssh_exec`'s failure path so it
+            # can be reported as a preflight phase, not a raw SSH error.
+            try:
+                kill_state = _ssh_exec(
+                    client, f"{{ {_tmux_kill_cmd(chat_id, node=node)}; }} && echo gone || echo alive",
+                ).strip()
+            except Exception as exc:
+                raise LaunchPreflightError(
+                    "stale session teardown",
+                    f"teardown command could not run: {type(exc).__name__}",
+                ) from exc
+            if not kill_state.endswith("gone"):
+                raise LaunchPreflightError(
+                    "stale session teardown", "the previous session survived teardown",
+                )
+
+            # 1b. Housekeeping is advisory: drop this attempt's log files before
+            # any other preflight (including the missing-cwd path below) so a
+            # previous run's stderr cannot be read as this failure, then clear
+            # stale markers, images and MCP staging. A failure here is logged
+            # with its exact command and never aborts the launch (todo 4529).
             from agent.mcp.staging import cleanup_command
-            _ssh_exec(
-                client,
-                f"{_tmux_kill_cmd(chat_id, node=node)}; "
-                f"{reset_attempt_logs_shell(chat_id)}; "
-                f"rm -f /tmp/cc-{chat_id}.killed /tmp/cc-{chat_id}.claude-ec 2>/dev/null; "
-                f"rm -rf /tmp/cc-{chat_id}-images 2>/dev/null; "
-                + cleanup_command(chat_id),
+            _run_preflight(client, "reset attempt logs", reset_attempt_logs_shell(chat_id), session_name)
+            _run_preflight(
+                client, "remove stale markers",
+                f"rm -f /tmp/cc-{chat_id}.killed /tmp/cc-{chat_id}.claude-ec 2>/dev/null",
+                session_name,
             )
+            _run_preflight(
+                client, "remove staged images",
+                f"rm -rf /tmp/cc-{chat_id}-images 2>/dev/null",
+                session_name,
+            )
+            _run_preflight(client, "clean staged MCP dirs", cleanup_command(chat_id), session_name)
 
             # Bound the host's harness-owned attempt data, then refuse to
             # stage a turn that has no room for its own logs (todo 4487). A
@@ -591,18 +664,19 @@ async def _start_detached_tmux(
             # because the turn would otherwise die part-way with a misleading
             # error.
             free_bytes = None
+            gc_cmd = _gc_attempts_cmd(node.tmp_dir, spec.free_space_floor_bytes, node.tmux_binary)
             try:
-                out = _ssh_exec(
-                    client,
-                    _gc_attempts_cmd(node.tmp_dir, spec.free_space_floor_bytes, node.tmux_binary),
-                )
+                out = _ssh_exec(client, gc_cmd)
                 for line in out.splitlines():
                     if line.startswith("gc "):
                         logger.info("run-dir gc on launch of %s: %s", session_name, line)
                     elif line.startswith("free="):
                         free_bytes = _free_bytes_line(line)
             except Exception as exc:
-                logger.warning("run-dir gc/floor check failed on launch of %s: %s", session_name, exc)
+                logger.warning(
+                    "run-dir gc/floor check failed on launch of %s; command=%s; error=%s",
+                    session_name, _redact_command(gc_cmd), exc,
+                )
             if free_bytes is not None and free_bytes < spec.free_space_floor_bytes:
                 message = (
                     f"insufficient free space under {node.tmp_dir} on the execution node: "

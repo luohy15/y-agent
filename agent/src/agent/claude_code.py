@@ -1121,13 +1121,24 @@ def _claude_parse_initial(obj: Dict) -> Optional[str]:
 def _claude_spec(input_uuid: Optional[str] = None, mcp_material=None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
+    spec: Optional[DetachBackendSpec] = None
+
     def setup(client, chat_id, prompt, images):
         _claude_write_stdin(client, chat_id, prompt, images, input_uuid=input_uuid)
         if mcp_material is not None:
             from agent.mcp.staging import stage_remote
             try:
-                mcp_material.remote_dir = stage_remote(client, {**mcp_material.summary, "chat_id": chat_id}, mcp_material.context)
-            except Exception:
+                # One launch owns its staging root: record the exact path on the
+                # spec so the wrapper trap and every cleanup path remove only
+                # that path (todo 4529).
+                spec.staging_root = stage_remote(
+                    client, {**mcp_material.summary, "chat_id": chat_id}, mcp_material.context,
+                )
+            except Exception as exc:
+                logger.warning(
+                    "MCP private staging unavailable for chat {}: {}; continuing with built-in tools",
+                    chat_id, exc,
+                )
                 from agent.mcp.launch import end
                 end(mcp_material)
                 mcp_material.warning = "MCP private staging failed. Built-in tools remain available; retry the session."
@@ -1136,21 +1147,22 @@ def _claude_spec(input_uuid: Optional[str] = None, mcp_material=None) -> "Detach
         cmd = list(cmd)
         if "--strict-mcp-config" not in cmd:
             cmd.append("--strict-mcp-config")
-        root = mcp_material.remote_dir if mcp_material else None
+        root = spec.staging_root
         cmd.extend(["--mcp-config", f"{root}/config.json" if root else '{"mcpServers":{}}'])
         return _claude_build_exec(cmd, chat_id, prompt, images)
 
     def cleanup():
-        root = mcp_material.remote_dir if mcp_material else None
+        root = spec.staging_root
         return f'rm -rf -- {_shell_quote(root)}' if root else ':'
 
-    return DetachBackendSpec(
+    spec = DetachBackendSpec(
         setup=setup,
         build_exec=build_exec,
         cleanup=cleanup,
         parse_initial=_claude_parse_initial,
         upload_images=False,
     )
+    return spec
 
 
 async def start_detached_ssh(

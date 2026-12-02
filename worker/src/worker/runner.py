@@ -576,11 +576,34 @@ def _declared_efforts(bot_config) -> list:
     return effective_effort_levels(bot_config)
 
 
+def _launch_error_text(exc: Exception) -> str:
+    """User-facing text for a launch that never spawned.
+
+    Typed preflight/staging failures name their phase and the retry action;
+    the command and stderr stay in the log (todo 4529). Everything else keeps
+    the generic type-plus-message rendering.
+    """
+    from agent.detach import LaunchPreflightError
+    from agent.mcp.staging import StagingUnavailable
+
+    if isinstance(exc, LaunchPreflightError):
+        return (
+            f"Backend launch failed during preflight ({exc.phase}). "
+            "Nothing was started; retry the session."
+        )
+    if isinstance(exc, StagingUnavailable):
+        return (
+            "Backend launch failed: MCP private staging unavailable. "
+            "Nothing was started; retry the session."
+        )
+    return f"Backend launch failed: {type(exc).__name__}: {exc}"
+
+
 def _abort_unlaunched(chat, chat_id: str, user_id: int, exc: Exception) -> None:
     """Stop a run that never spawned. Routing is left as it was."""
     from storage.repository import chat as chat_repo
     from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-    error_text = f"Backend launch failed: {type(exc).__name__}: {exc}"
+    error_text = _launch_error_text(exc)
 
     def fail_launch(current):
         if current.running and current.run_seq == chat.run_seq:
@@ -861,16 +884,9 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
         return "detached"
     except Exception as e:
         logger.exception("Detached backend launch failed for chat {}: {}", chat_id, e)
-        from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-        error_text = f"Backend launch failed: {type(e).__name__}: {str(e)}"
-        def fail_launch(current):
-            if current.running and current.run_seq == chat.run_seq:
-                current.running = False
-                current.messages.append(Message(
-                    id=generate_message_id(), role="assistant", content=error_text,
-                    timestamp=get_utc_iso8601_timestamp(), unix_timestamp=get_unix_timestamp(),
-                ))
-        chat_repo.mutate_chat_locked(chat_id, fail_launch, user_id=user_id)
+        # Same renderer as the earlier pre-spawn aborts, so a typed preflight
+        # failure names its phase instead of a raw SSH error (todo 4529).
+        _abort_unlaunched(chat, chat_id, user_id, e)
         raise
 
 

@@ -9,6 +9,14 @@ import uuid
 from agent.mcp import adapter
 
 
+class StagingUnavailable(RuntimeError):
+    """The private MCP staging root could not be created or populated.
+
+    The launch falls back to built-in tools with its own clean retry text; the
+    message is for logs, never shown raw to the user.
+    """
+
+
 def files(root, summary, context):
     output = {"adapter.py": Path(adapter.__file__).read_text()}
     servers = {}
@@ -35,6 +43,12 @@ def chat_prefix(chat_id):
 
 
 def cleanup_command(chat_id):
+    """Best-effort removal of this chat's leftover staging roots.
+
+    Advisory only: a launch owns the exact root it staged and removes that path
+    itself. This scan (`/tmp/` is the start point, never a derived root) catches
+    roots left by turns whose wrapper never ran its own cleanup.
+    """
     # Hash-only pattern cannot include another chat or caller-controlled shell text.
     # find, not a shell glob: the VM login shell is zsh, where an unmatched glob
     # is a hard error (nomatch) and would fail every first launch of a chat.
@@ -44,7 +58,10 @@ def cleanup_command(chat_id):
 
 def stage_remote(client, summary, context):
     root = f"{chat_prefix(summary['chat_id'])}{uuid.uuid4()}"
-    sftp = client.open_sftp()
+    try:
+        sftp = client.open_sftp()
+    except Exception as exc:
+        raise StagingUnavailable(f"could not open SFTP for {root}: {type(exc).__name__}") from exc
     created = []
     try:
         # mkdir must succeed exclusively. Never accept an existing directory.
@@ -67,6 +84,6 @@ def stage_remote(client, summary, context):
             sftp.rmdir(root)
         except OSError:
             pass
-        raise RuntimeError("MCP private staging failed") from None
+        raise StagingUnavailable(f"MCP private staging failed under {root}") from None
     finally:
         sftp.close()

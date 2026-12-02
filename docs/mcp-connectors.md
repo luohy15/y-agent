@@ -123,10 +123,17 @@ The directory is `/tmp/y-mcp-<chat-hash>-<launch-uuid>` mode 0700; adapter,
 `config.json` and per-connector `context-<index>.json` are 0600. Only the private
 context contains the launch grant; command arguments contain file paths. Never
 inspect or archive those files for support. The same VM OS user can read them;
-this is not a sandbox against that user. Normal exit traps, interrupt/stale-relaunch
-cleanup and failed staging remove material. Cleanup is scoped to a chat hash, not
-all running sessions. After a VM crash, remove only confirmed orphan directories
-through an approved cleanup, never a blanket deletion while sessions run.
+this is not a sandbox against that user. Each launch creates and owns its exact
+`/tmp/y-mcp-<chat-hash>-<launch-uuid>` root and records it on the launch spec.
+The normal exit trap and the failed-staging path remove that exact root; a
+failed staging removes its partial root before the launch falls back to
+built-in tools. Interrupt/self-kill and stale-relaunch teardown do not know the
+launch's exact root and instead use a chat-hash prefix scan. The same prefix
+scan runs during preflight housekeeping as an advisory sweep for roots left by
+turns that never ran their own cleanup. It is best-effort: its start point is
+`/tmp/`, its failure is logged with the command, and it never delays or aborts
+a launch. After a VM crash, remove only confirmed orphan directories through an
+approved cleanup, never a blanket deletion while sessions run.
 
 Fresh/resumed processes use strict host config, falling back to strict empty MCP
 config with a sanitized warning if setup fails. Built-ins remain available. Steer

@@ -16,7 +16,6 @@ class LaunchMaterial:
     summary: dict = field(default_factory=lambda: {"connectors": []})
     context: dict = field(default_factory=dict)
     warning: str = ""
-    remote_dir: str | None = None
 
     @property
     def launch_id(self):
