@@ -28,6 +28,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **Launch preflight (4529)**: housekeeping failures during a detached launch (reset, stale markers, images, advisory MCP staging scan) now log a warning instead of aborting the launch. Only a surviving stale tmux session still aborts, and errors carry the phase with a clean retry message.
 
+- **X thread order (4553)**: the feed listing keeps one X thread contiguous, root first and replies in post-id order, instead of interleaving threads by time. Reapply `migration/4553_link_thread_order.sql` before deploying, then run `y rss update <id> --reset-x-since` to backfill metadata onto existing rows.
+
 ### Removed
 
 ## [0.5.36] - 2026-11-29
