@@ -63,17 +63,21 @@ def add_link_rss(
     published_at: Optional[int],
     source_feed_id: Optional[str],
     reuse_link_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    post_order: Optional[int] = None,
 ) -> tuple[LinkActivity, bool]:
     """Idempotent RSS ingest: at most one RSS activity per (user_id, link).
 
     Returns (activity, created). `created` is True only when a new activity row was
     inserted. An existing row is reused only when it is already source='rss';
     a blank-source visit is not relabeled. The reused row keeps its source_feed_id.
+    `thread_id` / `post_order` are X thread metadata and overwrite when provided.
     """
     return link_repo.save_link_rss(
         user_id, url, title, timestamp,
         published_at=published_at, source_feed_id=source_feed_id,
         reuse_link_id=reuse_link_id,
+        thread_id=thread_id, post_order=post_order,
     )
 
 

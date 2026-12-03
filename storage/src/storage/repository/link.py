@@ -104,8 +104,19 @@ def list_links(
         if query:
             q = _apply_link_text_query(session, q, user_id, query)
         if source_feed_id is not None or source is not None:
+            # Feed/source lists keep an X thread contiguous: rows sharing a
+            # thread_id are ordered by post id inside the block, and blocks are
+            # ordered by the thread's earliest visible post. Rows without thread
+            # data are their own single-row thread.
+            thread_key = func.coalesce(LinkEntity.thread_id, LinkEntity.link_id)
+            row_time = func.coalesce(LinkEntity.published_at, LinkActivityEntity.timestamp)
+            thread_anchor = func.min(row_time).over(partition_by=thread_key)
             q = q.order_by(
-                func.coalesce(LinkEntity.published_at, LinkActivityEntity.timestamp).desc()
+                thread_anchor.desc(),
+                thread_key,
+                LinkEntity.post_order.asc().nullslast(),
+                row_time.desc(),
+                LinkActivityEntity.id.desc(),
             )
         else:
             q = q.order_by(LinkActivityEntity.timestamp.desc())
@@ -255,6 +266,8 @@ def _upsert_link(
     title: Optional[str],
     published_at: Optional[int] = None,
     user_id: Optional[int] = None,
+    thread_id: Optional[str] = None,
+    post_order: Optional[int] = None,
 ) -> LinkEntity:
     """Upsert a link by base_url. Encrypted tenants get their own row; legacy rows stay global."""
     from storage.crypto.query import active, match_bidx
@@ -272,6 +285,12 @@ def _upsert_link(
             entity.title = title
         if published_at is not None and entity.published_at is None:
             entity.published_at = published_at
+        # Thread metadata only comes from the X ingest path; it may arrive after
+        # the row's first sight (backfill), so an explicit value overwrites.
+        if thread_id is not None:
+            entity.thread_id = thread_id
+        if post_order is not None:
+            entity.post_order = post_order
     else:
         link_id = generate_id()
         while session.query(LinkEntity).filter_by(link_id=link_id).first():
@@ -282,6 +301,8 @@ def _upsert_link(
             base_url=base_url,
             title=title,
             published_at=published_at,
+            thread_id=thread_id,
+            post_order=post_order,
         )
         session.add(entity)
         session.flush()
@@ -401,6 +422,8 @@ def save_link_rss(
     published_at: Optional[int],
     source_feed_id: Optional[str],
     reuse_link_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    post_order: Optional[int] = None,
 ) -> tuple[LinkActivity, bool]:
     """Idempotent RSS ingest: at most one RSS activity per (user_id, link).
 
@@ -409,7 +432,9 @@ def save_link_rss(
     A blank-source visit is left unchanged and a new RSS activity is inserted
     beside it. Another feed's RSS row for the same link is reused and keeps its
     source_feed_id. Alias URL rewrite updates this owner's rss activities on the
-    link. The bool indicates whether a new activity row was created.
+    link. `thread_id` / `post_order` are written when provided (X ingest and its
+    backfill), overwriting older NULL or stale values. The bool indicates whether
+    a new activity row was created.
     """
     with get_db() as session:
         link = None
@@ -425,9 +450,16 @@ def save_link_rss(
                 link.title = title
             if published_at is not None and link.published_at is None:
                 link.published_at = published_at
+            if thread_id is not None:
+                link.thread_id = thread_id
+            if post_order is not None:
+                link.post_order = post_order
             _rewrite_rss_activity_urls(session, link.id, user_id, url)
         else:
-            link = _upsert_link(session, url, title, published_at=published_at, user_id=user_id)
+            link = _upsert_link(
+                session, url, title, published_at=published_at, user_id=user_id,
+                thread_id=thread_id, post_order=post_order,
+            )
         if link.source is None:
             link.source = "rss"
             link.source_feed_id = source_feed_id

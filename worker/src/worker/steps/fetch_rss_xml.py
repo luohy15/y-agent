@@ -62,9 +62,14 @@ def _xml_s3_key(user_id: int, rss_feed_id: str) -> str:
         return rss_object_key(user_id, rss_feed_id, session)
 
 
+# Stage 2 reads thread identity back from the staged XML. The namespace keeps
+# these host-only fields from colliding with any upstream feed's extensions.
+Y_RSS_NS = "https://yovy.app/ns/rss"
+
+
 def _build_rss_xml(feed, items: list[dict]) -> bytes:
     """Render a minimal RSS 2.0 XML document. ElementTree handles escaping."""
-    rss = ET.Element("rss", {"version": "2.0"})
+    rss = ET.Element("rss", {"version": "2.0", "xmlns:y": Y_RSS_NS})
     channel = ET.SubElement(rss, "channel")
     ET.SubElement(channel, "title").text = feed.title or feed.url
     ET.SubElement(channel, "link").text = feed.url
@@ -86,6 +91,12 @@ def _build_rss_xml(feed, items: list[dict]) -> bytes:
         if published_at:
             dt = datetime.fromtimestamp(published_at / 1000, tz=timezone.utc)
             ET.SubElement(item_el, "pubDate").text = format_datetime(dt)
+        thread_id = it.get("thread_id")
+        if thread_id is not None:
+            ET.SubElement(item_el, "y:threadId").text = str(thread_id)
+        post_order = it.get("post_order")
+        if post_order is not None:
+            ET.SubElement(item_el, "y:postId").text = str(post_order)
 
     return ET.tostring(rss, encoding="utf-8", xml_declaration=True)
 
@@ -138,6 +149,11 @@ def _x_created_ms(value: Optional[str]) -> Optional[int]:
     return int(parsed.timestamp() * 1000)
 
 
+def _as_int(value) -> Optional[int]:
+    text = str(value).strip() if value is not None else ""
+    return int(text) if text.isdigit() else None
+
+
 def _x_items(posts: list[dict], handle: str) -> list[dict]:
     items = []
     for post in posts or []:
@@ -151,6 +167,8 @@ def _x_items(posts: list[dict], handle: str) -> list[dict]:
             "url": url,
             "title": text or url,
             "published_at": _x_created_ms(post.get("created_at")),
+            "thread_id": post.get("conversation_id") or None,
+            "post_order": _as_int(post_id),
         })
     return items
 
@@ -198,6 +216,9 @@ def _xml_previous_items(xml: Optional[bytes]) -> list[dict]:
             "url": link or guid,
             "title": item_el.findtext("title") or link or guid,
             "published_at": published_at,
+            # Old staged documents predate this namespace; missing tags stay None.
+            "thread_id": item_el.findtext(f"{{{Y_RSS_NS}}}threadId") or None,
+            "post_order": _as_int(item_el.findtext(f"{{{Y_RSS_NS}}}postId")),
         })
     return items
 
@@ -252,7 +273,7 @@ async def _x_search_posts(client: httpx.AsyncClient, bearer: str, handle: str,
     params = {
         "query": f"from:{handle} -is:retweet",
         "max_results": limit,
-        "post.fields": "created_at",
+        "post.fields": "created_at,conversation_id",
     }
     if since_id:
         params["since_id"] = since_id
@@ -280,7 +301,7 @@ async def _x_posts(client: httpx.AsyncClient, bearer: str, x_user_id: str, handl
     params = {
         "max_results": limit,
         "exclude": "retweets",
-        "post.fields": "created_at",
+        "post.fields": "created_at,conversation_id",
     }
     if since_id:
         params["since_id"] = since_id

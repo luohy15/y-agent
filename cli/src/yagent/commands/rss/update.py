@@ -20,8 +20,13 @@ from yagent.api_client import api_request
 @click.option("--date-selector", default=None, help="(scrape) CSS selector for item date within item")
 @click.option("--date-attr", default=None, help="(scrape) attribute holding the date value")
 @click.option("--date-format", default=None, help="(scrape) strptime format for the date string")
+@click.option(
+    "--reset-x-since", is_flag=True, default=False,
+    help="(x) clear the stored since_id so the next poll re-reads the latest posts "
+         "(used to backfill thread order onto existing rows).",
+)
 def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, link_selector,
-               link_attr, date_selector, date_attr, date_format):
+               link_attr, date_selector, date_attr, date_format, reset_x_since):
     """Update an existing RSS feed (title, type, scrape selectors)."""
     payload = {"rss_feed_id": rss_feed_id}
     if title is not None:
@@ -39,7 +44,22 @@ def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, lin
         ("date_format", date_format),
     ]
     cfg = {k: v for k, v in scrape_opts if v}
-    if cfg:
+    if reset_x_since:
+        if cfg:
+            raise click.UsageError(
+                "--reset-x-since cannot be combined with scrape selector options"
+            )
+        feeds = api_request("GET", "/api/rss-feed/list").json()
+        feed = next((f for f in feeds if f["rss_feed_id"] == rss_feed_id), None)
+        if feed is None:
+            raise click.ClickException(f"feed not found: {rss_feed_id}")
+        if (feed.get("feed_type") or "rss") != "x":
+            raise click.UsageError(f"feed {rss_feed_id} is not an X feed")
+        payload["scrape_config"] = {
+            k: v for k, v in (feed.get("scrape_config") or {}).items()
+            if k != "x_since_id"
+        }
+    elif cfg:
         if feed_type in ("rss", "x"):
             raise click.UsageError(
                 f"scrape selector options cannot be combined with --type {feed_type}"
@@ -51,7 +71,9 @@ def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, lin
         )
 
     if len(payload) == 1:
-        raise click.UsageError("nothing to update; pass --title, --type, or scrape selectors")
+        raise click.UsageError(
+            "nothing to update; pass --title, --type, scrape selectors, or --reset-x-since"
+        )
 
     resp = api_request("POST", "/api/rss-feed/update", json=payload)
     feed = resp.json()

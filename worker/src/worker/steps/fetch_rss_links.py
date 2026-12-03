@@ -37,6 +37,11 @@ def _parse_feed_timestamp(entry) -> Optional[int]:
     return int(calendar.timegm(ts_struct) * 1000)
 
 
+def _entry_int(value) -> Optional[int]:
+    text = str(value).strip() if value is not None else ""
+    return int(text) if text.isdigit() else None
+
+
 def _article_url(url: str) -> str:
     parsed = urlsplit(url)
     return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip('/'), '', ''))
@@ -126,6 +131,8 @@ def _ingest_entries(user_id: int, feed, parsed, client=None) -> tuple[int, int]:
         published_at = ts_ms if dated else None
 
         title = entry.get("title")
+        thread_id = entry.get("y_threadid") or None
+        post_order = _entry_int(entry.get("y_postid"))
         reuse_link_id = None
         try:
             reuse_link_id = _find_alias(user_id, url, title, published_at, client)
@@ -137,12 +144,14 @@ def _ingest_entries(user_id: int, feed, parsed, client=None) -> tuple[int, int]:
                     user_id, url, title=title, timestamp=timestamp,
                     published_at=published_at, source_feed_id=feed.rss_feed_id,
                     reuse_link_id=reuse_link_id,
+                    thread_id=thread_id, post_order=post_order,
                 )
             except IntegrityError:
                 # A concurrent feed may have inserted the target URL first.
                 _, created = link_service.add_link_rss(
                     user_id, url, title=title, timestamp=timestamp,
                     published_at=published_at, source_feed_id=feed.rss_feed_id,
+                    thread_id=thread_id, post_order=post_order,
                 )
             if created:
                 added += 1

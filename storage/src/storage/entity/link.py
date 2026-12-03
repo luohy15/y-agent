@@ -18,6 +18,8 @@ class LinkEntity(Base, BaseEntity):
     source_feed_id = Column(String, nullable=True)    # rss_feed.rss_feed_id (public string, no FK — preserved after feed delete)
     crawl_fail_count = Column(Integer, nullable=True, default=0)  # download failure counter for batch backoff
     published_at = Column(BigInteger, nullable=True)  # article's real publish time (ms), from RSS feed item
+    thread_id = Column(String(64), nullable=True)     # X conversation_id; NULL for non-threaded sources
+    post_order = Column(BigInteger, nullable=True)    # X numeric post id, ascending = thread order
     enc_version = Column(SmallInteger, nullable=False, server_default="0", default=0)
 
 
