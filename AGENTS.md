@@ -615,11 +615,14 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   input) a steer ends the turn and closeout relaunches with `--session-id`.
   dsh refuses image input, has no MCP connector support, writes no
   resume-gate provenance, and participates in the three-entry connection cap.
-  Since todo 4583 it is the tier2 default: a new chat with no explicit
-  bot/tier/effort/backend pin runs `deepseek-dsh` off-peak, while the peak
-  speed route and the `manager` nitro class stay `claude_code`. An image-bearing
-  creation takes the speed route even off-peak, because the dsh economy route
-  cannot accept images. Existing chats keep their persisted bot. The session
+  Since todo 4583 it is the new-chat default: the three DeepSeek bots
+  (`deepseek`, `deepseek-throughput`, `deepseek-fast`) each carry dsh as their
+  preferred connection and `claude_code` as the second, on the same model,
+  base and key, so a new chat with no explicit bot/tier/effort/backend pin
+  runs dsh (the peak speed route and a manager chat included) and the deleted
+  `deepseek-dsh` row's chats fall back to the tier2 pool. Image input is not
+  supported there yet (todo 4590). Existing chats keep their persisted
+  backend, so a dual-entry bot resumes on its `claude_code` entry. The session
   tree lives under `DSH_HOME` and is archived hourly to
   `/Users/roy/luohy15/lifelog/sessions/dsh/sessions`.
   `gemini_cli`, `grok_build`, and the old `pi_cli`

@@ -85,19 +85,6 @@ def classify_chat(chat: Any) -> Optional[str]:
     return None
 
 
-def chat_has_images(chat: Any) -> bool:
-    """Whether the chat's first user message carries image paths.
-
-    At creation the chat DTO already holds the resolved user message, so this
-    needs no extra argument from the creation site. A plain dict probe that
-    carries no messages answers False, which is the text-only default.
-    """
-    for message in _field(chat, "messages") or ():
-        if _field(message, "images"):
-            return True
-    return False
-
-
 def _warn(reason: str) -> None:
     logger.warning("auto-speed policy ignored: {}", reason)
 
@@ -160,13 +147,10 @@ def _time_matches(speed_when: str, now: datetime) -> bool:
 
 
 def decide(user_id: int, chat: Any, now: Optional[datetime] = None,
-           *, policy: Optional[Dict[str, Any]] = None,
-           has_images: Optional[bool] = None) -> Optional[str]:
+           *, policy: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Return the route this chat takes: ``"speed"``, ``"nitro"`` or None.
 
-    ``nitro_for`` classes skip the clock. An image-bearing creation also takes
-    ``speed`` regardless of the clock, because the economy route is a backend
-    that refuses image input. Every other class uses ``speed`` when
+    ``nitro_for`` classes skip the clock; every other class uses ``speed`` when
     ``speed_when`` matches the current instant and stays on ``economy``
     otherwise. One policy read unless the caller passes the loaded policy.
     """
@@ -179,10 +163,6 @@ def decide(user_id: int, chat: Any, now: Optional[datetime] = None,
             return None
         if chat_class in policy["nitro_for"]:
             return "nitro"
-        if has_images is None:
-            has_images = chat_has_images(chat)
-        if has_images:
-            return "speed"
         now = now if now is not None else datetime.now(timezone.utc)
         if _time_matches(policy["speed_when"], now):
             return "speed"
@@ -226,8 +206,7 @@ def _route_bot_config(user_id: int, name: str):
 def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = None,
                      bot_tier: Optional[str] = None, effort: Optional[str] = None,
                      backend: Optional[str] = None,
-                     now: Optional[datetime] = None,
-                     has_images: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+                     now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
     """One creation-time routing decision.
 
     Returns ``{bot, route, class, peak}`` or None for no override. An explicit
@@ -235,9 +214,8 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
     names the same bot (a dispatcher passing the resolver's own output) is the
     same auto route. An explicit tier, effort or backend always wins, as does
     a chat that already carries a bot or backend. Subscription nodes and
-    unclassifiable chats never route. An image-bearing creation takes the
-    speed route even off-peak (the economy backend refuses images). A missing
-    policy, an unavailable route bot or any read failure is a fail-open None.
+    unclassifiable chats never route. A missing policy, an unavailable route
+    bot or any read failure is a fail-open None.
     """
     try:
         if bot_tier or effort or backend:
@@ -253,7 +231,7 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
         if not policy:
             return None
         now = now if now is not None else datetime.now(timezone.utc)
-        route = decide(user_id, chat, now, policy=policy, has_images=has_images)
+        route = decide(user_id, chat, now, policy=policy)
         if not route:
             return None
         config = _route_bot_config(user_id, policy[route])
