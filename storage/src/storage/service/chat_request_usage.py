@@ -126,6 +126,9 @@ def validate_sessions(sessions) -> list[dict]:
 
 
 _APPLIED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+# A per-request duration is derived locally from the CLI's own request marker.
+# Its derivation rule lives in the PRD; no provenance column is stored.
+MAX_DURATION_MS = 600_000
 
 
 def _applied_effort(value):
@@ -136,6 +139,15 @@ def _applied_effort(value):
     if normalized not in _APPLIED_EFFORTS:
         return None
     return normalized
+
+
+def _duration_ms(value):
+    """A bounded local duration in integer milliseconds, or None."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if value <= 0 or value > MAX_DURATION_MS:
+        return None
+    return value
 
 
 def validate_row(row: dict, index: int, now: datetime | None = None):
@@ -166,6 +178,12 @@ def validate_row(row: dict, index: int, now: datetime | None = None):
     if attribution == "hint" and not (trace_id is None or _trace_id_ok(trace_id)):
         return None, _reason(index, "trace_id")
 
+    duration_ms = row.get("duration_ms")
+    if duration_ms is not None:
+        duration_ms = _duration_ms(duration_ms)
+        if duration_ms is None:
+            return None, _reason(index, "duration_ms")
+
     usage = row.get("usage")
     clean = {
         "request_id": request_id,
@@ -176,6 +194,7 @@ def validate_row(row: dict, index: int, now: datetime | None = None):
         "attribution": attribution,
         "trace_id": trace_id if attribution == "hint" else None,
         "applied_effort": _applied_effort(row.get("applied_effort")),
+        "duration_ms": duration_ms,
         # Only the Claude Code transcript scanner uploads here, so the backend
         # is stamped server-side rather than trusted from the payload.
         "backend": "claude_code",
@@ -536,7 +555,18 @@ def _sum(rows: list, counter: str) -> tuple[int, int]:
 
 
 def _counter_block(rows: list) -> dict:
-    block = {"requests_observed": len(rows), "missing_requests": {}}
+    """Counters over these requests, plus their derived total duration.
+
+    `duration_ms` is a locally derived per-request value (todo 4577); the block
+    sums it over the rows that have one. It is a payload value, never a stored
+    rollup column.
+    """
+    timed = [row for row in rows if row.duration_ms is not None]
+    block = {
+        "requests_observed": len(rows),
+        "missing_requests": {},
+        "duration_ms": sum(row.duration_ms for row in timed),
+    }
     for counter in COUNTERS:
         total, missing = _sum(rows, counter)
         block[counter] = total

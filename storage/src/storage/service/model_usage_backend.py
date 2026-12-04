@@ -29,11 +29,19 @@ _COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_
 
 
 def _totals() -> dict:
-    return {name: 0 for name in _COUNTERS} | {"requests": 0, "cost": 0.0, "basis": set(), "duration_ms": 0.0}
+    return {
+        name: 0 for name in _COUNTERS
+    } | {"requests": 0, "cost": 0.0, "basis": set(), "duration_ms": 0.0, "timed_output_tokens": 0}
 
 
 def _fold(rows: list, tz) -> dict[tuple, dict]:
-    """Group ledger rows into (grain, window_start, model) buckets."""
+    """Group ledger rows into (grain, window_start, model) buckets.
+
+    Only rows that carry a duration are timed. Throughput divides *timed*
+    output tokens by their total gap, never by the whole bucket's output,
+    which would inflate it whenever a request had no derivable duration
+    (todo 4577).
+    """
     buckets: dict[tuple, dict] = {}
     for row in rows:
         when = row.occurred_at
@@ -49,15 +57,19 @@ def _fold(rows: list, tz) -> dict[tuple, dict]:
         ):
             key = (grain, start, row.model or "*")
             bucket = buckets.setdefault(key, _totals())
+            timed = isinstance(row.duration_ms, int) and not isinstance(row.duration_ms, bool) \
+                and row.duration_ms > 0
             for name in _COUNTERS:
                 value = getattr(row, name, None)
                 if isinstance(value, int) and not isinstance(value, bool) and value > 0:
                     bucket[name] += value
+                    if timed and name == "output_tokens":
+                        bucket["timed_output_tokens"] += value
             bucket["requests"] += 1
             if row.cost_usd is not None:
                 bucket["cost"] += float(row.cost_usd)
             bucket["basis"].add(row.cost_basis or "unknown")
-            if row.duration_ms:
+            if timed:
                 bucket["duration_ms"] += float(row.duration_ms)
     return buckets
 
@@ -67,8 +79,8 @@ def _rows_for(source: str, buckets: dict[tuple, dict]) -> list[dict]:
     for (grain, start, model), totals in buckets.items():
         duration_ms = totals["duration_ms"] or None
         throughput = None
-        if duration_ms and totals["output_tokens"]:
-            throughput = round(totals["output_tokens"] / (duration_ms / 1000.0), 4)
+        if duration_ms and totals["timed_output_tokens"]:
+            throughput = round(totals["timed_output_tokens"] / (duration_ms / 1000.0), 4)
         out.append({
             "grain": grain,
             "window_start": start,

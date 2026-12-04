@@ -62,7 +62,8 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
 
     A NULL counter stays NULL. `estimate=False` records cost `unknown` without
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
-    the bare catalog id before pricing.
+    the bare catalog id before pricing. `duration_ms` is a locally derived
+    per-request duration when the source can derive one (todo 4577).
     """
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
@@ -177,6 +178,7 @@ def record_transcript_rows(user_id: int, kept: list[dict],
             output_tokens=row.get("output_tokens"),
             cache_read_tokens=row.get("cache_read_tokens"),
             cache_write_tokens=row.get("cache_creation_tokens"),
+            duration_ms=row.get("duration_ms"),
             catalog=catalog,
             aliases=aliases,
         ))

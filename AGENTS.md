@@ -490,10 +490,11 @@ entity + controller + service + CLI slices, and most have a web panel.
 - **Bot usage (todo 4570)** — the relay is decommissioned; every bot talks to its
   provider directly and the host measures usage itself. `model_request_usage` is
   the append-only request ledger (public `user_id`/`chat_id`, text
-  `source`/`basis`/`backend`/`model`, nullable counters, `duration_ms`,
-  `cost_usd`, `cost_basis` `real|estimated|unknown`, unique `(source,
-  request_id)`, `ON CONFLICT DO NOTHING`), written write-through by Claude Code
-  transcript uploads (`transcript_request`), Codex/agy result turns
+  `source`/`basis`/`backend`/`model`, nullable counters, `duration_ms` (locally
+  derived for transcript rows, todo 4577), `cost_usd`, `cost_basis`
+  `real|estimated|unknown`, unique `(source, request_id)`, `ON CONFLICT DO
+  NOTHING`), written write-through by Claude Code transcript uploads
+  (`transcript_request`), Codex/agy result turns
   (`result_turn`), and inline HTTP backends (`local_http`, from the worker's
   `_run_inline` usage dict). `model_usage_window` is the merged
   `hour|day` rollup the Bot Usage views read (unique `(user_id, grain,
@@ -645,10 +646,11 @@ exceptions noted):
   whole on re-analysis; request / contributor detail kept 30 days, session
   totals longer. Bounded derived metadata only, never bodies.
 - **Bot usage** (todo 4570): `model_request_usage` (append-only per-request
-  ledger; unique `(source, request_id)`; nullable counters; `cost_basis`
-  `real|estimated|unknown`) and `model_usage_window` (merged `hour|day` rollup;
-  unique `(user_id, grain, window_start, source, model)`; replaces
-  `retired_model_usage_daily` / `retired_model_usage_hourly`). Writers are the
+  ledger; unique `(source, request_id)`; nullable counters; locally derived
+  `duration_ms`; `cost_basis` `real|estimated|unknown`) and
+  `model_usage_window` (merged `hour|day` rollup; unique `(user_id, grain,
+  window_start, source, model)`; replaces `retired_model_usage_daily` /
+  `retired_model_usage_hourly`). Writers are the
   three ledger write-through hooks plus the OpenRouter Analytics adapter and
   the ledger rollup. `model_pricing` estimates cost from the public OpenRouter
   catalog.

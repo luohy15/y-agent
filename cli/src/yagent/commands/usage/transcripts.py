@@ -88,6 +88,12 @@ RUN_FIELDS = (
     "unattributed_requests", "unsupported_subagent_requests",
 )
 
+# Duration is the gap between the CLI's own request marker (`api-request`) and
+# the last assistant block for that request. It is a local estimate, never a
+# provider measurement. Failed attempts and mutable labels (bot, tier) are
+# deliberately not recorded.
+MAX_DURATION_MS = 600_000
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -152,6 +158,49 @@ def _request_of(record: dict):
     return request_id, message
 
 
+def _timestamp(value):
+    """A transcript ISO timestamp as an aware datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _duration_ms(start, end):
+    """Local elapsed time between the request marker and the last block."""
+    first, last = _timestamp(start), _timestamp(end)
+    if first is None or last is None:
+        return None
+    elapsed = int((last - first).total_seconds() * 1000)
+    if elapsed <= 0 or elapsed > MAX_DURATION_MS:
+        return None
+    return elapsed
+
+
+def _track(requests: dict[str, dict], request_id: str, position: int, request: dict,
+           when, ref) -> None:
+    """Remember this request's latest sighting, segment and request marker."""
+    entry = requests.get(request_id)
+    if entry is None:
+        requests[request_id] = {
+            "position": position,
+            "request": request,
+            "last_ts": when,
+            "ref": ref,
+        }
+        return
+    entry["position"] = position
+    entry["request"] = request
+    previous, current = _timestamp(entry["last_ts"]), _timestamp(when)
+    if current is not None and (previous is None or current > previous):
+        entry["last_ts"] = when
+    if ref:
+        entry["ref"] = ref
+
+
 def parse_file(path: Path) -> dict:
     """Parse one transcript into segments of requests.
 
@@ -162,9 +211,14 @@ def parse_file(path: Path) -> dict:
     counted and skipped. A final line with no newline or bad JSON is a record
     still being written: the file is in progress, its complete rows may still
     be uploaded, but it is not settled. Blank lines are ignored.
+
+    Duration is local: each `api-request` record marks when the CLI started
+    that request, and the request's last assistant block marks the end. A
+    missing or implausible gap leaves `duration_ms` NULL.
     """
     hints: list[dict | None] = [None]
-    latest: dict[str, tuple[int, dict]] = {}
+    requests: dict[str, dict] = {}
+    starts: dict[str, str] = {}
     sidechain_ids: set[str] = set()
     malformed = 0
     in_progress = False
@@ -195,6 +249,12 @@ def parse_file(path: Path) -> dict:
                 # flushed, so the file is not settled.
                 in_progress = True
             continue
+        if record.get("type") == "api-request":
+            marker = record.get("id")
+            when = record.get("timestamp")
+            if isinstance(marker, str) and marker and isinstance(when, str):
+                starts[marker] = when
+            continue
         if record.get("isSidechain") is True:
             found = _request_of(record)
             if found:
@@ -212,18 +272,22 @@ def parse_file(path: Path) -> dict:
         request_id, message = found
         model = message.get("model")
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else None
-        latest.pop(request_id, None)
-        latest[request_id] = (len(hints) - 1, {
+        when = record.get("timestamp") or message.get("timestamp") or ""
+        _track(requests, request_id, len(hints) - 1, {
             "request_id": request_id,
             "model": model if isinstance(model, str) else "",
-            "requested_at": record.get("timestamp") or message.get("timestamp") or "",
+            "requested_at": when,
             "usage": {name: usage.get(key) for name, key in COUNTERS.items()} if usage else None,
             "applied_effort": _applied_effort(record.get("effort")),
-        })
+        }, when, record.get("requestRef") if isinstance(record.get("requestRef"), str) else None)
 
     segments = [{"hint": hint, "requests": {}} for hint in hints]
-    for request_id, (position, request) in latest.items():
-        segments[position]["requests"][request_id] = request
+    for request_id, entry in requests.items():
+        request = entry["request"]
+        request["duration_ms"] = (
+            _duration_ms(starts.get(entry["ref"]), entry["last_ts"]) if entry["ref"] else None
+        )
+        segments[entry["position"]]["requests"][request_id] = request
     segments = [segment for segment in segments if segment["requests"] or segment["hint"] is not None]
     return {
         "segments": segments,
@@ -733,7 +797,8 @@ def _batches(session_id: str, rows: list[dict]) -> list[list[dict]]:
                    "chat_id": row["chat_id"], "model": row["model"],
                    "requested_at": row["requested_at"], "usage": _usage(row["usage"]),
                    "attribution": row.get("attribution"), "trace_id": row.get("trace_id"),
-                   "applied_effort": row.get("applied_effort")}
+                   "applied_effort": row.get("applied_effort"),
+                   "duration_ms": row.get("duration_ms")}
         if current and (len(current) >= MAX_ROWS or _size(current + [payload]) > MAX_BYTES):
             batches.append(current)
             current = []

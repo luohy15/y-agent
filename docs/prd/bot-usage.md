@@ -826,11 +826,12 @@ later delivery.
   (`openrouter` / `deepseek` / `relay` for a transitional legacy pipe),
   `basis` (`transcript_request` / `result_turn` / `local_http`), `backend`,
   `model`, `request_id`, nullable input / output / cache-read / cache-write
-  counters, `duration_ms`, `cost_usd`, `cost_basis`. `(source, request_id)` is
-  unique and writes are `ON CONFLICT DO NOTHING`: a repeated ingest is a no-op,
-  never an overwrite. Counters are NULL when the source did not measure them,
-  never a fabricated zero. Rows stay meaningful after an account row is gone
-  because both identifiers are the public strings.
+  counters, `duration_ms` (a locally derived per-request value when the source
+  can derive one, todo 4577), `cost_usd`, `cost_basis`. `(source,
+  request_id)` is unique and writes are `ON CONFLICT DO NOTHING`: a repeated
+  ingest is a no-op, never an overwrite. Counters are NULL when the source did
+  not measure them, never a fabricated zero. Rows stay meaningful after an
+  account row is gone because both identifiers are the public strings.
 - **Canonical model identity.** Every usage row records an OpenRouter model by
   its bare catalog id without the vendor prefix (`deepseek-v4.1-flash-1017`,
   `gemini-3.5-flash-lite`, `glm-5.3`), never the provider's prefixed or dated
@@ -876,9 +877,10 @@ later delivery.
   `model_request_usage.record_transcript_rows` writes one ledger row per kept
   row: `basis='transcript_request'`, `backend='claude_code'`, and `source`
   resolved from the chat's current bot config (`provider_base_url` host → pipe:
-  `openrouter` | `deepseek` | `relay`). A re-botted chat attributes later rows
-  to the then-current bot. A ledger failure is logged and never fails the
-  upload.
+  `openrouter` | `deepseek` | `relay`). When the scanner derived a local
+  `duration_ms`, the same value is copied to the ledger. A re-botted chat
+  attributes later rows to the then-current bot. A ledger failure is logged and
+  never fails the upload.
 - **Worker result turns.** `record_backend_turn` writes one ledger row for a
   Codex or agy result turn with `basis='result_turn'`; `worker/monitor.py` is
   the caller. agy is `source='agy'` with `estimate=False`, so its cost is
@@ -924,7 +926,9 @@ later delivery.
   `model_usage_backend.sync_backend` folds `deepseek`, `agy`, `inline`, a
   transitional legacy `relay` pipe and `unknown` rows from the ledger into both
   grains over a two-day local window, deleting and rewriting its own rows. A
-  request count is one ledger row; `cost_basis` is `unknown` when any
+  request count is one ledger row; `duration_ms` is the sum over rows that
+  carry one, and `throughput_tps` divides only their output tokens by that gap
+  (todo 4577), never a stored column. `cost_basis` is `unknown` when any
   contributing request is unpriced, `estimated` when every contribution is an
   estimate, else `real`. `openrouter` falls back to this rollup only when
   analytics produced no rows: a missing management key (analytics cannot run)
@@ -1965,7 +1969,9 @@ later delivery.
 
 - **What a trace counts.** `sessions` is the number of chats on the trace.
   `transcripts` is the number of distinct Claude Code session ids among the
-  uploaded rows. For Claude Code, `requests` counts those rows. For an agy chat
+  uploaded rows. For Claude Code, `requests` counts those rows, and the block
+  also reports their summed locally derived `duration_ms` when one exists
+  (todo 4577). For an agy chat
   it counts attributed assistant messages from `chat_model_activity` and the
   chat is labelled `usage_granularity='assistant_message'` (todo 4483), so its
   requests are never below its turns; an agy chat with activity but no launch
@@ -1974,6 +1980,18 @@ later delivery.
   `chat_model_activity` and `inbound` counts user-role messages in the chat
   body. The two are different facts: a turn is an answered prompt group, an
   inbound message is one user message.
+- **Request duration (todo 4577).** When the transcript exposes it, a request
+  row carries `duration_ms`, locally derived from the transcript record gap
+  between the CLI's own `api-request` marker and that request's last assistant
+  block. This is a local estimate of
+  queue plus generation time, not a provider measurement; TTFT is not
+  separable and stays NULL. The upload adds only this bounded scalar; message
+  text and paths never leave the VM. The derivation rule is documented here
+  rather than as a stored provenance column. Deliberately **not** stored:
+  failed attempts (a transcript `isApiErrorMessage` record has no usage to
+  record), the bot name or tier (mutable routing labels still joinable through
+  `chat_id`), and the reasoning effort already recorded per request as
+  `chat_request_usage.applied_effort`.
 - **Attribution and privacy.** The source is the transcript JSONL on the VM.
   A request is uploaded only when the server can positively attribute it to one
   of the owner's `claude_code` chats: a dispatch prefix whose chat and trace
@@ -2016,7 +2034,8 @@ later delivery.
   `--dry-run` resolves ids, uploads nothing and writes no checkpoint.
 - **Read surface.** `GET /api/trace/usage?trace_id=` returns the totals, per
   model, per chat, the collection state and the cost gap. `y todo usage`
-  renders it. Per chat it shows the chat's current skill, bot and tier, which
+  renders it, showing the summed derived duration when the trace has one. Per
+  chat it shows the chat's current skill, bot and tier, which
   describe the chat's configuration now, alongside the historical request and
   token facts.
 

@@ -43,6 +43,11 @@ class ChatRequestUsageEntity(Base, BaseEntity):
     usage_state = Column(String, nullable=False)
     applied_effort = Column(String, nullable=True)
     backend = Column(String(32), nullable=True)
+    # Per-request duration, locally derived from the transcript record gap
+    # (todo 4577). It is not a provider measurement; the derivation rule lives
+    # in the PRD. Failed attempts and mutable labels are deliberately not
+    # stored.
+    duration_ms = Column(Integer, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "request_id", name="uq_chat_request_usage"),
@@ -53,6 +58,10 @@ class ChatRequestUsageEntity(Base, BaseEntity):
         CheckConstraint(
             "applied_effort IS NULL OR applied_effort IN ('low', 'medium', 'high', 'xhigh', 'max')",
             name="ck_chat_request_usage_applied_effort",
+        ),
+        CheckConstraint(
+            "duration_ms IS NULL OR (duration_ms > 0 AND duration_ms <= 600000)",
+            name="ck_chat_request_usage_duration",
         ),
         Index("ix_chat_request_usage_user_chat", "user_id", "chat_id"),
         Index("ix_chat_request_usage_user_backend_at", "user_id", "backend", "requested_at"),

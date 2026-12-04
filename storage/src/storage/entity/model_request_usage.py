@@ -16,7 +16,10 @@ class ModelRequestUsageEntity(Base):
     no-op, never an overwrite. `user_id` / `chat_id` are the public string ids
     (not the integer PK), so a row stays meaningful after an account row is
     gone. Counters are NULL when the source did not measure them; a NULL is
-    never a zero. `cost_basis` is real | estimated | unknown.
+    never a zero. `cost_basis` is real | estimated | unknown. `duration_ms`
+    carries a locally derived per-request duration when the source can derive
+    it (todo 4577); mutable labels such as the bot name and tier are not
+    stored, and remain joinable through `chat_id`.
     """
 
     __tablename__ = "model_request_usage"

@@ -72,13 +72,17 @@ def render(envelope: dict) -> str:
         "historical completeness: unknown",
     ]
     tokens = envelope.get("tokens") or {}
+    duration = tokens.get("duration_ms") or 0
+    # Locally derived from transcript record gaps (todo 4577), not a provider
+    # measurement; shown only when at least one request carried one.
+    detail = f" time={duration / 1000.0:.1f}s" if duration else ""
     lines.append(
         f"totals: sessions={envelope.get('sessions', 0)} "
         f"transcripts={envelope.get('transcripts', 0)} "
         f"turns={envelope.get('turns', 0)} "
         f"inbound={envelope.get('inbound', 0)} "
         f"requests={envelope.get('requests', 0)} "
-        f"{_tokens(tokens)}"
+        f"{_tokens(tokens)}{detail}"
     )
     lines.append("cost: unavailable (no recorded per-request cost)")
 

@@ -73,6 +73,7 @@ def _values(user_id: int, row: dict) -> dict:
         **{name: row.get(name) for name in COUNTERS + CUMULATIVE},
         "applied_effort": row.get("applied_effort"),
         "backend": row.get("backend"),
+        "duration_ms": row.get("duration_ms"),
     }
 
 
@@ -104,6 +105,8 @@ def _merge_pending(pending: dict, row: dict) -> None:
         pending["usage_state"] = "observed"
     if pending.get("applied_effort") is None and row.get("applied_effort"):
         pending["applied_effort"] = row["applied_effort"]
+    if pending.get("duration_ms") is None:
+        pending["duration_ms"] = row.get("duration_ms")
     pending["requested_at"] = row["requested_at"]
 
 
@@ -193,14 +196,16 @@ _PG_UPSERT = text(
         input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
         cumulative_input_tokens, cumulative_output_tokens,
         cumulative_cache_creation_tokens, cumulative_cache_read_tokens,
-        usage_state, applied_effort, backend, created_at, updated_at, created_at_unix, updated_at_unix
+        usage_state, applied_effort, backend, duration_ms,
+        created_at, updated_at, created_at_unix, updated_at_unix
     )
     SELECT
         :user_id, request_id, session_id, chat_id, model, requested_at,
         input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
         cumulative_input_tokens, cumulative_output_tokens,
         cumulative_cache_creation_tokens, cumulative_cache_read_tokens,
-        usage_state, applied_effort, backend, :stamp, :stamp, :stamp_unix, :stamp_unix
+        usage_state, applied_effort, backend, duration_ms,
+        :stamp, :stamp, :stamp_unix, :stamp_unix
     FROM unnest(
         CAST(:request_id AS text[]),
         CAST(:session_id AS text[]),
@@ -217,13 +222,14 @@ _PG_UPSERT = text(
         CAST(:cumulative_cache_read_tokens AS int[]),
         CAST(:usage_state AS text[]),
         CAST(:applied_effort AS text[]),
-        CAST(:backend AS text[])
+        CAST(:backend AS text[]),
+        CAST(:duration_ms AS int[])
     ) AS incoming(
         request_id, session_id, chat_id, model, requested_at,
         input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens,
         cumulative_input_tokens, cumulative_output_tokens,
         cumulative_cache_creation_tokens, cumulative_cache_read_tokens,
-        usage_state, applied_effort, backend
+        usage_state, applied_effort, backend, duration_ms
     )
     ON CONFLICT (user_id, request_id) DO UPDATE SET
         input_tokens = GREATEST(
@@ -257,6 +263,7 @@ _PG_UPSERT = text(
         requested_at = EXCLUDED.requested_at,
         applied_effort = COALESCE(chat_request_usage.applied_effort, EXCLUDED.applied_effort),
         backend = COALESCE(chat_request_usage.backend, EXCLUDED.backend),
+        duration_ms = COALESCE(chat_request_usage.duration_ms, EXCLUDED.duration_ms),
         updated_at = :stamp,
         updated_at_unix = :stamp_unix
     WHERE chat_request_usage.session_id = EXCLUDED.session_id
@@ -273,6 +280,7 @@ _PG_UPSERT = text(
     bindparam("usage_state", type_=ARRAY(String())),
     bindparam("applied_effort", type_=ARRAY(String())),
     bindparam("backend", type_=ARRAY(String())),
+    bindparam("duration_ms", type_=ARRAY(Integer())),
     bindparam("input_tokens", type_=ARRAY(Integer())),
     bindparam("output_tokens", type_=ARRAY(Integer())),
     bindparam("cache_creation_tokens", type_=ARRAY(Integer())),
@@ -300,6 +308,7 @@ def _write_rows_pg(session, user_id: int, rows: list[dict]) -> set:
             "usage_state": [row["usage_state"] for row in rows],
             "applied_effort": [row.get("applied_effort") for row in rows],
             "backend": [row.get("backend") for row in rows],
+            "duration_ms": [row.get("duration_ms") for row in rows],
             **{name: [row.get(name) for row in rows] for name in COUNTERS + CUMULATIVE},
         },
     ).all()
@@ -334,6 +343,7 @@ def _write_rows(session, dialect: str, user_id: int, rows: list[dict]) -> set:
                 "requested_at": excluded.requested_at,
                 "applied_effort": func.coalesce(stored.applied_effort, excluded.applied_effort),
                 "backend": func.coalesce(stored.backend, excluded.backend),
+                "duration_ms": func.coalesce(stored.duration_ms, excluded.duration_ms),
                 # A conflict-clause update skips ORM onupdate hooks.
                 "updated_at": get_utc_iso8601_timestamp(),
                 "updated_at_unix": get_unix_timestamp(),
@@ -390,6 +400,7 @@ def _apply(session, user_id: int, row: dict) -> dict:
                 "requested_at": excluded.requested_at,
                 "applied_effort": func.coalesce(stored.applied_effort, excluded.applied_effort),
                 "backend": func.coalesce(stored.backend, excluded.backend),
+                "duration_ms": func.coalesce(stored.duration_ms, excluded.duration_ms),
                 # A conflict-clause update skips ORM onupdate hooks.
                 "updated_at": get_utc_iso8601_timestamp(),
                 "updated_at_unix": get_unix_timestamp(),
