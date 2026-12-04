@@ -594,8 +594,9 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   The launch patch (launcher flag, before `--json`) selects provider
   `deepseek-official`, the model, and reasoning effort (`low` / `high` / `max`);
   the env carries `DEEPSEEK_BASE_URL` (Anthropic Messages root),
-  `DEEPSEEK_API_KEY`, `DSH_HOME` (default `~/.y-agent/dsh`, overridable through
-  `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`. Its NDJSON
+  `DEEPSEEK_API_KEY`, `DSH_HOME` (absolute default `/Users/roy/luohy15/agent/dsh`,
+  overridable through `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`.
+  Its NDJSON
   events are `session` / `status` (turn/step, usage on `step_end`) /
   `thinking` / `text` / `tool_call` / `tool_result` / `final` / `error`;
   `chat.external_id` is the session id and resume requires the same work dir.
@@ -610,6 +611,13 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   input) a steer ends the turn and closeout relaunches with `--session-id`.
   dsh refuses image input, has no MCP connector support, writes no
   resume-gate provenance, and participates in the three-entry connection cap.
+  Since todo 4583 it is the tier2 default: a new chat with no explicit
+  bot/tier/effort/backend pin runs `deepseek-dsh` off-peak, while the peak
+  speed route and the `manager` nitro class stay `claude_code`. An image-bearing
+  creation takes the speed route even off-peak, because the dsh economy route
+  cannot accept images. Existing chats keep their persisted bot. The session
+  tree lives under `DSH_HOME` and is archived hourly to
+  `/Users/roy/luohy15/lifelog/sessions/dsh/sessions`.
   `gemini_cli`, `grok_build`, and the old `pi_cli`
   backend name stay removed (todo 2930). Anything else is rejected instead of falling through
   to `claude_code`. The non-agentic inline backends stay:

@@ -1457,6 +1457,18 @@ def _apply_agy_completion(fresh, result: dict, result_data: dict, proc: dict, ch
         ))
 
 
+_DSH_MISSING_SESSION_RE = re.compile(r'session\s+"[^"]+"\s+does not exist', re.IGNORECASE)
+
+
+def _dsh_missing_session(error_text) -> bool:
+    """Whether this error is dsh refusing the recorded session id.
+
+    The CLI says `session "<id>" does not exist; omit --session-id`. Only that
+    exact refusal proves the handle is dead; any other error keeps it.
+    """
+    return bool(isinstance(error_text, str) and _DSH_MISSING_SESSION_RE.search(error_text))
+
+
 def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, chat_id: str,
                           cwd_matches: bool, dsh_turn=None):
     """Persist a dsh session id, turn badge and error text.
@@ -1491,6 +1503,14 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
             fresh.cache_creation_input_tokens = usage.get("cache_creation_tokens")
     if result.get("status") == "error":
         error_text = (result_data.get("result") if isinstance(result_data, dict) else None) or "DeepSeek Harness exited with an error."
+        if fresh.external_id and _dsh_missing_session(error_text):
+            # dsh named the recorded handle as dead. Leaving it in place makes
+            # every later turn retry the same refused --session-id.
+            logger.warning(
+                "clearing dead dsh session: chat_id={} session_id={}",
+                chat_id, fresh.external_id,
+            )
+            fresh.external_id = None
         fresh.messages.append(Message(
             id=generate_message_id(),
             role="assistant",
