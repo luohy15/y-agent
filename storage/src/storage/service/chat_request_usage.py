@@ -601,14 +601,17 @@ def _provider_totals(chat_ids: list[str], chats: list, now: datetime) -> dict:
     """
     if not chat_ids:
         return {"status": "unavailable", "reason": "no_chats", "chats": {}}
-    starts = [chat.created_at_unix for chat in chats if chat.created_at_unix]
-    start = (
-        datetime.fromtimestamp(min(starts), tz=timezone.utc) - timedelta(minutes=5)
-        if starts else now - timedelta(minutes=5)
-    )
     try:
         from storage.service import model_usage_analytics
 
+        # `created_at_unix` is milliseconds; `fromtimestamp` takes seconds.
+        # The whole window build is inside the guard so a malformed stored
+        # value can only degrade the overlay, never fail the read.
+        starts = [chat.created_at_unix for chat in chats if chat.created_at_unix]
+        start = (
+            datetime.fromtimestamp(min(starts) / 1000, tz=timezone.utc) - timedelta(minutes=5)
+            if starts else now - timedelta(minutes=5)
+        )
         return model_usage_analytics.openrouter_session_totals(chat_ids, start, now)
     except Exception:
         return {"status": "unavailable", "reason": "unexpected_error", "chats": {}}
