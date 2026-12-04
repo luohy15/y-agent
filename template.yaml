@@ -601,6 +601,16 @@ Resources:
           Properties:
             Schedule: rate(10 minutes)
             Input: '{"action": "rollup_api_latency"}'
+        RetentionMaintenanceSchedule:
+          # One daily bounded retention pass over host-owned transient tables
+          # (todo 4571): per-request detail, terminal receipts, expired locks.
+          # Never touches A-class stores or module-owned tables; each surface
+          # deletes in bounded batches and a held pipeline lock skips a
+          # duplicate tick. 19:00 UTC is 03:00 Asia/Shanghai.
+          Type: Schedule
+          Properties:
+            Schedule: cron(0 19 * * ? *)
+            Input: '{"action": "retention_maintenance"}'
         IdleStopNodesSchedule:
           Type: Schedule
           Properties:

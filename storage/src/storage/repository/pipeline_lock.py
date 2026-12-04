@@ -63,6 +63,16 @@ def _marker_action(action: str, name: str) -> str:
     return f"{action}:{name}"
 
 
+# Durable marker names written through set_marker(). A marker row is
+# "<action>:<name>", and the retention sweep must tell one from a live lock
+# row: several live locks also carry colons (email-sync:<user>:<address>,
+# refresh_usage_limits:<user>, node-idle-stop:<region>:<instance>), so the
+# exclusion matches these suffixes, never every colon. Add a name here when a
+# new marker is introduced.
+MARKER_NAMES = ("last_success", "stop_requested", "collection_start")
+MARKER_SUFFIXES = tuple(f":{name}" for name in MARKER_NAMES)
+
+
 def set_marker(action: str, name: str, value: datetime, *, overwrite: bool = True) -> None:
     """Persist a timestamp marker, optionally keeping its first value."""
     marker_action = _marker_action(action, name)
