@@ -939,7 +939,12 @@ later delivery.
   `usage_date`/`usage_hour` becomes a `window_start` timestamptz in
   `Asia/Shanghai`, the source `crs` becomes `relay`, legacy shared-scope rows
   collapse to `model='*'`, and `notional` / `rated` cost becomes `estimated`
-  (`unknown` wins when any contributing row is unknown). The copy is
+  (`unknown` wins when any contributing row is unknown). An unrecognized
+  legacy `window_key` outside the new closed vocabulary maps to
+  `window_kind='custom'` with NULL minutes instead of violating the check
+  constraint (`extra:one_week_fable`, 568 rows, is the one such key in the
+  4570 data), so the row stays distinct rather than collapsing into a known
+  window; the empty-string key is still skipped. The copy is
   `INSERT … SELECT` with `ON CONFLICT DO NOTHING`, guarded by
   `CREATE TABLE IF NOT EXISTS`; there is no DROP, ALTER, DELETE or TRUNCATE.
 - **No credentials.** The import reads tables that are already in the same
