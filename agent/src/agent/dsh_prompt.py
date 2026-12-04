@@ -3,9 +3,11 @@
 dsh starts every bash call in the session's working directory, yet the model
 often prefixes commands with `cd <that same directory> &&`. The prompt never
 says the fresh shell already starts there, so this module stages a small
-system-prompt plugin that adds one positive section. It is staged beside the
-launch patch under `/tmp` and named with a `./` path anchored by the dsh loader
-(the same scheme as the live-steer and OpenRouter plugins).
+Cordis plugin that adds one positive system-prompt section and, for every agent
+it sees created, re-registers the registry bash tool definition with a corrected
+description and `workdir` parameter description. It is staged beside the launch
+patch under `/tmp` and named with a `./` path anchored by the dsh loader (the
+same scheme as the live-steer and OpenRouter plugins).
 
 The plugin changes prompt text only: shell semantics, cross-directory commands
 and worktrees keep working through an explicit `cd` or the bash `workdir`

@@ -396,7 +396,9 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
     The official DeepSeek route keeps the requested effort and needs neither.
     The inserted plugins are anchored beside the patch file by the loader.
     The prompt plugin adds one positive statement that every bash call already
-    starts in the session's working directory (todo 4592).
+    starts in the session's working directory, and shadows the bash tool
+    description and its `workdir` parameter text with the same statement
+    (todo 4592).
     """
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
