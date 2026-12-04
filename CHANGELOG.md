@@ -20,6 +20,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **Bot usage ledger (4570)**: every measured LLM request now lands in a durable request-detail ledger (`model_request_usage`) from Claude Code transcripts, Codex/agy turns and inline backends, and a merged hour/day `model_usage_window` feeds the Bot Usage views. OpenRouter Analytics supplies real cost and latency; other sources roll up from the ledger, with cost estimated from the public OpenRouter catalog (`real` / `estimated` / `unknown`). Live shows the current-hour run rate again, window-derived inside y-agent: `GET /api/usage/rate` / `y usage rate [--json]` sum the hour's window rows into RPM/TPM over elapsed minutes (floored at 1), with no relay, credentials, or external call on the read path. Apply `migration/4570_usage_ledger_window.sql` before deploying; it creates the new tables and copies the relay's remaining history.
 
+- **dsh overrides from the agent module (4598)**: the dsh launch patch and its prompt/steer plugins now come from the `agent` module's published overrides bundle, read at each launch from the active `api.zip` in the shared bucket (sha-verified, maintainer-gated, `overrides/*` only, per-owner 60 s cache). A prose or plugin edit is `y module publish agent` and applies at the next launch with no worker redeploy. The host still renders every route row and validates each plugin; when the bundle is unavailable it renders the base patch with no prompt/steer plugins and only the built-in OpenRouter null-cache fallback, and logs one `dsh_overrides_unavailable` warning.
+
 ### Changed
 
 - **Explicit bot resolution (4588)**: a new chat no longer applies the `bot_resolution` policy implicitly. Without `--bot` it keeps the worker default (the tier2 `deepseek` bot, dsh preferred and `claude_code` second); a dispatcher that wants the speed route runs the new top-level `y bot resolve` and passes the printed name as `--bot`. Creation paths call no resolution code; only the advisory preview remains. `deepseek-fast` and `deepseek-throughput` are tier2-only name pins (weight 0), so an explicit pin records its declared tier. Image input on the dsh default is unsupported until todo 4590, with no image-specific creation fallback. The policy row is managed with `y bot policy show|set|clear`; an existing legacy policy key is renamed by `migration/4588_rename_bot_resolution_preference.sql`.
@@ -45,6 +47,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **Launch preflight (4529)**: housekeeping failures during a detached launch (reset, stale markers, images, advisory MCP staging scan) now log a warning instead of aborting the launch. Only a surviving stale tmux session still aborts, and errors carry the phase with a clean retry message.
 
 - **X thread order (4553)**: the feed listing keeps one X thread contiguous, root first and replies in post-id order, instead of interleaving threads by time. Reapply `migration/4553_link_thread_order.sql` before deploying, then run `y rss update <id> --reset-x-since` to backfill metadata onto existing rows.
+
+- **dsh through the Cloudflare AI Gateway (4595)**: the OpenRouter null-cache-counter normalization now also recognizes `gateway.ai.cloudflare.com` OpenRouter mounts, so those turns no longer end with `MALFORMED_RESPONSE: invalid cache_read_input_tokens` before producing any text. Other gateway ids and lookalike hosts are untouched.
 
 ### Removed
 
