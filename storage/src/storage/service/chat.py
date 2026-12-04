@@ -429,8 +429,6 @@ async def create_chat(user_id: int, messages: List[Message], external_id: Option
 
 async def restart_manager_session(user_id: int) -> Chat:
     """Create a fresh manager session with its standard bootstrap message."""
-    from storage.service import auto_speed
-
     timestamp = get_utc_iso8601_timestamp()
 
     def build(chat_id: str) -> Chat:
@@ -442,7 +440,6 @@ async def restart_manager_session(user_id: int) -> Chat:
                 timestamp=timestamp, unix_timestamp=get_unix_timestamp(),
             )],
         )
-        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(user_id, chat))
         return chat
 
     chat = await insert_generated_chat(user_id, build)

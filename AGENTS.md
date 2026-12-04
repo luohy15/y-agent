@@ -524,29 +524,30 @@ entity + controller + service + CLI slices, and most have a web panel.
   nothing is stored. Deployment passes `OPENROUTER_API_KEY` (inference, voice
   transcription and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to
   API and worker. See `docs/prd/bot-usage.md`.
-- **Auto speed selector (todo 4578)**: every new chat's bot is resolved once at
-  row creation by the host, from the owner's `user_preference` key
-  `bot_auto_speed`: `speed` (an OpenRouter throughput preset) for every class not
-  listed in `nitro_for` while `speed_when` matches the clock, or `nitro` for the
-  `nitro_for` classes (the live row: `manager`) regardless of the clock. Classes
-  are `manager`, `interactive`, `leader`, `dev`, `trace`; `speed_when` is `peak`
-  (default), `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri).
-  `storage/src/storage/service/auto_speed.py` holds the validator, classifier
-  and `decide`; `resolve_new_chat` applies the guards (a stored bot/backend, an
-  explicit bot other than the route's own name, tier/effort/backend, a
-  subscription node, an unclassifiable chat) and `apply_to_new_chat` writes
-  `chat.bot_name` and `tier = "tier2"`. The six creation paths apply it: API
-  interactive and the dispatch-arm new chat, Telegram root chat, storage manager
-  restart, WeChat manager reset, routine fire. **The worker keeps no selection
-  or routing logic**; it runs the stored bot or the default pool. An auto-routed
-  chat records `tier2`, never `tier0` (tier0 stays user escalation). An absent,
-  legacy (`fast`/`fast_for`/`fast_when`) or malformed policy disables the
-  feature, and a missing or disabled route bot fails open to no override.
-  `y bot auto-speed resolve` previews the identical decision for a dispatcher,
-  which passes the printed name as `--bot` and omits `--tier`; `y bot auto-speed
-  show|set|clear` manages the row, and deleting it is the kill switch.
-  `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so route-2
-  usage keeps the real model id.
+- **Bot resolution (todo 4578; advisory only since 4588)**: a new chat's bot is
+  never chosen implicitly, and no creation path calls resolution code. Without
+  `--bot` it keeps the worker default, which is the tier2 `deepseek` bot (dsh
+  preferred, `claude_code` second; the old `deepseek-dsh` row is deleted). A
+  dispatcher that wants the speed route runs `y bot resolve` (new chat metadata
+  `--role` / `--skill` / `--trace-id` / `--on`) and passes the printed name as
+  `--bot` while omitting `--tier`. The recommendation is `speed` (an OpenRouter
+  throughput preset) for every class not listed in `nitro_for` while
+  `speed_when` matches the clock, or `nitro` for the `nitro_for` classes (the
+  live row: `manager`) regardless of the clock. Classes are `manager`,
+  `interactive`, `leader`, `dev`, `trace`; `speed_when` is `peak` (default),
+  `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri).
+  `storage/src/storage/service/bot_resolution.py` holds the validator,
+  classifier, `decide` and `resolve_new_chat`; the API preview is
+  `GET /api/chat/bot-resolution`. Advisory guards: a stored bot/backend,
+  explicit tier/effort/backend, a subscription node or an unclassifiable chat
+  yields no recommendation. **The worker keeps no selection or routing logic**;
+  it runs the stored bot or the default pool. Image input is not supported by
+  the dsh default yet (todo 4590), and this host has no image-specific creation
+  fallback. An absent, legacy (`fast`/`fast_for`/`fast_when`) or malformed
+  policy disables resolution, and a missing or disabled route bot fails open.
+  `y bot policy show|set|clear` manages the row, and deleting it is the kill
+  switch. `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so
+  route-2 usage keeps the real model id.
 
 ## Agent Runtime
 

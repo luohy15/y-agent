@@ -531,7 +531,6 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
                   media_handler=None):
     from storage.dto.chat import Chat
     from storage.repository import chat as chat_repo
-    from storage.service import auto_speed
     from storage.service import chat as chats
     from storage.service.inbound_quote import format_quoted_message
     from storage.service.inbound_route import resolve_todo_route, usage_notice
@@ -626,7 +625,6 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         timestamp = get_utc_iso8601_timestamp()
         chat = Chat(id=chats.new_chat_id(active.user_id), role="manager", messages=[],
                     create_time=timestamp, update_time=timestamp, running=False)
-        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(active.user_id, chat))
         chat_repo._insert_chat_sync(active.user_id, chat, session=db)
         chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id, session=db)
     images, files, transcript, voice, notices = await _inbound_media(

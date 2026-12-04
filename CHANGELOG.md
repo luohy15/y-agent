@@ -22,6 +22,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Changed
 
+- **Explicit bot resolution (4588)**: a new chat no longer applies the `bot_resolution` policy implicitly. Without `--bot` it keeps the worker default (the tier2 `deepseek` bot, dsh preferred and `claude_code` second); a dispatcher that wants the speed route runs the new top-level `y bot resolve` and passes the printed name as `--bot`. Creation paths call no resolution code; only the advisory preview remains. `deepseek-fast` and `deepseek-throughput` are tier2-only name pins (weight 0), so an explicit pin records its declared tier. Image input on the dsh default is unsupported until todo 4590, with no image-specific creation fallback. The policy row is managed with `y bot policy show|set|clear`; an existing legacy policy key is renamed by `migration/4588_rename_bot_resolution_preference.sql`.
+
 - **README refresh (4525)**: the README now describes the four agent CLI backends (`claude_code`, `codex`, `pi`, `agy`), the channel gateway, the current default setup, and the execution-node choice.
 
 - **Direct OpenRouter path (4570)**: bots talk to their provider directly. `OPENROUTER_API_KEY` is the inference, voice-transcription and balance key, and the new `OPENROUTER_MANAGEMENT_KEY` powers usage analytics (both API and worker). `OpenRouterInferenceApiKey`, `Y_AGENT_RELAY_CREDENTIAL_MODE` and `Y_AGENT_RELAY_ORIGINS` are removed from deployment.

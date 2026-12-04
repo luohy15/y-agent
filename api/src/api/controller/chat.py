@@ -454,25 +454,25 @@ async def get_bot_resolution(
     trace_id: Optional[str] = None,
     on: Optional[str] = None,
 ):
-    """Preview the creation-time auto-speed decision (todo 4578).
+    """Preview the recommended bot for a new chat (todo 4578 / 4588).
 
     A dispatcher that would otherwise assess a tier calls this first; when a
-    bot name comes back it passes it as --bot and omits --tier. The probe
-    carries the same metadata the creation sites use, so the answer matches
-    what a new chat with those inputs would record.
+    bot name comes back it passes it as --bot and omits --tier. This is an
+    explicit resolution step: a new chat that does not pass --bot keeps the
+    worker default. The probe carries the chat metadata the resolver classifies.
     """
-    from storage.service import auto_speed
+    from storage.service import bot_resolution
 
     user_id = _get_user_id(request)
     now = datetime.now(timezone.utc)
     probe = {"role": role, "skill": skill, "trace_id": trace_id, "execution_target": on}
-    decision = auto_speed.resolve_new_chat(user_id, probe, now=now)
+    decision = bot_resolution.resolve_new_chat(user_id, probe, now=now)
     return {
         "bot": decision["bot"] if decision else None,
         "route": decision["route"] if decision else None,
-        "class": auto_speed.classify_chat(probe),
-        "peak": auto_speed.is_official_peak(now),
-        "policy": auto_speed.load_policy(user_id),
+        "class": bot_resolution.classify_chat(probe),
+        "peak": bot_resolution.is_official_peak(now),
+        "policy": bot_resolution.load_policy(user_id),
     }
 
 
@@ -519,11 +519,6 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     stored_target = stored_execution_target(admitted)
     if stored_target:
         chat.execution_target = stored_target
-    from storage.service import auto_speed
-    auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(
-        user_id, chat, explicit_bot=req.bot_name, bot_tier=req.bot_tier,
-        effort=reasoning_effort, backend=req.backend,
-    ))
     from storage.repository import chat as chat_repo
     await chat_repo.save_chat(user_id, chat)
 
@@ -779,11 +774,6 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             backend=pinned_backend,
             running=True,
         )
-        from storage.service import auto_speed
-        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(
-            user_id, chat, explicit_bot=req.bot_name, bot_tier=req.bot_tier,
-            effort=reasoning_effort, backend=req.backend,
-        ))
         return chat
 
     # Use insert_generated_chat so role/skill/running land on the first write

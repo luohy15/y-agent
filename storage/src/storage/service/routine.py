@@ -317,7 +317,6 @@ def fire_routine(user_id: int, routine_id: str) -> str:
         return _fire_vm_command_routine(user_id, routine)
 
     from storage.dto.chat import Chat, Message
-    from storage.service import auto_speed
     from storage.service import chat as chat_service
 
     msg_content = f"[routine:{routine.name}]\n{routine.message}"
@@ -343,7 +342,6 @@ def fire_routine(user_id: int, routine_id: str) -> str:
             routine_id=routine.routine_id,
             running=True,
         )
-        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(user_id, chat))
         return chat
 
     chat = chat_service._insert_generated_chat_sync(user_id, build)
