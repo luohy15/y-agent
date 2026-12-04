@@ -1016,7 +1016,8 @@ later delivery.
   the same CLI/API entry points; the result envelope carries per-source counts.
 - **Presentation.** The todo 4152 Live layout remains: at
   `@min-[720px]`, balances, subscription limits and Today by hour sit left of
-  the Model share donut. The header no longer carries a relay rate line. The donut stays on the right even when hourly activity
+  the Model share donut. The header carries the Live-only window-derived run
+  rate (RPM/TPM) beside the date/zone metadata. The donut stays on the right even when hourly activity
   is absent; Models spans both columns below. Narrow DOM order is Model share,
   Account balances, Subscription limits, Today by hour, Models. Sections use
   canvas hairlines, not enclosing cards. Over-time gains an `H`
@@ -1451,16 +1452,30 @@ later delivery.
   unavailable row (so a dead-grant cell still renders), with ties broken by
   observation recency and stable identity fields.
 
-### Realtime run rate (removed)
+### Realtime run rate
 
-- **The relay dashboard rate is gone with the relay.** `GET /api/usage/rate`,
-  `y usage rate`, its admin credential row, and the `/api/usage/availability`
-  gate were deleted in the direct-path migration. Live no longer polls a relay
-  dashboard, and there is no separate rate snapshot.
-- **What replaces it.** There is no separate rate line. The Live view reads
-  per-model request, token and cost figures from the stored
-  `model_usage_window` rows (the model table and Today by hour), so nothing on
-  the page depends on another service's sliding window.
+- **Window-derived, in y-agent.** `GET /api/usage/rate` and
+  `y usage rate [--json]` return the same envelope, computed from the stored
+  `model_usage_window` hour rows with no relay, credentials, or external call
+  on the read path: `{rpm, tpm, requests, tokens, window_minutes,
+  observed_at, last_synced_at}`. `requests` and `tokens` are the current local
+  hour's summed hour rows across every source (`all_tokens` included); one
+  writer owns each source, so the sum has no double count. `last_synced_at` is
+  the newest contributing row's `synced_at`, or null when the hour has no row.
+- **Elapsed minutes, floored.** `elapsed = max(1, minutes since the local hour
+  start)` and `RPM = requests / elapsed`, `TPM = tokens / elapsed`. A read in
+  the first minute does not divide by a fraction, so it cannot spike. An empty
+  hour is an honest `0` / `idle`, never an error: a fetch failure is an HTTP
+  error, and there is no `error` or `is_historical` field.
+- **Why not a ledger sliding window.** Claude Code transcript rows land at turn
+  closeout, so a five-minute `model_request_usage` window reads 0 during a long
+  turn and loses older requests after closeout. Window rows refresh every five
+  minutes and OpenRouter Analytics covers provider-side traffic during a turn,
+  so the current-hour average stays visible throughout.
+- **Presentation.** Live shows a dot plus `live` / `idle`, RPM and a compact
+  TPM, with neutral loading/unavailable states and a title naming the current
+  local hour, elapsed minutes and sync age. It polls every 60 seconds through
+  the shared usage read; the header row is Live-only.
 
 ### Provider credential lifecycle
 

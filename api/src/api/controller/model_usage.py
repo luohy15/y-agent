@@ -161,6 +161,17 @@ async def list_model_hourly(
     return out
 
 
+@router.get("/rate")
+async def rate(request: Request):
+    """Current local-hour run rate, derived inside y-agent from the stored
+    `model_usage_window` hour rows: requests and tokens summed across every
+    source in the current hour, divided by elapsed minutes since the hour
+    start (floored at 1). No relay, credentials, or external call sits on this
+    read path; an empty hour is an honest `0`. See
+    docs/prd/bot-usage.md "Realtime run rate"."""
+    return usage_service.read_rate(request.state.user_id)
+
+
 @router.get("/range")
 async def get_range(
     time: Optional[str] = Query(None),

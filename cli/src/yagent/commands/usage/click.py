@@ -5,6 +5,7 @@ from .activity_backfill import backfill_activity
 from .credentials_cmd import credentials
 from .limit_history import limit_history
 from .limits import limits
+from .rate import rate
 from .sync import sync
 from .transcripts import ingest_transcripts
 
@@ -21,4 +22,5 @@ usage_group.add_command(backfill_activity)
 usage_group.add_command(credentials)
 usage_group.add_command(limits)
 usage_group.add_command(limit_history)
+usage_group.add_command(rate)
 usage_group.add_command(ingest_transcripts)

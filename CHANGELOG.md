@@ -16,7 +16,7 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **X account feeds**: an RSS feed can now follow an X profile through the official X API v2 user timeline (`y rss add --type x https://x.com/<handle>`). Post, list and other non-profile URLs are rejected. Set `X_API_BEARER_TOKEN` to enable it; an empty value skips X feeds.
 
-- **Bot usage ledger (4570)**: every measured LLM request now lands in a durable request-detail ledger (`model_request_usage`) from Claude Code transcripts, Codex/agy turns and inline backends, and a merged hour/day `model_usage_window` feeds the Bot Usage views. OpenRouter Analytics supplies real cost and latency; other sources roll up from the ledger, with cost estimated from the public OpenRouter catalog (`real` / `estimated` / `unknown`). Apply `migration/4570_usage_ledger_window.sql` before deploying; it creates the new tables and copies the relay's remaining history.
+- **Bot usage ledger (4570)**: every measured LLM request now lands in a durable request-detail ledger (`model_request_usage`) from Claude Code transcripts, Codex/agy turns and inline backends, and a merged hour/day `model_usage_window` feeds the Bot Usage views. OpenRouter Analytics supplies real cost and latency; other sources roll up from the ledger, with cost estimated from the public OpenRouter catalog (`real` / `estimated` / `unknown`). Live shows the current-hour run rate again, window-derived inside y-agent: `GET /api/usage/rate` / `y usage rate [--json]` sum the hour's window rows into RPM/TPM over elapsed minutes (floored at 1), with no relay, credentials, or external call on the read path. Apply `migration/4570_usage_ledger_window.sql` before deploying; it creates the new tables and copies the relay's remaining history.
 
 ### Changed
 
@@ -38,7 +38,7 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Removed
 
-- **claude-relay-service runtime (4570)**: the relay credential API / CLI / service, `/api/usage/rate`, `/api/usage/availability`, `y usage rate|crs-creds`, and the separate daily/hourly usage tables are gone. Usage is measured directly; relay history is imported once by `migration/4570_usage_ledger_window.sql`.
+- **claude-relay-service runtime (4570)**: the relay credential API / CLI / service, `/api/usage/availability`, `y usage crs-creds`, and the separate daily/hourly usage tables are gone. Usage is measured directly; relay history is imported once by `migration/4570_usage_ledger_window.sql`. The run rate stays, now computed from the stored usage window instead of the relay dashboard.
 
 ## [0.5.36] - 2026-11-29
 

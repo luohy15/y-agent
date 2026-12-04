@@ -209,6 +209,60 @@ def count_for(user_id: int, grain: str, source: Optional[str] = None,
     return repo.count_between(public, start, end, source=source, grain=grain)
 
 
+# --- realtime run rate ------------------------------------------------------
+
+def build_rate(rows: list[ModelUsageWindow], now: datetime) -> dict:
+    """Current local-hour average RPM/TPM from stored hour window rows.
+
+    `rows` are the caller's hourly window rows (typically today's). Only rows
+    in `now`'s local hour contribute, summed across every source: one writer
+    owns each source, so the sum has no double count. `elapsed` is floored to
+    whole minutes since the local hour start and held at a floor of 1, so a
+    first-minute read does not divide by a fraction. An hour with no row is an
+    honest zero, not an error.
+    """
+    tz = _tz()
+    local = now if now.tzinfo else now.replace(tzinfo=tz)
+    local = local.astimezone(tz)
+    hour_start = datetime.combine(local.date(), time(local.hour), tzinfo=tz)
+    elapsed = max(1, int((local - hour_start).total_seconds() // 60))
+
+    requests = 0
+    tokens = 0
+    synced: list[str] = []
+    for row in rows:
+        if row.usage_date != local.date().isoformat() or row.usage_hour != local.hour:
+            continue
+        requests += int(row.requests or 0)
+        tokens += int(row.all_tokens or 0)
+        if row.synced_at:
+            synced.append(row.synced_at)
+
+    return {
+        "rpm": requests / elapsed,
+        "tpm": tokens / elapsed,
+        "requests": requests,
+        "tokens": tokens,
+        "window_minutes": elapsed,
+        "observed_at": get_utc_iso8601_timestamp(),
+        "last_synced_at": max(synced) if synced else None,
+    }
+
+
+def read_rate(user_id: int, now: datetime | None = None) -> dict:
+    """Window-derived current-hour RPM/TPM for one owner, no external read."""
+    tz = _tz()
+    local = now or datetime.now(tz)
+    if local.tzinfo is None:
+        local = local.replace(tzinfo=tz)
+    else:
+        local = local.astimezone(tz)
+    today = local.date().isoformat()
+    rows = list_for(user_id, grain=GRAIN_HOUR, from_date=today, to_date=today,
+                    limit=100000)
+    return build_rate(rows, local)
+
+
 def _heatmap_window(year: int | None) -> tuple[str, str]:
     """Contribution heatmap range, independent of the Live time filter."""
     if year is not None:

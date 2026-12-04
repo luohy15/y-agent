@@ -507,7 +507,12 @@ entity + controller + service + CLI slices, and most have a web panel.
   (`storage.service.model_pricing`, 10-minute cache); an unresolved model or
   agy stores NULL cost with `unknown`. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage
-  backfill [--days]` pulls OpenRouter history. Subscription limits stay on
+  backfill [--days]` pulls OpenRouter history. Live's run rate is window-derived
+  in the host: `GET /api/usage/rate` / `y usage rate [--json]` sum the current
+  local hour's `model_usage_window` hour rows into `{rpm, tpm, requests,
+  tokens, window_minutes, observed_at, last_synced_at}`, dividing by elapsed
+  minutes floored at 1, with no relay, credentials, or external call on the
+  read path. Subscription limits stay on
   `subscription_limit_attempt` / `subscription_limit_observation` with the
   latest successful attempt derived at read time (`usage_limits_latest` is
   gone). Deployment passes `OPENROUTER_API_KEY` (inference, voice transcription
@@ -709,7 +714,8 @@ Grouped by feature area:
 - **Content pipelines**: `link.py`, `link_todo_relation.py`, `rss_feed.py`, `email.py`,
   `english_correction.py`, `english_word.py` (`/english/vocab`),
   `model_usage.py` (window reads `model-daily` / `model-hourly` /
-  `daily-totals`, the bounded `limit-history`, `model-activity`, the sync
+  `daily-totals`, the window-derived `rate`, the bounded `limit-history`,
+  `model-activity`, the sync
   endpoint, and the transcript ingest routes
   `POST /api/usage/requests/resolve`, `POST /api/usage/requests`,
   `POST /api/usage/requests/ingest-run`, todo 3729;
