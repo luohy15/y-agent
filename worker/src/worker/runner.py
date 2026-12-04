@@ -1431,7 +1431,7 @@ DSH_HOME_DEFAULT = "/Users/roy/luohy15/agent/dsh"
 
 # The module that authors the dsh launch overrides (todo 4598). Its source and
 # publish are the S5 sub-task in code/y-module; until it is published, disabled
-# or unreadable, every launch renders the built-in bundle.
+# or unreadable, every launch renders the host-generated base patch.
 DSH_OVERRIDES_MODULE = "agent"
 # One launch per closeout relaunch; a 60s window keeps a turn's relaunches on
 # one bundle and still applies a publish to the next turn.
@@ -1468,47 +1468,58 @@ def _dsh_overrides_manifest(user_id: int) -> object:
 
     A missing module, a disabled one, a module with no active version, a
     missing bucket and a hash mismatch all return None so the caller launches
-    on the built-in bundle.
+    on the host-generated base patch.
     """
     from agent import dsh_module_bundle
 
     try:
         return dsh_module_bundle.load_module_overrides(user_id, DSH_OVERRIDES_MODULE)
     except Exception as exc:
-        logger.warning("dsh overrides: load failed, using built-in defaults: {}", exc)
+        logger.debug("dsh overrides: module read raised: {}", exc)
         return None
 
 
 def _dsh_overrides_bundle(manifest, user_id: int):
-    """Validate one transport manifest into the built-in bundle or a module one.
+    """Validate one transport manifest into the bundle this launch renders.
 
-    The manifest carries the launch template and its plugin sources. It is
-    accepted only when `bundle_from_json` and `schema_check` are both clean,
-    including every wired plugin being present; anything else falls back to
-    the built-in bundle, so a bad publish degrades to today's bytes rather
-    than to a failed or plugin-less launch (plan D8).
+    The manifest carries the launch template and its plugin sources. When no
+    manifest is available (module absent, disabled, unreachable or
+    non-maintainer) the launch renders the host-generated base patch, with the
+    host's OpenRouter normalization plugin and no other plugin; that one
+    fallback is logged as `dsh_overrides_unavailable` (todo 4598 no-defaults
+    decision, superseding D8). An available but invalid bundle keeps `render`'s
+    behavior: prose skipped, each individually valid plugin kept.
     """
-    from agent import dsh, dsh_overrides
+    from agent import dsh_overrides
 
     if not isinstance(manifest, dict):
-        return dsh._default_overrides()
-    sources = manifest.get("sources")
-    document = {key: value for key, value in manifest.items() if key != "sources"}
-    bundle, build_codes = dsh_overrides.bundle_from_json(document, sources)
-    if bundle is None:
-        logger.warning("dsh_overrides_invalid owner={}: {}", user_id, build_codes)
-        return dsh._default_overrides()
-    bundle = dsh_overrides.DshOverrides(
-        launch_yaml=bundle.launch_yaml,
-        plugins=bundle.plugins,
-        source="module",
-        version=bundle.version,
-        placeholder=bundle.placeholder,
-    )
-    codes = build_codes + dsh_overrides.schema_check(bundle)
-    if codes:
-        logger.warning("dsh_overrides_invalid owner={}: {}", user_id, codes)
-        return dsh._default_overrides()
+        bundle = dsh_overrides.empty_bundle()
+    else:
+        sources = manifest.get("sources")
+        document = {key: value for key, value in manifest.items() if key != "sources"}
+        bundle, build_codes = dsh_overrides.bundle_from_json(document, sources)
+        if bundle is None:
+            logger.warning("dsh_overrides_invalid owner={}: {}", user_id, build_codes)
+            bundle = dsh_overrides.empty_bundle()
+        else:
+            bundle = dsh_overrides.DshOverrides(
+                launch_yaml=bundle.launch_yaml,
+                plugins=bundle.plugins,
+                source="module",
+                version=bundle.version,
+                placeholder=bundle.placeholder,
+            )
+            codes = build_codes + dsh_overrides.schema_check(bundle)
+            if codes:
+                # `render` drops the invalid prose and keeps each valid plugin;
+                # the launch never fails on a bad publish.
+                logger.warning("dsh_overrides_invalid owner={}: {}", user_id, codes)
+    bundle, used_fallback = dsh_overrides.ensure_openrouter_plugin(bundle)
+    if used_fallback:
+        logger.warning(
+            "dsh_overrides_unavailable owner={}: using the host OpenRouter fallback",
+            user_id,
+        )
     return bundle
 
 
@@ -1523,9 +1534,11 @@ def load_dsh_overrides(user_id: int, now=None, getter=None):
     cannot pin a stale bundle. A lock per owner keeps two launches from
     loading the same bundle twice.
 
-    Every failure path yields the built-in bundle (`source == "default"`):
-    the module does not exist yet (S5), is disabled, has no API half, returns
-    a malformed manifest, or fails validation. Nothing here raises.
+    Every unavailable path yields the bundle-less base patch: the module does
+    not exist yet, is disabled, has no API half, returns a malformed manifest,
+    or its bundle cannot be read. An available but invalid bundle is returned
+    for `render` to drop the bad prose and keep the valid plugins. Nothing here
+    raises.
     """
     import time as _time
 
@@ -1538,7 +1551,7 @@ def load_dsh_overrides(user_id: int, now=None, getter=None):
         try:
             manifest = fetch(user_id)
         except Exception as exc:
-            logger.warning("dsh overrides: transport raised, using built-in defaults: {}", exc)
+            logger.debug("dsh overrides: transport raised: {}", exc)
             manifest = None
         bundle = _dsh_overrides_bundle(manifest, user_id)
         if bundle.source == "module":
@@ -1634,9 +1647,10 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     ) == "openrouter"
     # The overrides bundle is resolved once per launch (cached per owner), so
     # the next turn after a publish renders the module's bytes without a
-    # worker redeploy (plan D6); an unavailable module yields the built-in
-    # defaults (plan D8). `_start_detached` loads it on a worker thread; this
-    # inline load only runs when a caller drove the params off the event loop.
+    # worker redeploy (plan D6); an unavailable module yields the host-generated
+    # base patch (todo 4598 no-defaults decision). `_start_detached` loads it on
+    # a worker thread; this inline load only runs when a caller drove the params
+    # off the event loop.
     if overrides is None:
         overrides = load_dsh_overrides(user_id)
     return {

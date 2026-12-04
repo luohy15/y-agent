@@ -58,60 +58,6 @@ def patch_path(chat_id: str) -> str:
     return f"/tmp/cc-{chat_id}{PATCH_SUFFIX}"
 
 
-def _default_overrides() -> dsh_overrides.DshOverrides:
-    """The built-in overrides bundle, read beside this module in the agent tree.
-
-    The worker normally passes a module-supplied bundle; this is the fallback
-    when the module is absent, disabled or invalid (todo 4598, D8). The bundle
-    is validated like any other, and an invalid built-in copy falls back to the
-    host rows alone (`render` keeps the plugin wiring) so a launch never fails
-    on defaults alone.
-    """
-    from pathlib import Path
-
-    directory = Path(__file__).with_name("dsh_defaults")
-    try:
-        manifest = (directory / "manifest.json").read_text(encoding="utf-8")
-    except OSError:
-        logger.warning("dsh overrides: built-in defaults missing at {}", directory)
-        return dsh_overrides.fallback_bundle()
-    try:
-        document = json.loads(manifest)
-    except ValueError:
-        logger.warning("dsh overrides: built-in manifest unreadable")
-        return dsh_overrides.fallback_bundle()
-    try:
-        launch_file = document.get("launch_yaml")
-        if isinstance(launch_file, str):
-            # The transport carries the launch text itself, not a file name.
-            document["launch"] = (directory / launch_file).read_text(encoding="utf-8")
-    except OSError:
-        logger.warning("dsh overrides: built-in launch template missing")
-    sources = {}
-    for entry in document.get("plugins") or []:
-        name = entry.get("file") if isinstance(entry, dict) else None
-        if not isinstance(name, str):
-            continue
-        try:
-            sources[name] = (directory / "plugins" / name).read_text(encoding="utf-8")
-        except OSError:
-            # Reported as plugin_source_missing by the bundle validation.
-            continue
-    bundle, codes = dsh_overrides.bundle_from_json(document, sources)
-    if bundle is None:
-        logger.warning("dsh overrides: built-in defaults unreadable: {}", codes)
-        return dsh_overrides.fallback_bundle()
-    bundle = dsh_overrides.DshOverrides(
-        launch_yaml=bundle.launch_yaml, plugins=bundle.plugins, source="default",
-        version=bundle.version, placeholder=bundle.placeholder,
-    )
-    codes = dsh_overrides.schema_check(bundle)
-    if codes:
-        logger.warning("dsh overrides: built-in defaults invalid: {}", codes)
-        return dsh_overrides.fallback_bundle()
-    return bundle
-
-
 def normalize_usage(usage) -> dict:
     """Map one dsh step's usage counters into the shared schema.
 
@@ -466,13 +412,19 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
-        selected = bundle if bundle is not None else _default_overrides()
+        selected = bundle if bundle is not None else dsh_overrides.empty_bundle()
+        # The OpenRouter normalization plugin is the only resource with a host
+        # copy: without a module bundle the launch is the host base patch plus
+        # that one plugin. Never fail on an unavailable module (todo 4598).
+        selected, used_fallback = dsh_overrides.ensure_openrouter_plugin(selected)
+        if used_fallback:
+            logger.warning("dsh_overrides_unavailable chat={}", chat_id)
         payload = dsh_overrides.render(
             selected, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
         )
-        # Rendering validates first, so nothing reaches the node from a
-        # rejected bundle: the caller falls back rather than launching on
-        # unvalidated bytes.
+        # Rendering validates and degrades a bad bundle (prose dropped, each
+        # valid plugin kept), so nothing reaches the node from an unvalidated
+        # bundle.
         sftp = client.open_sftp()
         try:
             with sftp.open(patch_path(chat_id), "w") as f:
@@ -509,8 +461,8 @@ async def start_detached_dsh_ssh(
     `openrouter` disables thinking and inserts the usage normalizer in the
     launch patch; the official DeepSeek route keeps the requested effort and
     needs neither. `bundle` is the caller-loaded overrides bundle; the
-    built-in defaults apply when it is None. Returns the session id from the
-    initial `session` event, else None.
+    host-generated base patch plus the OpenRouter fallback applies when it is
+    None. Returns the session id from the initial `session` event, else None.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(

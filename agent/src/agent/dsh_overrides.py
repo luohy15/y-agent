@@ -3,9 +3,11 @@
 The dsh launch patch and its three Cordis plugins used to be Python string
 builders and files inside the deployed agent tree, so any prose change needed a
 y-agent redeploy. The bytes now come from an `overrides` bundle that the
-worker loads at launch time (from the `agent` module, cached, with the
-built-in bundle as the fallback), and this module turns that bundle into the
-launch files:
+worker loads at launch time (from the `agent` module, cached per owner), and
+this module turns that bundle into the launch files. The host ships no built-in
+copy: when no bundle is reachable the launch renders the host-generated base
+patch (route rows, no banner or system-prompt section) plus the one plugin the
+host keeps, the OpenRouter cache-counter normalizer:
 
   launch template   declarative text generation. The host owns the route
                     (provider, model, thinking policy, reasoning effort) and
@@ -37,6 +39,8 @@ import json
 import re
 from datetime import date
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
@@ -57,6 +61,15 @@ PLUGIN_ROLES = {
 }
 # Only the OpenRouter route inserts the usage normalizer.
 ROUTE_GATED_ROLES = frozenset({"dsh-openrouter-usage"})
+
+# The one bundle resource the host also keeps (todo 4598 no-defaults decision):
+# an OpenRouter-routed dsh turn fails before any text when the provider's null
+# cache counters are not normalized, so a missing or invalid
+# `dsh-openrouter-usage` plugin is replaced by this host copy. Nothing else has
+# a host fallback.
+FALLBACK_PLUGIN_ID = "dsh-openrouter-usage"
+FALLBACK_PLUGIN_FILE = "openrouter_usage_plugin.mjs"
+FALLBACK_PLUGIN_DIR = Path(__file__).with_name("dsh_fallback")
 
 # Every plugin capability a bundle may declare. Anything else (process spawn,
 # child processes) is refused: a launch plugin must not reach the machine
@@ -102,8 +115,9 @@ class PluginBundle:
 class DshOverrides:
     """A validated overrides bundle: launch template plus plugin sources.
 
-    `source` says where the bundle came from (`default` for the built-in one,
-    `module` for published module bytes) and is carried only for logging.
+    `source` says where the bundle came from (`module` for published module
+    bytes, `unavailable` for the host-generated base patch) and is carried only
+    for logging.
     """
 
     launch_yaml: str
@@ -526,6 +540,56 @@ def schema_check(bundle: DshOverrides) -> List[str]:
     return codes
 
 
+@lru_cache(maxsize=1)
+def host_openrouter_plugin() -> Optional[PluginBundle]:
+    """The host's own OpenRouter normalization plugin, read beside this module.
+
+    This is the only resource the host keeps a copy of: without it an
+    OpenRouter-routed dsh turn fails on the provider's null cache counters
+    before any text arrives. The bytes are the same as the module's
+    `overrides/plugins/dsh_openrouter_plugin.mjs`.
+    """
+    try:
+        source = (FALLBACK_PLUGIN_DIR / FALLBACK_PLUGIN_FILE).read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("dsh overrides: host OpenRouter fallback missing")
+        return None
+    return PluginBundle(
+        id=FALLBACK_PLUGIN_ID,
+        filename="dsh_openrouter_plugin.mjs",
+        source=source,
+        capabilities=("net:fetch",),
+        plugins_dir="plugins",
+    )
+
+
+def ensure_openrouter_plugin(bundle: DshOverrides) -> Tuple[DshOverrides, bool]:
+    """Replace a missing or invalid `dsh-openrouter-usage` with the host copy.
+
+    Returns `(bundle, used_fallback)`. The host fallback is the only plugin it
+    keeps: the prompt and steer plugins have no host copy, so an unavailable
+    module leaves them out of the launch entirely. A valid module-supplied
+    plugin is never replaced.
+    """
+    declared = {plugin.filename for plugin in bundle.plugins}
+    for plugin in bundle.plugins:
+        if plugin.id == FALLBACK_PLUGIN_ID and not check_plugin(plugin, declared):
+            return bundle, False
+    fallback = host_openrouter_plugin()
+    if fallback is None:
+        return bundle, False
+    plugins = tuple(
+        plugin for plugin in bundle.plugins if plugin.id != FALLBACK_PLUGIN_ID
+    ) + (fallback,)
+    return DshOverrides(
+        launch_yaml=bundle.launch_yaml,
+        plugins=plugins,
+        source=bundle.source,
+        version=bundle.version,
+        placeholder=bundle.placeholder,
+    ), True
+
+
 def plugin_allowlist() -> Dict[str, Any]:
     """The host's declared plugin policy, for modules and diagnostics."""
     return {
@@ -609,22 +673,23 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -
     return lines
 
 
-def fallback_bundle() -> DshOverrides:
-    """A still-valid bundle for when even the built-in defaults fail checks.
+def empty_bundle() -> DshOverrides:
+    """The host-generated base patch, before the OpenRouter fallback is added.
 
-    A launch must keep its plugin wiring whatever happens to the authored
-    prose, so this carries the bare `# y-dsh:model` line and no system-prompt
-    section. `schema_check` accepts it, which is what lets `render` always
-    produce a plugin-full patch.
+    This is what a launch starts from when no module bundle is available (todo
+    4598 no-defaults decision, superseding D8's built-in copy).
+    `ensure_openrouter_plugin` adds the one host-kept plugin; `render` omits
+    the whole `insert:` block when there is no plugin to wire, and the
+    `unavailable` source also suppresses the banner and prompt section.
     """
-    return DshOverrides(launch_yaml=DEFAULT_PLACEHOLDER, source="default")
+    return DshOverrides(launch_yaml=DEFAULT_PLACEHOLDER, source="unavailable")
 
 
 def _expand_slots(text: str, args: Dict[str, str]) -> str:
     """Expand one text's `{name}` slots; any other brace text stays as written.
 
     A bare `{}` is the bundle's "no content here" convention and expands to the
-    empty string, so the built-in launch template's `system_prompt: "{}"` means
+    empty string, so a launch template's `system_prompt: "{}"` means
     "no section". Nested slots are expanded a few rounds so a slot value may
     itself name one; an unknown name is left verbatim rather than failing the
     launch.
@@ -672,48 +737,43 @@ def render(
     is also handed to the prompt plugin as its `text` config, which is how the
     prompt prose reaches the model without living in the plugin source.
 
-    An invalid bundle never drops the route rows or the plugin wiring. Its
-    prose (banner, section) is skipped; its plugins are kept when each one
-    passes on its own and `dsh_overrides` logger announces the rejection, so a
-    bad template still launches with the same plugin bytes. A bundle missing a
-    wired plugin gets that plugin added, and when nothing passes the whole
-    bundle is replaced by `fallback_bundle()`. A `ValueError` is raised only
-    for a non-bundle argument.
+    An invalid bundle never fails the launch. Its prose (banner, section) is
+    skipped, and every plugin is kept only when it passes on its own, so a bad
+    template or one bad plugin still leaves the valid pieces wired and the
+    `dsh_overrides` logger announces the rejection. A bundle with no plugin at
+    all renders the host-generated base patch: no banner, no section, and an
+    `insert:` block only for the plugins that are present. A `ValueError` is
+    raised only for a non-bundle argument.
     """
     if not isinstance(bundle, DshOverrides):
         raise ValueError("bundle_invalid")
     codes = schema_check(bundle)
     if codes:
-        # Keep every plugin that is clean on its own; the template's prose is
-        # dropped by rendering the bare `# y-dsh:model` line as its template.
+        # Keep every role plugin that is clean on its own; the template's prose
+        # is dropped by rendering the bare `# y-dsh:model` line as its template.
         logger.warning(
-            "dsh overrides: bundle rejected, prose skipped, plugins kept: {}", codes
+            "dsh overrides: bundle rejected, prose skipped, invalid plugins dropped: {}",
+            codes,
         )
         declared = {plugin.filename for plugin in bundle.plugins}
         kept = tuple(
             plugin for plugin in bundle.plugins
             if plugin.id in PLUGIN_ROLES and not check_plugin(plugin, declared)
         )
-        present = {plugin.id for plugin in kept}
-        missing = [role_id for role_id in PLUGIN_ROLES if role_id not in present]
-        if missing:
-            # A missing plugin cannot be authored here, so the launch takes the
-            # host's own copy of every plugin instead of a partial wiring.
-            bundle = fallback_bundle() if bundle.source == "default" else DshOverrides(
-                launch_yaml=DEFAULT_PLACEHOLDER,
-                plugins=bundle.plugins,
-                source=bundle.source,
-                version=bundle.version,
-            )
-        else:
-            bundle = DshOverrides(
-                launch_yaml=DEFAULT_PLACEHOLDER,
-                plugins=kept,
-                source=bundle.source,
-                version=bundle.version,
-                placeholder=bundle.placeholder,
-            )
-    parsed = _template(bundle)
+        bundle = DshOverrides(
+            launch_yaml=DEFAULT_PLACEHOLDER,
+            plugins=kept,
+            source=bundle.source,
+            version=bundle.version,
+            placeholder=bundle.placeholder,
+        )
+    if bundle.source == "unavailable":
+        # The host base patch has no authored banner or prose to carry; only
+        # the route rows (and the one fallback plugin on the OpenRouter route)
+        # are rendered.
+        parsed: Dict[str, Any] = {"comments": [], "directives": {}}
+    else:
+        parsed = _template(bundle)
     directives = parsed["directives"]
     banner = _comment(parsed["comments"])
     args: Dict[str, str] = {
@@ -725,15 +785,21 @@ def render(
         "date": date.today().isoformat(),
     }
     # The bash section rides the patch only when the template carries a
-    # `{bash_section}` slot of its own; the built-in one leaves the prompt
-    # plugin without a text and so without a section, exactly as before.
+    # `{bash_section}` slot of its own; a template without it leaves the prompt
+    # plugin without a text and so without a section.
     args["bash_section"] = DEFAULT_BASH_SECTION
     section = _expand_slots(_section_text(directives), args)
     lines = _route_rows(model, effort, openrouter)
-    lines.append("- insert:")
-    for role_id in PLUGIN_ROLES:
-        if role_id in ROUTE_GATED_ROLES and not openrouter:
-            continue
+    present = {plugin.id for plugin in bundle.plugins}
+    wired = [
+        role_id for role_id in PLUGIN_ROLES
+        if role_id in present and not (role_id in ROUTE_GATED_ROLES and not openrouter)
+    ]
+    if wired:
+        # A bundle with no plugin (an unavailable module) renders the base
+        # patch alone: an empty `insert:` list would not be a valid patch.
+        lines.append("- insert:")
+    for role_id in wired:
         lines.append(f"    - id: {role_id}")
         lines.append(f"      name: {_plugin_name(role_id, chat_id)}")
         config = _plugin_config(role_id, chat_id, directives, section)
@@ -745,7 +811,7 @@ def render(
 
 
 # ---------------------------------------------------------------------------
-# Built-in default bundle
+# Default slot values
 # ---------------------------------------------------------------------------
 
 # The prompt text the anti-redundant-`cd` plugin registers (todo 4592). It

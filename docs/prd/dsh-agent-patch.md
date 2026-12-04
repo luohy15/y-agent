@@ -32,7 +32,7 @@ code/y-module/agent/overrides/{launch.yml, plugins/*.mjs, manifest.json}
 shared bucket: <api_storage_key>     → sha256-verified, overrides/* only
   │  worker: maintainer-gated, owner-scoped, 60s per-owner cache
   ▼
-worker _dsh_overrides_bundle         → validate, else built-in fallback
+worker _dsh_overrides_bundle         → validate; no bundle → base + OR plugin
   ▼
 agent.dsh_overrides.render(bundle)   → route rows authoritative, template text
   ▼
@@ -56,7 +56,7 @@ and the following turn picks up a publish.
 | --- | --- |
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory | the plugin sources and their declared capabilities |
-| validating every bundle before it is staged; the fallback | prose that travels as `config.text` |
+| validating every bundle before it is staged; the bundle-less base patch and the one OpenRouter fallback | prose that travels as `config.text` |
 
 A template line naming a route id or directive is rejected
 (`route_override_not_allowed`, `launch_directive_not_allowed`), not merged.
@@ -70,15 +70,37 @@ import, `require`, a process spawn, and a second default export. Each plugin
 declares capabilities from a closed set (`fs:read`, `fs:write`, `fs:spool`,
 `net:fetch`, `none`); anything else refuses the bundle.
 
-### Built-in fallback
+### No built-in bundle; one host-owned fallback
 
-The host ships its own copy of the same bytes at
-`agent/src/agent/dsh_defaults/`, byte-identical to the module's `overrides/` as
-of todo 4598. The worker falls back to it — logging `dsh_overrides_invalid` or
-a debug line — when the module is absent, disabled, unreachable, or returns an
-invalid bundle. A launch never fails on defaults alone, so the two repositories
-can be deployed in either order, and the built-in copy is a rollback floor, not
-a second source of truth.
+The host carries **no** copy of the bundle (todo 4598 no-defaults decision,
+superseding plan D8's former built-in bundle copy). When the module is absent,
+disabled, unreachable, or the caller is not the maintainer, the worker logs
+`dsh_overrides_unavailable` and the launch renders the host-generated **base
+patch**: the authoritative route rows, no banner, no system-prompt section, and
+no plugins — with exactly one exception.
+
+**The OpenRouter normalization plugin is the only host-owned fallback.** An
+OpenRouter-routed dsh turn fails on the provider's null
+`cache_read_input_tokens` / `cache_creation_input_tokens` before any text
+arrives, so when the module bundle is unavailable, or its
+`dsh-openrouter-usage` plugin is missing or invalid, the host substitutes its
+own copy of those bytes into the patch (staged as
+`cc-<chat_id>-openrouter.mjs`) and logs the same `dsh_overrides_unavailable`
+warning. There is no fallback for the prompt or steer plugins: without the
+module, those are simply absent, and a mid-turn message ends the turn and
+closeout relaunches it, the pre-plugin behavior. The host does not fail the
+launch on a missing bundle.
+
+An available but **invalid** bundle keeps the renderer's long-standing
+behavior: the invalid template prose is skipped and every plugin that passes
+its own check is kept, so one bad plugin does not discard the other two; a
+missing or invalid OpenRouter plugin is additionally covered by the host copy.
+
+The bundle lives only in `code/y-module/agent/overrides/`; a change there is
+one `y module publish agent` and applies at the next launch. This makes the
+module the single source of truth, so an unpublished or unreachable module
+means a base patch with the OpenRouter fallback rather than a silently stale
+host copy.
 
 ## Maintainer-bound limitation
 
@@ -94,9 +116,10 @@ module bytes.
 
 - The deployment sets `Y_AGENT_MODULE_MAINTAINER_USER_ID` (public string
   `user_id`, resolved to the internal id at call time).
-- Any other owner — including on a node where that variable is unset — gets the
-  built-in defaults. That is the plan's D8 fallback and the ordinary path, not
-  an error: the transport returns `None` and the worker launches on defaults.
+- Any other owner — including on a node where that variable is unset — gets no
+  bundle and launches the host-generated base patch plus the OpenRouter
+  fallback. That is the no-defaults path, not an error: the transport returns
+  `None`, the worker logs `dsh_overrides_unavailable`, and the turn still runs.
 - The module's `GET /api/module/agent/overrides` route is still a v23
   `published_module_json` surface, maintainer-bound there as well. Module
   `dispatch: authenticated` makes the *route* reachable by any admitted
@@ -119,23 +142,32 @@ can be checked from a worktree before it is published.
 
 ## Deployment order
 
-1. Deploy the v43 host (worker + agent layer) with `dsh_defaults/` included.
+1. Deploy the v43 host (worker + agent layer). It no longer carries the former
+   built-in bundle; only the OpenRouter normalization fallback remains at
+   `agent/src/agent/dsh_fallback/openrouter_usage_plugin.mjs`.
 2. Land and publish the `agent` module (`y module publish agent`).
 
-Either order is safe: a module published first is ignored by a pre-v43 host,
-and a v43 host without the module renders its built-in defaults.
+A v43 host without the published module launches every dsh turn on the
+host-generated base patch plus the OpenRouter fallback, so publish the module
+before the first dsh turn is expected to carry the prompt and steer plugins.
 
 ## Acceptance (todo 4598)
 
 - The module's published override document (the active version's `api.zip`
   `overrides/*`, equal to the module API's `GET /overrides` payload) is
   accepted by the worker's bundle path (not silently defaulted) and renders
-  **byte-identical** to the built-in defaults for every route combination.
-- A non-maintainer owner falls back cleanly to the built-in defaults without
-  raising.
+  **byte-identical** to the pre-change module render for every route
+  combination.
+- A non-maintainer owner or an unreachable module launches on the host base
+  patch plus the OpenRouter normalization plugin (and no other plugin),
+  logs `dsh_overrides_unavailable`, and does not raise.
+- A module bundle whose `dsh-openrouter-usage` plugin is missing or invalid
+  still renders the host copy of that plugin.
 - An invalid bundle (route override, bare-npm plugin import, garbage
-  transport) falls back rather than failing the launch.
-- The built-in `dsh_defaults/` copy ships inside the agent layer.
+  transport) skips its prose and keeps each valid plugin rather than failing
+  the launch.
+- The agent layer no longer ships the former built-in bundle copy; the
+  OpenRouter fallback bytes equal the module's `a94dca1` plugin.
 
 ## Out of scope
 

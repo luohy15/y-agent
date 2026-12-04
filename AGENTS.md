@@ -370,9 +370,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   The UI-less `agent` module is the one exception to "domain data only": it
   ships the dsh launch-override bundle (`overrides/launch.yml` + `plugins/*.mjs`),
   owns no table and has no panel, and the host keeps every safety rule around
-  it (`agent/src/agent/dsh_overrides.py`, built-in `dsh_defaults/`). Publish it
-  after the v43 host; a prose or plugin edit is `y module publish agent` and
-  applies at the next dsh launch. See `docs/prd/dsh-agent-patch.md`.
+  it (`agent/src/agent/dsh_overrides.py`; its only host-owned fallback is the
+  OpenRouter normalization plugin). Publish it after the v43 host; a prose or
+  plugin edit is `y module publish agent` and applies at the next dsh launch.
+  See `docs/prd/dsh-agent-patch.md`.
 - **API latency monitoring** — an outer pure-ASGI middleware records one bounded,
   privacy-safe event per eligible API attempt, including final streaming duration and
   resolved module child-route identity. Host-owned raw/hourly/daily telemetry is
@@ -621,14 +622,20 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `agent-default-model` blocks are host-authoritative and a template naming
   one is rejected — and validates each plugin (closed capability set; no bare
   npm import, dynamic import, `require` or process spawn) before staging it.
-  A missing, disabled, invalid or **non-maintainer** read falls back to the
-  built-in `agent/src/agent/dsh_defaults/` copy, logged as
-  `dsh_overrides_invalid` (or debug on the non-maintainer path) rather than
-  failing the launch; the worker reads the active version's `api.zip` from the
-  shared bucket under the same maintainer gate (sha-verified, `overrides/*`
-  only, module code not executed), so only the configured maintainer's
-  launches render module bytes. One plugin,
-  the bundle's `dsh-openrouter-usage` (staged as
+  A missing, disabled or **non-maintainer** read renders the host-generated
+  base patch (route rows only: no banner, no prompt section, no prompt or steer
+  plugin), logged as `dsh_overrides_unavailable` rather than failing the
+  launch. The **one** host-owned fallback is the OpenRouter normalization
+  plugin: when the module bundle is unavailable, or its
+  `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes
+  its own copy of those bytes (staged as `cc-<chat_id>-openrouter.mjs`) so an
+  OpenRouter-routed turn does not fail on null cache counters. An invalid
+  bundle keeps the renderer's long-standing behavior: invalid prose skipped,
+  each valid plugin kept, logged as `dsh_overrides_invalid`. The worker reads
+  the active version's `api.zip` from the shared bucket under the same
+  maintainer gate (sha-verified, `overrides/*` only, module code not
+  executed), so only the configured maintainer's launches render module bytes.
+  One plugin, the bundle's `dsh-openrouter-usage` (staged as
   `cc-<chat_id>-openrouter.mjs`), wraps the turn's fetch and rewrites
   OpenRouter's null `cache_read_input_tokens` /
   `cache_creation_input_tokens` to 0 on that route's Messages event stream

@@ -17,15 +17,15 @@ The gates the API-hosted path applies are repeated here, because this path is
 one layer further from them:
 
 * **Maintainer only.** The module JSON surface is maintainer-bound, and the
-  overrides are the maintainer's own resource; a non-maintainer owner gets the
-  built-in bundle, exactly as they do through `published_module_json`.
+  overrides are the maintainer's own resource; a non-maintainer owner gets no
+  bundle, exactly as they do through `published_module_json`.
 * **Owner scoped.** The module row is read for `(user_id, "agent")`, so one
   owner can never resolve another's published bytes.
 * **Immutable + verified.** The bundle is content-addressed, so a hash
   mismatch is a failed read, never a partially-trusted one.
 
 Nothing here raises: every failure is `None`, and the caller launches on the
-built-in defaults (plan D8).
+host-generated base patch (todo 4598 no-defaults decision).
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ MAX_UNCOMPRESSED_BYTES = 4 * 1024 * 1024
 
 
 class DshBundleUnavailable(Exception):
-    """The module bundle cannot be read. Callers fall back to built-in defaults."""
+    """The module bundle cannot be read. Callers launch the base patch."""
 
 
 def _maintainer_internal_id() -> Optional[int]:
