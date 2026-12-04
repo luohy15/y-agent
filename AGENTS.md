@@ -616,6 +616,15 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   All of them run through one shared `_run_inline` in `worker/runner.py`; the search
   mode is encoded in the backend value, not in a bot_config column. The chat's
   `backend` field is persisted and displayed.
+- **OpenRouter prefix cache (todo 4585)** — a `claude_code` launch whose resolved
+  base URL is the OpenRouter pipe also sets `CLAUDE_CODE_ATTRIBUTION_HEADER=0`
+  and merges `x-session-id: <chat_id>` into `ANTHROPIC_CUSTOM_HEADERS`
+  (newline-joined, never overwritten). The attribution block carries a per-turn
+  nonce in `system[0]`, which breaks OpenRouter's prefix match and its default
+  conversation hash; `chat_id` is the per-chat sticky key the removed relay used
+  to inject. Official DeepSeek and Anthropic launches stay byte-identical, and no
+  explicit `cache_control` is added: provider-side caching is automatic on the
+  passed prefix.
 - **Detached execution on EC2** — subprocesses run inside `tmux` on the VM. The worker
   SSHes in, tails stdout, and streams JSON events back. `agent/ssh_pool.py` reuses SSH
   connections across monitor passes; `agent/ec2_wake.py` auto-wakes the instance.

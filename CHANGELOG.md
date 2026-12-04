@@ -28,6 +28,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Fixed
 
+- **Direct OpenRouter prompt cache (4585)**: Claude Code launches on the OpenRouter pipe disable the per-turn attribution block and send the chat id as the sticky `x-session-id`, restoring the byte-stable prompt prefix and per-chat provider stickiness that the removed relay provided. Official DeepSeek and Anthropic launches are unchanged.
+
 - Link downloads get one immediate retry before being counted as a failure, so a transient error no longer marks the link failed or advances its failure count on the first attempt.
 
 - **RSS fetch failure (4539)**: the stage-1 XML upload no longer raises `AttributeError` on every fetch, which previously auto-paused each feed after three consecutive failures.

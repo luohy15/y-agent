@@ -10,7 +10,7 @@ import time
 from loguru import logger
 
 from agent.telegram_delivery import send_telegram_photo_reference
-from storage.dto.bot import provider_base_url
+from storage.dto.bot import provider_base_url, provider_pipe_of
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
@@ -1047,6 +1047,19 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
         # capping natively-1M models (e.g. fable) at a 200k context window.
         # This escape hatch restores the 1M window.
         env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
+        if provider_pipe_of(api_base_url, api_key) == "openrouter":
+            # OpenRouter caches a prompt prefix only when it is byte-stable
+            # across turns. Claude Code's attribution block carries a per-turn
+            # nonce in system[0], and its own session header is not the sticky
+            # key. Drop the block and give OpenRouter the per-chat key the
+            # relay used to inject (todo 4585).
+            env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
+            if chat_id:
+                custom_headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
+                sticky_header = f"x-session-id: {chat_id}"
+                env["ANTHROPIC_CUSTOM_HEADERS"] = (
+                    f"{custom_headers}\n{sticky_header}" if custom_headers else sticky_header
+                )
     if api_key:
         env["ANTHROPIC_AUTH_TOKEN"] = api_key
     if chat.context_window and chat.context_window > 0:
