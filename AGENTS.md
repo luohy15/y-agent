@@ -602,10 +602,11 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `thinking: disabled` and `reasoningEffort: off` and omits the requested
   effort, because OpenRouter rejects an enabled thinking block without
   `budget_tokens`; the official DeepSeek route keeps the effort unchanged.
-  dsh 0.2.2-rc.5's adapter still rejects OpenRouter's null
-  `cache_read_input_tokens` / `cache_creation_input_tokens` in the streaming
-  `message_start` (`MALFORMED_RESPONSE`), so OpenRouter-routed dsh turns need
-  an adapter fix; keep those bots on `claude_code` until then. The env carries
+  The same launch inserts `dsh_openrouter_plugin.mjs`, which wraps the turn's
+  fetch and rewrites OpenRouter's null `cache_read_input_tokens` /
+  `cache_creation_input_tokens` to 0 on that route's Messages event stream
+  (dsh still rejects null through 0.2.3-alpha.3); the provider route, request
+  shape and cache accounting are otherwise unchanged. The env carries
   `DEEPSEEK_BASE_URL` (Anthropic Messages root),
   `DEEPSEEK_API_KEY`, `DSH_HOME` (absolute default `/Users/roy/luohy15/agent/dsh`,
   overridable through `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`.

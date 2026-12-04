@@ -35,7 +35,7 @@ from loguru import logger
 
 from storage.entity.dto import Message
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-from agent import dsh_steer
+from agent import dsh_openrouter, dsh_steer
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
@@ -384,16 +384,17 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
 
 def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
                    openrouter: bool = False) -> str:
-    """The complete launch patch: model selection, thinking policy, steer plugin.
+    """The complete launch patch: model selection, thinking policy, plugins.
 
     Patching `agent-default-model` replaces its whole config, so the provider
     route is always named explicitly. The route is fixed to the DeepSeek
     official adapter; only DeepSeek endpoints are supported. An
     OpenRouter-routed launch must also disable thinking on that route:
     OpenRouter rejects an enabled thinking block that carries no
-    `budget_tokens`, which this adapter never sends. The official DeepSeek
-    route keeps the requested effort. The inserted plugin is anchored beside
-    the patch file by the loader.
+    `budget_tokens`, which this adapter never sends. It also inserts the usage
+    normalizer, because the adapter rejects OpenRouter's null cache counters.
+    The official DeepSeek route keeps the requested effort and needs neither.
+    The inserted plugins are anchored beside the patch file by the loader.
     """
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
@@ -409,8 +410,13 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
             "    thinking: disabled",
             "    reasoningEffort: off",
         ])
+    lines.append("- insert:")
+    if openrouter:
+        lines.extend([
+            "    - id: dsh-openrouter-usage",
+            f"      name: {dsh_openrouter.plugin_name(chat_id)}",
+        ])
     lines.extend([
-        "- insert:",
         "    - id: y-agent-steer",
         f"      name: {dsh_steer.plugin_name(chat_id)}",
         "      config:",
@@ -421,7 +427,7 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
 
 def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str],
                  openrouter: bool = False) -> None:
-    """Write the launch patch that selects the model, effort/thinking and steer plugin."""
+    """Write the launch patch that selects the model, policies and plugins."""
     payload = _patch_payload(chat_id, model, effort, openrouter)
     sftp = client.open_sftp()
     try:
@@ -438,6 +444,8 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
     def setup(client, chat_id, prompt, images):
         _write_patch(client, chat_id, model, effort, openrouter)
         dsh_steer.install(client, chat_id)
+        if openrouter:
+            dsh_openrouter.install(client, chat_id)
 
     return DetachBackendSpec(
         build_exec=_dsh_build_exec,
@@ -463,9 +471,10 @@ async def start_detached_dsh_ssh(
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
-    `openrouter` disables thinking in the launch patch; the official DeepSeek
-    route keeps the requested effort. Returns the session id from the initial
-    `session` event, else None.
+    `openrouter` disables thinking and inserts the usage normalizer in the
+    launch patch; the official DeepSeek route keeps the requested effort and
+    needs neither. Returns the session id from the initial `session` event,
+    else None.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(
