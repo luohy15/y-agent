@@ -382,19 +382,33 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str]) -> str:
-    """The complete launch patch: model selection plus the live steer plugin.
+def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
+                   openrouter: bool = False) -> str:
+    """The complete launch patch: model selection, thinking policy, steer plugin.
 
     Patching `agent-default-model` replaces its whole config, so the provider
     route is always named explicitly. The route is fixed to the DeepSeek
-    official adapter; only DeepSeek endpoints are supported. The inserted
-    plugin is anchored beside the patch file by the loader.
+    official adapter; only DeepSeek endpoints are supported. An
+    OpenRouter-routed launch must also disable thinking on that route:
+    OpenRouter rejects an enabled thinking block that carries no
+    `budget_tokens`, which this adapter never sends. The official DeepSeek
+    route keeps the requested effort. The inserted plugin is anchored beside
+    the patch file by the loader.
     """
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
         lines.append(f"    model: {json.dumps(model)}")
-    if effort:
+    if effort and not openrouter:
         lines.append(f"    reasoningEffort: {json.dumps(effort)}")
+    if openrouter:
+        # A route config row replaces that row's whole config. The base row is
+        # empty, so these are the only settings this launch imposes.
+        lines.extend([
+            "- id: llm-deepseek",
+            "  config:",
+            "    thinking: disabled",
+            "    reasoningEffort: off",
+        ])
     lines.extend([
         "- insert:",
         "    - id: y-agent-steer",
@@ -405,9 +419,10 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str]) ->
     return "\n".join(lines) + "\n"
 
 
-def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str]) -> None:
-    """Write the launch patch that selects the model, effort and steer plugin."""
-    payload = _patch_payload(chat_id, model, effort)
+def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str],
+                 openrouter: bool = False) -> None:
+    """Write the launch patch that selects the model, effort/thinking and steer plugin."""
+    payload = _patch_payload(chat_id, model, effort, openrouter)
     sftp = client.open_sftp()
     try:
         with sftp.open(patch_path(chat_id), "w") as f:
@@ -416,11 +431,12 @@ def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[st
         sftp.close()
 
 
-def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None) -> "DetachBackendSpec":
+def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
+              openrouter: bool = False) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
-        _write_patch(client, chat_id, model, effort)
+        _write_patch(client, chat_id, model, effort, openrouter)
         dsh_steer.install(client, chat_id)
 
     return DetachBackendSpec(
@@ -443,10 +459,13 @@ async def start_detached_dsh_ssh(
     unset_env: Optional[List[str]] = None,
     model: Optional[str] = None,
     effort: Optional[str] = None,
+    openrouter: bool = False,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
-    Returns the session id from the initial `session` event, else None.
+    `openrouter` disables thinking in the launch patch; the official DeepSeek
+    route keeps the requested effort. Returns the session id from the initial
+    `session` event, else None.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(
@@ -455,7 +474,7 @@ async def start_detached_dsh_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_dsh_spec(model, effort),
+        spec=_dsh_spec(model, effort, openrouter),
         env=env,
         images=images,
         ssh_client=ssh_client,

@@ -597,8 +597,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   DeepSeek Harness 0.2.2-rc.5, todo 4579) runs
   `dsh --profile headless --patch <file> --json -` with the prompt on stdin.
   The launch patch (launcher flag, before `--json`) selects provider
-  `deepseek-official`, the model, and reasoning effort (`low` / `high` / `max`);
-  the env carries `DEEPSEEK_BASE_URL` (Anthropic Messages root),
+  `deepseek-official`, the model, and reasoning effort (`low` / `high` / `max`).
+  An OpenRouter-routed launch instead patches the `llm-deepseek` route with
+  `thinking: disabled` and `reasoningEffort: off` and omits the requested
+  effort, because OpenRouter rejects an enabled thinking block without
+  `budget_tokens`; the official DeepSeek route keeps the effort unchanged.
+  dsh 0.2.2-rc.5's adapter still rejects OpenRouter's null
+  `cache_read_input_tokens` / `cache_creation_input_tokens` in the streaming
+  `message_start` (`MALFORMED_RESPONSE`), so OpenRouter-routed dsh turns need
+  an adapter fix; keep those bots on `claude_code` until then. The env carries
+  `DEEPSEEK_BASE_URL` (Anthropic Messages root),
   `DEEPSEEK_API_KEY`, `DSH_HOME` (absolute default `/Users/roy/luohy15/agent/dsh`,
   overridable through `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`.
   Its NDJSON

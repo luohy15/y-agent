@@ -1502,6 +1502,12 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         bot_config, chat_id, trace_id, role, last_message_id,
         base_url=(entry or {}).get("base_url"), dsh_home=env.get("DSH_HOME"),
     ))
+    # OpenRouter rejects the adapter's enabled thinking block (no budget_tokens),
+    # so the launch patch disables thinking only on that pipe. Official
+    # DeepSeek keeps the requested effort unchanged.
+    patch_openrouter = provider_pipe_of(
+        env.get("DEEPSEEK_BASE_URL"), bot_config.api_key,
+    ) == "openrouter"
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": [], "input_ids": [m.id for m in selected if m.id],
@@ -1509,6 +1515,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "session_id": session_id, "resume": bool(session_id),
         "last_message_id": last_message_id, "model": model,
         "patch_model": model, "patch_effort": reasoning_effort,
+        "patch_openrouter": patch_openrouter,
         "messages": messages,
     }
 
@@ -1666,6 +1673,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"),
             model=params.get("patch_model"), effort=params.get("patch_effort"),
+            openrouter=bool(params.get("patch_openrouter")),
         )
     else:
         from agent.claude_code import start_detached_ssh
