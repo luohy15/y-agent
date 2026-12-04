@@ -85,8 +85,9 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
   source is removed. Deleting the deployed module is the final step of that
   retirement; after it runs, no Machines panel is live. Legacy
   `task_type=remote_job` deliveries are logged and dropped for one release. The
-  physical `remote_job` and `execution_target` tables and data are retained, not
-  used as the node registry; no table or data cleanup is part of this retirement.
+  physical `retired_remote_job` and `retired_execution_target` tables and data
+  are retained, not used as the node registry; no table or data cleanup is part
+  of this retirement.
 
 These are the cross-cutting features to be aware of before touching the code. Each has
 entity + controller + service + CLI slices, and most have a web panel.
@@ -240,12 +241,12 @@ entity + controller + service + CLI slices, and most have a web panel.
   `check_reminders` on a schedule and pushes matches through the gateway.
 - **Telegram** — private-chat-only webhook (secret verified, non-private chat
   types ignored before any command/chat write; the former forum group and its
-  `tg_topic` binding table are retired). Inbound reply / selected-quote context
-  is prepended as a `> ` blockquote. `/<chat_id>` and `/<todo_id>` prefixes are
-  the shared inbound route (`storage.service.reply_route` plus
-  `storage.service.inbound_route`), the same as WeChat; a todo prefix resolves
-  to the todo's existing trace chat and never creates one. Automatic DM
-  delivery is manager-only.
+  `retired_tg_topic` binding table are retired). Inbound reply /
+  selected-quote context is prepended as a `> ` blockquote. `/<chat_id>` and
+  `/<todo_id>` prefixes are the shared inbound route
+  (`storage.service.reply_route` plus `storage.service.inbound_route`), the
+  same as WeChat; a todo prefix resolves to the todo's existing trace chat and
+  never creates one. Automatic DM delivery is manager-only.
   Image attachments require a binding on Telegram; WeChat inbound images and
   files ride the shared gateway path instead (`docs/prd/wechat-channel.md`
   "Inbound media"). A private-chat voice note is decoded and transcribed
@@ -497,13 +498,13 @@ entity + controller + service + CLI slices, and most have a web panel.
   `_run_inline` usage dict). `model_usage_window` is the merged
   `hour|day` rollup the Bot Usage views read (unique `(user_id, grain,
   window_start, source, model)`; `window_start` is the local bucket in UTC;
-  `all_tokens` computed in the payload; replaces `model_usage_daily` /
-  `model_usage_hourly`). One adapter writes each source: OpenRouter Analytics
-  (`OPENROUTER_MANAGEMENT_KEY`, hour grain re-bucketed locally, `basis=
-  provider_aggregate`, `cost_basis=real`) owns `openrouter`; the ledger rollup
-  (`storage.service.model_usage_backend.sync_backend`, `basis=ledger_rollup`)
-  owns `deepseek`, `agy`, `inline` and a transitional legacy `relay` pipe. Cost
-  estimates come from the public OpenRouter catalog
+  `all_tokens` computed in the payload; replaces `retired_model_usage_daily` /
+  `retired_model_usage_hourly`). One adapter writes each source: OpenRouter
+  Analytics (`OPENROUTER_MANAGEMENT_KEY`, hour grain re-bucketed locally,
+  `basis=provider_aggregate`, `cost_basis=real`) owns `openrouter`; the ledger
+  rollup (`storage.service.model_usage_backend.sync_backend`,
+  `basis=ledger_rollup`) owns `deepseek`, `agy`, `inline` and a transitional
+  legacy `relay` pipe. Cost estimates come from the public OpenRouter catalog
   (`storage.service.model_pricing`, 10-minute cache); an unresolved model or
   agy stores NULL cost with `unknown`. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage
@@ -647,9 +648,10 @@ exceptions noted):
   ledger; unique `(source, request_id)`; nullable counters; `cost_basis`
   `real|estimated|unknown`) and `model_usage_window` (merged `hour|day` rollup;
   unique `(user_id, grain, window_start, source, model)`; replaces
-  `model_usage_daily` / `model_usage_hourly`). Writers are the three ledger
-  write-through hooks plus the OpenRouter Analytics adapter and the ledger
-  rollup. `model_pricing` estimates cost from the public OpenRouter catalog.
+  `retired_model_usage_daily` / `retired_model_usage_hourly`). Writers are the
+  three ledger write-through hooks plus the OpenRouter Analytics adapter and
+  the ledger rollup. `model_pricing` estimates cost from the public OpenRouter
+  catalog.
 - **Subscription limit history** (todos 3717 / 4570):
   `subscription_limit_attempt`, `subscription_limit_observation`. One attempt
   per refresh that actually ran, one account-level observation plus one per
