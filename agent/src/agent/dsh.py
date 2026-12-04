@@ -436,36 +436,6 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
-                   openrouter: bool = False,
-                   bundle: Optional[dsh_overrides.DshOverrides] = None) -> str:
-    """The complete launch patch: model selection, thinking policy, plugins.
-
-    Patching `agent-default-model` replaces its whole config, so the provider
-    route is always named explicitly. The route is fixed to the DeepSeek
-    official adapter; only DeepSeek endpoints are supported. An
-    OpenRouter-routed launch must also disable thinking on that route:
-    OpenRouter rejects an enabled thinking block that carries no
-    `budget_tokens`, which this adapter never sends. It also inserts the usage
-    normalizer, because the adapter rejects OpenRouter's null cache counters.
-    The official DeepSeek route keeps the requested effort and needs neither.
-    The inserted plugins are anchored beside the patch file by the loader.
-
-    The prose and the plugin bytes come from the overrides bundle (todo 4598,
-    `agent.dsh_overrides`): the prompt plugin's positive statement that every
-    bash call already starts in the session's working directory, and its
-    shadow of the bash tool description, are authored there. The route rows and
-    the plugin wiring stay host-generated, and a bundle that fails validation
-    never reaches the node: `render` drops its prose, keeps only its
-    individually-valid plugins, and falls back to the built-in bundle when a
-    wired plugin is missing.
-    """
-    return dsh_overrides.render(
-        bundle if bundle is not None else _default_overrides(),
-        model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
-    )
-
-
 def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
                      openrouter: bool = False) -> None:
     """Stage the plugin bytes of every plugin the launch patch inserts.
