@@ -23,6 +23,8 @@ class ModelUsageWindow:
     cache_read_tokens: int
     all_tokens: int
     requests: int
+    duration_ms: Optional[float]
+    throughput_tps: Optional[float]
     cost: float
     cost_basis: str
     synced_at: str

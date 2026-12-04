@@ -14,7 +14,8 @@ One writer owns each `source`:
 
 The API payload keeps the legacy shape (`usage_date`, `usage_hour`, a computed
 `all_tokens`, `provider` derived from `model`) so the Bot Usage UI reads the
-same rows as before.
+same rows as before; the stored nullable `duration_ms` / `throughput_tps`
+(todo 4577) ride along unchanged.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
@@ -153,6 +154,12 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
         cache_read_tokens=int(entity.cache_read_tokens or 0),
         all_tokens=all_tokens,
         requests=int(entity.requests or 0),
+        duration_ms=(
+            float(entity.duration_ms) if entity.duration_ms is not None else None
+        ),
+        throughput_tps=(
+            float(entity.throughput_tps) if entity.throughput_tps is not None else None
+        ),
         cost=float(entity.cost or 0.0),
         cost_basis=entity.cost_basis or "unknown",
         synced_at=_iso_z(entity.updated_at) or get_utc_iso8601_timestamp(),

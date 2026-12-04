@@ -861,7 +861,9 @@ later delivery.
   or a value derived from output tokens over duration; `updated_at` is the
   freshness marker (no separate `synced_at`). `all_tokens` is not stored: the
   API payload computes input + output + cache-read + cache-write, and
-  `cache_create_tokens` is the stored `cache_write_tokens`. `provider` is
+  `cache_create_tokens` is the stored `cache_write_tokens`. The model-daily and
+  model-hourly payloads carry the row's nullable `duration_ms` and
+  `throughput_tps` unchanged (todo 4577). `provider` is
   derived from the model id at read time. `model='*'` is the all-models
   sentinel for imported legacy rows.
 - **No `scope` columns.** A per-key, per-account or per-bot split is out of
