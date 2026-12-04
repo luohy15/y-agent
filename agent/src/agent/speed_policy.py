@@ -1,29 +1,35 @@
-"""Automatic DeepSeek official/fast selection for a new chat (todo 4578).
+"""Automatic DeepSeek route selection for a new chat (todo 4578).
+
+Three routes share one policy row in ``user_preference`` key ``bot_auto_speed``:
+
+- ``economy``: the normal default (official DeepSeek);
+- ``speed``: every class not listed in ``nitro_for`` uses it while
+  ``speed_when`` matches the clock (the DeepSeek peak by default);
+- ``nitro``: the classes in ``nitro_for`` use it regardless of the clock.
 
 The choice is made once per chat, before the first launch, from chat metadata
-(role / skill / trace) plus the DeepSeek peak clock. A policy row in
-``user_preference`` key ``bot_auto_speed`` turns it on and tunes it; deleting
-that row turns it off. Everything here is pure except one preference read, and
-no function raises: a malformed policy disables the feature with one warning.
+(role / skill / trace) plus the DeepSeek peak clock. Deleting the policy row
+turns the feature off. Everything here is pure except one preference read, and
+no function raises: a legacy or malformed policy disables the feature with one
+warning.
 """
 
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
 POLICY_KEY = "bot_auto_speed"
 
 CLASSES = ("manager", "interactive", "leader", "dev", "trace")
-FAST_WHENS = ("peak", "always", "off_peak")
+SPEED_WHENS = ("peak", "always", "off_peak")
 
-# A human is waiting on these, and their volume is tiny: when enabled in
-# fast_for they are fast regardless of the time gate (design note).
-CLOCK_EXEMPT_CLASSES = ("manager", "interactive")
+# The pre-three-route row. It is not migrated: an old row means "off".
+LEGACY_FIELDS = ("fast", "fast_for", "fast_when")
 
 # DeepSeek official peak: 01:00-04:00 and 06:00-10:00 UTC, Mon-Fri. Beijing
-# 09:00-12:00 and 14:00-18:00. Official pricing doubles here, so the fast
+# 09:00-12:00 and 14:00-18:00. Official pricing doubles here, so the speed
 # route's premium is smallest; CN holidays are deliberately not modeled.
 _PEAK_HOURS = ((1, 4), (6, 10))
 
@@ -101,33 +107,36 @@ def _validate_policy(value: Any) -> Optional[Dict[str, Any]]:
     if not isinstance(value, dict):
         _warn("value is not a JSON object")
         return None
-    economy = value.get("economy")
-    fast = value.get("fast")
-    if not isinstance(economy, str) or not economy.strip():
-        _warn("economy must be a nonempty bot name")
+    if any(field in value for field in LEGACY_FIELDS):
+        _warn("legacy fast/fast_for/fast_when schema is no longer supported")
         return None
-    if not isinstance(fast, str) or not fast.strip():
-        _warn("fast must be a nonempty bot name")
+    names = {}
+    for route in ("economy", "speed", "nitro"):
+        bot = value.get(route)
+        if not isinstance(bot, str) or not bot.strip():
+            _warn(f"{route} must be a nonempty bot name")
+            return None
+        names[route] = bot
+    if len(set(names.values())) != len(names):
+        _warn("economy, speed and nitro must name different bots")
         return None
-    if economy == fast:
-        _warn("economy and fast must name different bots")
+    nitro_for = value.get("nitro_for")
+    if not isinstance(nitro_for, list):
+        _warn("nitro_for must be a list of classes")
         return None
-    fast_for = value.get("fast_for")
-    if not isinstance(fast_for, list) or not fast_for:
-        _warn("fast_for must be a nonempty list of classes")
+    if any(not isinstance(item, str) or item not in CLASSES for item in nitro_for):
+        _warn("nitro_for has an unknown class")
         return None
-    if any(not isinstance(item, str) or item not in CLASSES for item in fast_for):
-        _warn("fast_for has an unknown class")
-        return None
-    fast_when = value.get("fast_when")
-    if fast_when not in FAST_WHENS:
-        _warn("fast_when must be one of %s", ", ".join(FAST_WHENS))
+    speed_when = value.get("speed_when")
+    if speed_when not in SPEED_WHENS:
+        _warn(f"speed_when must be one of {', '.join(SPEED_WHENS)}")
         return None
     return {
-        "economy": economy,
-        "fast": fast,
-        "fast_for": tuple(dict.fromkeys(fast_for)),
-        "fast_when": fast_when,
+        "economy": names["economy"],
+        "speed": names["speed"],
+        "nitro": names["nitro"],
+        "speed_when": speed_when,
+        "nitro_for": tuple(dict.fromkeys(nitro_for)),
     }
 
 
@@ -145,40 +154,36 @@ def load_policy(user_id: int) -> Optional[Dict[str, Any]]:
         return None
 
 
-def _time_matches(fast_when: str, now: datetime) -> bool:
-    if fast_when == "always":
+def _time_matches(speed_when: str, now: datetime) -> bool:
+    if speed_when == "always":
         return True
-    if fast_when == "off_peak":
+    if speed_when == "off_peak":
         return not is_official_peak(now)
     return is_official_peak(now)
 
 
-def decide(user_id: int, chat: Any, pools: Dict[str, List[str]], now: Optional[datetime] = None,
+def decide(user_id: int, chat: Any, now: Optional[datetime] = None,
            *, policy: Optional[Dict[str, Any]] = None) -> Optional[str]:
-    """Return the fast bot name when this chat should use it, else None.
+    """Return the route this chat takes: ``"speed"``, ``"nitro"`` or None.
 
-    ``pools`` is ``bot_tier_pools`` output: the economy bot must still be a
-    tier2 member and the fast bot a tier0 member, so a renamed or disabled bot
-    turns the feature off instead of pinning something unrunnable. The
-    manager/interactive classes skip the time gate when enabled.
+    ``nitro_for`` classes skip the clock; every other class uses ``speed`` when
+    ``speed_when`` matches the current instant and stays on ``economy``
+    otherwise. Availability is the caller's name-pin resolution, so no bot pool
+    is read here. One policy read unless the caller passes the loaded policy.
     """
     try:
         policy = policy if policy is not None else load_policy(user_id)
         if not policy:
             return None
         chat_class = classify_chat(chat)
-        if chat_class is None or chat_class not in policy["fast_for"]:
+        if chat_class is None:
             return None
+        if chat_class in policy["nitro_for"]:
+            return "nitro"
         now = now if now is not None else datetime.now(timezone.utc)
-        if chat_class not in CLOCK_EXEMPT_CLASSES and not _time_matches(policy["fast_when"], now):
-            return None
-        if policy["economy"] not in (pools or {}).get("tier2", []):
-            _warn(f"economy bot {policy['economy']!r} is not a tier2 pool member")
-            return None
-        if policy["fast"] not in (pools or {}).get("tier0", []):
-            _warn(f"fast bot {policy['fast']!r} is not a tier0 pool member")
-            return None
-        return policy["fast"]
+        if _time_matches(policy["speed_when"], now):
+            return "speed"
+        return None
     except Exception as exc:  # noqa: BLE001 - decision must not fail a launch
         _warn(f"decision failed: {type(exc).__name__}: {exc}")
         return None

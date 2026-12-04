@@ -662,8 +662,9 @@ def _abort_unlaunched(chat, chat_id: str, user_id: int, exc: Exception) -> None:
 def _resolved_tier(bot_config, bot_tier, auth_mode, auto_speed):
     """Tier recorded for routing (todo 4578).
 
-    The fast bot is a tier0-only member, but an auto-routed chat was drawn from
-    the tier2 default. Recording tier0 would read as a user escalation.
+    Both auto routes are name pins outside the normal draw (speed is a tier0
+    weight-0 row, nitro is tier0-only), but the chat was drawn from the tier2
+    default. Recording tier0 would read as a user escalation.
     """
     if auto_speed:
         return "tier2"
@@ -672,15 +673,14 @@ def _resolved_tier(bot_config, bot_tier, auth_mode, auto_speed):
 
 def _apply_auto_speed(user_id: int, chat, bot_config, *, explicit_bot, bot_tier,
                       explicit_effort, auth_mode):
-    """Swap an auto-selected economy bot for the fast one (todo 4578).
+    """Swap an auto-selected economy bot for its speed or nitro route (todo 4578).
 
     Returns ``(bot_config, decision)``. ``decision`` is None when the chat is
     not auto-routed, the policy is off or malformed, the resolved bot is not
-    the policy's economy bot, or the fast pin does not resolve. A failed read
-    or pin keeps the economy bot: this hook never fails a launch.
+    the policy's economy bot, or the route's pin does not resolve. A failed
+    read or pin keeps the economy bot: this hook never fails a launch.
     """
     import agent.speed_policy as speed_policy
-    from storage.service import bot_config as bot_service
 
     inline = bool(_inline_runner(agent_config.preferred_backend(bot_config)))
     if not speed_policy.eligible(
@@ -691,32 +691,27 @@ def _apply_auto_speed(user_id: int, chat, bot_config, *, explicit_bot, bot_tier,
     policy = speed_policy.load_policy(user_id)
     if not policy or bot_config.name != policy["economy"]:
         return bot_config, None
-    try:
-        pools = agent_config.bot_tier_pools(
-            bot_service.list_configs(user_id), auth_mode=auth_mode,
-        )
-    except Exception as exc:  # noqa: BLE001 - routing must not fail the launch
-        logger.warning("auto-speed pool read failed for chat {}: {}", chat.id, exc)
-        return bot_config, None
     now = datetime.now(timezone.utc)
-    fast = speed_policy.decide(user_id, chat, pools, now, policy=policy)
-    if not fast:
+    route = speed_policy.decide(user_id, chat, now, policy=policy)
+    if not route:
         return bot_config, None
+    target = policy[route]
     try:
-        pinned = agent_config.resolve_pinned_bot_config(user_id, fast, auth_mode=auth_mode)
+        pinned = agent_config.resolve_pinned_bot_config(user_id, target, auth_mode=auth_mode)
     except Exception as exc:  # noqa: BLE001 - a broken alias keeps the economy bot
-        logger.warning("auto-speed pin {} failed for chat {}: {}", fast, chat.id, exc)
+        logger.warning("auto-speed pin {} failed for chat {}: {}", target, chat.id, exc)
         pinned = None
     if pinned is None:
         return bot_config, None
     decision = {
         "class": speed_policy.classify_chat(chat),
         "peak": speed_policy.is_official_peak(now),
+        "route": route,
         "bot": pinned.name,
     }
     logger.info(
-        "auto-speed chat={} class={} peak={} bot={}",
-        chat.id, decision["class"], decision["peak"], decision["bot"],
+        "auto-speed chat={} class={} peak={} route={} bot={}",
+        chat.id, decision["class"], decision["peak"], route, decision["bot"],
     )
     return pinned, decision
 

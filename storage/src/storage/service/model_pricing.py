@@ -50,12 +50,19 @@ def fetch_catalog() -> dict | None:
 # `:batch` and `:tee` are real variant identities and stay as recorded.
 ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":free")
 
+# An OpenRouter preset (`<model>@preset/<slug>`) selects routing config, not a
+# different model; the model before it is the identity.
+PRESET_MARKER = "@preset/"
+
 
 def strip_routing_suffix(model: str) -> str:
-    """Drop a trailing OpenRouter routing suffix, case-insensitively."""
+    """Drop a trailing OpenRouter preset or routing suffix, case-insensitively."""
     if not model:
         return model
     lowered = model.lower()
+    marker_at = lowered.find(PRESET_MARKER)
+    if marker_at > 0:
+        return model[:marker_at]
     for suffix in ROUTING_SUFFIXES:
         if lowered.endswith(suffix) and len(model) > len(suffix):
             return model[:-len(suffix)]
@@ -94,10 +101,10 @@ def alias_map(catalog: dict | None) -> dict[str, str]:
 def canonical_usage_model(model: str, aliases: dict | None = None) -> str:
     """The model id a usage row records.
 
-    Routing suffix first (`:nitro` / `:floor` / `:online` / `:free`), then the
-    catalog alias map, then the vendor prefix (`vendor/name` -> `name`).
-    `:batch` / `:tee` keep their suffix. `*`, `unknown`, an id without `/`,
-    and a `~` moving alias pass through.
+    Routing preset/suffix first (`@preset/<slug>`, `:nitro` / `:floor` /
+    `:online` / `:free`), then the catalog alias map, then the vendor prefix
+    (`vendor/name` -> `name`). `:batch` / `:tee` keep their suffix. `*`,
+    `unknown`, an id without `/`, and a `~` moving alias pass through.
     """
     if not isinstance(model, str) or not model:
         return model

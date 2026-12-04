@@ -521,19 +521,22 @@ entity + controller + service + CLI slices, and most have a web panel.
   and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to API and worker.
   See `docs/prd/bot-usage.md`.
 - **Auto speed selector (todo 4578)**: a new chat's first worker launch keeps the
-  existing `resolve_bot_config` result (normally official `deepseek`) and may swap
-  it to `deepseek-fast` when the owner's `user_preference` key `bot_auto_speed`
-  lists that chat's class and the DeepSeek peak clock matches. Classes are
-  `manager`, `interactive`, `leader`, `dev`, `trace`; `manager` and `interactive`
-  are clock-exempt, and `fast_when` is `peak` (default), `always` or `off_peak`
-  (01-04 and 06-10 UTC, Mon-Fri). The hook runs only with no stored
-  bot/backend, no explicit `--bot` / `--tier` / `--effort`, relay auth and a
-  non-inline backend; any failure keeps the economy bot. An auto-fast chat
-  records `tier2`, never `tier0` (tier0 stays user escalation), and logs one
-  `auto-speed chat=... class=... peak=... bot=...` line.
+  existing `resolve_bot_config` result (normally economy `deepseek`) and may swap
+  it to one of two pinned bots from the owner's `user_preference` key
+  `bot_auto_speed`: `speed` (an OpenRouter throughput preset) for every class not
+  listed in `nitro_for` while `speed_when` matches the clock, or `nitro` for the
+  `nitro_for` classes (the live row: `manager`) regardless of the clock. Classes
+  are `manager`, `interactive`, `leader`, `dev`, `trace`; `speed_when` is `peak`
+  (default), `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri). The hook runs
+  only with no stored bot/backend, no explicit `--bot` / `--tier` / `--effort`,
+  relay auth and a non-inline backend; any failure keeps the economy bot. An
+  auto-routed chat records `tier2`, never `tier0` (tier0 stays user escalation),
+  and logs one `auto-speed chat=... class=... peak=... route=... bot=...` line.
   `agent/src/agent/speed_policy.py` holds the pure policy; `y bot auto-speed
   show|set|clear` writes the preference through the bot module, and deleting the
-  row is the kill switch. An absent or malformed policy disables the feature.
+  row is the kill switch. An absent, legacy (`fast`/`fast_for`/`fast_when`) or
+  malformed policy disables the feature. `model_pricing.strip_routing_suffix`
+  drops an `@preset/<slug>` so route-2 usage keeps the real model id.
 
 ## Agent Runtime
 
