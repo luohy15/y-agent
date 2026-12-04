@@ -14,6 +14,7 @@ from storage.service.user_preference import DEFAULT_LANGUAGE
 
 NOTICE_LIMIT = 200
 FAULT_TEXT_LIMIT = 1000
+RESULT_LIMIT = 1000
 
 _HEADINGS = {
     "en": "[Progress] {todo_id}",
@@ -109,6 +110,29 @@ def validate_notice(text: Optional[str]) -> Optional[str]:
         )
     if _matches_credential_shape(collapsed):
         raise ValueError("notice matches a credential shape; omit secrets and retry")
+    return collapsed
+
+
+def validate_result(text: Optional[str]) -> Optional[str]:
+    """Collapse and accept a writer-supplied closing result, or raise.
+
+    Omitted result stays None. An explicit empty result is rejected so the
+    writer cannot think a blank --result was recorded. The accepted paragraph
+    is one line; it is appended to `progress` under a `Result:` label in the
+    same locked completed transition, so the closing summary is never a
+    separate field or row.
+    """
+    if text is None:
+        return None
+    collapsed = _collapse_notice(text)
+    if collapsed is None:
+        raise ValueError("result must be a non-empty paragraph after whitespace collapse")
+    if len(collapsed) > RESULT_LIMIT:
+        raise ValueError(
+            f"result must be at most {RESULT_LIMIT} characters after whitespace collapse; shorten and retry"
+        )
+    if _matches_credential_shape(collapsed):
+        raise ValueError("result matches a credential shape; omit secrets and retry")
     return collapsed
 
 

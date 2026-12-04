@@ -305,14 +305,17 @@ class UpdateStatusRequest(BaseModel):
     status: Literal["pending", "active", "awaiting", "completed", "deleted"]
     chat_id: Optional[str] = None
     notice: Optional[str] = None
+    result: Optional[str] = None
 
 
 @router.post("/status")
 async def update_status(req: UpdateStatusRequest, request: Request):
     user_id = _get_user_id(request)
+    extra = {"result": req.result} if req.result is not None else {}
     try:
         todo = await asyncio.to_thread(
-            todo_service.update_status, user_id, req.todo_id, req.status, req.chat_id, req.notice,
+            todo_service.update_status,
+            user_id, req.todo_id, req.status, req.chat_id, req.notice, **extra,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

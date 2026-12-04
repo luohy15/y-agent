@@ -20,6 +20,7 @@ from storage.service.todo_notice import (
     fault_sentence,
     notice_heading,
     validate_notice,
+    validate_result,
 )
 from storage.service.user_preference import DEFAULT_LANGUAGE
 from storage.service.trace_runtime import derive_runtime, machine_wait_live
@@ -523,9 +524,16 @@ def notify_sla_digest(user_id: int) -> bool:
     return bool(gateway_service.send(user_id, text)) if text else False
 
 
+def _append_progress_result(progress: Optional[str], result: str) -> str:
+    """Append the closing result as the last `Result:` line of `progress`."""
+    line = f"Result: {result}"
+    existing = (progress or "").rstrip()
+    return f"{existing}\n{line}" if existing else line
+
+
 def update_status(
     user_id: int, todo_id: str, status: str, chat_id: Optional[str] = None,
-    notice: Optional[str] = None,
+    notice: Optional[str] = None, result: Optional[str] = None,
 ) -> Optional[Todo]:
     if status not in STATUS_ACTION:
         raise ValueError("Invalid todo status")
@@ -533,12 +541,18 @@ def update_status(
         raise ValueError("chat_id is only valid when status is awaiting")
     if notice is not None and status != "awaiting":
         raise ValueError("notice is only valid when status is awaiting")
+    if result is not None and status != "completed":
+        raise ValueError("result is only valid when status is completed")
     summary = validate_notice(notice)
+    closing = validate_result(result)
 
     def apply(session, row):
         if status == "awaiting":
             return _await_locked(session, row, chat_id, notice=summary)
-        return _transition_locked(session, row, {"status": status})
+        fields = {"status": status}
+        if closing:
+            fields["progress"] = _append_progress_result(row.progress, closing)
+        return _transition_locked(session, row, fields)
 
     todo, entered, _changed = _mutate_transition(user_id, todo_id, apply)
     return _maybe_notice(user_id, todo_id, todo, entered, extra=summary)
