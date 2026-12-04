@@ -624,8 +624,10 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   A missing, disabled, invalid or **non-maintainer** read falls back to the
   built-in `agent/src/agent/dsh_defaults/` copy, logged as
   `dsh_overrides_invalid` (or debug on the non-maintainer path) rather than
-  failing the launch; the module read goes through `published_module_json`, so
-  only the configured maintainer's launches render module bytes. One plugin,
+  failing the launch; the worker reads the active version's `api.zip` from the
+  shared bucket under the same maintainer gate (sha-verified, `overrides/*`
+  only, module code not executed), so only the configured maintainer's
+  launches render module bytes. One plugin,
   the bundle's `dsh-openrouter-usage` (staged as
   `cc-<chat_id>-openrouter.mjs`), wraps the turn's fetch and rewrites
   OpenRouter's null `cache_read_input_tokens` /

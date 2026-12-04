@@ -29,8 +29,8 @@ written, which route rows are authoritative, and every safety rule.
 code/y-module/agent/overrides/{launch.yml, plugins/*.mjs, manifest.json}
   │  y module publish agent          → immutable module_version (api.zip)
   ▼
-GET /api/module/agent/overrides      → the transport document
-  │  worker: owner-scoped host JSON, 60s per-owner cache
+shared bucket: <api_storage_key>     → sha256-verified, overrides/* only
+  │  worker: maintainer-gated, owner-scoped, 60s per-owner cache
   ▼
 worker _dsh_overrides_bundle         → validate, else built-in fallback
   ▼
@@ -82,16 +82,24 @@ a second source of truth.
 
 ## Maintainer-bound limitation
 
-`GET /api/module/agent/overrides` is reached through the host's
-`published_module_json`, which is **maintainer-bound** (v23). Consequence:
-only the configured maintainer's launches can ever render module bytes.
+The launch-time read is **maintainer-bound**. The worker cannot use the
+API-hosted `GET /api/module/agent/overrides` document: its Lambda carries only
+the storage and agent layers, and the sync `published_module_json` call cannot
+run on the dispatch event loop. `agent.dsh_module_bundle` therefore reads the
+active version's immutable `api.zip` straight from the shared bucket: it
+resolves the owner's `agent` module row, verifies `api_sha256`, lifts only
+`overrides/*`, and never imports or executes module code. It applies the same
+maintainer gate, so only the configured maintainer's launches can ever render
+module bytes.
 
 - The deployment sets `Y_AGENT_MODULE_MAINTAINER_USER_ID` (public string
   `user_id`, resolved to the internal id at call time).
 - Any other owner — including on a node where that variable is unset — gets the
   built-in defaults. That is the plan's D8 fallback and the ordinary path, not
   an error: the transport returns `None` and the worker launches on defaults.
-- Module `dispatch: authenticated` makes the *route* reachable by any admitted
+- The module's `GET /api/module/agent/overrides` route is still a v23
+  `published_module_json` surface, maintainer-bound there as well. Module
+  `dispatch: authenticated` makes the *route* reachable by any admitted
   caller, but the host JSON capability adds the maintainer gate on top, so
   `authenticated` alone does not let a non-maintainer launch render module
   bytes. Whether a non-maintainer owner should eventually receive module bytes
@@ -119,9 +127,10 @@ and a v43 host without the module renders its built-in defaults.
 
 ## Acceptance (todo 4598)
 
-- The module's `GET /overrides` document is accepted by the worker's bundle
-  path (not silently defaulted) and renders **byte-identical** to the built-in
-  defaults for every route combination.
+- The module's published override document (the active version's `api.zip`
+  `overrides/*`, equal to the module API's `GET /overrides` payload) is
+  accepted by the worker's bundle path (not silently defaulted) and renders
+  **byte-identical** to the built-in defaults for every route combination.
 - A non-maintainer owner falls back cleanly to the built-in defaults without
   raising.
 - An invalid bundle (route override, bare-npm plugin import, garbage
