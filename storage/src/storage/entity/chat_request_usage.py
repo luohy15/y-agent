@@ -18,7 +18,7 @@ class ChatRequestUsageEntity(Base, BaseEntity):
     are the anchor.
 
     `backend` names the agent backend that produced the turn. Claude Code
-    transcript uploads stamp 'claude_code'; the worker stamps 'codex' / 'agy'.
+    transcript uploads stamp 'claude_code'; the worker stamps 'codex' / 'agy' / 'dsh'.
     A NULL is a row written before the column existed, not a different kind of
     row. The non-relay usage source selects on it (todo 4463).
     """

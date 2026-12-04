@@ -62,7 +62,7 @@ _BOUNDARY_UNKNOWN = object()
 _PROMPT_COUNTERS = ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
 # Agentic backends resume a session handle and can be gated. Inline backends
 # and fresh chats never reach the gate.
-AGENTIC_BACKENDS = frozenset({"claude_code", "codex", "pi"})
+AGENTIC_BACKENDS = frozenset({"claude_code", "codex", "pi", "dsh"})
 # Persisted provenance values whose counters are prompt occupancy of the final
 # request. Every other explicit marker is newer untrusted evidence.
 _PROMPT_SOURCES = ("main_request", "codex_request", "pi_request")

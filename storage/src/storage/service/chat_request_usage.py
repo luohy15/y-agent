@@ -420,13 +420,16 @@ def previous_anchor(user_id: int, chat_id: str, session_id: str, exclude_request
 
 def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
                         requested_at: str, request_id: str, usage: dict,
-                        cumulative=None, backend=None) -> dict:
+                        cumulative=None, backend=None, ledger: bool = True) -> dict:
     """Persist trusted worker turn usage, not a transcript-upload attribution.
 
     The worker supplies the owned chat and normalized counters. Uploads keep
     their separate Claude-only attribution checks. `cumulative`, when given, is
     this turn's thread total and is stored beside the delta counters. `backend`
-    names the agent backend (`codex` / `agy`) for the non-Claude usage source.
+    names the agent backend (`codex` / `agy` / `dsh`) for the non-Claude usage
+    source. `ledger=False` suppresses the turn-level request-ledger row when the
+    caller writes its own per-step rows (dsh), so one turn is never counted
+    twice.
     """
     counters = {name: usage.get(name) for name in COUNTERS}
     state = usage.get("usage_state")
@@ -446,13 +449,15 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
         row.update({f"cumulative_{name}": cumulative.get(name) for name in COUNTERS})
     outcome = repo.upsert_rows(user_id, [row])
     # Write-through the durable request ledger (todo 4570). Only codex / agy
-    # call this; a ledger failure is logged inside the service and never fails
-    # the turn.
-    from storage.service import model_request_usage as ledger
+    # use the turn-level row; dsh passes ledger=False and writes one row per
+    # step instead. A ledger failure is logged inside the service and never
+    # fails the turn.
+    if ledger:
+        from storage.service import model_request_usage as ledger_service
 
-    ledger.record_turn(
-        user_id, chat_id, backend or "", model, requested_at, request_id, counters,
-    )
+        ledger_service.record_turn(
+            user_id, chat_id, backend or "", model, requested_at, request_id, counters,
+        )
     return outcome
 
 

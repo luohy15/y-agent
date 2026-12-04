@@ -101,7 +101,9 @@ def tiers_of(config) -> List[str]:
     return list(tier_weights_of(config))
 
 
-AGENTIC_BACKENDS = ("claude_code", "codex", "pi")
+AGENTIC_BACKENDS = ("claude_code", "codex", "pi", "dsh")
+# The connection-entry cap is independent of how many agentic backends exist.
+MAX_BACKEND_ENTRIES = 3
 _ENTRY_KEYS = {"backend", "base_url", "model"}
 
 
@@ -119,7 +121,7 @@ def _row_entry(config) -> dict:
 
 def _parse_entries(value, *, strict: bool, row_model: str = "") -> Optional[List[dict]]:
     try:
-        if not isinstance(value, list) or not 1 <= len(value) <= len(AGENTIC_BACKENDS):
+        if not isinstance(value, list) or not 1 <= len(value) <= MAX_BACKEND_ENTRIES:
             raise ValueError("backends must be 1 to 3 connection entries")
         cleaned = []
         seen = set()
@@ -133,7 +135,7 @@ def _parse_entries(value, *, strict: bool, row_model: str = "") -> Optional[List
             base_url = item.get("base_url")
             model = item.get("model")
             if not isinstance(backend, str) or backend not in AGENTIC_BACKENDS:
-                raise ValueError("backend must be claude_code, codex or pi")
+                raise ValueError("backend must be claude_code, codex, pi or dsh")
             if backend in seen:
                 raise ValueError(f"duplicate backend {backend}")
             if not isinstance(base_url, str) or not base_url.strip():
@@ -197,7 +199,7 @@ def entry_names(config) -> List[str]:
 
 
 def has_relay_only_entry(config) -> bool:
-    return any(backend in ("codex", "pi") for backend in entry_names(config))
+    return any(backend in ("codex", "pi", "dsh") for backend in entry_names(config))
 
 
 def entry_for(config, backend: str) -> dict:
@@ -267,7 +269,7 @@ def effective_openrouter_config(bot_config) -> Optional[Dict]:
 
 # Known providers ignore the stored path. An empty mount means the bare origin.
 _PROVIDER_PATHS = {
-    "api.deepseek.com": {"claude_code": "/anthropic", "pi": "/anthropic", "codex": "", "openai": ""},
+    "api.deepseek.com": {"claude_code": "/anthropic", "pi": "/anthropic", "dsh": "/anthropic", "codex": "", "openai": ""},
     "openrouter.ai": {"claude_code": "/api", "pi": "/api", "codex": "/api/v1", "openai": "/api/v1"},
 }
 

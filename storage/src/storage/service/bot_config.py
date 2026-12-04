@@ -35,7 +35,7 @@ def add_config(user_id: int, config: BotConfig) -> BotConfig:
         existing = bot_repo.get_config(user_id, config.name)
         tiers = subscription_tiers_of(existing) if existing is not None else None
     if relay_only and tiers:
-        raise ValueError("a subscription bot cannot include a codex or pi backend")
+        raise ValueError("a subscription bot cannot include a codex, pi or dsh backend")
     return bot_repo.add_config(user_id, config)
 
 
@@ -104,7 +104,7 @@ def set_subscription_tiers(user_id: int, name: str, tiers: Optional[dict[str, Op
         if existing is None:
             return False
         if has_relay_only_entry(existing):
-            raise ValueError("subscription tiers cannot be set while the bot has a codex or pi backend")
+            raise ValueError("subscription tiers cannot be set while the bot has a codex, pi or dsh backend")
     return bot_repo.set_subscription_tiers(user_id, name, tiers)
 
 

@@ -494,7 +494,7 @@ entity + controller + service + CLI slices, and most have a web panel.
   derived for transcript rows, todo 4577), `cost_usd`, `cost_basis`
   `real|estimated|unknown`, unique `(source, request_id)`, `ON CONFLICT DO
   NOTHING`), written write-through by Claude Code transcript uploads
-  (`transcript_request`), Codex/agy result turns
+  (`transcript_request`), Codex/agy/dsh result turns
   (`result_turn`), and inline HTTP backends (`local_http`, from the worker's
   `_run_inline` usage dict). `model_usage_window` is the merged
   `hour|day` rollup the Bot Usage views read (unique `(user_id, grain,
@@ -539,7 +539,7 @@ entity + controller + service + CLI slices, and most have a web panel.
 
 The repo no longer contains an in-process agent loop — the worker shells out.
 
-- **Backends** — agentic CLIs are `claude_code`, `codex`, `pi`, and `agy`. Claude Code
+- **Backends** — agentic CLIs are `claude_code`, `codex`, `pi`, `agy`, and `dsh`. Claude Code
   lives in `agent/src/agent/claude_code.py`; Codex lives in `agent/src/agent/codex.py`
   (restored in todo 4304 on Codex CLI `exec --json`).
   A codex bot must set `base_url` and `api_key`; the key is `OPENAI_API_KEY`, not an argv
@@ -579,7 +579,23 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   conversation, so per-turn rows
   store the reduced delta. agy is row-only: it is not in `AGENTIC_BACKENDS`
   connection entries (which require `base_url`), the resume gate, or the
-  context-window badge, and it refuses image input. `gemini_cli`, `grok_build`,
+  context-window badge, and it refuses image input. `dsh` (`agent/src/agent/dsh.py`,
+  DeepSeek Harness 0.2.2-rc.5, todo 4579) runs
+  `dsh --profile headless --patch <file> --json -` with the prompt on stdin.
+  The launch patch (launcher flag, before `--json`) selects provider
+  `deepseek-official`, the model, and reasoning effort (`low` / `high` / `max`);
+  the env carries `DEEPSEEK_BASE_URL` (Anthropic Messages root),
+  `DEEPSEEK_API_KEY`, `DSH_HOME` (default `~/.y-agent/dsh`, overridable through
+  `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`. Its NDJSON
+  events are `session` / `status` (turn/step, usage on `step_end`) /
+  `thinking` / `text` / `tool_call` / `tool_result` / `final` / `error`;
+  `chat.external_id` is the session id and resume requires the same work dir.
+  Step usages are summed into the turn delta in `chat_request_usage`, and each
+  step is one `model_request_usage` row (the turn-level ledger row is
+  suppressed to avoid double counting). There is no live stdin channel: a steer
+  ends the turn and closeout relaunches with `--session-id`. dsh refuses image
+  input, has no MCP connector support, writes no resume-gate provenance, and
+  participates in the three-entry connection cap. `gemini_cli`, `grok_build`,
   and the old `pi_cli`
   backend name stay removed (todo 2930). Anything else is rejected instead of falling through
   to `claude_code`. The non-agentic inline backends stay:
@@ -603,16 +619,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   (`agy`) cannot outlive its turn while the next turn starts beside it (todo 4472).
   The orphan reaper matches the stdin-pipe wrappers of `claude_code`, `pi` and the
   Codex `app-server` harness and the direct `stdout`/`stderr` redirect wrappers used by
-  `codex exec` / `agy`.
+  `codex exec`, `agy`, and the `dsh` prompt pipe.
 - **Lambda hand-off** — since Lambda caps at ~15 min, the worker releases its lease
   before the deadline and re-enqueues itself via SQS; the next invocation picks up the
   existing tail offset. `poll_loop.py` unifies the steer / interrupt polling cadence.
 - **Steer** — mid-conversation user messages are delivered to a running Claude Code
   or pi session through a `tail -f` stdin pipe, and to a Codex `app-server` turn as a
-  `turn/steer` request on the same pipe. `codex exec` and `agy -p` have no input
-  channel, so on those harnesses a Codex or agy steer ends the running turn and the
-  closeout continuation resumes the same thread / `--conversation` with the message as
-  the next prompt. `y chat stop` is the
+  `turn/steer` request on the same pipe. `codex exec`, `agy -p` and `dsh` have no
+  input channel, so on those harnesses a steer ends the running turn and the
+  closeout continuation resumes the same thread / `--conversation` /
+  `--session-id` with the message as the next prompt. `y chat stop` is the
   explicit interrupt path; an interrupt watchdog thread also fires during LLM waits.
 - **Context monitor** — per-chat token usage is tracked; when a root-role session
   crosses 50% context or 50 turns, it auto-restarts in a fresh chat with a short

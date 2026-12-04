@@ -49,7 +49,7 @@ UNMAPPED_MCP_MIN_AGE_SECONDS = 24 * 60 * 60
 MCP_PREFIX = "y-mcp-"
 ATTEMPT_SUFFIXES = (
     ".stdin", ".stdout", ".stderr", ".exit", ".model-catalog.json",
-    ".killed", ".claude-ec", ".codex-home", "-images",
+    ".dsh-patch.yml", ".killed", ".claude-ec", ".codex-home", "-images",
 )
 
 

@@ -1,8 +1,8 @@
 """Request-detail ledger writes (todo 4570).
 
 Every measured request lands here once, write-through from the point that
-already measures it: transcript uploads, worker result turns (codex / agy) and
-inline local HTTP backends. Rows are append-only; a repeated `(source,
+already measures it: transcript uploads, worker result turns (codex / agy /
+dsh) and inline local HTTP backends. Rows are append-only; a repeated `(source,
 request_id)` is dropped, never merged. Cost is `estimated` from the public
 OpenRouter catalog when the model resolves, else `unknown`; agy is always
 `unknown` because a subscription has no per-token price.
@@ -216,6 +216,47 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         aliases=used_aliases(catalog),
     )
     return record_rows([row])
+
+
+def record_steps(user_id: int, chat_id: str, backend: str, model: str,
+                 requested_at, started_at, steps: list[dict]) -> int:
+    """One ledger row per dsh step (todo 4579).
+
+    dsh reports usage per step, so the step is the request: each row carries
+    that step's counters and wall-clock duration. Public user, source and the
+    catalog/alias map are resolved once per turn.
+    """
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    source = _source_for_chat(user_id, chat_id)
+    catalog = model_pricing.fetch_catalog()
+    aliases = used_aliases(catalog)
+    rows = []
+    for step in steps or ():
+        if not isinstance(step, dict):
+            continue
+        usage = step.get("usage") if isinstance(step.get("usage"), dict) else {}
+        turn = step.get("turn")
+        index = step.get("step")
+        rows.append(build_row(
+            user_id=public,
+            occurred_at=step.get("occurred_at") or requested_at,
+            source=source,
+            basis=BASIS_RESULT_TURN,
+            backend=backend,
+            model=model or "",
+            request_id=f"{backend}-{chat_id}-{started_at}-{turn}-{index}",
+            chat_id=chat_id,
+            input_tokens=usage.get("input_tokens"),
+            output_tokens=usage.get("output_tokens"),
+            cache_read_tokens=usage.get("cache_read_tokens"),
+            cache_write_tokens=usage.get("cache_creation_tokens"),
+            duration_ms=step.get("duration_ms"),
+            catalog=catalog,
+            aliases=aliases,
+        ))
+    return record_rows(rows)
 
 
 def _inline_counters(usage: dict) -> dict:

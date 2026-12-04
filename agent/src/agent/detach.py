@@ -44,9 +44,11 @@ TMUX_SOCKET = "y-agent"
 
 # Cleared before preflight on every launch, including a missing work dir.
 # A previous run's stderr must not explain or classify this attempt.
-# `model_catalog` is codex-only; the other backends simply never create it.
+# `model_catalog` is codex-only and the launch patch is dsh-only; the other
+# backends simply never create them.
 MODEL_CATALOG_SUFFIX = ".model-catalog.json"
-ATTEMPT_LOG_SUFFIXES = (".stdin", ".stdout", ".stderr", ".exit", MODEL_CATALOG_SUFFIX)
+DSH_PATCH_SUFFIX = ".dsh-patch.yml"
+ATTEMPT_LOG_SUFFIXES = (".stdin", ".stdout", ".stderr", ".exit", MODEL_CATALOG_SUFFIX, DSH_PATCH_SUFFIX)
 
 
 def attempt_log_paths(chat_id: str) -> List[str]:
@@ -58,7 +60,7 @@ def model_catalog_path(chat_id: str) -> str:
 
 
 def reset_attempt_logs_shell(chat_id: str) -> str:
-    """Remove this attempt's stdout, stderr, stdin, exit and model-catalog files."""
+    """Remove this attempt's stdout, stderr, stdin, exit, model-catalog and setup files."""
     quoted = " ".join(_shell_quote(path) for path in attempt_log_paths(chat_id))
     return f"rm -f {quoted} 2>/dev/null || true"
 

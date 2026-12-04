@@ -887,6 +887,10 @@ later delivery.
   Codex or agy result turn with `basis='result_turn'`; `worker/monitor.py` is
   the caller. agy is `source='agy'` with `estimate=False`, so its cost is
   `unknown`; Codex resolves the source from the bot config and may estimate.
+  dsh (todo 4579) reports usage per step, so it calls `record_backend_turn`
+  with `ledger=False` and writes one `model_request_usage.record_steps` row
+  per `step_end` instead (same `basis`, `backend='dsh'`, the step's counters
+  and `duration_ms`); the source resolves from the bot config like Codex.
 - **Alias normalization.** `model_pricing.alias_map(catalog)` maps a dated
   `canonical_slug` to its unique plain catalog id (variant and opaque ids
   skipped; an ambiguous slug omitted), and `canonical_usage_model` applies the
@@ -2346,8 +2350,8 @@ as decisions.
   window is stored. The ledger carries `chat_id`, so trace-level attribution
   joins on it, but no per-key or per-account display is built.
 - **Backends other than the supported adapters.** Claude Code transcripts,
-  Codex and agy result turns, and the perplexity / openai / xai inline calls
-  are the measured sources. Any other tool's internal accounting is not
+  Codex, agy and dsh result turns, and the perplexity / openai / xai inline
+  calls are the measured sources. Any other tool's internal accounting is not
   ingested; a new backend adds one write-through (or adapter) with its own
   `source` value.
 - **History older than what the relay retained** (expired in Redis,

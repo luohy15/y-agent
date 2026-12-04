@@ -41,6 +41,7 @@ ARTIFACT_PLACEHOLDERS = {
 REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 CODEX_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh"}
 AGY_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh"}
+DSH_REASONING_EFFORT_LEVELS = {"low", "high", "max"}
 SUPPORTED_REASONING_EFFORT_BACKENDS = agent_config.SUPPORTED_REASONING_EFFORT_BACKENDS
 
 
@@ -67,7 +68,7 @@ def resolve_reasoning_effort(messages, backend: str) -> str | None:
     if reasoning_effort is None:
         return None
     if backend not in SUPPORTED_REASONING_EFFORT_BACKENDS:
-        raise ValueError(f"reasoning_effort is only supported for claude_code, codex, or agy, not {backend}")
+        raise ValueError(f"reasoning_effort is only supported for claude_code, codex, agy, or dsh, not {backend}")
     if backend == "codex" and reasoning_effort not in CODEX_REASONING_EFFORT_LEVELS:
         raise ValueError(
             f"Codex does not support reasoning_effort '{reasoning_effort}'; expected low, medium, high, or xhigh"
@@ -75,6 +76,10 @@ def resolve_reasoning_effort(messages, backend: str) -> str | None:
     if backend == "agy" and reasoning_effort not in AGY_REASONING_EFFORT_LEVELS:
         raise ValueError(
             f"agy does not support reasoning_effort '{reasoning_effort}'; expected low, medium, high, or xhigh"
+        )
+    if backend == "dsh" and reasoning_effort not in DSH_REASONING_EFFORT_LEVELS:
+        raise ValueError(
+            f"dsh does not support reasoning_effort '{reasoning_effort}'; expected low, high, or max"
         )
     return reasoning_effort
 
@@ -717,7 +722,7 @@ def _apply_auto_speed(user_id: int, chat, bot_config, *, explicit_bot, bot_tier,
 
 
 async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: str = None, vm_name: str = None, work_dir: str = None, post_hooks: list = None, trace_id: str = None, role: str = None, skill: str = None, resume_5xx_retries: int = 0, run_seq: int = None, continuation_from_id: str = None, handled_input_ids=None, codex_refusal_retries: int = 0) -> str:
-    """Execute a chat round. Inline backends run in-process; claude_code, codex, pi and agy detach to tmux.
+    """Execute a chat round. Inline backends run in-process; claude_code, codex, pi, agy and dsh detach to tmux.
 
     bot_name, user_id, vm_name, work_dir, and post_hooks are passed from the queue message.
     The launch backend is chat.backend, or the resolved bot's preferred backend when
@@ -1462,6 +1467,96 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     }
 
 
+def dsh_resume_session(stored_backend, external_id, work_dir_matches):
+    """Never pass a foreign backend's handle to dsh.
+
+    A dsh session header records its cwd, and dsh refuses a mismatch, so a
+    handle from another work dir is not resumable either.
+    """
+    if stored_backend and stored_backend != "dsh":
+        raise agent_config.BackendMismatchError(chat_backend=stored_backend, other_backend="dsh")
+    return external_id if external_id and work_dir_matches else None
+
+
+def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
+                  base_url=None, dsh_home=None):
+    """dsh launch env: DeepSeek credentials plus a per-launch DSH_HOME.
+
+    The model and effort travel in the launch patch, not this env. dsh reads
+    `DEEPSEEK_BASE_URL` (Anthropic Messages root) and `DEEPSEEK_API_KEY`.
+    """
+    resolved_base = base_url if base_url is not None else getattr(bot_config, "base_url", "")
+    api_key = (getattr(bot_config, "api_key", "") or "").strip()
+    missing = [name for name, value in (("base_url", resolved_base), ("api_key", api_key))
+               if not (value or "").strip()]
+    if missing:
+        name = getattr(bot_config, "name", None) or "?"
+        raise ValueError(
+            f"dsh bot {name!r} requires {' and '.join(missing)} (no host config fallback)"
+        )
+    env = {
+        "TZ": os.getenv("Y_AGENT_TIMEZONE") or "Asia/Shanghai",
+        **_workspace_env(),
+        "DSH_PERMISSION_MODE": "danger-full-access",
+        "DSH_HOME": dsh_home or os.path.expanduser("~/.y-agent/dsh"),
+        "DEEPSEEK_BASE_URL": provider_base_url(
+            resolved_base, "dsh", getattr(bot_config, "api_key", None),
+        ),
+        "DEEPSEEK_API_KEY": getattr(bot_config, "api_key", "") or "",
+    }
+    if chat_id:
+        env["Y_CHAT_ID"] = chat_id
+    if trace_id:
+        env["Y_TRACE_ID"] = trace_id
+    if role:
+        env["Y_ROLE"] = role
+        env["Y_TOPIC"] = role
+    if last_message_id:
+        env["Y_MESSAGE_ID"] = last_message_id
+    return env
+
+
+def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
+                      work_dir=None, trace_id=None, role=None,
+                      continuation_from_id=None, handled_input_ids=None,
+                      entry=None):
+    """Extract prompt, build cmd/env/cwd for dsh. Resume only when work_dir matches.
+
+    Model and reasoning effort live in the launch patch; the env carries the
+    DeepSeek endpoint and key. A chat's `launch_env` may isolate `DSH_HOME`
+    (the benchmark runner does this per run).
+    """
+    from agent.dsh import IMAGE_UNSUPPORTED, build_dsh_argv, patch_path
+    from agent.chat_target import layout
+
+    messages = list(chat.messages)
+    selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
+    prompt, images = _prompt_from_inputs(selected)
+    if images:
+        raise ValueError(IMAGE_UNSUPPORTED)
+    reasoning_effort = resolve_reasoning_effort(selected, "dsh")
+    node = layout(user_id, getattr(chat, "execution_target", None))
+    cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
+    session_id = dsh_resume_session(chat.backend, chat.external_id, chat.work_dir == cwd)
+    model = _entry_model(entry, bot_config)
+    cmd = build_dsh_argv(patch_path=patch_path(chat_id), session_id=session_id)
+    last_message_id = messages[-1].id if messages else None
+    env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
+    env.update(build_dsh_env(
+        bot_config, chat_id, trace_id, role, last_message_id,
+        base_url=(entry or {}).get("base_url"), dsh_home=env.get("DSH_HOME"),
+    ))
+    return {
+        "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
+        "images": [], "input_ids": [m.id for m in selected if m.id],
+        "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
+        "session_id": session_id, "resume": bool(session_id),
+        "last_message_id": last_message_id, "model": model,
+        "patch_model": model, "patch_effort": reasoning_effort,
+        "messages": messages,
+    }
+
+
 def _persist_routing(chat_id, user_id, backend, bot_name, tier):
     """Write the accepted bot only after the last refusal check has passed."""
     from storage.repository import chat as chat_repo
@@ -1483,7 +1578,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                            next_backend=None, next_bot=None, next_tier=None,
                            entry: dict = None,
                            codex_refusal_retries: int = 0) -> None:
-    """Start claude_code, codex, pi or agy as a detached tmux process on the chat node.
+    """Start claude_code, codex, pi, agy or dsh as a detached tmux process on the chat node.
 
     Called from run_chat after chat loading, trace setup, and running flag are done.
     Starts tmux, registers in DynamoDB, returns immediately.
@@ -1514,6 +1609,13 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                                   entry=entry)
     elif effective_backend == "agy":
         params = _build_agy_params(chat, chat_id, user_id, bot_config,
+                                   vm_name=vm_name, work_dir=work_dir,
+                                   trace_id=trace_id, role=role,
+                                   continuation_from_id=continuation_from_id,
+                                   handled_input_ids=handled_input_ids,
+                                   entry=entry)
+    elif effective_backend == "dsh":
+        params = _build_dsh_params(chat, chat_id, user_id, bot_config,
                                    vm_name=vm_name, work_dir=work_dir,
                                    trace_id=trace_id, role=role,
                                    continuation_from_id=continuation_from_id,
@@ -1600,6 +1702,14 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             cmd=params["cmd"], prompt=params["prompt"], cwd=cwd, chat_id=chat_id,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"),
+        )
+    elif effective_backend == "dsh":
+        from agent.dsh import start_detached_dsh_ssh
+        session_id = await start_detached_dsh_ssh(
+            cmd=params["cmd"], prompt=params["prompt"], cwd=cwd, chat_id=chat_id,
+            node=node, env=params["env"], images=params.get("images"),
+            unset_env=params.get("unset_env"),
+            model=params.get("patch_model"), effort=params.get("patch_effort"),
         )
     else:
         from agent.claude_code import start_detached_ssh

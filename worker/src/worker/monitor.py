@@ -281,9 +281,10 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
     # ledger's own terminal states decide what still needs answering.
     ledger = _load_input_ledger(chat_id, proc)
     # Build the steer checker. claude_code, pi and the codex app-server harness
-    # forward a steer into the live stdin pipe. `codex exec` and agy have no
-    # live input channel: their tail ends the running turn, and closeout
-    # relaunches the same thread / conversation with the message as the prompt.
+    # forward a steer into the live stdin pipe. `codex exec`, agy and dsh have
+    # no live input channel: their tail ends the running turn, and closeout
+    # relaunches the same thread / conversation / session with the message as
+    # the prompt.
     from worker.runner import make_steer_checker
     steer_fn = make_steer_checker(chat_id, initial_msg_ids, previously_consumed=ledger.written_ids())
 
@@ -312,6 +313,24 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
             launch_input_uuid=launch_input_uuid,
             pending_result=_load_json_field(proc, "pending_result") or None,
             conversation_id=proc.get("session_id"),
+        )
+    elif backend_type == "dsh":
+        from agent.dsh import tail_dsh_output
+        result = await tail_dsh_output(
+            chat_id=chat_id,
+            node=node,
+            offset=offset,
+            last_message_id=last_message_id,
+            message_callback=_msg_callback,
+            check_interrupted_fn=_check_interrupted,
+            check_deadline_fn=_check_deadline,
+            check_steer_fn=steer_fn,
+            ssh_client=client,
+            input_ledger=ledger,
+            launch_input_uuid=launch_input_uuid,
+            pending_result=_load_json_field(proc, "pending_result") or None,
+            session_id=proc.get("session_id"),
+            model=proc.get("model"),
         )
     elif backend_type == "codex":
         from agent.codex import CODEX_APP_SERVER_HARNESS, tail_codex_output
@@ -503,13 +522,18 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
         if result["status"] == "error":
             fresh = await persist_terminal(chat_id, proc, result)
             if fresh:
-                # An errored agy launch that still streamed output answered a
-                # prompt, so it keeps its observed Request (todo 4483).
+                # An errored agy / dsh launch that still streamed output answered
+                # a prompt, so it keeps its observed Request (todo 4483).
                 if backend_type == "agy":
                     agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc)
                     _record_agy_turn_usage(user_id, fresh, agy_turn)
                     if agy_turn:
                         _rollup_agy_usage(user_id, chat_id)
+                elif backend_type == "dsh":
+                    dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc)
+                    _record_dsh_turn_usage(user_id, fresh, dsh_turn)
+                    if dsh_turn:
+                        _rollup_dsh_usage(user_id, chat_id)
                 await deliver_death(chat_id, proc, "error", (result.get("result_data") or {}).get("result"))
             _cleanup_attempt_artifacts(client, chat_id, terminal_at)
             return
@@ -525,6 +549,9 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
             agy_turn = None
             if backend_type == "agy":
                 agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc)
+            dsh_turn = None
+            if backend_type == "dsh":
+                dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc)
 
             def _apply_metadata(chat):
                 try:
@@ -536,6 +563,7 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                         chat_id=chat_id,
                         codex_turn=codex_turn,
                         agy_turn=agy_turn,
+                        dsh_turn=dsh_turn,
                     )
                 except Exception as e:
                     logger.exception("completion metadata failed: chat_id={} error={}", chat_id, e)
@@ -566,6 +594,10 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 _record_agy_turn_usage(user_id, fresh, agy_turn)
                 if agy_turn:
                     _rollup_agy_usage(user_id, chat_id)
+            elif backend_type == "dsh":
+                _record_dsh_turn_usage(user_id, fresh, dsh_turn)
+                if dsh_turn:
+                    _rollup_dsh_usage(user_id, chat_id)
 
             # The SQL receipt keeps this reservation and input subset durable.
             # Queue delivery may be retried; run claiming admits one backend.
@@ -883,6 +915,112 @@ def _rollup_agy_usage(user_id: int, chat_id: str) -> None:
         logger.warning("agy usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
+def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict):
+    """Turn delta, final-request occupancy and step rows for one dsh launch.
+
+    Every launch that produced output is one observed Request, whatever its
+    terminal status. The delta is the sum of the `step_end` usages the tail
+    collected; a missing identity or an output-less launch returns None and
+    leaves the stored badge alone. `step_usages` is carried so the ledger can
+    write one row per step instead of a turn-level row.
+    """
+    if not (result.get("has_usable_output") or proc.get("has_usable_output")):
+        return None
+    try:
+        from datetime import datetime, timezone
+        from agent.dsh import sum_step_usage
+        from storage.service import bot_config
+
+        # A hard timeout with no tail view carries the last segment's step usage
+        # and identity in the process record, not in `result`.
+        pending = _load_json_field(proc, "pending_result")
+        pending = pending if isinstance(pending, dict) and pending.get("type") == "dsh_pending" else {}
+        session_id = result.get("session_id") or proc.get("session_id") or pending.get("session_id")
+        started_at = proc.get("started_at")
+        if not isinstance(session_id, str) or not session_id or not isinstance(started_at, (int, float)):
+            logger.warning("dsh usage missing identity: chat_id={}", chat_id)
+            return None
+        runtime_model = result.get("model")
+        if not (isinstance(runtime_model, str) and runtime_model.strip()):
+            runtime_model = proc.get("model") or pending.get("model")
+        if isinstance(runtime_model, str) and runtime_model.strip():
+            model = runtime_model.strip()
+        else:
+            config = bot_config.get_config(user_id, proc.get("bot_name"))
+            raw_model = getattr(config, "model", None) if config else None
+            model = raw_model.strip('"').strip() if isinstance(raw_model, str) else ""
+        if not model:
+            logger.warning("dsh usage missing identity: chat_id={}", chat_id)
+            return None
+        steps = result.get("step_usages")
+        if not isinstance(steps, list):
+            steps = pending.get("step_usages")
+        steps = steps if isinstance(steps, list) else []
+        delta = sum_step_usage(steps)
+        request_usage = result.get("request_usage")
+        if not isinstance(request_usage, dict) or request_usage.get("usage_state") != "observed":
+            request_usage = pending.get("request_usage")
+        if not isinstance(request_usage, dict) or request_usage.get("usage_state") != "observed":
+            request_usage = None
+        return {
+            "delta": delta,
+            "request_usage": request_usage,
+            "step_usages": steps,
+            "usage_state": delta.get("usage_state", "missing"),
+            "session_id": session_id,
+            "model": model,
+            "started_at": started_at,
+            "requested_at": datetime.fromtimestamp(started_at, timezone.utc).isoformat(),
+            "request_id": f"dsh-{chat_id}-{started_at}",
+        }
+    except Exception as exc:
+        logger.warning("dsh usage prepare failed: chat_id={} error={}", chat_id, type(exc).__name__)
+        return None
+
+
+def _record_dsh_turn_usage(user_id: int, chat, dsh_turn):
+    """Write the turn delta, then one ledger row per step (never a turn row)."""
+    if not dsh_turn:
+        return
+    try:
+        from storage.service import chat_request_usage, model_request_usage
+
+        outcome = chat_request_usage.record_backend_turn(
+            user_id=user_id,
+            chat_id=chat.id,
+            session_id=dsh_turn["session_id"],
+            model=dsh_turn["model"],
+            requested_at=dsh_turn["requested_at"],
+            request_id=dsh_turn["request_id"],
+            usage={**dsh_turn["delta"], "usage_state": dsh_turn["usage_state"]},
+            backend="dsh",
+            ledger=False,
+        )
+        if any(outcome["conflicts"].values()):
+            logger.warning("dsh usage identity conflict: chat_id={}", chat.id)
+        model_request_usage.record_steps(
+            user_id, chat.id, "dsh", dsh_turn["model"],
+            dsh_turn["requested_at"], dsh_turn["started_at"], dsh_turn["step_usages"],
+        )
+    except Exception as exc:
+        logger.warning("dsh usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
+
+
+def _rollup_dsh_usage(user_id: int, chat_id: str) -> None:
+    """Recompute this owner's deepseek ledger rollup after a dsh turn.
+
+    `model_usage_window` is the merged rollup the Bot Usage views read; the
+    five-minute scheduled sync is the backstop, so a failure here must not
+    affect closeout.
+    """
+    try:
+        from storage.service import model_usage_backend
+
+        model_usage_backend.sync_backend(user_id, ["deepseek"])
+    except Exception as exc:
+        logger.warning("dsh usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
+
+
 async def _trigger_context_ingest(node, backend_type: str, session_id):
     """Launch a scoped ingest after closeout; the hourly scan remains the backstop.
 
@@ -924,7 +1062,7 @@ def _should_resume_5xx(result: dict, proc: dict) -> bool:
 
 
 def _apply_completion_metadata(fresh, result: dict, result_data: dict, proc: dict, chat_id: str,
-                              codex_turn=None, agy_turn=None):
+                              codex_turn=None, agy_turn=None, dsh_turn=None):
     """Persist backend completion metadata after running=False is durable."""
     from storage.entity.dto import Message
     from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
@@ -952,6 +1090,12 @@ def _apply_completion_metadata(fresh, result: dict, result_data: dict, proc: dic
     if proc.get("backend_type") == "agy":
         _apply_agy_completion(
             fresh, result, result_data, proc, chat_id, cwd_matches, agy_turn=agy_turn,
+        )
+        return
+
+    if proc.get("backend_type") == "dsh":
+        _apply_dsh_completion(
+            fresh, result, result_data, proc, chat_id, cwd_matches, dsh_turn=dsh_turn,
         )
         return
 
@@ -1312,6 +1456,49 @@ def _apply_agy_completion(fresh, result: dict, result_data: dict, proc: dict, ch
         ))
 
 
+def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, chat_id: str,
+                          cwd_matches: bool, dsh_turn=None):
+    """Persist a dsh session id, turn badge and error text.
+
+    `context_usage_source` stays unset: dsh writes no trusted prompt-occupancy
+    provenance, so the resume gate stays inert and the badge is display only.
+    """
+    from storage.entity.dto import Message
+    from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
+
+    effective_id = result.get("session_id") or proc.get("session_id")
+    if effective_id:
+        if cwd_matches:
+            fresh.external_id = effective_id
+        else:
+            logger.warning(
+                "skip external_id update: chat_id={} run_work_dir={} chat_work_dir={} (dsh session_id={})",
+                chat_id, proc.get("work_dir"), fresh.work_dir, effective_id,
+            )
+    if dsh_turn:
+        # The final step's own counters are the closest thing to occupancy; the
+        # turn delta is the fallback when no step usage survived a handoff. A
+        # request-only row has no counters, so it must leave the stored badge
+        # untouched rather than NULL it out.
+        usage = dsh_turn.get("request_usage") or dsh_turn.get("delta") or {}
+        if any(usage.get(name) is not None for name in (
+            "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
+        )):
+            fresh.input_tokens = usage.get("input_tokens")
+            fresh.output_tokens = usage.get("output_tokens")
+            fresh.cache_read_input_tokens = usage.get("cache_read_tokens")
+            fresh.cache_creation_input_tokens = usage.get("cache_creation_tokens")
+    if result.get("status") == "error":
+        error_text = (result_data.get("result") if isinstance(result_data, dict) else None) or "DeepSeek Harness exited with an error."
+        fresh.messages.append(Message(
+            id=generate_message_id(),
+            role="assistant",
+            content=error_text,
+            timestamp=get_utc_iso8601_timestamp(),
+            unix_timestamp=get_unix_timestamp(),
+        ))
+
+
 def _apply_pi_context_usage(fresh, result: dict):
     """Persist pi's final-request occupancy from this turn's last response.
 
@@ -1490,11 +1677,11 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
         node = layout(user_id, proc.get("target_id") or "default", allow_disabled=True)
         client = ssh_pool.get_or_create(node) if ssh_pool else None
         if client:
-            from agent.detach import _tmux_kill_cmd, attempt_artifact_cleanup_cmd
+            from agent.detach import _tmux_kill_cmd, attempt_artifact_cleanup_cmd, reset_attempt_logs_shell
             client.exec_command(
                 f"{_tmux_kill_cmd(chat_id, node=node)}; "
                 f"{attempt_artifact_cleanup_cmd(chat_id, terminal_at)}; "
-                f"rm -f /tmp/cc-{chat_id}.stdin /tmp/cc-{chat_id}.stdout /tmp/cc-{chat_id}.stderr /tmp/cc-{chat_id}.exit 2>/dev/null"
+                f"{reset_attempt_logs_shell(chat_id)}"
             )
             logger.info("hard timeout: killed tmux session for chat_id={}", chat_id)
     except Exception as e:
@@ -1507,14 +1694,20 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
         "status": "error", "result_data": {"result": timeout_text},
     }, outcome="timeout")
     if fresh:
-        # A hard-timeout killed an agy launch that already answered, so it keeps
-        # its observed Request (todo 4483). `result` carries the last segment's
-        # conversation id/model; proc holds the pre-handoff output evidence.
+        # A hard-timeout killed an agy / dsh launch that already answered, so it
+        # keeps its observed Request (todo 4483). `result` carries the last
+        # segment's conversation id/model; proc holds the pre-handoff output
+        # evidence.
         if proc.get("backend_type") == "agy":
             agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result or {}, proc)
             _record_agy_turn_usage(user_id, fresh, agy_turn)
             if agy_turn:
                 _rollup_agy_usage(user_id, chat_id)
+        elif proc.get("backend_type") == "dsh":
+            dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result or {}, proc)
+            _record_dsh_turn_usage(user_id, fresh, dsh_turn)
+            if dsh_turn:
+                _rollup_dsh_usage(user_id, chat_id)
         await deliver_death(chat_id, proc, "timeout", timeout_text)
 
     logger.info("hard timeout: completed handling for chat_id={}", chat_id)
