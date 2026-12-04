@@ -8,15 +8,22 @@ Three routes share one policy row in ``user_preference`` key ``bot_resolution``:
 - ``nitro``: the classes in ``nitro_for`` use it regardless of the clock.
 
 A new chat's bot is never chosen implicitly (todo 4588). A text creation keeps
-the worker default; a dispatcher that wants the speed route runs ``y bot
+the worker default; a dispatcher that wants the policy route runs ``y bot
 resolve`` and passes the printed name as ``--bot``. Only the advisory preview
 remains: ``resolve_new_chat`` backs ``y bot resolve`` and
 ``GET /api/chat/bot-resolution``. Creation sites call no resolution code.
 
-The worker only runs the bot stored on the chat. Deleting the policy row turns
-the advisory resolution off. Everything here is pure except preference / bot /
-node reads, and no function raises: a legacy, malformed or unavailable policy
-disables resolution.
+Resolution always answers (todo 4593, contract V3): the policy route when one
+applies, ``deepseek`` (the documented tier2 default) when the policy is absent
+or malformed, when the route bot is missing, disabled or a pointer chain too
+deep, or when the class is unclassifiable. ``None`` is the one permitted empty
+answer, returned only when the execution node is a subscription node (its bots
+are per-tier subscription maps, so a relay default is unrunnable) or when an
+explicit tier / effort / backend or a stored bot wins.
+
+The worker only runs the bot stored on the chat. Everything here is pure except
+preference / bot / node reads, and no function raises: a legacy, malformed or
+unavailable policy resolves to the default name.
 """
 
 from datetime import datetime, timezone
@@ -43,6 +50,13 @@ _PEAK_HOURS = ((1, 4), (6, 10))
 
 # Relay pointer chains longer than this are treated as unrunnable.
 _MAX_REF_DEPTH = 5
+
+# The documented tier2 default bot: what ``y bot resolve`` names when no policy
+# route applies, so a dispatcher always has a concrete name to pass as --bot.
+DEFAULT_BOT = "deepseek"
+
+# Where a resolved name came from.
+SOURCES = ("policy", "default", "none")
 
 
 def _field(chat: Any, name: str) -> Any:
@@ -190,7 +204,7 @@ def _route_bot_config(user_id: int, name: str):
     """Resolve a policy route name to an enabled bot, following relay pointers.
 
     Returns None when the row is missing, disabled, or the chain is circular or
-    deeper than ``_MAX_REF_DEPTH``: an unavailable route keeps the default bot.
+    deeper than ``_MAX_REF_DEPTH``: an unavailable route names the default bot.
     """
     visited = set()
     current = name
@@ -212,54 +226,77 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
                      bot_tier: Optional[str] = None, effort: Optional[str] = None,
                      backend: Optional[str] = None,
                      now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """The advisory recommendation behind ``y bot resolve``.
+    """The recommendation behind ``y bot resolve``; it always names a bot.
 
-    Returns ``{bot, route, class, peak}`` or None for no recommendation. An
-    explicit bot that differs from this decision is a caller pin and wins; one
-    that names the same bot (a dispatcher passing the resolver's own output) is
-    the same route. An explicit tier, effort or backend always wins, as does a
-    chat that already carries a bot or backend. Subscription nodes and
-    unclassifiable chats never resolve. A missing policy, an unavailable route
-    bot or any read failure is a fail-open None. Creation sites never call
-    this: a new chat that does not pass ``--bot`` keeps the worker default.
+    Returns ``{bot, route, class, peak, source}``. ``source`` is ``policy`` for
+    the policy route's bot, ``default`` for ``DEFAULT_BOT`` when no route
+    applies (absent or malformed policy, no route at this instant,
+    missing/disabled/too-deep route bot, unclassifiable class, or any read
+    failure), and ``none`` for the empty answer. Explicit tier, effort or
+    backend, a chat that already carries a bot or backend, and a subscription
+    node (per-tier map bots, with no relay default to name) keep the empty
+    answer ``None``. An explicit bot that differs from the policy route is a
+    caller pin and keeps it; one that names the same bot (a dispatcher passing
+    the resolver's own output) is that route. Creation sites never call this: a
+    new chat that does not pass ``--bot`` keeps the worker default.
     """
     try:
         if bot_tier or effort or backend:
             return None
         if _field(chat, "bot_name") or _field(chat, "backend"):
             return None
-        chat_class = classify_chat(chat)
-        if chat_class is None:
-            return None
         if _node_auth_mode(user_id, _field(chat, "execution_target")) != "relay":
             return None
-        policy = load_policy(user_id)
-        if not policy:
-            return None
         now = now if now is not None else datetime.now(timezone.utc)
-        route = decide(user_id, chat, now, policy=policy)
-        if not route:
+        source, routed = _policy_route(user_id, chat, explicit_bot, now)
+        if source == "none":
             return None
-        config = _route_bot_config(user_id, policy[route])
-        if config is None:
-            logger.info(
-                "bot resolution route {} bot {} is unavailable for user {}; keeping default",
-                route, policy[route], user_id,
-            )
-            return None
-        if explicit_bot and explicit_bot != config.name:
-            return None
+        if source == "policy":
+            bot, route, chat_class = routed
+        else:
+            bot, route, chat_class = DEFAULT_BOT, None, classify_chat(chat)
         decision = {
-            "bot": config.name,
+            "bot": bot,
             "route": route,
             "class": chat_class,
             "peak": is_official_peak(now),
+            "source": source,
         }
         logger.info(
-            "bot resolution chat={} class={} peak={} route={} bot={}",
-            _field(chat, "id"), decision["class"], decision["peak"], route, decision["bot"],
+            "bot resolution chat={} class={} peak={} route={} bot={} source={}",
+            _field(chat, "id"), chat_class, decision["peak"], route, bot, source,
         )
         return decision
     except Exception as exc:  # noqa: BLE001 - resolution must not fail a preview
-        _warn(f"resolution failed: {type(exc).__name__}: {exc}")
-        return None
+        _warn(f"resolution failed; naming default: {type(exc).__name__}: {exc}")
+        return {
+            "bot": DEFAULT_BOT,
+            "route": None,
+            "class": None,
+            "peak": False,
+            "source": "default",
+        }
+
+
+def _policy_route(user_id: int, chat: Any, explicit_bot: Optional[str],
+                  now: datetime) -> tuple:
+    """Apply the policy: (``policy``, (bot, route, class)) or a fallback source."""
+    policy = load_policy(user_id)
+    if not policy:
+        return "default", None
+    chat_class = classify_chat(chat)
+    if chat_class is None:
+        return "default", None
+    route = decide(user_id, chat, now, policy=policy)
+    if not route:
+        return "default", None
+    config = _route_bot_config(user_id, policy[route])
+    if config is None:
+        logger.info(
+            "bot resolution route {} bot {} is unavailable for user {}; naming default",
+            route, policy[route], user_id,
+        )
+        return "default", None
+    if explicit_bot and explicit_bot != config.name:
+        return "none", None
+    return "policy", (config.name, route, chat_class)

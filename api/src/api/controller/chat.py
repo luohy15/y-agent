@@ -460,6 +460,8 @@ async def get_bot_resolution(
     bot name comes back it passes it as --bot and omits --tier. This is an
     explicit resolution step: a new chat that does not pass --bot keeps the
     worker default. The probe carries the chat metadata the resolver classifies.
+    ``source`` says where the name came from (``policy`` / ``default``), or
+    ``none`` for the empty answer a subscription node keeps.
     """
     from storage.service import bot_resolution
 
@@ -469,6 +471,7 @@ async def get_bot_resolution(
     decision = bot_resolution.resolve_new_chat(user_id, probe, now=now)
     return {
         "bot": decision["bot"] if decision else None,
+        "source": decision["source"] if decision else "none",
         "route": decision["route"] if decision else None,
         "class": bot_resolution.classify_chat(probe),
         "peak": bot_resolution.is_official_peak(now),
