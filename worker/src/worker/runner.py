@@ -6,6 +6,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timezone
 
 from loguru import logger
 
@@ -653,6 +654,68 @@ def _abort_unlaunched(chat, chat_id: str, user_id: int, exc: Exception) -> None:
     chat_repo.mutate_chat_locked(chat_id, fail_launch, user_id=user_id)
 
 
+def _resolved_tier(bot_config, bot_tier, auth_mode, auto_speed):
+    """Tier recorded for routing (todo 4578).
+
+    The fast bot is a tier0-only member, but an auto-routed chat was drawn from
+    the tier2 default. Recording tier0 would read as a user escalation.
+    """
+    if auto_speed:
+        return "tier2"
+    return agent_config.served_tier(bot_config, bot_tier, auth_mode=auth_mode)
+
+
+def _apply_auto_speed(user_id: int, chat, bot_config, *, explicit_bot, bot_tier,
+                      explicit_effort, auth_mode):
+    """Swap an auto-selected economy bot for the fast one (todo 4578).
+
+    Returns ``(bot_config, decision)``. ``decision`` is None when the chat is
+    not auto-routed, the policy is off or malformed, the resolved bot is not
+    the policy's economy bot, or the fast pin does not resolve. A failed read
+    or pin keeps the economy bot: this hook never fails a launch.
+    """
+    import agent.speed_policy as speed_policy
+    from storage.service import bot_config as bot_service
+
+    inline = bool(_inline_runner(agent_config.preferred_backend(bot_config)))
+    if not speed_policy.eligible(
+        chat, explicit_bot=explicit_bot, bot_tier=bot_tier,
+        explicit_effort=explicit_effort, auth_mode=auth_mode, inline=inline,
+    ):
+        return bot_config, None
+    policy = speed_policy.load_policy(user_id)
+    if not policy or bot_config.name != policy["economy"]:
+        return bot_config, None
+    try:
+        pools = agent_config.bot_tier_pools(
+            bot_service.list_configs(user_id), auth_mode=auth_mode,
+        )
+    except Exception as exc:  # noqa: BLE001 - routing must not fail the launch
+        logger.warning("auto-speed pool read failed for chat {}: {}", chat.id, exc)
+        return bot_config, None
+    now = datetime.now(timezone.utc)
+    fast = speed_policy.decide(user_id, chat, pools, now, policy=policy)
+    if not fast:
+        return bot_config, None
+    try:
+        pinned = agent_config.resolve_pinned_bot_config(user_id, fast, auth_mode=auth_mode)
+    except Exception as exc:  # noqa: BLE001 - a broken alias keeps the economy bot
+        logger.warning("auto-speed pin {} failed for chat {}: {}", fast, chat.id, exc)
+        pinned = None
+    if pinned is None:
+        return bot_config, None
+    decision = {
+        "class": speed_policy.classify_chat(chat),
+        "peak": speed_policy.is_official_peak(now),
+        "bot": pinned.name,
+    }
+    logger.info(
+        "auto-speed chat={} class={} peak={} bot={}",
+        chat.id, decision["class"], decision["peak"], decision["bot"],
+    )
+    return pinned, decision
+
+
 async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: str = None, vm_name: str = None, work_dir: str = None, post_hooks: list = None, trace_id: str = None, role: str = None, skill: str = None, resume_5xx_retries: int = 0, run_seq: int = None, continuation_from_id: str = None, handled_input_ids=None, codex_refusal_retries: int = 0) -> str:
     """Execute a chat round. Inline backends run in-process; claude_code, codex, pi and agy detach to tmux.
 
@@ -771,6 +834,7 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
     # asked for.
     from storage.crypto.tenant import TenantCryptoError
 
+    auto_speed = None
     try:
         if rebot:
             requested = _resolve_rebot_target(
@@ -822,6 +886,11 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
                     user_id, bot_name, tier=bot_tier,
                     effort=explicit_effort, auth_mode=auth_mode,
                 )
+                bot_config, auto_speed = _apply_auto_speed(
+                    user_id, chat, bot_config,
+                    explicit_bot=explicit_bot, bot_tier=bot_tier,
+                    explicit_effort=explicit_effort, auth_mode=auth_mode,
+                )
         entry = agent_config.launch_entry(chat.backend, bot_config)
         launch = entry["backend"]
         if auth_mode == "subscription":
@@ -858,7 +927,7 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
         launch = entry["backend"]
     if chat.backend:
         logger.info("Using backend from chat: {}", chat.backend)
-    resolved_tier = agent_config.served_tier(bot_config, bot_tier, auth_mode=auth_mode)
+    resolved_tier = _resolved_tier(bot_config, bot_tier, auth_mode, auto_speed)
     logger.info("Resolved bot config: name={} backend={} model={} tier={}", bot_config.name, bot_config.backend or bot_config.api_type, bot_config.model, resolved_tier)
 
     from storage.service.resume_gate import (
