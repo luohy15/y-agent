@@ -520,23 +520,29 @@ entity + controller + service + CLI slices, and most have a web panel.
   gone). Deployment passes `OPENROUTER_API_KEY` (inference, voice transcription
   and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to API and worker.
   See `docs/prd/bot-usage.md`.
-- **Auto speed selector (todo 4578)**: a new chat's first worker launch keeps the
-  existing `resolve_bot_config` result (normally economy `deepseek`) and may swap
-  it to one of two pinned bots from the owner's `user_preference` key
+- **Auto speed selector (todo 4578)**: every new chat's bot is resolved once at
+  row creation by the host, from the owner's `user_preference` key
   `bot_auto_speed`: `speed` (an OpenRouter throughput preset) for every class not
   listed in `nitro_for` while `speed_when` matches the clock, or `nitro` for the
   `nitro_for` classes (the live row: `manager`) regardless of the clock. Classes
   are `manager`, `interactive`, `leader`, `dev`, `trace`; `speed_when` is `peak`
-  (default), `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri). The hook runs
-  only with no stored bot/backend, no explicit `--bot` / `--tier` / `--effort`,
-  relay auth and a non-inline backend; any failure keeps the economy bot. An
-  auto-routed chat records `tier2`, never `tier0` (tier0 stays user escalation),
-  and logs one `auto-speed chat=... class=... peak=... route=... bot=...` line.
-  `agent/src/agent/speed_policy.py` holds the pure policy; `y bot auto-speed
-  show|set|clear` writes the preference through the bot module, and deleting the
-  row is the kill switch. An absent, legacy (`fast`/`fast_for`/`fast_when`) or
-  malformed policy disables the feature. `model_pricing.strip_routing_suffix`
-  drops an `@preset/<slug>` so route-2 usage keeps the real model id.
+  (default), `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri).
+  `storage/src/storage/service/auto_speed.py` holds the validator, classifier
+  and `decide`; `resolve_new_chat` applies the guards (a stored bot/backend, an
+  explicit bot other than the route's own name, tier/effort/backend, a
+  subscription node, an unclassifiable chat) and `apply_to_new_chat` writes
+  `chat.bot_name` and `tier = "tier2"`. The six creation paths apply it: API
+  interactive and the dispatch-arm new chat, Telegram root chat, storage manager
+  restart, WeChat manager reset, routine fire. **The worker keeps no selection
+  or routing logic**; it runs the stored bot or the default pool. An auto-routed
+  chat records `tier2`, never `tier0` (tier0 stays user escalation). An absent,
+  legacy (`fast`/`fast_for`/`fast_when`) or malformed policy disables the
+  feature, and a missing or disabled route bot fails open to no override.
+  `y bot auto-speed resolve` previews the identical decision for a dispatcher,
+  which passes the printed name as `--bot` and omits `--tier`; `y bot auto-speed
+  show|set|clear` manages the row, and deleting it is the kill switch.
+  `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so route-2
+  usage keeps the real model id.
 
 ## Agent Runtime
 
