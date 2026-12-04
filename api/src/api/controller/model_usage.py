@@ -9,6 +9,7 @@ from agent import usage_limits as limits_service
 from storage.service import chat_context as context_service
 from storage.service import chat_request_usage as request_usage_service
 from storage.service import chat_model_activity as activity_service
+from storage.service import model_request_usage as ledger_service
 from storage.service import model_usage_window as usage_service
 from storage.service import model_usage_limit_history as limit_history_service
 from storage.service import user as user_service
@@ -211,7 +212,8 @@ async def sync(
     """
     user_id = request.state.user_id
     try:
-        activity = activity_service.sync(user_id)
+        activity = activity_service.sync(
+            user_id, aliases=ledger_service.used_aliases())
         activity_ok = True
     except Exception as exc:
         logger.opt(exception=exc).error(

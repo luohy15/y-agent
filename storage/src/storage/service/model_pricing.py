@@ -46,6 +46,131 @@ def fetch_catalog() -> dict | None:
     return catalog
 
 
+# OpenRouter routing suffixes are throughput/queue modifiers, not identity.
+# `:batch` and `:tee` are real variant identities and stay as recorded.
+ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":free")
+
+
+def strip_routing_suffix(model: str) -> str:
+    """Drop a trailing OpenRouter routing suffix, case-insensitively."""
+    if not model:
+        return model
+    lowered = model.lower()
+    for suffix in ROUTING_SUFFIXES:
+        if lowered.endswith(suffix) and len(model) > len(suffix):
+            return model[:-len(suffix)]
+    return model
+
+
+def alias_map(catalog: dict | None) -> dict[str, str]:
+    """Provider-dated `canonical_slug` -> its unique plain catalog id.
+
+    OpenRouter's `canonical_slug` is the upstream snapshot id (for example
+    `deepseek/deepseek-v4.1-flash-20261017`), while the catalog id y-agent
+    configures is the plain prefixed id (`deepseek/deepseek-v4.1-flash-1017`).
+    Variant ids (`:free`, `:batch`) and opaque ids (`~...`) are skipped, and a
+    canonical slug that maps to more than one plain id is ambiguous and
+    omitted: never guess.
+    """
+    if not catalog:
+        return {}
+    by_canonical: dict[str, list[str]] = {}
+    for model_id, entry in catalog.items():
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        if ":" in model_id or "~" in model_id:
+            continue
+        canonical = entry.get("canonical_slug") if isinstance(entry, dict) else None
+        if not isinstance(canonical, str) or not canonical or canonical == model_id:
+            continue
+        by_canonical.setdefault(canonical, []).append(model_id)
+    return {
+        canonical: model_ids[0]
+        for canonical, model_ids in by_canonical.items()
+        if len(model_ids) == 1
+    }
+
+
+def canonical_usage_model(model: str, aliases: dict | None = None) -> str:
+    """The model id a usage row records.
+
+    Routing suffix first (`:nitro` / `:floor` / `:online` / `:free`), then the
+    catalog alias map, then the vendor prefix (`vendor/name` -> `name`).
+    `:batch` / `:tee` keep their suffix. `*`, `unknown`, an id without `/`,
+    and a `~` moving alias pass through.
+    """
+    if not isinstance(model, str) or not model:
+        return model
+    base = strip_routing_suffix(model)
+    if base in ("*", "unknown") or "/" not in base or base.startswith("~"):
+        return base
+    resolved = aliases.get(base, base) if aliases else base
+    head, rest = resolved.split("/", 1)
+    if head.startswith("~") or not rest:
+        return resolved
+    return rest
+
+
+def canonical_model_id(model_id: str) -> str:
+    """The recorded id for a catalog id: `vendor/name` -> `name`."""
+    return model_id.split("/", 1)[1] if "/" in model_id else model_id
+
+
+def _bare_map(catalog: dict) -> dict[str, str]:
+    """Unique bare id -> prefixed catalog id; an ambiguous bare id is omitted."""
+    out: dict[str, str] = {}
+    ambiguous: set[str] = set()
+    for model_id in catalog:
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        if ":" in model_id or "~" in model_id:
+            continue
+        bare = canonical_model_id(model_id)
+        if not bare:
+            continue
+        if bare in out and out[bare] != model_id:
+            ambiguous.add(bare)
+        else:
+            out[bare] = model_id
+    for bare in ambiguous:
+        out.pop(bare, None)
+    return out
+
+
+_bare_cache: dict | None = None
+_bare_cache_source: dict | None = None
+
+
+def bare_catalog_map(catalog: dict | None) -> dict[str, str]:
+    """Unique bare id -> prefixed catalog id, recomputed per catalog fetch."""
+    global _bare_cache, _bare_cache_source
+    if not catalog:
+        return {}
+    if catalog is _bare_cache_source and _bare_cache is not None:
+        return _bare_cache
+    result = _bare_map(catalog)
+    _bare_cache = result
+    _bare_cache_source = catalog
+    return result
+
+
+def _catalog_entry(model: str, catalog: dict) -> dict | None:
+    """The catalog entry for an exact, routing-suffixed, or bare model id.
+
+    Bare ids resolve through the unique suffix map, so cost estimation still
+    works after a row stores the bare id. An ambiguous suffix is unresolved.
+    """
+    model = strip_routing_suffix(model)
+    entry = catalog.get(model)
+    if isinstance(entry, dict):
+        return entry
+    prefixed = bare_catalog_map(catalog).get(model)
+    if prefixed is None:
+        return None
+    entry = catalog.get(prefixed)
+    return entry if isinstance(entry, dict) else None
+
+
 def _per_token(value) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -63,8 +188,8 @@ def prices_for(model: str, catalog: dict | None = None) -> dict | None:
     catalog = catalog if catalog is not None else fetch_catalog()
     if not catalog:
         return None
-    entry = catalog.get(model)
-    if not isinstance(entry, dict):
+    entry = _catalog_entry(model, catalog)
+    if entry is None:
         return None
     pricing = entry.get("pricing")
     if not isinstance(pricing, dict):

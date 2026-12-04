@@ -831,13 +831,27 @@ later delivery.
   never an overwrite. Counters are NULL when the source did not measure them,
   never a fabricated zero. Rows stay meaningful after an account row is gone
   because both identifiers are the public strings.
+- **Canonical model identity.** Every usage row records an OpenRouter model by
+  its bare catalog id without the vendor prefix (`deepseek-v4.1-flash-1017`,
+  `gemini-3.5-flash-lite`, `glm-5.3`), never the provider's prefixed or dated
+  form (`deepseek/deepseek-v4.1-flash-20261017`). One canonicalizer runs at
+  every write: strip a trailing routing suffix (`:nitro` / `:floor` /
+  `:online` / `:free`, case-insensitive), resolve the dated `canonical_slug`
+  through the catalog map, then drop the vendor segment. `:batch` / `:tee` are
+  variant identities and keep their suffix; `*`, `unknown`, an id without `/`
+  and a `~` moving alias pass through. One model is therefore one row across
+  the ledger and the window. `derive_provider` keeps its bare-id prefix
+  fallbacks, so the provider shown does not change.
 - **Cost estimation.** `estimated` comes from the public OpenRouter catalog
   (`GET https://openrouter.ai/api/v1/models`; per-token
   `pricing.prompt/completion/input_cache_read/input_cache_write` as strings),
-  cached on the host for ten minutes. An unresolved model, or a subscription
-  turn with no per-token price (agy), stores `cost_usd NULL` with
-  `cost_basis='unknown'`; never a fabricated zero. The cost vocabulary is
-  `real` / `estimated` / `unknown`.
+  cached on the host for ten minutes. A lookup resolves the exact id first and
+  then the unique bare suffix (the part after `/`) of a catalog id, so a bare
+  recorded id, or the same id with a routing suffix, prices at the same
+  prefixed catalog entry; an ambiguous suffix is unresolved. An unresolved
+  model, or a subscription turn with no per-token price (agy), stores
+  `cost_usd NULL` with `cost_basis='unknown'`; never a fabricated zero. The
+  cost vocabulary is `real` / `estimated` / `unknown`.
 - **Merged window grain.** One `model_usage_window` row per
   `(user_id, grain, window_start, source, model)`; `grain` is `hour` or `day`
   and `window_start` is a timestamptz holding the local bucket start in UTC, so
@@ -869,6 +883,19 @@ later delivery.
   Codex or agy result turn with `basis='result_turn'`; `worker/monitor.py` is
   the caller. agy is `source='agy'` with `estimate=False`, so its cost is
   `unknown`; Codex resolves the source from the bot config and may estimate.
+- **Alias normalization.** `model_pricing.alias_map(catalog)` maps a dated
+  `canonical_slug` to its unique plain catalog id (variant and opaque ids
+  skipped; an ambiguous slug omitted), and `canonical_usage_model` applies the
+  routing-suffix strip, that map, and the vendor strip. The ledger applies it
+  at `build_row`; transcript uploads build the map once and use it for both the
+  stored rows and the ledger, and `chat_model_activity` receives it so trace
+  activity agrees. Relay and legacy passthrough ids are absent from the catalog
+  and keep their id unless they carry a vendor prefix.
+- **Context-window lookup.** `model_context.get_context_window` and
+  `match_catalog_id` resolve the base id after the same routing-suffix strip,
+  so a bot pinned to a `:nitro` id keeps its base window. Launch routing,
+  `bot_config.model`, `backends[].model` and `model_context_window` are
+  config/launch identity and are not rewritten.
 - **Inline.** `_run_inline` passes the provider `usage` dict the inline runners
   already return to `record_inline`: `source='inline'`, `basis='local_http'`,
   a per-call `inline-<chat_id>-<uuid>` request id, and duration from the worker
@@ -884,7 +911,8 @@ later delivery.
   `POST /api/v1/analytics/query` with the metric set,
   `dimensions=["model"]`, `granularity="hour"`, and an ISO-8601 UTC
   `time_range`. The provider caps `limit` at 10000 (a larger value is a 400),
-  so the adapter sends that cap. It re-buckets each hour row into the local hour and local day
+  so the adapter sends that cap. It maps each row's provider-dated model id to
+  the bare catalog id, re-buckets each hour row into the local hour and local day,
   and writes `source='openrouter'`, `basis='provider_aggregate'`,
   `cost_basis='real'`; latency and throughput come from p50. A successful pull
   deletes and rewrites its window (an empty success clears it); a missing key,

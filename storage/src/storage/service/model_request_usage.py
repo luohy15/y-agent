@@ -46,19 +46,28 @@ def _counter(value):
     return value
 
 
+def used_aliases(catalog: dict | None = None) -> dict[str, str]:
+    """The dated -> plain map used by every ledger write (one fetch per batch)."""
+    return model_pricing.alias_map(
+        catalog if catalog is not None else model_pricing.fetch_catalog())
+
+
 def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: str | None,
               model: str, request_id: str, chat_id: str | None = None,
               input_tokens=None, output_tokens=None, cache_read_tokens=None,
               cache_write_tokens=None, duration_ms=None, estimate: bool = True,
-              catalog: dict | None = None) -> dict | None:
+              catalog: dict | None = None,
+              aliases: dict | None = None) -> dict | None:
     """One normalized ledger row, or None when required identity is unusable.
 
     A NULL counter stays NULL. `estimate=False` records cost `unknown` without
-    touching the catalog (agy / subscription turns).
+    pricing (agy / subscription turns). `aliases` canonicalizes the model id to
+    the bare catalog id before pricing.
     """
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
         return None
+    model = model_pricing.canonical_usage_model(model, aliases)
     counters = {
         "input_tokens": _counter(input_tokens),
         "output_tokens": _counter(output_tokens),
@@ -140,12 +149,19 @@ def record_rows(rows: list[dict]) -> int:
         return 0
 
 
-def record_transcript_rows(user_id: int, kept: list[dict]) -> int:
-    """Ledger rows for transcript-upload rows that passed attribution."""
+def record_transcript_rows(user_id: int, kept: list[dict],
+                           aliases: dict | None = None) -> int:
+    """Ledger rows for transcript-upload rows that passed attribution.
+
+    The caller may pass the alias map it already built for the same upload so
+    the catalog lookup runs once; omitted, it is built here.
+    """
     public = _public_user_id(user_id)
     if not public:
         return 0
     catalog = model_pricing.fetch_catalog()
+    if aliases is None:
+        aliases = used_aliases(catalog)
     rows = []
     for row in kept:
         rows.append(build_row(
@@ -162,6 +178,7 @@ def record_transcript_rows(user_id: int, kept: list[dict]) -> int:
             cache_read_tokens=row.get("cache_read_tokens"),
             cache_write_tokens=row.get("cache_creation_tokens"),
             catalog=catalog,
+            aliases=aliases,
         ))
     return record_rows(rows)
 
@@ -178,6 +195,7 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
     else:
         source = _source_for_chat(user_id, chat_id)
         estimate = True
+    catalog = model_pricing.fetch_catalog()
     row = build_row(
         user_id=public,
         occurred_at=requested_at,
@@ -192,7 +210,8 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         cache_read_tokens=counters.get("cache_read_tokens"),
         cache_write_tokens=counters.get("cache_creation_tokens"),
         estimate=estimate,
-        catalog=model_pricing.fetch_catalog() if estimate else None,
+        catalog=catalog,
+        aliases=used_aliases(catalog),
     )
     return record_rows([row])
 
@@ -221,6 +240,7 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
         return 0
     counters = _inline_counters(usage)
     occurred = datetime.now(timezone.utc)
+    catalog = model_pricing.fetch_catalog()
     row = build_row(
         user_id=public,
         occurred_at=occurred,
@@ -235,6 +255,7 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
         cache_read_tokens=counters["cache_read_tokens"],
         cache_write_tokens=counters["cache_write_tokens"],
         duration_ms=duration_ms,
-        catalog=model_pricing.fetch_catalog(),
+        catalog=catalog,
+        aliases=used_aliases(catalog),
     )
     return record_rows([row])

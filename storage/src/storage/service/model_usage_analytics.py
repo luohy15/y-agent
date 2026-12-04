@@ -25,6 +25,7 @@ import httpx
 from loguru import logger
 
 from storage.repository import model_usage_window as repo
+from storage.service import model_pricing
 from storage.service import model_usage_window as windows
 from storage.util import local_today
 
@@ -103,8 +104,14 @@ def _bucket_totals() -> dict:
     }
 
 
-def _fold(rows: list[dict], tz) -> dict[tuple, dict]:
-    """(grain, window_start, model) -> summed totals, re-bucketed local."""
+def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict]:
+    """(grain, window_start, model) -> summed totals, re-bucketed local.
+
+    The provider reports its catalog `canonical_slug` (a dated snapshot id), so
+    `aliases` rewrites it to the bare catalog id before bucketing. `aliases is
+    None` means the catalog could not be read: the provider id is written
+    unchanged.
+    """
     buckets: dict[tuple, dict] = {}
     for item in rows:
         if not isinstance(item, dict):
@@ -113,6 +120,8 @@ def _fold(rows: list[dict], tz) -> dict[tuple, dict]:
         model = item.get("model")
         if when is None or not isinstance(model, str) or not model:
             continue
+        if aliases is not None:
+            model = model_pricing.canonical_usage_model(model, aliases)
         local = when.astimezone(tz)
         prompt = _int(item.get("tokens_prompt"))
         cached = _int(item.get("cached_tokens"))
@@ -231,7 +240,10 @@ def sync_analytics(user_id: int, days: int | None = None,
             client.close()
 
     tz = windows._tz()
-    out = _rows_for(_fold(rows, tz))
+    # One catalog fetch per sync; a failed fetch leaves provider ids unchanged.
+    catalog = model_pricing.fetch_catalog()
+    aliases = model_pricing.alias_map(catalog) if catalog else None
+    out = _rows_for(_fold(rows, tz, aliases))
     # This source is exclusively ours, so a successful pull is authoritative
     # for the window: delete then insert, which also drops a model that lost
     # all traffic. An empty success clears the window truthfully.

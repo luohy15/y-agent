@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from loguru import logger
 
 from storage.repository import chat_model_activity as repo
+from storage.service import model_pricing
 from storage.service import user_preference as user_pref_service
 from storage.util import _time_filter_tz, get_unix_timestamp, local_today
 
@@ -24,8 +25,10 @@ FACT_VERSION = 2
 SYNC_OVERLAP_MS = 5 * 60 * 1000
 
 
-def usage_model_id(chat_model: str) -> str:
-    return CHAT_MODEL_ALIASES.get(chat_model, chat_model)
+def usage_model_id(chat_model: str, aliases: dict | None = None) -> str:
+    """The usage model id: static chat aliases, then the catalog canonicalizer."""
+    resolved = CHAT_MODEL_ALIASES.get(chat_model, chat_model)
+    return model_pricing.canonical_usage_model(resolved, aliases)
 
 
 def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, int] | None:
@@ -51,7 +54,8 @@ def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, in
     return local.date(), local.hour
 
 
-def attribute_messages(messages: list[dict], tz_name: str | None = None) -> list[dict]:
+def attribute_messages(messages: list[dict], tz_name: str | None = None,
+                       aliases: dict | None = None) -> list[dict]:
     """Fold one transcript into `(usage_date, usage_hour, model)` fact rows.
 
     Every attributed assistant message is one observed Request on its local
@@ -86,7 +90,7 @@ def attribute_messages(messages: list[dict], tz_name: str | None = None) -> list
             continue
         usage_date, usage_hour = bucket
 
-        key = (usage_date, usage_hour, usage_model_id(model.strip()))
+        key = (usage_date, usage_hour, usage_model_id(model.strip(), aliases))
         fact = facts.setdefault(key, {"turns": 0, "requests": 0})
         fact["requests"] += 1
         if pending_prompt:
@@ -122,8 +126,9 @@ def recompute_for_chat(
     json_content: str,
     *,
     tz_name: str | None = None,
+    aliases: dict | None = None,
 ) -> int:
-    rows = attribute_messages(_messages(json_content), tz_name)
+    rows = attribute_messages(_messages(json_content), tz_name, aliases)
     return repo.recompute_for_chat(user_id, chat_id, rows)
 
 
@@ -139,7 +144,8 @@ def _stored_fact_version(user_id: int) -> int:
     return int(value.get("version") or 0) if isinstance(value, dict) else 0
 
 
-def _recompute_if_stale(user_id: int, tz_name: str | None = None) -> dict:
+def _recompute_if_stale(user_id: int, tz_name: str | None = None,
+                        aliases: dict | None = None) -> dict:
     """Rebuild the agy chats once after a fact-shape change, then stamp it.
 
     Derived from stored messages, so the pass is idempotent; the version stamp
@@ -151,7 +157,7 @@ def _recompute_if_stale(user_id: int, tz_name: str | None = None) -> dict:
     result = repo.recompute_backend_chats(
         user_id,
         "agy",
-        lambda json_content: attribute_messages(_messages(json_content), tz_name),
+        lambda json_content: attribute_messages(_messages(json_content), tz_name, aliases),
     )
     user_pref_service.upsert_preference(
         user_id, FACT_VERSION_KEY, {"version": FACT_VERSION},
@@ -163,14 +169,15 @@ def _recompute_if_stale(user_id: int, tz_name: str | None = None) -> dict:
     return {"status": "recomputed", "version": FACT_VERSION, **result}
 
 
-def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None) -> dict:
+def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None,
+         aliases: dict | None = None) -> dict:
     """Incrementally recompute changed chats, then sweep deleted-chat facts.
 
     A new installation starts from the current revision rather than treating an
     incidental oldest chat as complete history. Historical coverage is created
     only by the explicit backfill command.
     """
-    fact_recompute = _recompute_if_stale(user_id, tz_name)
+    fact_recompute = _recompute_if_stale(user_id, tz_name, aliases)
     through_unix = get_unix_timestamp()
     stored_watermark = _watermark(user_id)
     initialized = stored_watermark > 0 or since_unix is not None
@@ -186,7 +193,7 @@ def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None
             user_id,
             scan_from,
             through_unix,
-            lambda json_content: attribute_messages(_messages(json_content), tz_name),
+            lambda json_content: attribute_messages(_messages(json_content), tz_name, aliases),
         )
     except Exception as exc:
         logger.warning("chat_model_activity: incremental sync failed: {}", exc)
@@ -207,6 +214,7 @@ def backfill(
     to_date: date,
     *,
     tz_name: str | None = None,
+    aliases: dict | None = None,
 ) -> dict:
     """Recompute every chat, retaining only facts in an inclusive date window."""
     if to_date < from_date:
@@ -217,7 +225,7 @@ def backfill(
     while batch := repo.list_chat_batch(user_id, after_id):
         for row_id, chat_id, json_content in batch:
             activity = [
-                row for row in attribute_messages(_messages(json_content), tz_name)
+                row for row in attribute_messages(_messages(json_content), tz_name, aliases)
                 if from_date <= row["usage_date"] <= to_date
             ]
             rows += repo.recompute_for_chat(
@@ -249,7 +257,8 @@ def backfill(
     }
 
 
-def backfill_days(user_id: int, days: int, *, tz_name: str | None = None) -> dict:
+def backfill_days(user_id: int, days: int, *, tz_name: str | None = None,
+                  aliases: dict | None = None) -> dict:
     if days < 1:
         raise ValueError("days must be at least 1")
     to_date = local_today(tz_name)
@@ -258,6 +267,7 @@ def backfill_days(user_id: int, days: int, *, tz_name: str | None = None) -> dic
         to_date - timedelta(days=days - 1),
         to_date,
         tz_name=tz_name,
+        aliases=aliases,
     )
 
 

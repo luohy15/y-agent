@@ -340,16 +340,20 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
             kept.append(row)
         else:
             checked["rejected"].append(_reason(row["index"], "chat_not_resolved"))
+    from storage.service import model_pricing
+    from storage.service import model_request_usage as ledger
+
+    # One catalog lookup per upload, reused for the stored rows and the ledger.
+    aliases = ledger.used_aliases()
     for row in kept:
         # Attribution was checked above. It is not a column.
         for key in ("index", "attribution", "trace_id"):
             row.pop(key, None)
+        row["model"] = model_pricing.canonical_usage_model(row["model"], aliases)
     stored = repo.upsert_rows(user_id, kept)
     # Write-through the durable request ledger (todo 4570). A ledger failure is
     # logged inside the service and never fails the upload.
-    from storage.service import model_request_usage as ledger
-
-    ledger.record_transcript_rows(user_id, kept)
+    ledger.record_transcript_rows(user_id, kept, aliases=aliases)
     return {
         "accepted": stored["accepted"],
         "rejected": checked["rejected"],

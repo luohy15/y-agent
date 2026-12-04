@@ -3,6 +3,7 @@ import json
 import click
 
 from storage.service import chat_model_activity as activity_service
+from storage.service import model_request_usage as ledger_service
 from storage.service.user import get_cli_user_id
 
 
@@ -13,7 +14,10 @@ from storage.service.user import get_cli_user_id
 def backfill_activity(days: int, user_id: int | None, as_json: bool):
     """Rebuild y-agent chat session and answered-turn activity for N days."""
     target_user_id = user_id or get_cli_user_id()
-    result = activity_service.backfill_days(target_user_id, days)
+    result = activity_service.backfill_days(
+        target_user_id, days,
+        aliases=ledger_service.used_aliases(),
+    )
     if as_json:
         click.echo(json.dumps(result, indent=2))
         return

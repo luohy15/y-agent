@@ -7,6 +7,7 @@ import httpx
 from storage.dto.bot import BotConfig, backend_entries_of
 from storage.repository import bot_config as bot_repo
 from storage.repository import model_context_window as window_repo
+from storage.service.model_pricing import strip_routing_suffix
 
 
 def normalize_model_name(model) -> Optional[str]:
@@ -25,7 +26,11 @@ def get_context_window(model) -> Optional[int]:
     name = normalize_model_name(model)
     if name is None:
         return None
-    return window_repo.get_by_model(name)
+    base = strip_routing_suffix(name)
+    found = window_repo.get_by_model(base)
+    if found is None and base != name:
+        found = window_repo.get_by_model(name)
+    return found
 
 
 def collect_models(configs: list[BotConfig]) -> list[str]:
@@ -62,6 +67,7 @@ def fetch_catalog() -> dict[str, int]:
 
 
 def match_catalog_id(model: str, catalog: dict[str, int]) -> tuple[str | None, str]:
+    model = strip_routing_suffix(model)
     if model in catalog:
         return model, "exact"
     matches = [key for key in catalog if key.endswith("/" + model) and ":" not in key and not key.startswith("~")]
