@@ -883,7 +883,8 @@ later delivery.
   `GET /api/v1/analytics/meta` (the `model` dimension is present) and
   `POST /api/v1/analytics/query` with the metric set,
   `dimensions=["model"]`, `granularity="hour"`, and an ISO-8601 UTC
-  `time_range`. It re-buckets each hour row into the local hour and local day
+  `time_range`. The provider caps `limit` at 10000 (a larger value is a 400),
+  so the adapter sends that cap. It re-buckets each hour row into the local hour and local day
   and writes `source='openrouter'`, `basis='provider_aggregate'`,
   `cost_basis='real'`; latency and throughput come from p50. A successful pull
   deletes and rewrites its window (an empty success clears it); a missing key,

@@ -45,7 +45,10 @@ METRICS = [
     "p50_throughput",
 ]
 
-MAX_ROWS = 100000
+# The provider rejects `limit` above 10000 with a 400, so this is a hard cap,
+# not a safety margin. A window that needs more rows is silently truncated by
+# the provider (logged as a warning below) until pagination exists.
+MAX_ROWS = 10000
 TIMEOUT_SECONDS = 60
 
 # Analytics history is pulled for this many local days by the go-forward sync.
