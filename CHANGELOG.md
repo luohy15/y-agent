@@ -26,6 +26,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **Bot resolution always names a bot (4593)**: `y bot resolve` and `GET /api/chat/bot-resolution` now always return a bot name — the policy route when one applies, otherwise the default bot — with a new `source` field (`policy`/`default`/`none`); an empty answer remains only for a subscription node and the existing explicit tier/effort/backend and stored-bot guards. Creation paths are unchanged (print-only contract).
 
+- **Two-bot lineage (4594)**: the `bot_resolution` policy row is now exactly `{"default": "deepseek", "fast": "deepseek-fast"}`. `manager` resolves to `fast` and every other class to `default`, at any clock; the DeepSeek peak window, the `speed`/`nitro` route split, `speed_when`, `nitro_for` and the `trace` class are deleted, so `y bot resolve` and `GET /api/chat/bot-resolution` carry `bot`/`source`/`class`/`policy` only. **Schema break, no migration**: the old 5-key row and the legacy `fast`/`fast_for`/`fast_when` row are rejected, which reads as policy off and names `deepseek` for everyone until the 2-key row is written with `y bot policy set --default deepseek --fast deepseek-fast`.
+
 - **README refresh (4525)**: the README now describes the four agent CLI backends (`claude_code`, `codex`, `pi`, `agy`), the channel gateway, the current default setup, and the execution-node choice.
 
 - **Direct OpenRouter path (4570)**: bots talk to their provider directly. `OPENROUTER_API_KEY` is the inference, voice-transcription and balance key, and the new `OPENROUTER_MANAGEMENT_KEY` powers usage analytics (both API and worker). `OpenRouterInferenceApiKey`, `Y_AGENT_RELAY_CREDENTIAL_MODE` and `Y_AGENT_RELAY_ORIGINS` are removed from deployment.

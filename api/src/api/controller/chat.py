@@ -1,7 +1,6 @@
 import asyncio
 import json
 import time
-from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -466,15 +465,12 @@ async def get_bot_resolution(
     from storage.service import bot_resolution
 
     user_id = _get_user_id(request)
-    now = datetime.now(timezone.utc)
     probe = {"role": role, "skill": skill, "trace_id": trace_id, "execution_target": on}
-    decision = bot_resolution.resolve_new_chat(user_id, probe, now=now)
+    decision = bot_resolution.resolve_new_chat(user_id, probe)
     return {
         "bot": decision["bot"] if decision else None,
         "source": decision["source"] if decision else "none",
-        "route": decision["route"] if decision else None,
         "class": bot_resolution.classify_chat(probe),
-        "peak": bot_resolution.is_official_peak(now),
         "policy": bot_resolution.load_policy(user_id),
     }
 
