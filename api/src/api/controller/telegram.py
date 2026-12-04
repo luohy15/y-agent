@@ -754,7 +754,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
     user_msg = Message.from_dict(msg_dict)
 
     def build(chat_id: str):
-        return ChatDTO(
+        chat = ChatDTO(
             id=chat_id,
             create_time=timestamp,
             update_time=timestamp,
@@ -762,6 +762,9 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
             role=role,
             running=True,
         )
+        from storage.service import auto_speed
+        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(user.id, chat))
+        return chat
 
     chat = await chat_service.insert_generated_chat(user.id, build)
     chat_id = chat.id

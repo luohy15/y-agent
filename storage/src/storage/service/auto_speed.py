@@ -1,4 +1,4 @@
-"""Automatic DeepSeek route selection for a new chat (todo 4578).
+"""Creation-time automatic DeepSeek route selection (todo 4578).
 
 Three routes share one policy row in ``user_preference`` key ``bot_auto_speed``:
 
@@ -7,18 +7,21 @@ Three routes share one policy row in ``user_preference`` key ``bot_auto_speed``:
   ``speed_when`` matches the clock (the DeepSeek peak by default);
 - ``nitro``: the classes in ``nitro_for`` use it regardless of the clock.
 
-The choice is made once per chat, before the first launch, from chat metadata
-(role / skill / trace) plus the DeepSeek peak clock. Deleting the policy row
-turns the feature off. Everything here is pure except one preference read, and
-no function raises: a legacy or malformed policy disables the feature with one
-warning.
+The choice is made once, when a new chat row is created, from chat metadata
+(role / skill / trace) plus the DeepSeek peak clock. The worker only runs the
+bot stored on the chat. Deleting the policy row turns the feature off.
+Everything here is pure except preference / bot / node reads, and no function
+raises: a legacy, malformed or unavailable policy disables the feature.
 """
 
-import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Mapping, Optional
 
-logger = logging.getLogger(__name__)
+from loguru import logger
+
+from storage.service import bot_config as bot_service
+from storage.service import user_preference as pref_service
+from storage.service import vm_config as vm_service
 
 POLICY_KEY = "bot_auto_speed"
 
@@ -32,6 +35,9 @@ LEGACY_FIELDS = ("fast", "fast_for", "fast_when")
 # 09:00-12:00 and 14:00-18:00. Official pricing doubles here, so the speed
 # route's premium is smallest; CN holidays are deliberately not modeled.
 _PEAK_HOURS = ((1, 4), (6, 10))
+
+# Relay pointer chains longer than this are treated as unrunnable.
+_MAX_REF_DEPTH = 5
 
 
 def _field(chat: Any, name: str) -> Any:
@@ -79,28 +85,8 @@ def classify_chat(chat: Any) -> Optional[str]:
     return None
 
 
-def eligible(chat: Any, *, explicit_bot: Optional[str] = None, bot_tier: Optional[str] = None,
-             explicit_effort: Optional[str] = None, auth_mode: Optional[str] = "relay",
-             inline: bool = False) -> bool:
-    """Whether a chat may be auto-routed at all.
-
-    Any caller choice wins: an explicit bot, tier or effort, or a chat that
-    already has a stored bot or backend, is never auto-switched. Subscription
-    auth and inline backends are out of scope.
-    """
-    if auth_mode not in (None, "", "relay"):
-        return False
-    if inline:
-        return False
-    if explicit_bot or bot_tier or explicit_effort:
-        return False
-    if _field(chat, "bot_name") or _field(chat, "backend"):
-        return False
-    return classify_chat(chat) is not None
-
-
 def _warn(reason: str) -> None:
-    logger.warning("auto-speed policy ignored: %s", reason)
+    logger.warning("auto-speed policy ignored: {}", reason)
 
 
 def _validate_policy(value: Any) -> Optional[Dict[str, Any]]:
@@ -143,13 +129,11 @@ def _validate_policy(value: Any) -> Optional[Dict[str, Any]]:
 def load_policy(user_id: int) -> Optional[Dict[str, Any]]:
     """Read and validate the owner's policy; None means the feature is off."""
     try:
-        from storage.service import user_preference as pref_service
-
         row = pref_service.get_preference(user_id, POLICY_KEY)
         if row is None or row.value is None:
             return None
         return _validate_policy(row.value)
-    except Exception as exc:  # noqa: BLE001 - a bad policy must not fail a launch
+    except Exception as exc:  # noqa: BLE001 - a bad policy must not fail a create
         _warn(f"cannot read preference: {type(exc).__name__}: {exc}")
         return None
 
@@ -168,8 +152,7 @@ def decide(user_id: int, chat: Any, now: Optional[datetime] = None,
 
     ``nitro_for`` classes skip the clock; every other class uses ``speed`` when
     ``speed_when`` matches the current instant and stays on ``economy``
-    otherwise. Availability is the caller's name-pin resolution, so no bot pool
-    is read here. One policy read unless the caller passes the loaded policy.
+    otherwise. One policy read unless the caller passes the loaded policy.
     """
     try:
         policy = policy if policy is not None else load_policy(user_id)
@@ -184,6 +167,105 @@ def decide(user_id: int, chat: Any, now: Optional[datetime] = None,
         if _time_matches(policy["speed_when"], now):
             return "speed"
         return None
-    except Exception as exc:  # noqa: BLE001 - decision must not fail a launch
+    except Exception as exc:  # noqa: BLE001 - decision must not fail a create
         _warn(f"decision failed: {type(exc).__name__}: {exc}")
         return None
+
+
+def _node_auth_mode(user_id: int, execution_target: Optional[str]) -> str:
+    """Auth mode of the chat's execution node; an absent mode reads as relay."""
+    name = vm_service.normalize_node_name(execution_target)
+    node = vm_service.get_config(user_id, name)
+    if node is None or node.auth_mode not in ("relay", "subscription"):
+        return "relay"
+    return node.auth_mode
+
+
+def _route_bot_config(user_id: int, name: str):
+    """Resolve a policy route name to an enabled bot, following relay pointers.
+
+    Returns None when the row is missing, disabled, or the chain is circular or
+    deeper than ``_MAX_REF_DEPTH``: an unavailable route keeps the default bot.
+    """
+    visited = set()
+    current = name
+    for _ in range(_MAX_REF_DEPTH):
+        config = bot_service.get_config(user_id, current)
+        if config is None or not config.enabled:
+            return None
+        ref = getattr(config, "ref_bot_name", None)
+        if not ref:
+            return config
+        if ref in visited:
+            return None
+        visited.add(ref)
+        current = ref
+    return None
+
+
+def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = None,
+                     bot_tier: Optional[str] = None, effort: Optional[str] = None,
+                     backend: Optional[str] = None,
+                     now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """One creation-time routing decision.
+
+    Returns ``{bot, route, class, peak}`` or None for no override. An explicit
+    bot that differs from this decision is a caller pin and wins; one that
+    names the same bot (a dispatcher passing the resolver's own output) is the
+    same auto route. An explicit tier, effort or backend always wins, as does
+    a chat that already carries a bot or backend. Subscription nodes and
+    unclassifiable chats never route. A missing policy, an unavailable route
+    bot or any read failure is a fail-open None.
+    """
+    try:
+        if bot_tier or effort or backend:
+            return None
+        if _field(chat, "bot_name") or _field(chat, "backend"):
+            return None
+        chat_class = classify_chat(chat)
+        if chat_class is None:
+            return None
+        if _node_auth_mode(user_id, _field(chat, "execution_target")) != "relay":
+            return None
+        policy = load_policy(user_id)
+        if not policy:
+            return None
+        now = now if now is not None else datetime.now(timezone.utc)
+        route = decide(user_id, chat, now, policy=policy)
+        if not route:
+            return None
+        config = _route_bot_config(user_id, policy[route])
+        if config is None:
+            logger.info(
+                "auto-speed route {} bot {} is unavailable for user {}; keeping default",
+                route, policy[route], user_id,
+            )
+            return None
+        if explicit_bot and explicit_bot != config.name:
+            return None
+        decision = {
+            "bot": config.name,
+            "route": route,
+            "class": chat_class,
+            "peak": is_official_peak(now),
+        }
+        logger.info(
+            "auto-speed chat={} class={} peak={} route={} bot={}",
+            _field(chat, "id"), decision["class"], decision["peak"], route, decision["bot"],
+        )
+        return decision
+    except Exception as exc:  # noqa: BLE001 - routing must not fail a create
+        _warn(f"resolution failed: {type(exc).__name__}: {exc}")
+        return None
+
+
+def apply_to_new_chat(chat: Any, decision: Optional[Dict[str, Any]]) -> None:
+    """Persist a routing decision on a new chat DTO; no-op without one.
+
+    The drawn origin is the tier2 default, so recording the auto route as
+    tier2 keeps it distinguishable from a user tier0 escalation.
+    """
+    if not decision:
+        return
+    chat.bot_name = decision["bot"]
+    chat.tier = "tier2"

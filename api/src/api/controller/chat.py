@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from datetime import datetime, timezone
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -445,13 +446,44 @@ async def get_bot_options(request: Request):
     ]
 
 
+@router.get("/bot-resolution")
+async def get_bot_resolution(
+    request: Request,
+    role: Optional[str] = None,
+    skill: Optional[str] = None,
+    trace_id: Optional[str] = None,
+    on: Optional[str] = None,
+):
+    """Preview the creation-time auto-speed decision (todo 4578).
+
+    A dispatcher that would otherwise assess a tier calls this first; when a
+    bot name comes back it passes it as --bot and omits --tier. The probe
+    carries the same metadata the creation sites use, so the answer matches
+    what a new chat with those inputs would record.
+    """
+    from storage.service import auto_speed
+
+    user_id = _get_user_id(request)
+    now = datetime.now(timezone.utc)
+    probe = {"role": role, "skill": skill, "trace_id": trace_id, "execution_target": on}
+    decision = auto_speed.resolve_new_chat(user_id, probe, now=now)
+    return {
+        "bot": decision["bot"] if decision else None,
+        "route": decision["route"] if decision else None,
+        "class": auto_speed.classify_chat(probe),
+        "peak": auto_speed.is_official_peak(now),
+        "policy": auto_speed.load_policy(user_id),
+    }
+
+
 @router.post("")
 async def post_create_chat(req: CreateChatRequest, request: Request):
     user_id = _get_user_id(request)
     _admit_bot_pin(user_id, req.bot_name, req.bot_tier)
+    reasoning_effort = _normalize_reasoning_effort(req.reasoning_effort)
     # Reject an unsupported effort before image upload or any chat write.
     _admit_launch_effort(
-        user_id, _normalize_reasoning_effort(req.reasoning_effort),
+        user_id, reasoning_effort,
         bot_name=req.bot_name, bot_tier=req.bot_tier, backend=req.backend,
     )
     # Caller-supplied ids: single attempt, ChatIdCollision → 409.
@@ -487,6 +519,11 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     stored_target = stored_execution_target(admitted)
     if stored_target:
         chat.execution_target = stored_target
+    from storage.service import auto_speed
+    auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(
+        user_id, chat, explicit_bot=req.bot_name, bot_tier=req.bot_tier,
+        effort=reasoning_effort, backend=req.backend,
+    ))
     from storage.repository import chat as chat_repo
     await chat_repo.save_chat(user_id, chat)
 
@@ -742,6 +779,11 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             backend=pinned_backend,
             running=True,
         )
+        from storage.service import auto_speed
+        auto_speed.apply_to_new_chat(chat, auto_speed.resolve_new_chat(
+            user_id, chat, explicit_bot=req.bot_name, bot_tier=req.bot_tier,
+            effort=reasoning_effort, backend=req.backend,
+        ))
         return chat
 
     # Use insert_generated_chat so role/skill/running land on the first write
