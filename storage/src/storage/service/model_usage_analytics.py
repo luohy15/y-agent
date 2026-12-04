@@ -19,7 +19,7 @@ that source only when this adapter produced no rows (see
 """
 
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 from loguru import logger
@@ -209,7 +209,7 @@ def sync_analytics(user_id: int, days: int | None = None,
                 "reason": "unknown_user", "rows": 0}
 
     depth = max(1, int(days or windows.FORWARD_DAYS))
-    today = date.fromisoformat(local_today())
+    today = local_today()
     first = today - timedelta(days=depth - 1)
     start = windows.day_start_utc(first)
     end = windows.day_start_utc(today + timedelta(days=1))
