@@ -1484,6 +1484,9 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
 
     The model and effort travel in the launch patch, not this env. dsh reads
     `DEEPSEEK_BASE_URL` (Anthropic Messages root) and `DEEPSEEK_API_KEY`.
+    The default `DSH_HOME` keeps a leading `~/` so the launch expands it in the
+    node's home: this process may be a Lambda worker whose `$HOME` is not the
+    execution node's home.
     """
     resolved_base = base_url if base_url is not None else getattr(bot_config, "base_url", "")
     api_key = (getattr(bot_config, "api_key", "") or "").strip()
@@ -1498,7 +1501,7 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
         "TZ": os.getenv("Y_AGENT_TIMEZONE") or "Asia/Shanghai",
         **_workspace_env(),
         "DSH_PERMISSION_MODE": "danger-full-access",
-        "DSH_HOME": dsh_home or os.path.expanduser("~/.y-agent/dsh"),
+        "DSH_HOME": dsh_home or "~/.y-agent/dsh",
         "DEEPSEEK_BASE_URL": provider_base_url(
             resolved_base, "dsh", getattr(bot_config, "api_key", None),
         ),

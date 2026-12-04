@@ -476,6 +476,20 @@ def upload_steer_images(client, chat_id: str, msg_id: str,
                 pass
 
 
+def _export_env(key: str, value) -> str:
+    """One export statement; a leading ``~/`` resolves in the node's home.
+
+    The worker may run on Lambda, whose ``$HOME`` is not the execution node's
+    home, so a launching path such as dsh's default ``DSH_HOME`` must expand
+    where the process actually runs. The remainder stays single-quoted.
+    """
+    if isinstance(value, str) and value.startswith("~/"):
+        return f"export {key}=$HOME{_shell_quote(value[1:])};"
+    if value == "~":
+        return f"export {key}=$HOME;"
+    return f"export {key}={_shell_quote(value)};"
+
+
 def assemble_inner(
     *,
     env,
@@ -492,6 +506,8 @@ def assemble_inner(
 
     ``unset_env`` is emitted before any export so a stale tmux environment
     cannot keep relay credentials that this launch intentionally dropped.
+    An env value that starts with ``~/`` is expanded on the node (see
+    ``_export_env``), not in the worker.
     """
     inner_parts = ["unset TMUX;"]
     if unset_env:
@@ -506,7 +522,7 @@ def assemble_inner(
         inner_parts.append(f"trap {_shell_quote(cleanup)} EXIT;")
     if env:
         for key, value in env.items():
-            inner_parts.append(f"export {key}={_shell_quote(value)};")
+            inner_parts.append(_export_env(key, value))
     if cwd:
         inner_parts.append(f"cd {_shell_quote(cwd)} &&")
     finish = (
