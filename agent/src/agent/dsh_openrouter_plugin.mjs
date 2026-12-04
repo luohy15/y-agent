@@ -24,6 +24,11 @@
 export const name = 'dsh-openrouter-usage'
 
 const ORIGIN = 'https://openrouter.ai'
+// The Cloudflare AI Gateway OpenRouter passthrough (`.../v1/<id>/<gateway>/openrouter`)
+// forwards the same Messages stream, null counters included, so a bot routed
+// through the gateway needs the same normalization.
+const GATEWAY_HOST = 'gateway.ai.cloudflare.com'
+const GATEWAY_SUFFIX = '/openrouter'
 const MESSAGES_PATH = '/v1/messages'
 const NULL_COUNTERS = [
   [/"cache_read_input_tokens"\s*:\s*null/gu, '"cache_read_input_tokens":0'],
@@ -37,7 +42,13 @@ function isTarget(input, response) {
   } catch {
     return false
   }
-  return url.origin === ORIGIN && url.pathname.endsWith(MESSAGES_PATH) &&
+  const onOpenRouter = url.origin === ORIGIN
+  // The gateway's own path ends with the gateway name; the route suffix is
+  // this launch's provider base (`.../openrouter`), not the request path.
+  const mountIndex = url.pathname.indexOf(MESSAGES_PATH)
+  const mountPath = (mountIndex === -1 ? url.pathname : url.pathname.slice(0, mountIndex)).replace(/\/+$/u, '')
+  const onGateway = url.hostname === GATEWAY_HOST && mountPath.endsWith(GATEWAY_SUFFIX)
+  return (onOpenRouter || onGateway) && mountIndex !== -1 &&
     (response.headers.get('content-type') ?? '').includes('text/event-stream')
 }
 
