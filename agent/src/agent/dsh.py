@@ -35,7 +35,7 @@ from loguru import logger
 
 from storage.entity.dto import Message
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-from agent import dsh_openrouter, dsh_steer
+from agent import dsh_openrouter, dsh_prompt, dsh_steer
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
@@ -395,6 +395,8 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
     normalizer, because the adapter rejects OpenRouter's null cache counters.
     The official DeepSeek route keeps the requested effort and needs neither.
     The inserted plugins are anchored beside the patch file by the loader.
+    The prompt plugin adds one positive statement that every bash call already
+    starts in the session's working directory (todo 4592).
     """
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
@@ -421,6 +423,8 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
         f"      name: {dsh_steer.plugin_name(chat_id)}",
         "      config:",
         f"        dir: {dsh_steer.spool_dir(chat_id)}",
+        "    - id: y-agent-prompt",
+        f"      name: {dsh_prompt.plugin_name(chat_id)}",
     ])
     return "\n".join(lines) + "\n"
 
@@ -443,6 +447,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
 
     def setup(client, chat_id, prompt, images):
         _write_patch(client, chat_id, model, effort, openrouter)
+        dsh_prompt.install(client, chat_id)
         dsh_steer.install(client, chat_id)
         if openrouter:
             dsh_openrouter.install(client, chat_id)
