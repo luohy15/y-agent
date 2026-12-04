@@ -5,6 +5,7 @@ import mimetypes
 import os
 import re
 import threading
+import time
 
 from loguru import logger
 
@@ -449,6 +450,39 @@ def _inline_runner(backend: str):
     return None
 
 
+def _inline_model(backend: str, bot_config) -> str:
+    """The model id an inline runner resolves for this bot (todo 4570)."""
+    try:
+        if backend == "perplexity":
+            from agent.perplexity import resolve_model
+        elif backend == "openai":
+            from agent.openai_chat import resolve_model
+        else:
+            from agent.xai_search import resolve_model
+        return resolve_model(getattr(bot_config, "model", None))
+    except Exception:
+        return (getattr(bot_config, "model", None) or "").strip()
+
+
+def _record_inline_ledger(user_id: int, chat_id: str, backend: str, bot_config,
+                          result, duration_ms: int) -> None:
+    """Write one request-ledger row for an inline call. Never raises.
+
+    The inline runners return their provider `usage` dict; the ledger records
+    it as `basis=local_http`. A missing usage dict still leaves a row so the
+    call is visible with NULL counters.
+    """
+    try:
+        from storage.service import model_request_usage as ledger
+        usage = result.get("usage") if isinstance(result, dict) else None
+        ledger.record_inline(
+            user_id, chat_id, backend, _inline_model(backend, bot_config),
+            usage if isinstance(usage, dict) else {}, duration_ms,
+        )
+    except Exception as exc:  # noqa: BLE001 - usage must not fail the turn
+        logger.warning("inline ledger write failed: chat_id={} error={}", chat_id, type(exc).__name__)
+
+
 async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str,
                       post_hooks: list = None, trace_id: str = None,
                       role: str = None) -> None:
@@ -473,7 +507,8 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
 
     error_message = None
     try:
-        await run_backend(
+        started = time.monotonic()
+        result = await run_backend(
             messages,
             bot_config,
             lambda msg: message_callback(chat_id, msg),
@@ -481,6 +516,8 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
             trace_id=trace_id,
             role=role,
         )
+        _record_inline_ledger(user_id, chat_id, backend, bot_config, result,
+                              int((time.monotonic() - started) * 1000))
     except Exception as e:
         # run_chat's handler only appends its error message while the chat is
         # still running, and the clause below clears that flag first, so an
@@ -733,7 +770,6 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
     # relay credential fail the launch instead of running on a bot that was not
     # asked for.
     from storage.crypto.tenant import TenantCryptoError
-    from storage.service.relay_credential import RelayCredentialMissing, resolve_for_launch
 
     try:
         if rebot:
@@ -797,14 +833,12 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
             launch = entry["backend"]
         if explicit_effort:
             resolve_reasoning_effort(selected_inputs, launch)
-        bot_config = resolve_for_launch(user_id, bot_config, entry)
         entry = agent_config.launch_entry(launch, bot_config)
         launch = entry["backend"]
     except Exception as e:
         if explicit_effort or isinstance(e, (
             agent_config.BotAuthModeError,
             agent_config.BackendMismatchError,
-            RelayCredentialMissing,
             TenantCryptoError,
         )):
             _abort_unlaunched(chat, chat_id, user_id, e)

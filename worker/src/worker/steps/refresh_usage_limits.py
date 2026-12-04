@@ -1,7 +1,7 @@
-"""Scheduled action: refresh the persisted subscription limit-window snapshot
-(`user_preference` key `usage_limits_latest`) of every *eligible* user, so
-ordinary `GET /api/usage/limits` reads never touch the VM/SSH/CLI path
-(todo 3226).
+"""Scheduled action: refresh subscription limit-window attempts for every
+*eligible* user, recording `subscription_limit_attempt` /
+`subscription_limit_observation` rows so ordinary `GET /api/usage/limits`
+reads never touch the VM/SSH/CLI path (todo 3226).
 
 Eligibility is explicit and owner-scoped (`agent.usage_limits.
 list_refresh_user_ids`): only users who own a `default` VM config are swept.

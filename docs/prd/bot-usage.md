@@ -10,26 +10,25 @@ status: active
 
 ## Problem Statement
 
-The user's LLM spend flows through a relay (claude-relay-service, "CRS") that
-keeps usage counters only in Redis with short retention: daily buckets expire
-after about 32 days, and nothing outside the relay's own dashboard can answer
-"how many tokens / dollars / requests did each model consume, per day, over
-time". Before this feature, y-agent had no persisted LLM-usage time series at
-all; the only visibility was the relay's dashboard (per-key, ephemeral) and a
-subscription rate-limit scrape that measures something else entirely. The user
-wants usage queryable and chartable alongside the other y-agent subsystems:
-which models dominate spend, how usage trends week over week, and whether a
-given day was heavy or idle, without the numbers silently rolling off. Spend
-history also does not answer the operational question that matters before
-starting another long agent turn: how much of each retained paid subscription
-(GPT (Codex), Grok, and Gemini (agy)) is still available, and when it recovers.
-Claude subscription limits are not part of that status. Those
-provider-native limits need a current status surface of their own rather than
-being inferred from token or dollar totals. They also should not depend on a
-relay: routing limit status through claude-relay-service made the numbers a
-function of a separate service staying deployed, configured, and in sync, and
-it structurally could not answer for a provider the relay had no usage concept
-for at all.
+y-agent is now the only durable record of the user's LLM spend. The relay that
+used to meter this traffic (claude-relay-service, "CRS") kept usage counters
+only in Redis with short retention (daily buckets expired after about 32 days),
+and it is decommissioned: every bot talks to its provider directly. Nothing
+outside y-agent can answer "how many tokens / dollars / requests did each
+model consume, per day, over time", so y-agent must measure each request
+itself: Claude Code transcripts, worker result turns, inline provider
+responses, and OpenRouter's own account analytics. The user wants usage
+queryable and chartable alongside the other y-agent subsystems: which models
+dominate spend, how usage trends week over week, and whether a given day was
+heavy or idle, without the numbers silently rolling off or depending on a
+separate service staying deployed. Spend history also does not answer the
+operational question that matters before starting another long agent turn: how
+much of each retained paid subscription (GPT (Codex), Grok, and Gemini (agy))
+is still available, and when it recovers. Claude subscription limits are not
+part of that status. Those provider-native limits need a current status
+surface of their own rather than being inferred from token or dollar totals,
+and are read directly from each provider, so a provider the relay had no usage
+concept for can still be shown.
 
 Totals also do not explain *why* a session was expensive. A y-agent chat
 re-sends its whole context on every request: the system prompt, AGENTS.md /
@@ -43,46 +42,48 @@ concrete to trim (todo 3844).
 
 ## Solution
 
-y-agent persists a provider-generic per-model daily usage time series in its
-own database and renders it on the bot page. The sync reads today's token,
-cost, and request totals for the user's single sealed relay credential and
-upserts one daily row per model for that user. Refreshes update today's rows
-in place, and history accumulates past the relay's retention window.
-A one-shot admin backfill can
-recover the relay's remaining dated window when the pipeline starts. A thin
-usage API exposes the raw daily rows filtered by the same time grammar the
-finance views use (specific dates, months, quarters, ranges, ytd/mtd/all), plus
-a per-day totals endpoint for the contribution heatmap. The bot page gains a
-Usage view with two modes: Live (donut of model shares with totals in the
-center, a per-model table, and a GitHub-style daily contribution heatmap) and
-Over-time (stacked per-period chart plus a per-model-by-period table with
-daily / weekly / monthly granularity), with a Tokens / Cost / Requests metric
-toggle shared across both.
+y-agent persists a source-neutral request-detail ledger and a merged hour/day
+usage window in its own database and renders them on the bot page. The ledger
+records one row per measured request, write-through from the point that already
+measures it: Claude Code transcript uploads, worker result turns (Codex and
+agy), and inline local HTTP backends. The window is written by one adapter per
+source: OpenRouter account analytics (management key) supplies the real
+per-model cost and latency for OpenRouter-routed traffic, and the ledger
+rollup covers every source without an analytics endpoint (`deepseek`, `agy`,
+`inline`). The window replaces the old separate daily and hourly tables and
+keeps the exact API payload keys the Bot Usage views already read. A one-shot
+history import copies the relay's remaining dated window when the pipeline
+starts. A thin usage API exposes the raw rows filtered by the same time grammar
+the finance views use (specific dates, months, quarters, ranges, ytd/mtd/all),
+plus a per-day totals endpoint for the contribution heatmap. The bot page gains
+a Usage view with two modes: Live (donut of model shares with totals in the
+center, a per-model table, Account balances, subscription limits, and a
+GitHub-style daily contribution heatmap) and Over-time (stacked per-period
+chart plus a per-model-by-period table with daily / weekly / monthly
+granularity), with a Tokens / Cost / Requests metric toggle shared across both.
 
-The Live mode of that bot-page Usage view also presents a current
-subscription-limit status section for GPT (Codex), Grok, and Gemini (agy),
-read **directly from each provider** rather than through any relay. Claude
-subscription limits are not read or shown. Codex still reports rolling
-windows, `five_hour` / `one_week`, in the fetched payload; the Live limits row
-draws the weekly window. Grok reports its current billing period, and Gemini
-(agy) reports weekly and 5-hour windows, both of which the agy cell draws, the
-5-hour window first. Each drawn window shows percent used, percent remaining,
-and a relative remaining time until its reset; freshness and explicit
-unavailable / stale / re-auth states stay at the cell level, and the cell
-header carries `limit reached` or `reset due` only, never a repeated percent.
-The three reads
-run in the `y` CLI **on the user's VM** (stable source IP, already known to
-these vendors), behind one `y usage limits --json`
-envelope. A 30-minute worker
-schedule SSH-execs that command per user, normalizes the result, and persists
-the latest snapshot in `user_preference` (key `usage_limits_latest`, todo
-3226); ordinary `GET /api/usage/limits` polls read only that persisted
-snapshot and never touch VM, SSH, or CLI. No Codex/Grok/agy subscription request
-originates from Lambda: those live reads always run on the VM, and only the
-resulting envelope is persisted. A manual `?refresh=true` still performs one bounded live read
-through the same refresh function the schedule uses. Refresh is independent
-from spend sync because the two datasets have different sources, cadence, and
-failure modes.
+The Live mode also presents a current subscription-limit status section for
+GPT (Codex), Grok, and Gemini (agy), read **directly from each provider**
+rather than through any relay. Claude subscription limits are not read or
+shown. Codex still reports rolling windows, `five_hour` / `one_week`, in the
+fetched payload; the Live limits row draws the weekly window. Grok reports its
+current billing period, and Gemini (agy) reports weekly and 5-hour windows,
+both of which the agy cell draws, the 5-hour window first. Each drawn window
+shows percent used, percent remaining, and a relative remaining time until its
+reset; freshness and explicit unavailable / stale / re-auth states stay at the
+cell level, and the cell header carries `limit reached` or `reset due` only,
+never a repeated percent. The three reads run in the `y` CLI **on the user's
+VM** (stable source IP, already known to these vendors), behind one
+`y usage limits --json` envelope. A 30-minute worker schedule SSH-execs that
+command per user, normalizes the result, and records one attempt plus its
+per-account observations in `subscription_limit_attempt` /
+`subscription_limit_observation`; ordinary `GET /api/usage/limits` polls read
+only the latest successful attempt and never touch VM, SSH, or CLI. No
+Codex/Grok/agy subscription request originates from Lambda: those live reads
+always run on the VM, and only the resulting envelope is persisted. A manual
+`?refresh=true` still performs one bounded live read through the same refresh
+function the schedule uses. Refresh is independent from spend sync because the
+two datasets have different sources, cadence, and failure modes.
 
 Live also shows **Account balances** immediately above Subscription limits:
 one OpenRouter tile and one DeepSeek tile, with each reported currency kept
@@ -101,7 +102,8 @@ never reads, copies, or rotates the agy login, so only the agy CLI's own
 credential handling is involved. There is no y-agent credential
 store and no y-agent login command. Subscription-limit refresh handles no
 Anthropic grant: it does not scrape `/usage` and it does not exchange an
-Anthropic token. Claude API spend stays on the relay. Re-authentication for a
+Anthropic token. Claude API spend is measured from Claude Code transcripts.
+Re-authentication for a
 limits cell is a **vendor** action (`codex login` / `grok login`, or running
 `agy` on the VM and signing in), which is
 exactly what the expired-login cell tells the user to run.
@@ -125,21 +127,21 @@ later delivery.
 ### Sync and storage
 
 1. As a user, I want each model's daily token counts (input, output, cache
-   create, cache read, total), request count, and real USD cost persisted in
-   y-agent's database, so that usage survives the relay's ~32-day Redis
-   retention and stays queryable forever.
-2. As a user, I want the sync to cover every relay API key my bots are
-   configured with (subscription and pay-as-you-go alike), so that no model's
-   usage is missed just because it flows through a secondary key.
-3. As a user, I want keys shared by multiple bots queried exactly once and the
-   per-key results summed per model into a single global aggregate row per day,
-   so that the numbers are complete without double counting.
-4. As a user, I want re-running the sync on the same day to overwrite that
-   day's rows in place, so that repeated runs (scheduled, manual, or web) are
-   idempotent and the in-progress day converges on the final total.
-5. As a user, I want the sync to run automatically once a day shortly before
-   the local day ends, so that each day's near-final snapshot is captured
-   without me remembering to trigger it.
+   create, cache read, total), request count, and USD cost persisted in
+   y-agent's database, so that usage is queryable forever and does not depend
+   on any external service's retention.
+2. As a user, I want the ledger to cover every measured request whichever
+   backend produced it (Claude Code transcripts, Codex and agy turns, inline
+   HTTP backends), so that no model's usage is missed because it took a
+   different path.
+3. As a user, I want a repeated ingest of the same `(source, request_id)` to be
+   a no-op and never an overwrite, so that re-uploads and retries cannot double
+   count a request.
+4. As a user, I want re-running the window rollup to delete and rewrite its
+   bounded window, so that repeated runs are idempotent and the in-progress day
+   converges on the final total.
+5. As a user, I want the sync to run automatically every five minutes, so that
+   today's rows stay fresh without me remembering to trigger it.
 6. As a user, I want a manual CLI command to trigger the same sync on demand,
    so that I can refresh the data immediately after heavy usage.
 7. As a web user, I want the usage view to revalidate itself in the background
@@ -147,40 +149,29 @@ later delivery.
    when Live opens or regains focus), so that the numbers stay current without
    a manual control on the page and the CLI sync command remains the only
    explicit on-demand trigger.
-8. As a user, I want usage dates stamped in my configured local timezone,
-   matching the relay's own day boundaries, so that "today" in y-agent and
-   "today" on the relay dashboard agree.
-9. As a user, I want a sync that fails on any key to write nothing rather than
-   a partial sum, so that a previously correct daily aggregate is never
-   overwritten with a silent undercount.
-10. As a user, I want new relay keys picked up automatically when a bot config
-    starts using one, so that adding or repointing bots never requires touching
-    the sync code.
-11. As a user, I want usage from bots routed to third-party providers through
-    the relay (OpenRouter models fronted by the relay) recorded by the same
-    pipeline, so that one ingestion path covers all my spend instead of one
-    integration per provider.
+8. As a user, I want usage dates stamped in my configured local timezone, so
+   that "today" in y-agent means my calendar day.
+9. As a user, I want a source adapter failure to leave that source's previous
+   rows untouched rather than write a partial sum, so that a previously
+   correct window is never replaced by a silent undercount.
+10. As a user, I want a new bot, backend or provider path to be picked up
+    without touching the sync code, so that repointing bots never requires a
+    code change.
+11. As a user, I want OpenRouter-routed usage to carry OpenRouter's own real
+    cost and latency, so that the dominant path reads a provider-measured
+    figure instead of an estimate.
 
 ### Backfill
 
-12. As a user starting the pipeline, I want a one-shot backfill command that
-    pulls the relay's remaining dated per-day history (about 32 days), so that
-    the views are not empty until history accrues naturally.
-13. As a user, I want the backfill to stop at yesterday, so that the recurring
-    sync keeps sole ownership of the in-progress day and there is no mid-day
-    clobber.
-14. As a user, I want the backfill (and the direct run-rate path) to authenticate
-    with relay admin credentials resolved DB-first from the `user_preference`
-    key `crs_admin` (shape `{username, password, session_token,
-    token_expires_at}`), falling back to env / the local `[crs]` config block so
-    one-shot local runs still work without a prior `y usage crs-creds set`. The
-    previous "never persist admin secrets" rule was deliberately revised under
-    todo 3121 so the API Lambda can call the Relay admin API directly; the
-    blast-radius escalation (admin creds > per-key API keys already stored in
-    `bot_config.api_key`) is accepted, and no secret-encryption layer is added
-    here (see Out of Scope).
-15. As a user, I want re-running the backfill to be a no-op-equivalent upsert,
-    so that a flaky run can simply be retried.
+12. As a user starting the pipeline, I want a one-shot history import that
+    copies the relay's remaining dated history, so that the views are not empty
+    until history accrues naturally.
+13. As a user, I want the history import to write only dates before today, so
+    that the recurring sync keeps sole ownership of the in-progress day.
+14. As a user, I want the history import to need no relay credentials, so that
+    it runs as one maintainer SQL migration instead of a login flow.
+15. As a user, I want re-running the history import to be a no-op-equivalent
+    upsert, so that a flaky run can simply be retried.
 
 ### Subscription limit-window status
 
@@ -260,8 +251,8 @@ later delivery.
     state without ever printing token material, so that I can diagnose a dark
     status from a terminal safely.
 33. As a user, I want subscription-limit refresh to perform no Anthropic token
-    handling, so that Claude API spend can keep using the relay without a
-    subscription login path in this feature.
+    handling, so that Claude API spend stays measured from transcripts without
+    a subscription login path in this feature.
 
 ### Read cost and availability
 
@@ -278,21 +269,20 @@ later delivery.
 ### Hourly grain
 
 37a. As a user, I want each model's hourly token counts, request count, and
-    real USD cost persisted in y-agent's database for the recoverable window
-    (about 7 days, matching the relay's hourly Redis TTL), so that today's
-    activity can be charted by hour and, for every complete local day after
-    the zero-cost authority ships, hourly totals reconcile with the daily
-    aggregate for that Asia/Shanghai date.
-37b. As a user, I want the same go-forward sync that refreshes today's daily
-    rows to also pull hourly counters for yesterday and today across every
-    distinct relay key, so that the previous day's final hour is repaired
-    after midnight and the in-progress hour converges without a separate job.
-37c. As a user, I want the scheduled sync to run every five minutes (superseding
-    the todo 3165 hourly-at-minute-50 cadence), so that both grains stay fresh
-    without me remembering to trigger them.
-37d. As a user, I want a one-shot hourly backfill limited to at most 7 local
-    days (the relay's hourly TTL), so that the recoverable window can be
-    seeded without pretending older hours exist.
+    USD cost persisted in the merged window table for the sources that provide
+    an hour grain (OpenRouter analytics) or can be rolled up from the ledger
+    (`deepseek`, `agy`, `inline`), so that today's activity can be charted by
+    hour and, for every complete local day, hourly totals reconcile with that
+    date's window rows.
+37b. As a user, I want the same sync that refreshes today's daily rows to also
+    refresh hourly rows for yesterday and today, so that the previous day's
+    final hour is repaired after midnight and the in-progress hour converges
+    without a separate job.
+37c. As a user, I want the scheduled sync to run every five minutes, so that
+    both grains stay fresh without me remembering to trigger them.
+37d. As a user, I want a one-shot hourly history import limited to at most 7
+    local days, so that only the window the provider still retains is seeded
+    without pretending older hours exist.
 37e. As an API consumer, I want per-model hourly rows filtered by source and
     date range, defaulting to today, with a server-computed `partial` flag on
     the row whose (date, hour) equals the server's current configured-timezone
@@ -356,10 +346,10 @@ later delivery.
 
 41a. As a web user, I want each model row to show distinct y-agent chat sessions
     with attributed assistant output in the selected period, so that route
-    allocation is visible separately from relay workload.
+    allocation is visible separately from backend workload.
 41b. As a web user, I want each model row to show answered prompt groups (turns),
     so that a long agent loop is not mistaken for many user turns.
-41c. As a web user, I want each model row to show average relay requests per
+41c. As a web user, I want each model row to show average requests per
     attributed answered turn (`Requests / Turns`) for the same period, with
     unavailable shown when Turns is zero or activity is unavailable, so that
     agent-loop depth is visible without dividing by zero or implying matched
@@ -375,7 +365,7 @@ later delivery.
 44. As a web user, I want a clean donut with a bottom dot-legend (no on-slice
     labels) and hover tooltips showing model, value, and percent share, with
     the tooltip rendering above the center overlay, so that the chart reads
-    like the relay dashboard's distribution chart the user prefers.
+    like the dashboard distribution chart the user prefers.
 45. As a web user, I want a per-model table with a percent column computed
     against whichever numeric column is the active sort column, so that
     "share of tokens" and "share of cost" are one click apart.
@@ -827,227 +817,175 @@ later delivery.
 
 ### Storage
 
-- **Two tables, two grains.** A daily-keyed table holds the durable usage time
-  series; a separate hourly-keyed table holds the short-horizon series. Mixing
-  grains in one table is the double-count hazard already rejected for the
-  lifetime anchor. Token counters use 64-bit integers in both.
-- **Daily grain.** Each daily row is unique on `(user, usage_date, source,
-  scope_id, model)`; writes are idempotent upserts on that key (the same
-  pattern as the finance price table).
-- **Hourly grain (todo 3165).** Each hourly row is unique on
-  `(user, usage_date, usage_hour, source, scope_id, model)`. The local
-  wall-clock pair (DATE + SMALLINT 0–23) is stored rather than a UTC instant so
-  `SUM(hourly WHERE usage_date=d)` compares directly to the daily row for `d`
-  with no timezone conversion. Asia/Shanghai has no DST, so wall-clock hours
-  are unambiguous under the current configured zone.
-- **Row dimensions.** `source` is the ingestion pipe (`crs` for relayed
-  spend, `agy` for the non-relay Antigravity pipe, todo 4463);
-  `provider` is the model vendor derived from the model id (bare
-  `claude-*`/`gpt-*`/`gemini-*`... prefixes, or the `vendor/` prefix of
-  OpenRouter-style ids); `model` is the specific model id with `*` reserved as
-  an all-models sentinel; `scope`/`scope_id`/`scope_name` allow finer
-  attribution later, with the current pipeline writing only the global
-  aggregate sentinel (`scope='aggregate'`, empty `scope_id`).
-- **Metrics per row.** Input, output, cache-create, cache-read, and total
-  tokens; request count; USD cost with a `cost_basis` marker. The relay always
-  computes cost from official list API pricing, so the dollar figure is only
-  *actual spend* for a pay-per-token key (`real`) and is **notional** for a
-  subscription-backed key that charges a flat fee (`notional`): CRS marks such
-  a figure up with list price even though no dollars were charged. Detection is
-  per key at sync time: the relay's `GET {origin}/openai/key-info` names the
-  subscription key `subscription`, and any key so named is `notional`; any
-  other name, and any detection failure, defaults to `real` (never downgrade a
-  spend figure to notional on uncertainty). On the go-forward per-key sync, a
-  per-model row is `notional` only when *every* contributing key is
-  subscription-backed, otherwise `real`. Historical backfill uses the relay's
-  global admin stats, which do not attribute models to keys, so newly inserted
-  rows default conservatively to `real`. When a row already exists, backfill
-  refreshes its counters and cost without overwriting its go-forward
-  `cost_basis`; it neither claims unsupported attribution nor erases known
-  attribution. `cost_basis='unknown'` is the honest marker for a source with
-  no per-token price at all (the agy Gemini subscription): the stored cost is
-  0, but it is not "$0.00 spent" and the client excludes those rows from
-  dollar totals and cost charts. `real` / `notional` keep their meanings; a
-  multi-row rollup is `unknown` when any contributing row is unknown.
+- **Two tables, two roles.** `model_request_usage` is the append-only
+  per-request ledger; `model_usage_window` is the hour/day aggregate the Bot
+  Usage views read. `model_usage_daily` and `model_usage_hourly` are retired
+  after the history import.
+- **Request-detail ledger.** One row per measured request: public string
+  `user_id` and `chat_id`, `occurred_at`, `recorded_at`, `source`
+  (`openrouter` / `deepseek` / `relay` for a transitional legacy pipe),
+  `basis` (`transcript_request` / `result_turn` / `local_http`), `backend`,
+  `model`, `request_id`, nullable input / output / cache-read / cache-write
+  counters, `duration_ms`, `cost_usd`, `cost_basis`. `(source, request_id)` is
+  unique and writes are `ON CONFLICT DO NOTHING`: a repeated ingest is a no-op,
+  never an overwrite. Counters are NULL when the source did not measure them,
+  never a fabricated zero. Rows stay meaningful after an account row is gone
+  because both identifiers are the public strings.
+- **Cost estimation.** `estimated` comes from the public OpenRouter catalog
+  (`GET https://openrouter.ai/api/v1/models`; per-token
+  `pricing.prompt/completion/input_cache_read/input_cache_write` as strings),
+  cached on the host for ten minutes. An unresolved model, or a subscription
+  turn with no per-token price (agy), stores `cost_usd NULL` with
+  `cost_basis='unknown'`; never a fabricated zero. The cost vocabulary is
+  `real` / `estimated` / `unknown`.
+- **Merged window grain.** One `model_usage_window` row per
+  `(user_id, grain, window_start, source, model)`; `grain` is `hour` or `day`
+  and `window_start` is a timestamptz holding the local bucket start in UTC, so
+  a local date/hour round-trips exactly. Counters are 64-bit; `requests` counts
+  measured requests; `duration_ms` / `throughput_tps` carry provider p50 values
+  or a value derived from output tokens over duration; `updated_at` is the
+  freshness marker (no separate `synced_at`). `all_tokens` is not stored: the
+  API payload computes input + output + cache-read + cache-write, and
+  `cache_create_tokens` is the stored `cache_write_tokens`. `provider` is
+  derived from the model id at read time. `model='*'` is the all-models
+  sentinel for imported legacy rows.
+- **No `scope` columns.** A per-key, per-account or per-bot split is out of
+  scope; the aggregate is the product question. The ledger carries `chat_id`,
+  so trace-level attribution joins on it.
 - **Layering.** Standard entity, repository, service slice; the CLI and worker
   call only the service; migration SQL is hand-run by the maintainer per the
   repo convention.
 
-### Sync (go-forward)
+### Write-through adapters
 
-- **Relay source: the relay.** A dedicated OpenRouter ingestion (provisioning
-  key plus the activity endpoint) was built first and then removed once all
-  OpenRouter-bound bots were re-fronted through the relay; the relay
-  path-routes non-native model ids on its chat-completions endpoint to its
-  OpenAI-compatible upstream account, so OpenRouter usage is recorded in the
-  same per-key relay stats as Claude and Codex. One pipe, one parser. The
-  sequencing rule was: never remove a working ingestion path until the
-  replacement is confirmed capturing usage end-to-end.
-- **Non-relay source: agy turns (todo 4463, requests redefined in todo 4483).**
-  Antigravity (agy) never goes
-  through the relay, so its turns are invisible to the CRS pull. The worker
-  stores one `chat_request_usage` row per agy launch that produced output
-  (backend `agy`, chat/session/model/requested_at), whatever its terminal
-  status: a steered or interrupted launch streamed assistant messages but no
-  SUCCESS result, so it has no conversation total and its row carries NULL
-  counters with `usage_state='missing'` instead of being dropped. The row is
-  stamped with the runtime `init` model (falling back to the bot config) so
-  usage and activity join on the same id, and a counter-less row never anchors
-  the next turn's delta. Those launch rows supply **tokens only**.
-  **Requests for agy come from chat activity:** one attributed assistant
-  message is one Request, whether it carries text or a tool call, bucketed by
-  its local date, hour and model. A model-less or `<synthetic>` message does
-  not count. Turns keep their meaning (an answered prompt group), and because
-  a Turn always coincides with one of the group's Request-bearing messages,
-  **Requests >= Turns** holds structurally. `sync_backend()`
-  recomputes `source='agy'` `scope='aggregate'` rows at both grains for local
-  yesterday and today from those two facts: the window is deleted and rewritten
-  so a re-run leaves identical rows and a model that lost all activity does not
-  linger. Token counters are summed from the launch rows
-  (`all_tokens = input + output + cache_read` to match the relay's allTokens;
-  a NULL counter contributes nothing); `requests` is summed from the activity
-  facts, never from launch-row counts, so nothing is double counted. The union
-  of both key sets is emitted, so a model with activity but no launch row still
-  shows its requests with zero tokens. `provider` stays the vendor (`google`
-  for a Gemini model id), and cost is 0 with `cost_basis='unknown'`. agy
-  reports no cache-write counter, so `cache_create_tokens` is 0 and the UI
-  renders it as n/a. History older than the recompute window is not backfilled.
-  `chat_request_usage.backend` names the backend (`claude_code` stamped by the
-  transcript upload, `codex` / `agy` by the worker turn writer); rows written
-  before that column existed stay NULL rather than being guessed.
-  Activity is recomputed before every agy aggregate: `sync_backend()` syncs it
-  unless the caller just did, the five-minute action runs activity then usage,
-  and the closeout rollup uses the same path. One bounded self-recompute runs
-  on the first sync after a fact-shape change (version 2 adds `requests` and
-  the hourly bucket): every agy chat is rebuilt from its messages once, then
-  the version is stamped, so the pass is idempotent and not repeated. The
-  five-minute sync still compares Turns against Requests over the last two
-  local days and logs a bounded warning plus `counter_mismatches` in its
-  envelope when a turn lost its row or the aggregate is stale.
-- **One sealed relay credential per user (relay source only).** The CRS pull
-  reads today's per-model counters using only the caller's credential for the
-  primary relay. Without that credential the CRS grains are unavailable; the
-  sync does not fall back to keys from bot configs. The non-relay agy
-  recompute is outside that gate: it runs from stored turns for a caller with
-  no relay key, and a `source=None` envelope then carries
-  `reason=no_relay_credential` beside the agy result. Traffic on legacy shared
-  keys before the rollout is out of scope, so the rollout day's totals can
-  omit usage from before the switch.
-- **Aggregate, not per-key.** Per-key results are summed per model into one
-  global aggregate row per model per day. Per-key rows were designed and
-  rejected: the product question is "what did each model cost", not "which key
-  carried it", and the aggregate keeps the unique key simple and the web
-  aggregation collision-free.
-- **All-or-nothing error semantics.** If any key's fetch fails, the run writes
-  nothing and reports an error. Writing a partial sum would silently replace a
-  correct aggregate with an undercount; aborting preserves the last good rows.
-- **Day stamping.** `usage_date` is local-today in the configured timezone
-  (default Asia/Shanghai), mirroring the relay's timezone-stamped Redis day
-  buckets, so both systems agree on day boundaries.
-- **Triggers.** Three, all through the same service function: a scheduled
-  worker-Lambda action every five minutes (`rate(5 minutes)`, todo 4465; before
-  that an hourly cron at minute 50); the `y usage sync` CLI command, the only
-  explicit on-demand path; and an authenticated API sync endpoint that the web
-  Live panel calls in the background on open and on focus / visibility return,
-  returning the sync result envelope so the panel revalidates stored rows
-  silently. The web view has no refresh button: the background call is
-  non-blocking, a failure shows nothing and keeps the cached rows, and the
-  five-minute schedule is its backstop. Each run pulls daily for today
-  and hourly for `[yesterday, today]`, and recomputes the non-relay agy grains;
-  the envelope reports one result per grain (`crs`, `crs-hourly`, `agy`).
-- **Stale-gated refresh (`if_stale_seconds`, todo 4465).** The API sync accepts
-  an optional `if_stale_seconds`; when this user's last CRS pull is younger than
-  that window the relay HTTP batch is skipped and the envelope says
-  `crs_skipped`, while the cheap local agy recompute still runs. The per-user
-  marker is the `user_preference` key `model_usage_sync`
-  (`{"last_synced_at": <ISO8601 UTC>}`), stamped when a CRS batch starts so a
-  failing relay also cools down. Every sync envelope carries `last_synced_at`.
-  This lets the Live panel fire a non-blocking background refresh on open or
-  focus without repeating the relay calls the 5-minute schedule already made.
-- **agy closeout rollup (todo 4465).** After writing a completed agy turn the
-  worker also calls `sync_backend(user_id, "agy")` best-effort, so `neon` shows
-  up in Live immediately and even while the relay is unreachable. The 5-minute
-  schedule remains the backstop; a rollup failure is logged and never affects
-  closeout.
-- **Streaming caveat.** The relay records usage for non-streaming
-  chat-completions only, and all in-scope bots are non-streaming. If a bot ever
-  switches to streaming, the relay's streaming usage parser must be extended
-  first or that bot's usage is silently lost.
+- **Transcripts.** `store_rows` keeps its validation, then
+  `model_request_usage.record_transcript_rows` writes one ledger row per kept
+  row: `basis='transcript_request'`, `backend='claude_code'`, and `source`
+  resolved from the chat's current bot config (`provider_base_url` host → pipe:
+  `openrouter` | `deepseek` | `relay`). A re-botted chat attributes later rows
+  to the then-current bot. A ledger failure is logged and never fails the
+  upload.
+- **Worker result turns.** `record_backend_turn` writes one ledger row for a
+  Codex or agy result turn with `basis='result_turn'`; `worker/monitor.py` is
+  the caller. agy is `source='agy'` with `estimate=False`, so its cost is
+  `unknown`; Codex resolves the source from the bot config and may estimate.
+- **Inline.** `_run_inline` passes the provider `usage` dict the inline runners
+  already return to `record_inline`: `source='inline'`, `basis='local_http'`,
+  a per-call `inline-<chat_id>-<uuid>` request id, and duration from the worker
+  clock. Cache read comes from `prompt_tokens_details.cached_tokens` /
+  `input_tokens_details.cached_tokens`; inline has no cache-write counter. A
+  missing usage dict still leaves a row with NULL counters.
 
-### Backfill (one-shot)
+### Provider adapters and sync
 
-- **Admin dated window, manual only.** A CLI backfill command logs into the
-  relay's admin session with credentials resolved DB-first from the
-  `user_preference` key `crs_admin` (same row the direct run-rate path uses),
-  falling back to environment or the local `[crs]` config block so one-shot
-  local runs still work without a prior `y usage crs-creds set`. It fetches
-  per-model per-day stats for each day in `[today - N, yesterday]` (N
-  defaulting to the relay's ~32-day daily-bucket retention) and writes rows at
-  the same daily aggregate grain as go-forward sync. The admin endpoint has no
-  per-key breakdown, so the backfill does not supply `cost_basis`: a newly
-  inserted row defaults conservatively to `real`, while an existing row keeps
-  the label previously established by go-forward sync. Backfill therefore
-  refreshes counters and cost without inferring historical per-model
-  attribution from the current key topology or downgrading known attribution.
-  Session tokens minted during a backfill are not the durable store; the
-  durable admin credential row is the intentional todo-3121 exception (see
-  user story 14 and Realtime run rate), not a silent leak into logs.
-- **Yesterday cap.** The daily backfill never writes today, so the recurring
-  sync owns the in-progress day and the two paths cannot fight.
-- **Hourly backfill is the per-key path, capped at 7 days.** Hourly history
-  lives only on the per-key counters (TTL ~7 days), not the admin dated window,
-  so `y usage backfill --hourly-days N` replays the same go-forward hourly
-  endpoint for the last `min(N, 7)` local days including today. Wider requests
-  are silently clamped; history older than the TTL is unrecoverable.
+- **OpenRouter Analytics is the OpenRouter writer.** With
+  `OPENROUTER_MANAGEMENT_KEY`, `storage.service.model_usage_analytics` calls
+  `GET /api/v1/analytics/meta` (the `model` dimension is present) and
+  `POST /api/v1/analytics/query` with the metric set,
+  `dimensions=["model"]`, `granularity="hour"`, and an ISO-8601 UTC
+  `time_range`. It re-buckets each hour row into the local hour and local day
+  and writes `source='openrouter'`, `basis='provider_aggregate'`,
+  `cost_basis='real'`; latency and throughput come from p50. A successful pull
+  deletes and rewrites its window (an empty success clears it); a missing key,
+  transport or parse failure writes nothing and leaves prior rows. A
+  `metadata.truncated` response logs a warning and undercounts because there is
+  no pagination yet. Pulling the provider's day grain was rejected: it
+  misattributes across local day boundaries.
+- **The ledger rollup is every other source.**
+  `model_usage_backend.sync_backend` folds `deepseek`, `agy`, `inline`, a
+  transitional legacy `relay` pipe and `unknown` rows from the ledger into both
+  grains over a two-day local window, deleting and rewriting its own rows. A
+  request count is one ledger row; `cost_basis` is `unknown` when any
+  contributing request is unpriced, `estimated` when every contribution is an
+  estimate, else `real`. `openrouter` falls back to this rollup only when
+  analytics produced no rows: a missing management key (analytics cannot run)
+  or a successful pull with zero rows. A cooldown skip or a transport/parse
+  failure writes nothing for `openrouter`, so a prior real reading is never
+  deleted and replaced by an estimate.
+- **Per-source exclusivity.** One adapter writes each source; two adapters
+  never write the same source for the same window.
+- **Triggers.** Three, all through the same service: a scheduled worker action
+  every five minutes; `y usage sync`, the only explicit on-demand path; and an
+  authenticated API sync endpoint the web Live panel calls in the background on
+  open and on focus / visibility return, returning the result envelope so the
+  panel revalidates stored rows silently. The web view has no refresh button: a
+  failure shows nothing and keeps the cached rows, and the five-minute schedule
+  is its backstop. The envelope reports one result per source and carries
+  `last_synced_at`.
+- **Stale-gated refresh (`if_stale_seconds`).** The API sync accepts an optional
+  window; when this user's last adapter pull is younger than it, that pull is
+  skipped and the envelope says so, while the cheap local ledger rollup still
+  runs. The per-user marker stays in the `user_preference` key
+  `model_usage_sync` (`{"last_synced_at": <ISO8601 UTC>}`), stamped when an
+  adapter pull starts so a failing provider also cools down. This lets the Live
+  panel fire a non-blocking background refresh without repeating the work the
+  five-minute schedule already did.
+- **agy closeout rollup.** After writing a completed agy turn the worker also
+  calls `sync_backend(user_id, "agy")` best-effort, so its model appears in Live
+  immediately. The five-minute schedule remains the backstop; a rollup failure
+  is logged and never affects closeout.
+- **Day stamping.** The local bucket is `Y_AGENT_TIMEZONE` (default
+  Asia/Shanghai). `window_start` stores the UTC instant of the local bucket
+  start, so a local date/hour round-trips exactly on read.
+- **No streaming caveat.** There is no proxy parser to keep in step: each
+  adapter reads the provider or the ledger, not a relay stream.
+
+### History import (one-shot)
+
+- **One maintainer SQL migration.** `migration/4570_usage_ledger_window.sql`
+  creates the new tables and copies the relay's remaining rows once:
+  `model_usage_daily` → `grain='day'` and `model_usage_hourly` →
+  `grain='hour'`, both with `basis='admin_backfill'`. The local
+  `usage_date`/`usage_hour` becomes a `window_start` timestamptz in
+  `Asia/Shanghai`, the source `crs` becomes `relay`, legacy shared-scope rows
+  collapse to `model='*'`, and `notional` / `rated` cost becomes `estimated`
+  (`unknown` wins when any contributing row is unknown). The copy is
+  `INSERT … SELECT` with `ON CONFLICT DO NOTHING`, guarded by
+  `CREATE TABLE IF NOT EXISTS`; there is no DROP, ALTER, DELETE or TRUNCATE.
+- **No credentials.** The import reads tables that are already in the same
+  database; it needs no relay admin session, login or environment secret.
+- **Provider history uses the adapter.** `y usage backfill [--days N]
+  [--json]` is a manual one-shot that pulls OpenRouter Analytics hourly buckets
+  for the last `N` local days (default 32, the relay's old retention) and
+  re-buckets them into local hour and day rows, then runs the ledger rollup so
+  the other sources are current. The recurring worker still spans only
+  yesterday and today.
+- **Yesterday cap.** The migration's history copy is a one-time snapshot.
+  Go-forward sync owns the in-progress day now that the relay has stopped, so
+  the copy does not compete with a live adapter.
 - **Lifetime anchor rejected.** A design for storing the relay's all-time
   cumulative total as a sentinel row (distinct scope, epoch date) was cut
   before implementation: a cumulative lump and an additive daily series in one
   table create a standing double-count hazard for every consumer, and the
-  dated window covers the actual charting need. History older than the relay's
-  retention is acknowledged as unrecoverable.
+  dated window covers the actual charting need. History older than what the
+  relay retained is acknowledged as unrecoverable.
 
-### Hourly grain decisions (todo 3165)
+### Hourly grain decisions
 
-- **Extend the per-key endpoint, not the admin one.** CRS already writes
-  `usage:{keyId}:model:hourly:{model}:{date}:{HH}` with real-cost counters.
-  y-agent consumes `POST /apiStats/api/user-model-stats` with `period=hourly`
-  and optional `date=YYYY-MM-DD`, reusing the same counters the daily sync
-  already consumes. No admin credentials and no second aggregation authority.
-  Per-request usage records are never read (the "no sensitive request data"
-  requirement).
-- **Stored real cost is authoritative (including zero).** CRS must write
-  `realCostMicro` / `ratedCostMicro` on both daily and hourly model counters
-  whenever a request is recorded, **including when the cost is zero**. The
-  reader prefers those stored micro fields for `costs.real` / `costs.rated`.
-  The list-price `CostCalculator` fallback (`isLegacy: true`) remains only as a
-  compatibility path for Redis rows written before this authority ships; it is
-  not the go-forward source of truth. y-agent does **not** persist `isLegacy`
-  (or any other legacy marker): post-deploy rows carry stored real cost, and a
-  transient `isLegacy` flag on the wire is not a durable grain dimension.
-- **Reconciliation acceptance and the legacy-window caveat.** Tokens and
-  requests always reconcile across grains because both are incremented from the
-  same per-request pipeline. Exact cost reconciliation
-  (`SUM(hourly WHERE usage_date=d) == daily(d)` within float display precision)
-  is required starting with the **first complete Asia/Shanghai day after the
-  zero-cost write authority is deployed**. Days that still contain pre-deploy
-  Redis counters may mix stored-micro and list-price fallback rows and are
-  **not** the acceptance bar; that legacy window is temporary and ends when
-  those Redis keys expire or are overwritten by post-deploy traffic. Sub-task
-  14's live check is therefore scoped to a post-deploy complete local day, not
-  to the partial overlap window.
-- **Separate table, local wall-clock key.** See Storage. Incomplete current
-  hour is a server-computed per-row `partial` flag on
-  `GET /api/usage/model-hourly`, never a browser-clock decision.
-- **One sync, five-minute cadence.** Daily and hourly share the `rate(5
-  minutes)` EventBridge schedule (todo 4465; hourly at minute 50 before that)
-  and the same CLI/API entry points; the result envelope carries both.
-- **Presentation.** The todo 4152 Live layout supersedes todo 3261's full-width
-  status rows: run rate is header metadata; at `@min-[720px]`, balances,
-  subscription limits and Today by hour sit left of the Model share donut.
-  The donut stays on the right even when hourly activity is absent; Models
-  spans both columns below. Narrow DOM order is Model share, Account balances,
-  Subscription limits, Today by hour, Models. Sections use canvas hairlines,
-  not enclosing cards. Over-time gains an `H`
+- **One table, two grains.** `model_usage_window` stores `grain='hour'` and
+  `grain='day'` rows side by side with an explicit grain column, so no consumer
+  can double count by mixing them and one unique key covers both.
+- **Stored cost is the adapter's.** OpenRouter analytics stores provider
+  `real` cost; the ledger rollup stores the catalog estimate (`estimated`) or
+  `unknown` when any request is unpriced. An empty hour has no row (the client
+  distinguishes recorded zero, missing and future).
+- **Reconciliation.** Tokens and requests reconcile across grains because both
+  are derived from the same rows in one adapter pass. Cost reconciles when the
+  same adapter writes both grains; an imported legacy window is labelled
+  `admin_backfill` so it is not mistaken for a live reading.
+- **API payload unchanged.** `GET /api/usage/model-hourly` computes `partial`
+  server-side for the row whose local hour equals the server's current
+  configured-timezone hour; the browser clock never decides it.
+  `cache_create_tokens` maps to stored `cache_write_tokens`, and `all_tokens`
+  is computed in the payload.
+- **One sync, five-minute cadence.** Both grains share the worker schedule and
+  the same CLI/API entry points; the result envelope carries per-source counts.
+- **Presentation.** The todo 4152 Live layout remains: at
+  `@min-[720px]`, balances, subscription limits and Today by hour sit left of
+  the Model share donut. The header no longer carries a relay rate line. The donut stays on the right even when hourly activity
+  is absent; Models spans both columns below. Narrow DOM order is Model share,
+  Account balances, Subscription limits, Today by hour, Models. Sections use
+  canvas hairlines, not enclosing cards. Over-time gains an `H`
   granularity that fetches `model-hourly` and clamps the range to 7 days; what
   `H` renders below the stacked chart was later superseded by todo 3566 (next
   section). Active-hours analytics and per-key/per-bot hourly attribution stay
@@ -1111,21 +1049,21 @@ later delivery.
 
 ### Subscription limit-window status
 
-- **Separate operational dataset; one persisted latest snapshot (revised
-  todo 3226), plus a limit-window history (todo 3717).** Subscription limit
-  windows are current provider-account status, not spend: they do not share
-  the daily per-model table, relay sync, or spend aggregation. The latest
-  snapshot still lives in `user_preference` and needs no migration. Todo 3717
-  adds a second, append-only history of the same refreshes (see "Limit-window
-  history" below) so the latest card and the hourly record answer different
-  questions. The original "every read is live, nothing is persisted"
+- **Separate operational dataset; one derived latest snapshot (revised todo
+  3226, storage moved in todo 4570), plus a limit-window history (todo 3717).**
+  Subscription limit windows are current provider-account status, not spend:
+  they do not share the usage window tables, spend sync, or spend aggregation.
+  The latest snapshot is no longer a `user_preference` row:
+  `subscription_limit_attempt` records one row per refresh and
+  `subscription_limit_observation` records its per-account and per-window
+  values, so the latest card and the hourly record are two reads of one
+  append-only store. The original "every read is live, nothing is persisted"
   design was replaced because `GET /api/usage/limits` was consistently one of
   the three slowest y-agent routes (24h baseline p50 3.63s / p95 12.30s / p99
   15.46s, VM/SSH/CLI on every request): a 30-minute worker schedule now
-  writes the one latest normalized snapshot per user into the existing
-  `user_preference` table (key `usage_limits_latest`, no new table), and an
-  ordinary poll reads only that row. The live VM/SSH/CLI path still exists —
-  it moved from every poll's request path to the schedule (and to the
+  records one attempt and its observations per user, and an ordinary poll
+  reads only the latest successful attempt. The live VM/SSH/CLI path still
+  exists — it moved from every poll's request path to the schedule (and to the
   explicit manual retry) — so the underlying reads, their VM execution, and
   their error vocabulary are unchanged; see "Persisted snapshot" below for
   the read/refresh/failure/lock contract this introduced.
@@ -1138,18 +1076,18 @@ later delivery.
   failure is isolated into the envelope's `errors[]` and cannot take the
   others down. There is no provider-selector flag: callers take the whole
   envelope or nothing. The Claude subscription reader, its on-VM scrape cache,
-  and `y claude usage` are removed. `normalize_envelope`, `merge_providers`,
-  and `read_snapshot` drop `claude_code` rows and errors whose origin is the
+  and `y claude usage` are removed. `normalize_envelope` and
+  `read_snapshot` drop `claude_code` rows and errors whose origin is the
   removed Claude reader, `claude_code`, or `anthropic`. That filter does not
-  rewrite the stored preference by itself; the next successful refresh stops
+  rewrite the stored attempt history by itself; a new refresh simply stops
   carrying those rows forward. Stored limit-history rows are not deleted.
 - **claude-relay-service is not in this path at all.** The earlier design read
   both providers through a CRS self-service endpoint backed by CRS's Redis
   snapshots. That was removed, not wrapped: CRS's per-key fan-out, its
   passive Codex response-header snapshot, its relay-account scoping, and the
   `no_stable_account_scope` result no longer exist here. The daily **spend**
-  sync still runs on CRS and is untouched. CRS remains the meter for relayed
-  traffic; it is simply no longer the source of subscription status.
+  sync no longer runs on CRS either: the relay is decommissioned and spend
+  comes from the direct adapters above.
 - **Window kinds are per provider, not a fixed pair.** Contract kinds are
   `five_hour`, `one_week`, and `billing_period`. Codex reports its rolling
   rate-limit windows, keyed on each window's own reported duration and
@@ -1210,14 +1148,15 @@ later delivery.
   known to both. The CLI emits exactly the envelope shape the normalizer
   consumes, so the envelope *is* the boundary contract, pinned from both
   sides.
-- **Layering: transport in `agent`, normalization and the persisted snapshot
+- **Layering: transport in `agent`, normalization and the persisted attempts
   in `storage`.** SSH orchestration, the per-user refresh lock, and the
   VM-asleep guard live in `agent.usage_limits`; `storage.service.model_usage_
   limits` keeps normalization (`normalize_envelope(raw, ttl_seconds,
-  origin)`, dict in, dict out, no transport vocabulary) plus the snapshot's
-  read/merge/persist functions (`read_snapshot`, `record_refresh_success`,
-  `record_refresh_failure`, `merge_providers`), all pure functions over a
-  `user_preference` row with no transport vocabulary either. Putting the SSH
+  origin)`, dict in, dict out, no transport vocabulary) plus `read_snapshot`,
+  and `storage.service.model_usage_limit_history` writes the attempt and its
+  observations (`record_attempt`) and derives the Live envelope
+  (`latest_snapshot`, `with_read_freshness`), none of it with transport
+  vocabulary. Putting the SSH
   call in `storage` was infeasible rather than merely inelegant: `storage`
   declares no dependency on `agent`, the dependency runs the other way, and
   CI resolves each package's environment separately, so a `storage` import of
@@ -1242,40 +1181,39 @@ later delivery.
   must produce a dark cell, never a fabricated 0%.
 - **Degradation rules.** Any non-`available` availability collapses to
   `unavailable` freshness. A stopped EC2 instance answers `vm_unreachable`
-  immediately and is never started to serve a refresh; the last good snapshot
-  is returned intact on the next successful read. Within one attempt, a
+  immediately and is never started to serve a refresh; the previous successful
+  attempt remains the source of the Live providers. Within one attempt, a
   per-provider row whose *read* failed this run (CLI codes `parse_failed` /
-  `transport_error`) falls back to that backend's previous persisted row
-  rather than blanking it — see "Persisted snapshot" below for exactly which
-  codes fall back versus overwrite, and why a durable state like
-  `reauth_required` must always overwrite.
-- **Persisted snapshot: refresh cadence, locking, staleness, and startup
-  (todo 3226).** One normalized snapshot per user lives in `user_preference`
-  key `usage_limits_latest`: `providers` (merged per backend), the latest
-  attempt's `errors[]`, and `last_attempt_at` / `last_success_at` /
-  `last_attempt_status` / `last_attempt_error`. A worker schedule calls
-  `agent.usage_limits.refresh_and_persist_snapshot` every 30 minutes for
-  every *eligible* user (see "Refresh is owner-scoped" below); `?refresh=true`
-  calls the identical function, forced, so the schedule and a manual retry
-  share exactly one refresh path rather than two implementations that could
-  drift. Each call first acquires a per-user pipeline lock
+  `transport_error`) records that failure on its observation rather than
+  blanking the cell or silently reusing an older value, and a durable state
+  like `reauth_required` is recorded as a state, never masked by stale good
+  data.
+- **Persisted attempts: refresh cadence, locking, staleness, and startup
+  (todo 3226; storage revised in todo 4570).** Each refresh records one
+  `subscription_limit_attempt` (`attempt_id`, `attempted_at`, `trigger`,
+  `error`; a NULL error means success) and its
+  `subscription_limit_observation` rows: one account-level row carrying state,
+  plan and limit-reached, plus one row per reported `window_kind` carrying
+  `window_minutes`, `used_percent` and `reset_at`. The Live read derives
+  `providers` from the newest *successful* attempt and `last_attempt_*` from
+  the newest attempt of either kind; no preference row is written. A worker
+  schedule calls `agent.usage_limits.refresh_and_persist_snapshot` every 30
+  minutes for every *eligible* user (see "Refresh is owner-scoped" below);
+  `?refresh=true` calls the identical function, forced, so the schedule and a
+  manual retry share exactly one refresh path rather than two implementations
+  that could drift. Each call first acquires a per-user pipeline lock
   (`refresh_usage_limits:<user_id>`); if the lock is already
   held (the schedule still running, or a concurrent manual retry), the
   schedule simply skips that user for this tick and a manual request returns
   the stored snapshot immediately with `refresh_in_progress: true` rather
   than queuing a second overlapping CLI run. A **failed** attempt (VM asleep,
-  SSH/CLI error, or a structurally invalid payload) only updates
-  `last_attempt_at` / `last_attempt_status` / `last_attempt_error` and never
-  discards the last successful `providers`; a **successful** attempt (a
-  structurally valid envelope, even one carrying isolated per-provider
-  errors) merges its providers with the previous snapshot one backend at a
-  time (`merge_providers`): a backend whose read failed *this* attempt keeps
-  its previous row, while a durable provider-reported state (`reauth_required`
-  / `not_logged_in`) or a normal available reading always overwrites, so a
-  real re-auth requirement can never be hidden behind stale good data
-  indefinitely. A backend **absent from the new attempt entirely** also keeps
-  its previous row unchanged (there is nothing new to overwrite it with).
-  `observed_at` is never restamped; freshness is instead
+  SSH/CLI error, or a structurally invalid payload) records an attempt row
+  with its error and no observations, so the previous successful attempt still
+  supplies the providers. A **successful** attempt (a structurally valid
+  envelope, even one carrying isolated per-provider errors) is recorded as-is:
+  a provider whose read failed in that attempt reports that failure rather than
+  being merged with an older snapshot, and a backend absent from the attempt
+  has no row. `observed_at` is never restamped; freshness is instead
   **recomputed on every read** from each row's own `observed_at` against a
   ten-minute read TTL (`READ_FRESH_SECONDS`, now narrower than the
   30-minute cadence, so a successful snapshot deliberately reads `stale`
@@ -1471,7 +1409,7 @@ later delivery.
 - **Never spend tokens for status.** The two HTTP readers are plain
   authenticated GETs and the agy reader is a read-only `/usage` subprocess;
   neither runs a model turn, and neither can disturb concurrent
-  relay-backed agent turns. (The removed Anthropic reader ran an ephemeral
+  agent turns. (The removed Anthropic reader ran an ephemeral
   session with no provider env vars the same way.)
 - **Account scope.** Status is account-wide, and the Usage view presents
   exactly one deterministically selected representative per backend, preferring
@@ -1479,46 +1417,16 @@ later delivery.
   unavailable row (so a dead-grant cell still renders), with ties broken by
   observation recency and stable identity fields.
 
-### Realtime run rate
+### Realtime run rate (removed)
 
-- **CRS is the authoritative source.** The Live Usage view can show the relay dashboard's system-wide RPM and TPM over CRS's own five-minute Redis bucket window. y-agent cannot reconstruct this from `model_usage_daily`, which is daily aggregate data, nor from its overwritten per-chat context-token counters.
-- **Direct Relay proxy (todo 3121 revision).** `GET /api/usage/rate` and
-  `y usage rate [--json]` both call the shared
-  `storage.service.usage_rate.read_rate(user_id)`, which resolves admin
-  credentials (DB-first `user_preference` key `crs_admin`, then env / `[crs]`
-  config.toml), reuses a cached admin session token (23h conservative TTL,
-  re-login on expiry or on a dashboard 401 with one retry), and
-  `GET`s the Relay admin dashboard with ~5s timeouts. Parsing lives only in
-  `usage_rate.parse_dashboard`. There is no VM, no SSH, no cron, and no
-  stored rate snapshot on the request path. Credential bootstrap is
-  `y usage crs-creds set` (copies env/`[crs]` into the DB row without taking
-  the secret on argv) and `y usage crs-creds show` (username + `password: set`,
-  never the secret or token). Origin stays derived from `bot_config` via
-  `_crs_origin()` rather than being copied into the credential row.
-- **Closed error envelope.** The public envelope is still
-  `{rpm, tpm, window_minutes, is_historical, observed_at, error}`. Error codes
-  are `{not_configured, auth_failed, transport_error, parse_failed}`. The
-  precompute-era codes (`vm_unreachable`, `cli_failed`, `bad_payload`) and the
-  `stale` marker are gone: every response is either a fresh reading or an
-  explicit error. A historical CRS fallback (`is_historical: true`, including
-  a zero-minute source window) remains unavailable rather than a live rate.
-  Malformed source fields are null with a closed error code, never fabricated
-  as zero. The UI's 60-second, visibility-gated poll shares the existing
-  Usage limits cadence.
-- **Latency path (why direct proxy).** The original design (SSH-exec
-  `y usage rate --json` per request) measured **3.05 / 3.31 / 3.46s**
-  server-side. A first 3121 attempt precomputed on the VM into
-  `user_preference` (`usage_rate_latest`) and served a DB read; that shipped
-  and is being retired by this revision because Roy approved storing the
-  Relay admin credentials in the database so the API can call Relay
-  directly. Projected direct-proxy cost from co-region measurements:
-  auth + one preference read + one authed dashboard GET ≈ **0.3–0.4s** with
-  a cached token, ≈ 0.6s on the request that has to log in first. Losing
-  graceful degradation (no last-good `stale` badge on CRS failure) is the
-  accepted tradeoff for deleting the storage path. See
-  `pages/plan-3121-usage-rate-latency.md` for the measured segments and the
-  ship/tear-down order (cron off → merge → `y usage crs-creds set` → deploy
-  → measure → drop orphaned `usage_rate_latest` rows → bot module publish).
+- **The relay dashboard rate is gone with the relay.** `GET /api/usage/rate`,
+  `y usage rate`, its admin credential row, and the `/api/usage/availability`
+  gate were deleted in the direct-path migration. Live no longer polls a relay
+  dashboard, and there is no separate rate snapshot.
+- **What replaces it.** There is no separate rate line. The Live view reads
+  per-model request, token and cost figures from the stored
+  `model_usage_window` rows (the model table and Today by hour), so nothing on
+  the page depends on another service's sliding window.
 
 ### Provider credential lifecycle
 
@@ -1534,7 +1442,7 @@ later delivery.
   signing in is done by running `agy` on the VM.
 - **No Anthropic subscription credential.** Subscription-limit refresh does
   not read Anthropic, does not scrape a CLI view, and does not store or
-  refresh an Anthropic grant. Claude API spend stays on the relay.
+  refresh an Anthropic grant. Claude API spend is measured from transcripts.
 - **Refresh writes back into the vendor's file.** When the access token has
   expired (60-second margin), y-agent refreshes it at that provider's OAuth
   endpoint and writes the rotated grant back into the same vendor file in its
@@ -1590,9 +1498,10 @@ later delivery.
 
 - **Raw-grain passthrough.** The model-daily endpoint returns a bare list of
   per-(model, day) row dicts filtered by source (default: every source, so
-  `crs` and `agy` both appear), time range, and limit, with internal integer
+  `openrouter`, `deepseek`, `agy`, `inline` and imported `relay` rows all
+  appear), time range, and limit, with internal integer
   ids stripped. `model-hourly`, `daily-totals`, and the sync endpoint share
-  that default; `source=crs` stays available for a relay-only read.
+  that default; any single `source` value narrows to that adapter's rows.
   Multi-day aggregation is the
   client's job by design: daily rows are tiny, and the finance views'
   server-side aggregation exists only because finance history is expensive to
@@ -1657,7 +1566,7 @@ later delivery.
   `y usage limit-history` return the same bounded read: every local hour in
   an inclusive range of at most 31 days, up to the current hour, including
   hours with no evidence, plus that hour's provider token, request, and cost
-  sums from `model_usage_hourly`. An optional `backend` narrows the entries
+  sums from `model_usage_window` (`grain='hour'`). An optional `backend` narrows the entries
   only. Attempt counts and the spend sums stay for the whole hour, so a
   filtered read still shows whether the hour was probed and what it cost.
   A wider range, a reversed range, an
@@ -1832,14 +1741,15 @@ later delivery.
   control and does narrow the table, the averages, and the heatmap or hourly
   grid together (story 66e). Extending the legend click itself to those
   surfaces stays out of scope until asked for.
-- **Donut presentation** follows the relay dashboard's distribution chart:
+- **Donut presentation** follows the dashboard distribution chart the user
+  prefers:
   no on-slice labels, a bottom dot-legend (wrapped a few items per centered
   row, sorted by share descending to match slice order), hover tooltip with
   model, value, and percent. The three range totals render in the donut hole
   as an HTML overlay pinned to the chart center (a chart-library center label
   drifts when the legend reserves space), with explicit stacking order so the
   tooltip renders above the overlay. Solarized palette throughout, not the
-  relay's raw hex palette: the adopted element is the layout, not the colors.
+  dashboard's raw hex palette: the adopted element is the layout, not the colors.
 - **Live table.** Percent column relative to the active numeric sort column's
   total; metric-first column order; sticky header and sticky Total row over an
   internal scroll area sized to about five data rows; progressive column
@@ -1859,18 +1769,14 @@ later delivery.
   reads ~2% while a native `claude-opus-5` reads ~94%, so the gap is visible
   without manual arithmetic. The percentage is derived client-side from the two
   ingested counters; nothing new is stored.
-- **Notional cost is not presented as spend.** A row whose `cost_basis` is
-  `notional` (a subscription-backed key charged a flat fee, see Storage) shows
-  its dollar figure as notional list-price, for example with a marker, italics,
-  or a "notional" badge, rather than as a dollar amount implying money was
-  charged. A multi-day model row is labelled `notional` only when every daily
-  row in the selected window is `notional`. Because historical backfill defaults
-  new rows to `real` and go-forward sync writes only the current day, windows
-  containing pre-feature history remain unlabelled until they contain only
-  post-feature notional days; historical figures such as the original $316/mo
-  and $149 observations remain conservatively presented as spend. This turns
-  future all-notional windows from a spend anomaly into the efficiency fact they
-  actually are without retroactively asserting attribution the source lacks.
+- **Estimated cost is not presented as billed spend.** A row whose
+  `cost_basis` is `estimated` (a catalog list-price calculation for a measured
+  request) shows its dollar figure with an `est.` marker or muted styling, not
+  as an amount implying money was charged. `real` marks a provider-measured
+  figure (OpenRouter Analytics). A multi-day model row takes `unknown` when any
+  contributing window row is unknown, `estimated` when every contribution is an
+  estimate, else `real`. Imported `admin_backfill` rows keep the label the
+  migration gave them, so history is never relabelled as a live measurement.
 - **Unknown cost is not zero cost (todo 4463).** A `source='agy'` row has no
   per-token price, so its Cost cell renders `-` (never `$0.00`), it is
   excluded from dollar totals and cost charts, and a window whose rows include
@@ -1939,10 +1845,9 @@ later delivery.
 ### Chat session and answered-turn activity (todo 3569)
 
 - **Two sources stay explicit.** Sessions and Turns come from persisted y-agent
-  chat messages. Requests come from relay usage for relayed models and, for
-  agy, from the same attributed chat activity (one Request per attributed
-  assistant message, todo 4483), and can include many model calls inside one
-  answered turn, retries, internal calls, and traffic with no y-agent chat
+  chat messages. The usage table's Requests count comes from the request
+  ledger, one row per measured request, and can include many model calls inside
+  one answered turn, retries, internal calls, and traffic with no y-agent chat
   attribution. `Avg requests` is therefore a descriptive model/period
   aggregate ratio (`Requests / attributed Turns`), not exact
   matched API requests for an individual prompt.
@@ -1965,13 +1870,11 @@ later delivery.
   A model that continues producing output on a later date without a new prompt
   contributes a session with zero turns on that date.
 - **Attribution is explicit.** Empty model ids and Claude Code's `<synthetic>`
-  placeholder are skipped and do not close a pending prompt group. The relay
-  records spend under the upstream response model, while the chat client echoes
-  the request model, so two chat ids are stored under the relay usage id:
-  `grok-4.6` as `grok-4.6-build` and `grok-4.7` as `grok-4.7-build` (todo 3662).
-  Already-suffixed ids and every other id pass through unchanged; there is no
-  generic suffix rule. Delivery is this y-agent host, not the bot module.
-  Relay-only models with no attributed y-agent output correctly read as
+  placeholder are skipped and do not close a pending prompt group. A model id
+  is stored as the adapter observed it; already-suffixed ids and every other id
+  pass through unchanged, with no generic suffix rule. Delivery is this
+  y-agent host, not the bot module.
+  Models with no attributed y-agent output correctly read as
   zero sessions and zero Turns, with `Avg requests` unavailable (`-`) because
   its denominator is zero. If the activity request itself is unavailable, all
   three activity cells render `-` rather than fabricated zeros.
@@ -2037,8 +1940,8 @@ later delivery.
   `no_recorded_per_request_cost`. There is no price table and no estimate.
   (Newer CLI transcripts do carry cumulative `cost-state` estimates; they are
   not per-request charged dollars and are not ingested. See todo 3844.)
-- **Relay divergence.** These rows count Claude Code requests observed in a
-  transcript. The relay's `model_usage_*` totals are global, billed, and
+- **Ledger divergence.** These rows count Claude Code requests observed in a
+  transcript. The usage window's totals are global, billed, and
   include traffic with no y-agent chat. The two are expected to differ and are
   not reconciled here.
 - **Completeness is unknown.** A scan covers only the transcript files present
@@ -2167,9 +2070,10 @@ as decisions.
 - **Cost.** Observed counters only; cost is `unavailable`, as in 3729. Newer
   transcripts do carry cumulative CLI `cost-state` estimates, so the precise
   reason is that no validated per-request cost is ingested, not that the
-  transcript records no cost at all. A notional price estimate would need an
-  effective-dated model / provider / cache-TTL price source and an explicit
-  notional label; relay daily cost is never allocated pro rata to chats.
+  transcript records no cost at all. An estimated per-request cost in context
+  analysis would need an effective-dated model price source and an explicit
+  estimated label; the window's daily cost is never allocated pro rata to
+  chats.
 - **Suggestions.** Deterministic rules only: repeated identical read, large
   tool result, heavy startup rules or schemas, repeated prefix change. Worded
   as correlation, never as guaranteed savings or cache-miss causality. No
@@ -2178,20 +2082,18 @@ as decisions.
 
 ## Testing Decisions
 
-- **Idempotency is the storage contract to test:** upserting the same
-  (user, date, source, scope, model) row twice yields one row with the second
-  write's values; re-running sync or backfill leaves row counts unchanged.
-- **Completeness and no-double-count are the sync contracts:** with multiple
-  relay keys configured, the sync queries each distinct key once (shared keys
-  deduplicated) and per-model sums match the relay dashboard's totals for the
-  same day; a failing key aborts the run with no rows written.
-- **Hourly↔daily reconciliation (todo 3165 acceptance bar):** after one full
-  Asia/Shanghai day of post-deploy hourly sync (the first complete local day
-  after CRS writes zero-cost micro fields on daily and hourly counters),
-  per-model `SUM(model_usage_hourly)` must match `model_usage_daily` on tokens
-  and requests exactly, and on cost within float display precision. Days that
-  still contain pre-deploy Redis counters (legacy list-price fallback) are
-  excluded from that bar; no `isLegacy` column is stored to diagnose them.
+- **Idempotency is the storage contract to test:** a repeated `(source,
+  request_id)` ledger ingest yields one row and never overwrites it, and
+  re-running an adapter's window rewrite leaves the same
+  `(user_id, grain, window_start, source, model)` rows.
+- **Completeness and no-double-count are the adapter contracts:** each source
+  has exactly one writer, the ledger rollup counts one request per ledger row,
+  multiple rows of the same model/hour fold into one window row, and a failed
+  adapter pull writes nothing and leaves its previous window untouched.
+- **Hourly↔daily reconciliation:** within each source, per-model
+  `SUM(hourly) == daily` on tokens and requests for a complete local day,
+  because one adapter pass writes both grains from the same rows; imported
+  `admin_backfill` rows are checked separately as a one-time copy.
 - **Time grammar behavior is verified at the mapping level:** a table of
   representative inputs (bare year, month, quarter, specific date, explicit
   range, all/empty, day/today aliases) asserting the resolved inclusive date
@@ -2355,11 +2257,11 @@ as decisions.
   visible, and repeated exposure is never labelled as billed savings; typecheck
   and build gate the module.
 - **Post-deploy smoke:** trigger a sync, confirm rows appear for the current
-  day, spot-check a date's totals against the relay dashboard, then call the
+  day and one ledger row exists after a real turn, then call the
   deployed limits endpoint and confirm Codex, Grok, and agy return with an empty
   error list and no Claude subscription row; cross-check the Grok number
   against the vendor's own billing view and the agy weekly percent against
-  `agy -p "/usage"`, and confirm a relay-backed agent
+  `agy -p "/usage"`, and confirm a direct-OpenRouter agent
   turn running concurrently is unaffected. `y claude` is not a command. The
   named `fable` bot's enabled bit is unchanged by the refresh.
 - Prior art to mirror: the finance test suite's derived-view style and the
@@ -2370,19 +2272,16 @@ as decisions.
 - **Balance history, top-ups, alerts, currency conversion, per-key allowance
   display and a balance CLI.** Account balances is a current read-only Live
   surface, not another spend-ingestion or subscription-limit pipeline.
-- **Per-key, per-account, or per-bot usage attribution.** Only the global
-  per-model daily aggregate is stored; per-bot display is a loose model-name
-  match for presentation only.
-- **Non-relay pipes other than agy.** Perplexity, Gemini CLI, and any tool's
-  internal accounting are not ingested. agy is now a first-class non-relay
-  source (todo 4463) through its stored `chat_request_usage` turns; any other
-  non-relay pipe would add a new `source` value to the same table the same
-  way. The relay stays the meter for relayed spend even though it is no longer
-  the source of limit windows.
-- **Streaming usage capture** in the relay's chat-completions path (extend
-  the relay's stream parser before any in-scope bot switches to streaming).
-- **History older than the relay's ~32-day daily retention** (expired in
-  Redis, unrecoverable) and the lifetime cumulative anchor (rejected design).
+- **Per-key, per-account, or per-bot usage attribution.** Only the aggregate
+  window is stored. The ledger carries `chat_id`, so trace-level attribution
+  joins on it, but no per-key or per-account display is built.
+- **Backends other than the supported adapters.** Claude Code transcripts,
+  Codex and agy result turns, and the perplexity / openai / xai inline calls
+  are the measured sources. Any other tool's internal accounting is not
+  ingested; a new backend adds one write-through (or adapter) with its own
+  `source` value.
+- **History older than what the relay retained** (expired in Redis,
+  unrecoverable) and the lifetime cumulative anchor (rejected design).
 - **Server-side over-time aggregation** (revisit only if client payloads grow
   large) and a shared web chart-helper library extraction (follow-up).
 - **Filtering the over-time table from the chart legend**, and multi-select
@@ -2391,33 +2290,27 @@ as decisions.
   neither has been asked for. The Filter models query is a separate control
   and does narrow the table (story 66e). This exclusion is only the legend
   click.
-- **Encrypting `crs_admin` / `bot_config.api_key` at rest.** The repo has no
-  secret-encryption layer; both already store plaintext secrets, and adding one
-  is a separate decision. The approved 3121 change deliberately stores the
-  Relay admin credentials in `user_preference` so the API can call Relay
-  directly; that is in scope above, encryption is not.
+- **Encrypting `bot_config.api_key` at rest.** The repo has no
+  secret-encryption layer; bot configs already store plaintext provider keys,
+  and adding one is a separate decision. There is no relay admin credential
+  row any more.
 - **A CLI listing/reporting surface** for spend rows (only sync and backfill
   commands exist; no consumer has asked for a terminal view). The limit-window
   side does have one, `y usage limits`, because the backend is built on it.
-- **Rated / list-price cost reporting** (only real billed cost is stored and
-  shown).
+- **A lifetime usage anchor** (all-time cumulative sentinel row): rejected, as
+  above, because it double counts against the additive series.
 - **Active-hours analytics**, and any hourly grid beyond the seven-day `H`
   card. Todo 3165 excluded hour-of-day presentation outright; todo 3566
   superseded that exclusion for exactly one surface, the seven-day by 24-hour
   grid shown at `H` granularity. The year-window contribution heatmap stays
   daily, and hour-of-day aggregation (busiest hours across the window), longer
   hourly windows and per-bot / per-key hourly attribution remain excluded.
-- **Hourly history older than the relay's ~7-day hourly TTL** (expired in Redis,
-  unrecoverable) and Postgres-side hourly retention/pruning (row volume does not
-  justify a policy yet).
-- **Persisting `isLegacy` (or any other legacy-cost marker) on usage rows.**
-  Stored real cost is the authority after the zero-cost write ships; the
-  temporary pre-deploy Redis window is accepted as non-reconciling for cost
-  without a durable flag (todo 3165).
-- **Exact cost reconciliation against days that still contain pre-deploy
-  Redis counters.** Those mixed legacy/list-price windows are outside the
-  acceptance bar; the bar starts at the first complete Asia/Shanghai day after
-  CRS writes zero-cost micro fields on daily and hourly counters.
+- **Hourly history older than what the provider retains** (unrecoverable) and
+  Postgres-side hourly retention/pruning (row volume does not justify a policy
+  yet).
+- **Reconciling imported `admin_backfill` rows with live adapter rows.** The
+  one-time relay copy keeps its own `basis` label so it is never presented as a
+  live measurement; filling gaps it did not cover is not a goal.
 - **Historical limit-window analytics, alerts, or forecasting.** The feature
   retains the latest successful snapshot for display; notification thresholds
   remain owned by specialized monitoring skills, and predicting exhaustion is
@@ -2437,10 +2330,10 @@ as decisions.
 - **A Grok rate-limit (429) badge.** The billing-period row is the better
   signal.
 
-- **Context analysis beyond the MVP (todo 3844).** A wire proxy or relay
-  change for exact attribution; during-run streaming analysis; native
-  subagent transcripts and personal non-y-agent sessions; notional cost
-  estimates; a composite efficiency score or model-based scoring; automatic
+- **Context analysis beyond the MVP (todo 3844).** A wire proxy for exact
+  attribution; during-run streaming analysis; native
+  subagent transcripts and personal non-y-agent sessions; cost estimates in
+  context analysis; a composite efficiency score or model-based scoring; automatic
   rule trimming, tool-output truncation changes or any other
   auto-optimization; public sharing of context detail; sending private text to
   a token-count API. The Bot Usage session ranking is deferred to a later

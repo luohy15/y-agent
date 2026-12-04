@@ -1,0 +1,356 @@
+"""Provider-neutral hour/day LLM usage windows (todo 4570).
+
+Replaces the old model_usage_daily + model_usage_hourly pair with one
+`model_usage_window` table (grain = hour | day, `window_start` timestamptz).
+One writer owns each `source`:
+
+- `openrouter`: the OpenRouter Analytics API (management key). Real USD from
+  the provider aggregate; hourly rows are re-bucketed into the configured
+  local hour and folded into the local day by the adapter.
+- every other source (`deepseek`, `agy`, `inline`, a legacy `relay` pipe):
+  a ledger rollup over `model_request_usage`. Cost is estimated from the
+  public price catalog, so `cost_basis` is `estimated`, or `unknown` when a
+  contributing request had no resolvable price.
+
+The API payload keeps the legacy shape (`usage_date`, `usage_hour`, a computed
+`all_tokens`, `provider` derived from `model`) so the Bot Usage UI reads the
+same rows as before.
+"""
+
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Optional
+
+from loguru import logger
+
+from storage.dto.model_usage_window import ModelUsageWindow
+from storage.repository import model_usage_window as repo
+from storage.service import user_preference as user_pref_service
+from storage.util import _time_filter_tz, get_utc_iso8601_timestamp, local_today
+
+GRAIN_DAY = "day"
+GRAIN_HOUR = "hour"
+
+SOURCE_OPENROUTER = "openrouter"
+SOURCE_DEEPSEEK = "deepseek"
+SOURCE_AGY = "agy"
+SOURCE_INLINE = "inline"
+SOURCE_RELAY = "relay"
+SOURCE_UNKNOWN = "unknown"
+
+# Sources that have no provider analytics endpoint and are therefore rolled up
+# from the request ledger. `openrouter` is added only when analytics produced
+# no rows (analytics wins when it did).
+LEDGER_ROLLUP_SOURCES = (SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY, SOURCE_UNKNOWN)
+
+# Go-forward window: yesterday + today, so the previous day's final hours are
+# repaired after midnight. A backfill may widen it.
+FORWARD_DAYS = 2
+
+# Persisted marker of the last analytics pull, mirroring the old CRS cooldown
+# (todo 4465). A sync that wrote nothing still records that it ran.
+SYNC_STATE_KEY = "model_usage_sync"
+
+
+# --- date / bucket helpers --------------------------------------------------
+
+def _tz():
+    return _time_filter_tz()
+
+
+def day_start_utc(local_date: date) -> datetime:
+    """UTC instant of local midnight for `local_date`."""
+    return datetime.combine(local_date, time.min, tzinfo=_tz()).astimezone(timezone.utc)
+
+
+def hour_start_utc(local_date: date, hour: int) -> datetime:
+    """UTC instant of a local wall-clock hour start."""
+    return datetime.combine(local_date, time(hour), tzinfo=_tz()).astimezone(timezone.utc)
+
+
+def local_bucket(window_start: datetime) -> tuple[date, int]:
+    """(local date, local hour) of a stored UTC bucket start."""
+    local = window_start.astimezone(_tz())
+    return local.date(), local.hour
+
+
+def _iso_z(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    value = value.astimezone(timezone.utc)
+    return value.strftime("%Y-%m-%dT%H:%M:%S.") + f"{value.microsecond // 1000:03d}Z"
+
+
+def _public_user_id(user_id: int) -> str | None:
+    from storage.service.user import get_live_public_user_id
+
+    return get_live_public_user_id(user_id)
+
+
+def derive_provider(model: str) -> str:
+    """Map a model id to its vendor ('' when unknown or the '*' aggregate)."""
+    if not model or model == "*":
+        return ""
+    if "/" in model:
+        return model.split("/", 1)[0]
+    m = model.lower()
+    if m.startswith("claude"):
+        return "anthropic"
+    if m.startswith(("gpt", "o1", "o3", "o4", "chatgpt")):
+        return "openai"
+    if m.startswith("gemini"):
+        return "google"
+    if m.startswith("grok"):
+        return "x-ai"
+    if m.startswith("glm"):
+        return "z-ai"
+    if m.startswith("deepseek"):
+        return "deepseek"
+    if m.startswith("qwen"):
+        return "qwen"
+    if m.startswith(("kimi", "moonshot")):
+        return "moonshotai"
+    if m.startswith("minimax"):
+        return "minimax"
+    return ""
+
+
+def rollup_basis(bases: set[str]) -> str:
+    """One cost_basis label for a set of contributing rows.
+
+    `unknown` wins (an unpriced request is in the window), then `estimated`
+    when every contribution is an estimate, else `real`.
+    """
+    if "unknown" in bases:
+        return "unknown"
+    if bases == {"estimated"}:
+        return "estimated"
+    return "real"
+
+
+# --- entity <-> payload -----------------------------------------------------
+
+def _entity_to_dto(entity) -> ModelUsageWindow:
+    local_date, local_hour = local_bucket(entity.window_start)
+    all_tokens = (
+        int(entity.input_tokens or 0)
+        + int(entity.output_tokens or 0)
+        + int(entity.cache_read_tokens or 0)
+        + int(entity.cache_write_tokens or 0)
+    )
+    return ModelUsageWindow(
+        id=entity.id,
+        user_id=entity.user_id,
+        usage_date=local_date.isoformat(),
+        usage_hour=local_hour if entity.grain == GRAIN_HOUR else None,
+        source=entity.source,
+        provider=derive_provider(entity.model),
+        model=entity.model,
+        input_tokens=int(entity.input_tokens or 0),
+        output_tokens=int(entity.output_tokens or 0),
+        cache_create_tokens=int(entity.cache_write_tokens or 0),
+        cache_read_tokens=int(entity.cache_read_tokens or 0),
+        all_tokens=all_tokens,
+        requests=int(entity.requests or 0),
+        cost=float(entity.cost or 0.0),
+        cost_basis=entity.cost_basis or "unknown",
+        synced_at=_iso_z(entity.updated_at) or get_utc_iso8601_timestamp(),
+    )
+
+
+# --- storage passthroughs ---------------------------------------------------
+
+def upsert_rows(user_id: int, rows: list[dict], synced_at: str | None = None) -> int:
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    updated_at = _parse_iso(synced_at) if synced_at else datetime.now(timezone.utc)
+    return repo.upsert_rows(public, rows, updated_at)
+
+
+def delete_window(user_id: int, source: str, start: datetime, end: datetime,
+                  grain: Optional[str] = None) -> int:
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    return repo.delete_window(public, source, start, end, grain)
+
+
+def _parse_iso(value) -> datetime:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def list_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str] = None,
+             from_date: Optional[str] = None, to_date: Optional[str] = None,
+             limit: int = 100000) -> list[ModelUsageWindow]:
+    public = _public_user_id(user_id)
+    if not public:
+        return []
+    start = day_start_utc(date.fromisoformat(from_date)) if from_date else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    end = day_start_utc(date.fromisoformat(to_date) + timedelta(days=1)) if to_date else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    rows = repo.list_between(public, start, end, source=source, grain=grain, limit=limit)
+    return [_entity_to_dto(row) for row in rows]
+
+
+def count_for(user_id: int, grain: str, source: Optional[str] = None,
+              from_date: Optional[str] = None, to_date: Optional[str] = None) -> int:
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    start = day_start_utc(date.fromisoformat(from_date)) if from_date else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    end = day_start_utc(date.fromisoformat(to_date) + timedelta(days=1)) if to_date else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    return repo.count_between(public, start, end, source=source, grain=grain)
+
+
+def _heatmap_window(year: int | None) -> tuple[str, str]:
+    """Contribution heatmap range, independent of the Live time filter."""
+    if year is not None:
+        return f"{year}-01-01", f"{year}-12-31"
+    today = local_today()
+    y, m = today.year, today.month - 11
+    while m <= 0:
+        m += 12
+        y -= 1
+    return date(y, m, 1).isoformat(), today.isoformat()
+
+
+def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = None) -> list[dict]:
+    """Per-local-day totals over the heatmap window."""
+    from_date, to_date = _heatmap_window(year)
+    rows = list_for(
+        user_id, grain=GRAIN_DAY, source=source,
+        from_date=from_date, to_date=to_date, limit=1000000,
+    )
+    by_day: dict[str, dict] = {}
+    for row in rows:
+        agg = by_day.setdefault(row.usage_date, {"all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set()})
+        agg["all_tokens"] += row.all_tokens or 0
+        agg["cost"] += row.cost or 0.0
+        agg["requests"] += row.requests or 0
+        agg["bases"].add(row.cost_basis or "unknown")
+    return [
+        {
+            "usage_date": day,
+            "all_tokens": agg["all_tokens"],
+            "cost": agg["cost"],
+            "requests": agg["requests"],
+            "cost_basis": rollup_basis(agg["bases"]),
+        }
+        for day, agg in sorted(by_day.items())
+    ]
+
+
+# --- cooldown ---------------------------------------------------------------
+
+def _stored_last_synced_at(user_id: int) -> str | None:
+    pref = user_pref_service.get_preference(user_id, SYNC_STATE_KEY)
+    value = pref.value if pref and isinstance(pref.value, dict) else None
+    stored = value.get("last_synced_at") if isinstance(value, dict) else None
+    return stored if isinstance(stored, str) and stored else None
+
+
+def is_within_cooldown(last_synced_at: str | None, if_stale_seconds: int | None) -> bool:
+    if if_stale_seconds is None or if_stale_seconds <= 0 or last_synced_at is None:
+        return False
+    try:
+        last = datetime.fromisoformat(last_synced_at.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    age = (datetime.now(timezone.utc) - last).total_seconds()
+    return 0 <= age < if_stale_seconds
+
+
+# --- orchestration ----------------------------------------------------------
+
+def _openrouter_falls_back(analytics_skipped: bool, status: str | None,
+                           rows: int) -> bool:
+    """Whether the ledger rollup may write `openrouter` for this pass.
+
+    Only two cases fall back: analytics cannot run at all (no management key or
+    unknown user), or a successful pull genuinely produced zero rows. A cooldown
+    skip and a transport/parse error leave the analytics window untouched.
+    """
+    if analytics_skipped:
+        return False
+    if status == "unavailable":
+        return True
+    return status == "ok" and rows == 0
+
+
+def sync(user_id: int, source: str | None = None,
+         if_stale_seconds: int | None = None,
+         *, activity_synced: bool = False) -> dict:
+    """Run the enabled source writers.
+
+    OpenRouter Analytics owns `openrouter`; the request-ledger rollup owns
+    every other source. `if_stale_seconds` only skips the analytics HTTP pull;
+    the cheap ledger rollup still runs for its own sources. OpenRouter falls
+    back to the ledger rollup only when analytics produced no rows (a missing
+    management key, or a successful pull with zero rows). A cooldown skip or a
+    transport/parse error leaves the analytics window untouched, so a prior
+    real `provider_aggregate` reading is never deleted and replaced with an
+    estimate.
+    """
+    del activity_synced  # activity no longer feeds the rollup; kept for callers
+    synced_at = get_utc_iso8601_timestamp()
+    stored_last = _stored_last_synced_at(user_id)
+    last_synced_at = stored_last
+    analytics_skipped = False
+    results: list[dict] = []
+
+    run_analytics = source in (None, SOURCE_OPENROUTER)
+    analytics_rows = 0
+    analytics_status: str | None = None
+    if run_analytics:
+        if is_within_cooldown(stored_last, if_stale_seconds):
+            analytics_skipped = True
+        else:
+            from storage.service import model_usage_analytics as analytics
+
+            # Stamp the attempt before the call so a failing API still
+            # suppresses repeated pulls inside the cooldown window.
+            user_pref_service.upsert_preference(
+                user_id, SYNC_STATE_KEY, {"last_synced_at": synced_at},
+            )
+            last_synced_at = synced_at
+            result = analytics.sync_analytics(user_id, synced_at=synced_at)
+            results.append(result)
+            analytics_rows = int(result.get("rows") or 0)
+            analytics_status = result.get("status")
+
+    rollup_sources: list[str] = []
+    if source is None:
+        rollup_sources = list(LEDGER_ROLLUP_SOURCES)
+        if _openrouter_falls_back(analytics_skipped, analytics_status, analytics_rows):
+            rollup_sources.append(SOURCE_OPENROUTER)
+    elif source != SOURCE_OPENROUTER:
+        rollup_sources = [source]
+
+    if rollup_sources:
+        from storage.service import model_usage_backend
+
+        try:
+            results.append(model_usage_backend.sync_backend(
+                user_id, sources=rollup_sources, synced_at=synced_at,
+            ))
+        except Exception as exc:  # noqa: BLE001 - isolate the rollup from analytics
+            logger.opt(exception=exc).error(
+                "usage sync: ledger rollup failed for user {}: {}", user_id, exc,
+            )
+            results.append({"source": "ledger", "status": "error",
+                            "reason": type(exc).__name__, "rows": 0})
+
+    envelope: dict = {"status": "ok", "results": results}
+    if analytics_skipped:
+        envelope["analytics_skipped"] = True
+    envelope["last_synced_at"] = last_synced_at
+    return envelope

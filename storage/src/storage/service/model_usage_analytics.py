@@ -1,0 +1,246 @@
+"""OpenRouter Analytics adapter into `model_usage_window` (todo 4570).
+
+Real per-model spend/token/latency figures for the `openrouter` pipe, read
+with the management key (`OPENROUTER_MANAGEMENT_KEY`) from
+`POST /api/v1/analytics/query`. The provider's only closed time dimension is
+its own UTC bucket, so the adapter pulls hour granularity and re-buckets each
+row into the configured local hour and folds it into the local day before
+writing both grains. That keeps `usage_date` local, the same day key the UI's
+heatmap and the ledger rollup use — pulling the provider's `day` grain would
+attribute a UTC day to a local one.
+
+The query body is the documented shape (`metrics`, `dimensions`, filters,
+`time_range`, `limit`); the response is `{"data": {"data": [...], "metadata":
+...}}` with `created_at__hour` and one column per metric. Anything malformed
+degrades to `status=error` with no rows written — never a fabricated zero.
+The adapter owns `source='openrouter'` exclusively; the ledger rollup writes
+that source only when this adapter produced no rows (see
+`storage.service.model_usage_window.sync`).
+"""
+
+import os
+from datetime import date, datetime, timedelta, timezone
+
+import httpx
+from loguru import logger
+
+from storage.repository import model_usage_window as repo
+from storage.service import model_usage_window as windows
+from storage.util import local_today
+
+OPENROUTER_ANALYTICS_URL = "https://openrouter.ai/api/v1/analytics/query"
+
+# Per-hour metrics the window table stores. `uncached_input_tokens` is the
+# provider's own split of prompt tokens that were not cache reads, so
+# input + cache_read does not double count.
+METRICS = [
+    "request_count",
+    "tokens_prompt",
+    "tokens_completion",
+    "cached_tokens",
+    "cache_write_tokens",
+    "uncached_input_tokens",
+    "total_usage",
+    "p50_latency",
+    "p50_throughput",
+]
+
+MAX_ROWS = 100000
+TIMEOUT_SECONDS = 60
+
+# Analytics history is pulled for this many local days by the go-forward sync.
+# A backfill may widen it.
+ANALYTICS_BACKFILL_DAYS = 32
+
+
+def _management_key() -> str:
+    return (os.getenv("OPENROUTER_MANAGEMENT_KEY") or "").strip()
+
+
+def _parse_utc(value) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace(" ", "T").replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _int(value) -> int:
+    try:
+        if isinstance(value, bool):
+            return 0
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _float(value) -> float | None:
+    try:
+        if isinstance(value, bool):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bucket_totals() -> dict:
+    return {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "requests": 0,
+        "cost": 0.0,
+        "duration_ms": None,
+        "throughput_tps": None,
+    }
+
+
+def _fold(rows: list[dict], tz) -> dict[tuple, dict]:
+    """(grain, window_start, model) -> summed totals, re-bucketed local."""
+    buckets: dict[tuple, dict] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        when = _parse_utc(item.get("created_at__hour") or item.get("created_at__day"))
+        model = item.get("model")
+        if when is None or not isinstance(model, str) or not model:
+            continue
+        local = when.astimezone(tz)
+        prompt = _int(item.get("tokens_prompt"))
+        cached = _int(item.get("cached_tokens"))
+        uncached = item.get("uncached_input_tokens")
+        input_tokens = _int(uncached) if uncached is not None else max(0, prompt - cached)
+        for grain, start in (
+            (windows.GRAIN_DAY, windows.day_start_utc(local.date())),
+            (windows.GRAIN_HOUR, windows.hour_start_utc(local.date(), local.hour)),
+        ):
+            bucket = buckets.setdefault((grain, start, model), _bucket_totals())
+            bucket["input_tokens"] += input_tokens
+            bucket["output_tokens"] += _int(item.get("tokens_completion"))
+            bucket["cache_read_tokens"] += cached
+            bucket["cache_write_tokens"] += _int(item.get("cache_write_tokens"))
+            bucket["requests"] += _int(item.get("request_count"))
+            bucket["cost"] += _float(item.get("total_usage")) or 0.0
+            duration = _float(item.get("p50_latency"))
+            if duration is not None:
+                bucket["duration_ms"] = duration
+            throughput = _float(item.get("p50_throughput"))
+            if throughput is not None:
+                bucket["throughput_tps"] = throughput
+    return buckets
+
+
+def _rows_for(buckets: dict[tuple, dict]) -> list[dict]:
+    out = []
+    for (grain, start, model), totals in buckets.items():
+        out.append({
+            "grain": grain,
+            "window_start": start,
+            "source": windows.SOURCE_OPENROUTER,
+            "basis": "provider_aggregate",
+            "model": model,
+            "input_tokens": totals["input_tokens"],
+            "output_tokens": totals["output_tokens"],
+            "cache_read_tokens": totals["cache_read_tokens"],
+            "cache_write_tokens": totals["cache_write_tokens"],
+            "requests": totals["requests"],
+            "duration_ms": totals["duration_ms"],
+            "throughput_tps": totals["throughput_tps"],
+            "cost": round(totals["cost"], 10),
+            "cost_basis": "real",
+        })
+    return out
+
+
+def _query(client: httpx.Client, key: str, start: datetime, end: datetime) -> list[dict]:
+    body = {
+        "metrics": METRICS,
+        "dimensions": ["model"],
+        "granularity": windows.GRAIN_HOUR,
+        "time_range": {
+            "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        },
+        "limit": MAX_ROWS,
+    }
+    resp = client.post(
+        OPENROUTER_ANALYTICS_URL,
+        json=body,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        timeout=TIMEOUT_SECONDS,
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    data = payload.get("data") if isinstance(payload, dict) else None
+    rows = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise ValueError("analytics payload has no data.data list")
+    metadata = data.get("metadata") if isinstance(data, dict) else None
+    if isinstance(metadata, dict) and metadata.get("truncated"):
+        logger.warning(
+            "openrouter analytics: query truncated at {} rows; window undercounted",
+            metadata.get("row_count"),
+        )
+    return rows
+
+
+def sync_analytics(user_id: int, days: int | None = None,
+                   synced_at: str | None = None,
+                   *, client: httpx.Client | None = None) -> dict:
+    """Pull real OpenRouter usage into both grains over `days` local days.
+
+    Defaults to the go-forward two-day window (yesterday + today) so the
+    previous day's final hours are repaired after midnight. A success with no
+    rows clears this source's window (genuinely no traffic); a missing key or
+    transport/parse failure writes nothing and leaves previous rows in place.
+    """
+    key = _management_key()
+    if not key:
+        return {"source": windows.SOURCE_OPENROUTER, "status": "unavailable",
+                "reason": "no_management_key", "rows": 0}
+    public = windows._public_user_id(user_id)
+    if not public:
+        return {"source": windows.SOURCE_OPENROUTER, "status": "unavailable",
+                "reason": "unknown_user", "rows": 0}
+
+    depth = max(1, int(days or windows.FORWARD_DAYS))
+    today = date.fromisoformat(local_today())
+    first = today - timedelta(days=depth - 1)
+    start = windows.day_start_utc(first)
+    end = windows.day_start_utc(today + timedelta(days=1))
+
+    owns_client = client is None
+    client = client or httpx.Client()
+    try:
+        rows = _query(client, key, start, end)
+    except Exception as exc:  # noqa: BLE001 - surfaces as a bounded code, never a raise
+        logger.warning("openrouter analytics pull failed: {}", type(exc).__name__)
+        reason = "transport_error" if isinstance(exc, (httpx.HTTPError, OSError)) else "bad_payload"
+        return {"source": windows.SOURCE_OPENROUTER, "status": "error",
+                "reason": reason, "rows": 0}
+    finally:
+        if owns_client:
+            client.close()
+
+    tz = windows._tz()
+    out = _rows_for(_fold(rows, tz))
+    # This source is exclusively ours, so a successful pull is authoritative
+    # for the window: delete then insert, which also drops a model that lost
+    # all traffic. An empty success clears the window truthfully.
+    repo.delete_window(public, windows.SOURCE_OPENROUTER, start, end)
+    if out:
+        repo.upsert_rows(public, out, windows._parse_iso(synced_at))
+    daily = sum(1 for row in out if row["grain"] == windows.GRAIN_DAY)
+    return {
+        "source": windows.SOURCE_OPENROUTER,
+        "status": "ok",
+        "rows": len(out),
+        "daily_rows": daily,
+        "hourly_rows": len(out) - daily,
+    }
+

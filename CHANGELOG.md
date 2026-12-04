@@ -16,9 +16,15 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **X account feeds**: an RSS feed can now follow an X profile through the official X API v2 user timeline (`y rss add --type x https://x.com/<handle>`). Post, list and other non-profile URLs are rejected. Set `X_API_BEARER_TOKEN` to enable it; an empty value skips X feeds.
 
+- **Bot usage ledger (4570)**: every measured LLM request now lands in a durable request-detail ledger (`model_request_usage`) from Claude Code transcripts, Codex/agy turns and inline backends, and a merged hour/day `model_usage_window` feeds the Bot Usage views. OpenRouter Analytics supplies real cost and latency; other sources roll up from the ledger, with cost estimated from the public OpenRouter catalog (`real` / `estimated` / `unknown`). Apply `migration/4570_usage_ledger_window.sql` before deploying; it creates the new tables and copies the relay's remaining history.
+
 ### Changed
 
 - **README refresh (4525)**: the README now describes the four agent CLI backends (`claude_code`, `codex`, `pi`, `agy`), the channel gateway, the current default setup, and the execution-node choice.
+
+- **Direct OpenRouter path (4570)**: bots talk to their provider directly. `OPENROUTER_API_KEY` is the inference, voice-transcription and balance key, and the new `OPENROUTER_MANAGEMENT_KEY` powers usage analytics (both API and worker). `OpenRouterInferenceApiKey`, `Y_AGENT_RELAY_CREDENTIAL_MODE` and `Y_AGENT_RELAY_ORIGINS` are removed from deployment.
+
+- **Subscription limits (4570)**: the Live snapshot is derived from the latest successful attempt in `subscription_limit_attempt` / `subscription_limit_observation`; the `usage_limits_latest` preference is no longer written.
 
 ### Fixed
 
@@ -31,6 +37,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **X thread order (4553)**: the feed listing keeps one X thread contiguous, root first and replies in post-id order, instead of interleaving threads by time. Reapply `migration/4553_link_thread_order.sql` before deploying, then run `y rss update <id> --reset-x-since` to backfill metadata onto existing rows.
 
 ### Removed
+
+- **claude-relay-service runtime (4570)**: the relay credential API / CLI / service, `/api/usage/rate`, `/api/usage/availability`, `y usage rate|crs-creds`, and the separate daily/hourly usage tables are gone. Usage is measured directly; relay history is imported once by `migration/4570_usage_ledger_window.sql`.
 
 ## [0.5.36] - 2026-11-29
 

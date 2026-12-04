@@ -486,6 +486,33 @@ entity + controller + service + CLI slices, and most have a web panel.
   Full-stack calendar events with timezone-aware filtering. Finance domain views and
   CLI live in the finance module (`code/y-module/finance/README.md`); legacy physical
   column `vm_config.finance_config` remains intentionally for a later contract.
+- **Bot usage (todo 4570)** — the relay is decommissioned; every bot talks to its
+  provider directly and the host measures usage itself. `model_request_usage` is
+  the append-only request ledger (public `user_id`/`chat_id`, text
+  `source`/`basis`/`backend`/`model`, nullable counters, `duration_ms`,
+  `cost_usd`, `cost_basis` `real|estimated|unknown`, unique `(source,
+  request_id)`, `ON CONFLICT DO NOTHING`), written write-through by Claude Code
+  transcript uploads (`transcript_request`), Codex/agy result turns
+  (`result_turn`), and inline HTTP backends (`local_http`, from the worker's
+  `_run_inline` usage dict). `model_usage_window` is the merged
+  `hour|day` rollup the Bot Usage views read (unique `(user_id, grain,
+  window_start, source, model)`; `window_start` is the local bucket in UTC;
+  `all_tokens` computed in the payload; replaces `model_usage_daily` /
+  `model_usage_hourly`). One adapter writes each source: OpenRouter Analytics
+  (`OPENROUTER_MANAGEMENT_KEY`, hour grain re-bucketed locally, `basis=
+  provider_aggregate`, `cost_basis=real`) owns `openrouter`; the ledger rollup
+  (`storage.service.model_usage_backend.sync_backend`, `basis=ledger_rollup`)
+  owns `deepseek`, `agy`, `inline` and a transitional legacy `relay` pipe. Cost
+  estimates come from the public OpenRouter catalog
+  (`storage.service.model_pricing`, 10-minute cache); an unresolved model or
+  agy stores NULL cost with `unknown`. The five-minute worker sync, `y usage
+  sync`, and the authenticated background API sync share one service; `y usage
+  backfill [--days]` pulls OpenRouter history. Subscription limits stay on
+  `subscription_limit_attempt` / `subscription_limit_observation` with the
+  latest successful attempt derived at read time (`usage_limits_latest` is
+  gone). Deployment passes `OPENROUTER_API_KEY` (inference, voice transcription
+  and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to API and worker.
+  See `docs/prd/bot-usage.md`.
 
 ## Agent Runtime
 
@@ -611,10 +638,18 @@ exceptions noted):
   `chat_context.py`). One unit per (chat, transcript session), replaced as a
   whole on re-analysis; request / contributor detail kept 30 days, session
   totals longer. Bounded derived metadata only, never bodies.
-- **Subscription limit history** (todo 3717): `model_usage_limit_attempt`,
-  `model_usage_limit_observation`. One attempt per refresh that actually ran,
-  one observation per window (or a provider-level miss). The latest snapshot
-  stays in `user_preference` and is not one of these tables.
+- **Bot usage** (todo 4570): `model_request_usage` (append-only per-request
+  ledger; unique `(source, request_id)`; nullable counters; `cost_basis`
+  `real|estimated|unknown`) and `model_usage_window` (merged `hour|day` rollup;
+  unique `(user_id, grain, window_start, source, model)`; replaces
+  `model_usage_daily` / `model_usage_hourly`). Writers are the three ledger
+  write-through hooks plus the OpenRouter Analytics adapter and the ledger
+  rollup. `model_pricing` estimates cost from the public OpenRouter catalog.
+- **Subscription limit history** (todos 3717 / 4570):
+  `subscription_limit_attempt`, `subscription_limit_observation`. One attempt
+  per refresh that actually ran, one account-level observation plus one per
+  `window_kind`. The Live snapshot is derived from the newest successful
+  attempt; no `user_preference` row is written.
 - **Model context window** (todo 4318): `model_context_window`. One global row
   per exact API model id. Codex closeout prefers the window and final-request
   occupancy from that thread's rollout; this table is the badge-denominator
@@ -673,12 +708,13 @@ Grouped by feature area:
 - **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, and Pi's assistant `usage` with `timestamp + durationMs`. The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder stays `min(50% of the context window, 200k)` for every chat and is independent of the gate; Pi persists no context window, so it has neither reminder nor badge.
 - **Content pipelines**: `link.py`, `link_todo_relation.py`, `rss_feed.py`, `email.py`,
   `english_correction.py`, `english_word.py` (`/english/vocab`),
-  `model_usage.py` (spend rows, the latest limit snapshot,
-  `GET /api/usage/limit-history`, the bounded hourly limit-window history, and
-  the transcript ingest routes `POST /api/usage/requests/resolve`,
-  `POST /api/usage/requests`, `POST /api/usage/requests/ingest-run`, todo 3729;
+  `model_usage.py` (window reads `model-daily` / `model-hourly` /
+  `daily-totals`, the bounded `limit-history`, `model-activity`, the sync
+  endpoint, and the transcript ingest routes
+  `POST /api/usage/requests/resolve`, `POST /api/usage/requests`,
+  `POST /api/usage/requests/ingest-run`, todo 3729;
   context analysis upload / owner-scoped read `POST/GET /api/usage/context`,
-  todo 3844)
+  todo 3844).
 - **Modules**: `module.py` (list / versions / publish / activate / rollback / enable /
   disable / delete / bundle); module-owned domain routes are dispatched under
   `/api/module/<slug>/*` by `api/module_runtime/` (not a built-in controller per
@@ -915,6 +951,9 @@ y file export-pdf <md> [-o <pdf>]
   `Y_AGENT_HOME`. Key vars: `DATABASE_URL`, `JWT_SECRET_KEY`, `SQS_QUEUE_URL`,
   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `GOOGLE_CLIENT_ID`,
   `Y_AGENT_S3_BUCKET`, `Y_AGENT_TIMEZONE`, `Y_AGENT_WEB_URL`, `FETCHER_URL`, `ALPHAVANTAGE_API_KEY`,
+  `OPENROUTER_API_KEY` (direct inference, voice transcription, account balances),
+  `OPENROUTER_MANAGEMENT_KEY` (OpenRouter Analytics usage reads; API and worker),
+  `DEEPSEEK_API_KEY`,
   `Y_AGENT_MODULE_BUNDLE_DIR` (local module bundle store used when
   `Y_AGENT_S3_BUCKET` is unset; defaults to `~/.y-agent/ui-bundles`),
   `Y_AGENT_MODULE_MAINTAINER_USER_ID` (the public string `user.user_id` of the

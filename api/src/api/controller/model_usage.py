@@ -9,11 +9,8 @@ from agent import usage_limits as limits_service
 from storage.service import chat_context as context_service
 from storage.service import chat_request_usage as request_usage_service
 from storage.service import chat_model_activity as activity_service
-from storage.service import model_usage_daily as usage_service
-from storage.service import model_usage_hourly as hourly_service
+from storage.service import model_usage_window as usage_service
 from storage.service import model_usage_limit_history as limit_history_service
-from storage.service import relay_credential as relay_service
-from storage.service import usage_rate as rate_service
 from storage.service import user as user_service
 from storage.service.time_range import describe_time_range, parse_time_range
 from storage.util import local_today
@@ -41,8 +38,9 @@ async def list_model_daily(
     limit: int = Query(100000),
     tz: Optional[str] = Query(None),
 ):
-    """Per-model daily usage rows. Defaults to every source (`crs` plus the
-    non-relay `agy`) and today's date when no range is given. When `time` is given it
+    """Per-model daily usage rows. Defaults to every source (`openrouter`,
+    `deepseek`, `agy`, `inline`, and imported legacy `relay` rows) and today's
+    date when no range is given. When `time` is given it
     is parsed server-side with the shared finance time grammar (specific dates,
     quarters, ranges, ytd/mtd/etc.); the parser's exclusive end boundary is converted
     to the repo's inclusive `<=` semantics via −1 day. `tz` (a client's browser
@@ -64,6 +62,7 @@ async def list_model_daily(
         to_date = to_date or today
     rows = usage_service.list_for(
         user_id,
+        grain="day",
         source=source,
         from_date=from_date,
         to_date=to_date,
@@ -140,8 +139,9 @@ async def list_model_hourly(
         today = local_today(tz).isoformat()
         from_date = from_date or today
         to_date = to_date or today
-    rows = hourly_service.list_for(
+    rows = usage_service.list_for(
         user_id,
+        grain="hour",
         source=source,
         from_date=from_date,
         to_date=to_date,
@@ -189,12 +189,6 @@ async def list_daily_totals(
     return usage_service.daily_totals(user_id, year=year, source=source)
 
 
-@router.get("/availability")
-async def availability(request: Request):
-    """Relay usage state for the caller. Non-relay bots are named, never zeroed."""
-    return relay_service.availability(request.state.user_id)
-
-
 @router.post("/sync")
 async def sync(
     request: Request,
@@ -203,21 +197,17 @@ async def sync(
 ):
     """Trigger the model-usage sync and this caller's chat-activity sync.
 
-    Activity runs first: the agy aggregate reads its request counts, so a
-    fresh turn must be folded before the usage pull (todo 4483).
-    With no `source`, both pipes run: the CRS pull (daily + hourly) and the
-    non-relay `agy` recompute. The non-relay source is not behind the relay
-    credential gate, so a caller with no sealed relay credential still gets
-    `status=unavailable` only when it explicitly asked for `source=crs`;
-    otherwise the envelope carries `reason=no_relay_credential` beside the
-    agy result. Activity uses the same isolation as the hourly worker: a
-    failure is logged and returned as ``activity.status=error`` without
-    dropping the usage envelope.
+    Activity runs first so the model-activity panel is current; it no longer
+    feeds the usage rollup, which reads the request ledger directly.
+    With no `source`, OpenRouter Analytics owns `openrouter` and the ledger
+    rollup owns every other source (`deepseek`, `agy`, `inline`, a legacy
+    `relay` pipe), plus `openrouter` when analytics produced no rows. A
+    failure in either writer is isolated in its own result entry.
 
     `if_stale_seconds` (todo 4465) lets the Live panel fire a non-blocking
-    refresh on open without repeating the relay HTTP batch: when this user's
-    last CRS pull is younger than the window, the CRS batch is skipped
-    (`crs_skipped`). Every envelope carries `last_synced_at`.
+    refresh on open without repeating the analytics HTTP pull: when this
+    user's last pull is younger than the window, it is skipped
+    (`analytics_skipped`). Every envelope carries `last_synced_at`.
     """
     user_id = request.state.user_id
     try:
@@ -237,14 +227,6 @@ async def sync(
     )
     envelope["activity"] = activity
     return envelope
-
-
-@router.get("/rate")
-async def rate(request: Request):
-    """Current CRS 5-minute RPM/TPM, read by calling the Relay admin
-    dashboard directly with the caller's stored admin credentials. See
-    docs/prd/bot-usage.md "Realtime run rate"."""
-    return rate_service.read_rate(request.state.user_id)
 
 
 @router.get("/limit-history")
@@ -287,17 +269,17 @@ async def limit_history(
 
 @router.get("/limits")
 async def limits(request: Request, refresh: bool = False):
-    """Admin-only subscription limit-window status (Codex, Grok), read from the
-    persisted snapshot in `user_preference` key `usage_limits_latest`
-    (todo 3226). Ordinary polls never touch the VM/SSH/CLI path — a
-    30-minute worker sweep keeps that snapshot current, read here as a
-    preference lookup plus freshness normalization. Independent of the daily
-    spend sync. Pass `?refresh=true` for an explicit user-initiated retry:
-    it runs one bounded live CLI read on the user's VM through the same
-    refresh function the sweep uses and persists/returns the result; a
-    refresh already in flight for this user returns the stored snapshot
-    immediately with `refresh_in_progress` set rather than starting a second
-    overlapping CLI run."""
+    """Admin-only subscription limit-window status (Codex, Grok), derived from
+    the newest successful attempt in `subscription_limit_attempt` /
+    `subscription_limit_observation` (todo 3226 / 4570). Ordinary polls never
+    touch the VM/SSH/CLI path — a 30-minute worker sweep keeps the attempts
+    current, and this read derives the snapshot with read-time freshness.
+    Independent of the spend sync. Pass `?refresh=true` for an explicit
+    user-initiated retry: it runs one bounded live CLI read on the user's VM
+    through the same refresh function the sweep uses and records/returns the
+    result; a refresh already in flight for this user returns the stored
+    snapshot immediately with `refresh_in_progress` set rather than starting
+    a second overlapping CLI run."""
     user_id = request.state.user_id
     if not user_service.is_admin(user_id):
         raise HTTPException(status_code=403, detail="Subscription limits are restricted")

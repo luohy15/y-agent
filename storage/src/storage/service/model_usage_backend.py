@@ -1,168 +1,140 @@
-"""Non-relay backend usage: derive model_usage rows from stored agent turns.
+"""Ledger rollup into hour/day usage windows (todo 4570).
 
-agy never goes through the relay, so its turns are invisible to the CRS pull.
-The worker stores one `chat_request_usage` row per agy launch that produced
-output (backend `agy`, chat/session/model/requested_at); those rows supply
-tokens. Requests come from the derived chat activity table, where one
-attributed assistant message is one observed Request (todo 4483), so Requests
-is never below Turns and never double-counted from the launch rows. This
-service recomputes `source='agy'` `scope='aggregate'` rows at both grains from
-those two facts, deleting and replacing its window so a re-run is idempotent
-(todo 4463).
+The request-detail ledger (`model_request_usage`) is the single measured fact
+for every source without a provider analytics endpoint: `deepseek`, `agy`,
+`inline`, and a legacy `relay` pipe still in a bot config. This service folds
+those rows into `model_usage_window` rows at both grains over a two-day local
+window, deleting and rewriting its own window so a re-run is a pure function
+of the ledger.
 
 Honesty rules:
-- `provider` stays the vendor derived from the model id (a Gemini model id maps
-  to `google`); `source` names the ingestion pipe (`agy`).
-- `cost` is 0 with `cost_basis='unknown'`: the Google subscription has no
-  per-token price, so no dollar figure is invented.
-- `requests` counts attributed assistant messages, including tool-call-only
-  steps; a model-less or `<synthetic>` message does not count. Internal vendor
-  calls are not observable.
-- agy reports no cache-write counter, so `cache_create_tokens` stays 0.
-  `all_tokens = input + output + cache_read`, matching the relay's allTokens.
+- `requests` counts ledger rows: one measured request per row. This replaces
+  the old agy "one per attributed assistant message" count.
+- `cost_usd` is only ever the ledger's estimate from the public catalog.
+  A window with any unpriced request records `cost_basis='unknown'` rather
+  than presenting the priced remainder as a complete figure.
+- `provider` is derived from `model` at read time; nothing provider-specific
+  is stored here.
 """
 
-from datetime import datetime, time, timedelta
+from datetime import timedelta, timezone
 
-from storage.repository import chat_model_activity as activity_repo
-from storage.repository import chat_request_usage as request_repo
-from storage.service import chat_model_activity as activity_service
-from storage.service import model_usage_daily as daily_service
-from storage.service import model_usage_hourly as hourly_service
-from storage.service.model_usage_daily import _derive_provider
-from storage.util import _time_filter_tz, get_utc_iso8601_timestamp, local_today
-
-COST_BASIS_UNKNOWN = "unknown"
-
-_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens")
+from storage.repository import model_request_usage as ledger_repo
+from storage.repository import model_usage_window as window_repo
+from storage.service import model_usage_window as windows
+from storage.util import get_utc_iso8601_timestamp, local_today
 
 
-def _parse_aware(value):
-    """A stored timestamp as an aware datetime, or None when unusable."""
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else None
+_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
 
 
 def _totals() -> dict:
-    return {
-        "input_tokens": 0,
-        "output_tokens": 0,
-        "cache_create_tokens": 0,
-        "cache_read_tokens": 0,
-        "requests": 0,
-    }
+    return {name: 0 for name in _COUNTERS} | {"requests": 0, "cost": 0.0, "basis": set(), "duration_ms": 0.0}
 
 
-def _row(source: str, day: str, model: str, totals: dict, **extra) -> dict:
-    """One aggregate row. Counters come from `totals`, then cost fields."""
-    totals["all_tokens"] = (
-        totals["input_tokens"] + totals["output_tokens"] + totals["cache_read_tokens"]
-    )
-    return {
-        "usage_date": day,
-        "source": source,
-        "provider": _derive_provider(model),
-        "model": model,
-        "scope": "aggregate",
-        "scope_id": "",
-        "scope_name": "",
-        **totals,
-        "cost": 0.0,
-        "cost_basis": COST_BASIS_UNKNOWN,
-        **extra,
-    }
-
-
-def aggregate_rows(rows: list[dict], requests: dict | None = None, tz_name=None, source: str = "agy"):
-    """Fold turn rows and activity request counts into daily and hourly aggregates.
-
-    Returns `(daily, hourly)` where `daily` maps `(date, model)` to a daily
-    row dict and `hourly` is a list of hourly row dicts, each stamped
-    `source=source`. Token counters come only from the turn rows: a counter is
-    summed when present, a NULL contributes nothing, and a row with an
-    unusable timestamp is skipped (no bucket can be chosen for it). Requests
-    come only from `requests`, keyed `(iso_date, hour, model)`; the union of
-    both key sets is emitted, so a model with activity but no launch row still
-    shows its requests with zero tokens (todo 4483).
-    """
-    tz = _time_filter_tz(tz_name)
-    daily: dict[tuple, dict] = {}
-    hourly: dict[tuple, dict] = {}
-    for turn in rows:
-        when = _parse_aware(turn.get("requested_at"))
+def _fold(rows: list, tz) -> dict[tuple, dict]:
+    """Group ledger rows into (grain, window_start, model) buckets."""
+    buckets: dict[tuple, dict] = {}
+    for row in rows:
+        when = row.occurred_at
         if when is None:
             continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
         local = when.astimezone(tz)
-        day = local.date().isoformat()
-        model = turn.get("model") or "*"
-        for bucket, key in (
-            (daily, (day, model)),
-            (hourly, (day, local.hour, model)),
+        day = local.date()
+        for grain, start in (
+            (windows.GRAIN_DAY, windows.day_start_utc(day)),
+            (windows.GRAIN_HOUR, windows.hour_start_utc(day, local.hour)),
         ):
-            totals = bucket.setdefault(key, _totals())
+            key = (grain, start, row.model or "*")
+            bucket = buckets.setdefault(key, _totals())
             for name in _COUNTERS:
-                value = turn.get(name)
-                if isinstance(value, int) and not isinstance(value, bool):
-                    totals[name] += value
-
-    for (day, hour, model), count in (requests or {}).items():
-        count = int(count or 0)
-        if count <= 0:
-            continue
-        hourly.setdefault((day, hour, model), _totals())["requests"] += count
-        daily.setdefault((day, model), _totals())["requests"] += count
-
-    daily_rows = {
-        key: _row(source, key[0], key[1], totals) for key, totals in daily.items()
-    }
-    hourly_rows = [
-        _row(source, day, model, totals, usage_hour=hour)
-        for (day, hour, model), totals in hourly.items()
-    ]
-    return daily_rows, hourly_rows
+                value = getattr(row, name, None)
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                    bucket[name] += value
+            bucket["requests"] += 1
+            if row.cost_usd is not None:
+                bucket["cost"] += float(row.cost_usd)
+            bucket["basis"].add(row.cost_basis or "unknown")
+            if row.duration_ms:
+                bucket["duration_ms"] += float(row.duration_ms)
+    return buckets
 
 
-def sync_backend(
-    user_id: int,
-    backend: str = "agy",
-    synced_at: str | None = None,
-    *,
-    refresh_activity: bool = True,
-) -> dict:
-    """Recompute this owner's `source=<backend>` rows for yesterday and today.
+def _rows_for(source: str, buckets: dict[tuple, dict]) -> list[dict]:
+    out = []
+    for (grain, start, model), totals in buckets.items():
+        duration_ms = totals["duration_ms"] or None
+        throughput = None
+        if duration_ms and totals["output_tokens"]:
+            throughput = round(totals["output_tokens"] / (duration_ms / 1000.0), 4)
+        out.append({
+            "grain": grain,
+            "window_start": start,
+            "source": source,
+            "basis": "ledger_rollup",
+            "model": model,
+            "input_tokens": totals["input_tokens"],
+            "output_tokens": totals["output_tokens"],
+            "cache_read_tokens": totals["cache_read_tokens"],
+            "cache_write_tokens": totals["cache_write_tokens"],
+            "requests": totals["requests"],
+            "duration_ms": duration_ms,
+            "throughput_tps": throughput,
+            "cost": round(totals["cost"], 10),
+            "cost_basis": windows.rollup_basis(totals["basis"]),
+        })
+    return out
 
-    Activity is synced first (unless the caller just did it) because the
-    request counts are read from it: a fresh agy turn must be folded into an
-    activity fact before the aggregate reads it. Both grains are then read from
-    `chat_request_usage` (tokens) and `chat_model_activity` (requests) in one
-    local-day window and the window is deleted and rewritten, so the result is
-    a pure function of those facts: a re-run leaves identical rows. Rows
-    outside the window are untouched (no history backfill).
+
+def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
+                 refresh_activity: bool = True) -> dict:
+    """Rewrite the ledger-rollup windows for `sources` over yesterday + today.
+
+    `refresh_activity` is accepted for callers from the old agy recompute and
+    ignored: the rollup reads the ledger directly, not the activity table.
     """
-    if refresh_activity:
-        activity_service.sync(user_id)
+    del refresh_activity
     synced_at = synced_at or get_utc_iso8601_timestamp()
-    tz = _time_filter_tz()
+    public = windows._public_user_id(user_id)
+    if not public:
+        return {"source": "ledger", "status": "unavailable", "reason": "unknown_user", "rows": 0}
+
+    tz = windows._tz()
     today = local_today()
-    first = today - timedelta(days=1)
-    start = datetime.combine(first, time.min, tzinfo=tz)
-    end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=tz)
-    turns = request_repo.rows_for_backend(user_id, backend, start, end)
-    requests = activity_repo.requests_for_backend(user_id, backend, first, today)
-    daily, hourly = aggregate_rows(turns, requests, source=backend)
-    daily_service.delete_window(user_id, backend, first, today)
-    hourly_service.delete_window(user_id, backend, first, today)
-    daily_service.upsert_daily(user_id, list(daily.values()), synced_at)
-    hourly_service.upsert_hourly(user_id, hourly, synced_at)
+    first = today - timedelta(days=windows.FORWARD_DAYS - 1)
+    start = windows.day_start_utc(first)
+    end = windows.day_start_utc(today + timedelta(days=1))
+
+    requested = list(sources or windows.LEDGER_ROLLUP_SOURCES)
+    rows = ledger_repo.list_between(public, start, end, sources=requested)
+    by_source: dict[str, list] = {source: [] for source in requested}
+    for row in rows:
+        by_source.setdefault(row.source, []).append(row)
+
+    updated_at = windows._parse_iso(synced_at)
+    total = 0
+    daily = 0
+    hourly = 0
+    for source in requested:
+        source_rows = by_source.get(source) or []
+        rows_out = _rows_for(source, _fold(source_rows, tz))
+        window_repo.delete_window(public, source, start, end)
+        if rows_out:
+            window_repo.upsert_rows(public, rows_out, updated_at)
+        total += len(rows_out)
+        for row in rows_out:
+            if row["grain"] == windows.GRAIN_DAY:
+                daily += 1
+            else:
+                hourly += 1
+
     return {
-        "source": backend,
+        "source": "ledger",
         "status": "ok",
-        "rows": len(daily) + len(hourly),
-        "daily_rows": len(daily),
-        "hourly_rows": len(hourly),
+        "sources": requested,
+        "rows": total,
+        "daily_rows": daily,
+        "hourly_rows": hourly,
     }

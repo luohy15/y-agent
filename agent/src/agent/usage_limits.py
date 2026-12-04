@@ -184,15 +184,12 @@ def _error_code(e: Exception) -> str:
     return _ERROR_CLI_FAILED
 
 
-async def _record_failure(user_id: int, error_code: str, attempt_at: str) -> dict:
-    return await offload(limits.record_refresh_failure, user_id, error_code, attempt_at)
-
-
-async def _record_history(user_id: int, attempt_id: str, attempt_at: str, trigger: str,
-                          status: str, error: str | None, envelope: dict | None) -> None:
-    """Leave durable evidence of this attempt. A history failure is logged and
-    swallowed: it must not change the snapshot this refresh already persisted,
-    nor the value the caller gets back. The envelope is not logged."""
+async def _persist_attempt(user_id: int, attempt_id: str, attempt_at: str, trigger: str,
+                           status: str, error: str | None, envelope: dict | None) -> dict:
+    """Write this attempt (the single durable record since todo 4570), then
+    return the snapshot derived from it. A write failure is logged and
+    swallowed: the caller still gets the last derivable snapshot. The envelope
+    is not logged."""
     try:
         await offload(
             limit_history.record_attempt,
@@ -203,6 +200,7 @@ async def _record_history(user_id: int, attempt_id: str, attempt_at: str, trigge
             "refresh_and_persist_snapshot: history write failed for user {} attempt {}: {}",
             user_id, attempt_id, e,
         )
+    return await offload(limits.read_snapshot, user_id)
 
 
 async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dict | None:
@@ -249,21 +247,21 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
         try:
             vm_config = await offload(resolve_usage_vm_config, user_id)
             if vm_config is None:
-                result = await _record_failure(user_id, _ERROR_NO_USAGE_VM, attempt_at)
-                await _record_history(user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_NO_USAGE_VM, None)
-                return result
+                return await _persist_attempt(
+                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_NO_USAGE_VM, None,
+                )
             if await offload(is_vm_asleep, vm_config):
-                result = await _record_failure(user_id, _ERROR_VM_UNREACHABLE, attempt_at)
-                await _record_history(user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_VM_UNREACHABLE, None)
-                return result
+                return await _persist_attempt(
+                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_VM_UNREACHABLE, None,
+                )
             output = await _run_usage_limits_cli(vm_config, refresh=force)
             raw = json.loads(output.strip())
         except Exception as e:
             logger.warning("refresh_and_persist_snapshot: CLI read failed for user {}: {}", user_id, e)
             error_code = _error_code(e)
-            result = await _record_failure(user_id, error_code, attempt_at)
-            await _record_history(user_id, attempt_id, attempt_at, trigger, "failed", error_code, None)
-            return result
+            return await _persist_attempt(
+                user_id, attempt_id, attempt_at, trigger, "failed", error_code, None,
+            )
 
         envelope = limits.normalize_envelope(raw, limits.DEFAULT_TTL_SECONDS)
         if not envelope["providers"] and envelope["errors"]:
@@ -273,15 +271,16 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
             # a providers-less snapshot that would blank an otherwise-good
             # card.
             error_code = envelope["errors"][0].get("error") or _ERROR_BAD_PAYLOAD
-            result = await _record_failure(user_id, error_code, attempt_at)
-            await _record_history(user_id, attempt_id, attempt_at, trigger, "failed", error_code, None)
-            return result
+            return await _persist_attempt(
+                user_id, attempt_id, attempt_at, trigger, "failed", error_code, None,
+            )
 
-        result = await offload(limits.record_refresh_success, user_id, envelope, attempt_at)
-        # History records the incoming envelope, never the merged snapshot the
-        # success path returns: a fallback row is not evidence from this attempt.
-        await _record_history(user_id, attempt_id, attempt_at, trigger, "ok", None, envelope)
-        return result
+        # The incoming envelope is the evidence for this attempt; the read
+        # path derives the snapshot from it (todo 4570 dropped the separate
+        # merged preference snapshot).
+        return await _persist_attempt(
+            user_id, attempt_id, attempt_at, trigger, "ok", None, envelope,
+        )
     finally:
         # Shielded *and* bounded, in that order. Shielded because the caller's
         # timeout (the sweep cancels an attempt that outlives its per-user

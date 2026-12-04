@@ -10,7 +10,6 @@ from sqlalchemy.exc import IntegrityError
 
 from storage.database.base import get_db
 from storage.entity.bot_config import BotConfigEntity as Bot
-from storage.entity.relay_credential import RelayCredentialEntity as Relay
 from storage.entity.vm_config import VmConfigEntity as Node
 from storage.entity.wechat import (
     WechatAccountEntity as Account, WechatBindingEntity as Binding, WechatContextEntity as Context,
@@ -150,8 +149,6 @@ def peer_blockers(db, user_id):
         if (node.auth_mode or "relay") == "subscription":
             if not (node.api_token or "").strip():
                 missing.append("Default node has no credentials")
-        elif db.scalar(select(Relay.id).where(Relay.user_id == user_id)) is None:
-            missing.append("No relay credential for this user")
     enabled = db.scalar(select(func.count()).select_from(Bot).where(
         Bot.user_id == user_id, Bot.enabled.is_(True)))
     if not enabled:

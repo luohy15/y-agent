@@ -117,13 +117,13 @@ Parameters:
 
   OpenRouterApiKey:
     Type: String
-    Description: OpenRouter API key for account balance reads
+    Description: OpenRouter API key for direct inference, voice transcription and account balance reads
     NoEcho: true
     Default: ""
 
-  OpenRouterInferenceApiKey:
+  OpenRouterManagementKey:
     Type: String
-    Description: OpenRouter inference API key for voice transcription
+    Description: OpenRouter management API key for Analytics usage reads
     NoEcho: true
     Default: ""
 
@@ -138,20 +138,6 @@ Parameters:
     Description: App-only bearer token for the official X API v2 user timeline (RSS feed type x). Empty skips x feeds.
     NoEcho: true
     Default: ""
-
-  RelayCredentialMode:
-    Type: String
-    Description: >
-      Launch source for relay-origin bots. Deploy bot_key, provision per-user
-      keys, then flip to credential. Rollback is this flag; bot keys stay stored.
-    Default: credential
-    AllowedPattern: "^(bot_key|credential)$"
-
-  RelayOrigins:
-    Type: String
-    Description: Comma-separated relay origins. A selected launch entry on one of these uses the per-user key.
-    Default: https://cc1.yovy.app
-    AllowedPattern: "^https://[A-Za-z0-9._:-]+(,https://[A-Za-z0-9._:-]+)*$"
 
 Conditions:
   HasCustomDomain: !Not [!Equals [!Ref DomainName, ""]]
@@ -493,10 +479,8 @@ Resources:
           Y_AGENT_TIMEZONE: Asia/Shanghai
           ALPHAVANTAGE_API_KEY: !Ref AlphaVantageApiKey
           OPENROUTER_API_KEY: !Ref OpenRouterApiKey
-          OPENROUTER_INFERENCE_API_KEY: !Ref OpenRouterInferenceApiKey
+          OPENROUTER_MANAGEMENT_KEY: !Ref OpenRouterManagementKey
           DEEPSEEK_API_KEY: !Ref DeepSeekApiKey
-          Y_AGENT_RELAY_CREDENTIAL_MODE: !Ref RelayCredentialMode
-          Y_AGENT_RELAY_ORIGINS: !Ref RelayOrigins
           Y_AGENT_WECHAT_BRIDGE_KEY: !Ref WechatBridgeKey
           Y_AGENT_TENANT_MASTER_KEY_PARAMETER: !Ref TenantMasterKeyParameter
           # Temporary /api/todo/list stage timing (todo 3788 R1); remove after B3.
@@ -551,8 +535,7 @@ Resources:
           CRAWLER_RATE_LIMIT: "10"
           Y_AGENT_MCP_GATEWAY_URL: !Ref McpGatewayUrl
           Y_AGENT_MODULE_MAINTAINER_USER_ID: !Ref ModuleMaintainerUserId
-          Y_AGENT_RELAY_CREDENTIAL_MODE: !Ref RelayCredentialMode
-          Y_AGENT_RELAY_ORIGINS: !Ref RelayOrigins
+          OPENROUTER_MANAGEMENT_KEY: !Ref OpenRouterManagementKey
           Y_AGENT_TENANT_MASTER_KEY_PARAMETER: !Ref TenantMasterKeyParameter
           Y_AGENT_WORKSPACE: !Ref AgentWorkspace
           Y_CODEX_HARNESS: app-server

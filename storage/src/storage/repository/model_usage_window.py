@@ -1,0 +1,133 @@
+"""Function-based model_usage_window repository (idempotent window upsert)."""
+
+from datetime import datetime
+
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import func as sa_func
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from storage.database.base import get_db
+from storage.entity.model_usage_window import ModelUsageWindowEntity
+
+_COUNTERS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "requests",
+)
+
+_UPDATE_FIELDS = (
+    "basis",
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "requests",
+    "duration_ms",
+    "throughput_tps",
+    "cost",
+    "cost_basis",
+    "updated_at",
+)
+
+
+def _values(user_id: str, row: dict, updated_at: datetime) -> dict:
+    return dict(
+        user_id=user_id,
+        grain=row["grain"],
+        window_start=row["window_start"],
+        source=row["source"],
+        basis=row.get("basis") or "ledger_rollup",
+        model=row.get("model") or "*",
+        input_tokens=int(row.get("input_tokens") or 0),
+        output_tokens=int(row.get("output_tokens") or 0),
+        cache_read_tokens=int(row.get("cache_read_tokens") or 0),
+        cache_write_tokens=int(row.get("cache_write_tokens") or 0),
+        requests=int(row.get("requests") or 0),
+        duration_ms=row.get("duration_ms"),
+        throughput_tps=row.get("throughput_tps"),
+        cost=float(row.get("cost") or 0.0),
+        cost_basis=row.get("cost_basis") or "unknown",
+        updated_at=updated_at,
+    )
+
+
+def upsert_rows(user_id: str, rows: list[dict], updated_at: datetime) -> int:
+    if not rows:
+        return 0
+    with get_db() as session:
+        dialect = session.get_bind().dialect.name
+        insert = pg_insert if dialect == "postgresql" else sqlite_insert
+        for row in rows:
+            stmt = insert(ModelUsageWindowEntity).values(**_values(user_id, row, updated_at))
+            stmt = stmt.on_conflict_do_update(
+                index_elements=["user_id", "grain", "window_start", "source", "model"],
+                set_={name: getattr(stmt.excluded, name) for name in _UPDATE_FIELDS},
+            )
+            session.execute(stmt)
+        session.flush()
+        return len(rows)
+
+
+def delete_window(user_id: str, source: str, start: datetime, end: datetime,
+                  grain: str | None = None) -> int:
+    """Delete one source's rows in [start, end), optionally one grain."""
+    with get_db() as session:
+        query = sa_delete(ModelUsageWindowEntity).where(
+            ModelUsageWindowEntity.user_id == user_id,
+            ModelUsageWindowEntity.source == source,
+            ModelUsageWindowEntity.window_start >= start,
+            ModelUsageWindowEntity.window_start < end,
+        )
+        if grain:
+            query = query.where(ModelUsageWindowEntity.grain == grain)
+        return int(session.execute(query).rowcount or 0)
+
+
+def list_between(user_id: str, start: datetime, end: datetime, source: str | None = None,
+                 grain: str | None = None, limit: int = 100000) -> list[ModelUsageWindowEntity]:
+    with get_db() as session:
+        query = select(ModelUsageWindowEntity).where(
+            ModelUsageWindowEntity.user_id == user_id,
+            ModelUsageWindowEntity.window_start >= start,
+            ModelUsageWindowEntity.window_start < end,
+        )
+        if source:
+            query = query.where(ModelUsageWindowEntity.source == source)
+        if grain:
+            query = query.where(ModelUsageWindowEntity.grain == grain)
+        query = query.order_by(
+            ModelUsageWindowEntity.window_start.desc(),
+            ModelUsageWindowEntity.source.asc(),
+            ModelUsageWindowEntity.model.asc(),
+        ).limit(limit)
+        rows = session.execute(query).scalars().all()
+        session.expunge_all()
+        return list(rows)
+
+
+def count_between(user_id: str, start: datetime, end: datetime,
+                  source: str | None = None, grain: str | None = None) -> int:
+    with get_db() as session:
+        query = select(sa_func.count()).select_from(ModelUsageWindowEntity).where(
+            ModelUsageWindowEntity.user_id == user_id,
+            ModelUsageWindowEntity.window_start >= start,
+            ModelUsageWindowEntity.window_start < end,
+        )
+        if source:
+            query = query.where(ModelUsageWindowEntity.source == source)
+        if grain:
+            query = query.where(ModelUsageWindowEntity.grain == grain)
+        return int(session.execute(query).scalar_one())
+
+
+def latest_updated(user_id: str):
+    with get_db() as session:
+        return session.execute(
+            select(sa_func.max(ModelUsageWindowEntity.updated_at)).where(
+                ModelUsageWindowEntity.user_id == user_id,
+            )
+        ).scalar_one_or_none()

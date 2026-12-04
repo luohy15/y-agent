@@ -13,7 +13,7 @@ for a vendor login to invalidate.
 
 Scope: **openai and xai only** (`PROVIDERS`). Subscription-limit refresh does
 not read Anthropic and does not store or refresh an Anthropic grant
-(todo 4138). Claude API spend stays on the relay and is not this module.
+(todo 4138). Claude API spend is measured from transcripts and is not this module.
 
 Vendor file shapes (both live-verified, todo 2872):
     - `~/.codex/auth.json`: `{"tokens": {"access_token", "refresh_token",

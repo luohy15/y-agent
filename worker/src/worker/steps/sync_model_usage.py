@@ -1,14 +1,14 @@
-"""Scheduled action: pull LLM token/cost usage into model_usage_daily + hourly.
+"""Scheduled action: pull LLM token/cost usage into model_usage_window.
 
 Runs every 5 minutes on an EventBridge schedule (todo 4465; hourly at minute 50
-before that). CRS usage is per-user (each
-user's sync enumerates all distinct cr_ relay keys in their bot_configs and
-sums per model into the global per-model aggregate), so it iterates users.
+before that). OpenRouter Analytics is per-account, and the request-ledger
+rollup is per-user, so it iterates users.
 
-Daily upserts key on (user, date, source, scope_id, model); hourly adds
-usage_hour. Re-pulling the in-progress day/hour overwrites; finalized past
-rows are no-ops. Hourly covers [yesterday, today] so the previous day's final
-hour is repaired after midnight (todo 3165).
+Both grains live in one table: `grain='day' | 'hour'`, keyed on
+(user, grain, window_start, source, model). Re-pulling the in-progress
+day/hour overwrites; finalized past rows are no-ops. The rollup covers
+[yesterday, today] so the previous day's final hour is repaired after
+midnight (todo 3165).
 """
 
 from datetime import timedelta
@@ -16,7 +16,7 @@ from datetime import timedelta
 from loguru import logger
 
 from storage.service import chat_model_activity as activity_service
-from storage.service import model_usage_daily as usage_service
+from storage.service import model_usage_window as usage_service
 from storage.service import pipeline_lock as pipeline_lock_service
 from storage.service.user import list_users
 from storage.util import local_today
@@ -29,10 +29,11 @@ MISMATCH_LIMIT = 20
 def _counter_mismatches(user_id: int) -> list[dict]:
     """Daily (date, model) cells where answered turns exceed recorded requests.
 
-    Turns are attributed answered prompt groups; an agy Request is one of the
-    attributed assistant messages the fold saw, so every Turn coincides with a
-    Request and turns > requests means the aggregates are stale or a relay turn
-    lost its usage row (todo 4483). Only cells carrying a usage row are
+    Turns are attributed answered prompt groups; the window's Request count
+    comes from the request ledger, and every answered turn should carry at
+    least one measured request. Turns > requests means a turn's usage row is
+    missing or the aggregates are stale (todo 4483). Only cells carrying a
+    usage row are
     compared: activity-only models (inline search) have no request count to
     compare against. The two-day window matches the agy recompute range.
     """
@@ -46,7 +47,9 @@ def _counter_mismatches(user_id: int) -> list[dict]:
             for row in activity_service.aggregate(user_id, day, day)["models"]
         }
         requests: dict[str, int] = {}
-        for row in usage_service.list_for(user_id, from_date=day_str, to_date=day_str):
+        for row in usage_service.list_for(
+            user_id, grain="day", from_date=day_str, to_date=day_str,
+        ):
             requests[row.model] = requests.get(row.model, 0) + (row.requests or 0)
         for model, turn_count in turns.items():
             request_count = requests.get(model)
@@ -69,8 +72,8 @@ async def handle_sync_model_usage() -> dict:
         results = []
         mismatches = []
         for user in list_users():
-            # Activity first: the agy aggregate reads its request counts, so a
-            # fresh turn must be folded before the usage pull (todo 4483).
+            # Activity first so the model-activity panel is current before the
+            # usage pull folds the ledger.
             try:
                 activity = activity_service.sync(user.id)
                 activity_ok = True
@@ -82,7 +85,7 @@ async def handle_sync_model_usage() -> dict:
                 )
                 activity = {"status": "error", "rows": 0}
                 activity_ok = False
-            # Full relay sync envelope: daily + hourly (crs-hourly) results.
+            # Full sync envelope: daily + hourly results.
             envelope = usage_service.sync(user.id, activity_synced=activity_ok)
             envelope["activity"] = activity
             try:

@@ -1,35 +1,30 @@
-"""Normalization plus the persisted latest snapshot (todo 3226) for live
-subscription limit-window status (Codex 5h + 1w windows, Grok billing-period
-window). Claude subscription rows are not read or served (todo 4138).
+"""Normalization and the derived latest snapshot for live subscription
+limit-window status (Codex 5h + 1w windows, Grok billing-period window).
+Claude subscription rows are not read or served (todo 4138).
 
-Separate operational dataset from `model_usage_daily`: no migration SQL and
-no sync of its own. The latest snapshot below is still one `user_preference`
-row. Limit-window *history* is a different dataset (todo 3717,
-`storage.service.model_usage_limit_history`): one attempt row per refresh
-plus one observation per window, written by the refresh hook and never read
-back into this snapshot. There *is* now one persisted row per user, though:
-the latest normalized snapshot lives in the existing `user_preference` table
-under key `usage_limits_latest` (see "persisted snapshot" below), so ordinary
-`GET /api/usage/limits` reads (`agent.usage_limits.get_limit_status`,
-`refresh=False`) are a plain preference lookup here and never touch the VM.
-The live provider read itself still happens in the `y` CLI on the user's VM
-and is still SSH'd into from the `agent` package (which needs `agent.config` /
-`agent.vm_command`, and `storage` must not depend on `agent`, the reverse of
-the existing dependency direction) — but only from
-`agent.usage_limits.refresh_and_persist_snapshot`, called by the 30-minute
-worker sweep and by the explicit `?refresh=true` retry, not from every poll.
-This module normalizes the CLI's raw per-provider readings into a stable
-contract, computes derived fields (remaining percent, freshness), selects one
-best account row per backend for the Usage cards, and owns the persisted
-snapshot's read/merge/write functions.
+Separate operational dataset from the usage window tables. Refreshes are
+stored in `subscription_limit_attempt` / `subscription_limit_observation`
+(todo 3717, `storage.service.model_usage_limit_history`): one attempt row per
+refresh plus one account-level observation and one row per `window_kind`. The
+latest snapshot is derived here from the newest successful attempt, so
+ordinary `GET /api/usage/limits` reads (`agent.usage_limits.get_limit_status`,
+`refresh=False`) are plain DB reads and never touch the VM/SSH/CLI path. No
+`user_preference` row is written. The live provider read itself still happens
+in the `y` CLI on the user's VM and is still SSH'd into from the `agent`
+package (which needs `agent.config` / `agent.vm_command`, and `storage` must
+not depend on `agent`, the reverse of the existing dependency direction) — but
+only from `agent.usage_limits.refresh_and_persist_snapshot`, called by the
+30-minute worker sweep and by the explicit `?refresh=true` retry, not from
+every poll. This module normalizes the CLI's raw per-provider readings into a
+stable contract, computes derived fields (remaining percent, freshness),
+selects one best account row per backend for the Usage cards, and owns the
+derived snapshot read plus the normalization helpers the history writer uses.
 """
 
 import math
 from datetime import datetime, timezone
 
 from loguru import logger
-
-from storage.service import user_preference as user_pref_service
 
 # TTL passed to normalize_envelope for a single live CLI attempt (todo 3226:
 # still used at refresh time; no longer used to gate an ordinary read, see
@@ -38,24 +33,22 @@ DEFAULT_TTL_SECONDS = 300
 
 # Claude subscription limits are no longer collected. Rows and errors from
 # that path are dropped at normalize, merge, and read. Nothing rewrites the
-# stored preference just to delete them (todo 4138).
+# stored attempt history just to delete them (todo 4138).
 _DROPPED_BACKEND = "claude_code"
 _DROPPED_ERROR_ORIGINS = frozenset({"claude_code", "anthropic"})
 
 _WINDOW_KINDS = ("five_hour", "one_week", "billing_period")
 
-# --- persisted snapshot (todo 3226) ---------------------------------------
+# --- persisted snapshot (todo 3226, derived in todo 4570) -----------------
 #
 # Ordinary `GET /api/usage/limits` reads no longer run the CLI: a 30-minute
 # worker sweep (agent.usage_limits.refresh_and_persist_snapshot) is the only
-# writer, persisting one normalized snapshot per user under this
-# user_preference key. Reads only look up that row and recompute freshness
-# from each provider's own observed_at, never restamping it and never
-# touching VM/SSH/CLI.
+# writer, leaving one durable attempt (plus observations) per refresh. Reads
+# derive the latest successful attempt and recompute freshness from each
+# provider's own observed_at, never restamping it and never touching
+# VM/SSH/CLI.
 
-SNAPSHOT_PREFERENCE_KEY = "usage_limits_latest"
-
-# Fresh classification window for a *read* of the persisted snapshot.
+# Fresh classification window for a *read* of the derived snapshot.
 # Narrower than the 30-minute refresh cadence (todo 3564): a successful
 # snapshot reads `fresh` for 10 minutes after each refresh and `stale` for
 # the other 20, and `observed_at` is never restamped. Age stays truthful
@@ -64,17 +57,6 @@ READ_FRESH_SECONDS = 600
 
 # Startup / never-refreshed state: no successful snapshot exists yet.
 _SNAPSHOT_UNAVAILABLE = "snapshot_unavailable"
-
-# Per-provider error codes meaning "this attempt's read of that one provider
-# failed" (transient transport/parse trouble), as distinct from a durable
-# state the provider genuinely reported (e.g. reauth_required, not_logged_in).
-# Only the former falls back to the previous successful row; a durable state
-# must surface over stale good data rather than being hidden behind it.
-# `malformed_item` is deliberately excluded: it is an envelope-level error
-# (normalize_envelope.errors[]) for an item too malformed to become a
-# provider row at all, so it can never appear as a row's own `error` field
-# here.
-_READ_FAILURE_CODES = {"parse_failed", "transport_error"}
 
 # The whole closed error vocabulary, in one place, for callers that have to
 # validate a code coming back out of a snapshot before putting it somewhere
@@ -181,12 +163,6 @@ def _dropped_error(entry) -> bool:
     # Prefix covers the removed scrape reader's origin without keeping that
     # name as a live reference.
     return origin in _DROPPED_ERROR_ORIGINS or origin.startswith("claude_")
-
-
-def _without_extra_windows(account: dict) -> dict:
-    if "extra_windows" not in account:
-        return account
-    return {key: value for key, value in account.items() if key != "extra_windows"}
 
 
 def _normalize_account(item: dict, ttl_seconds: int) -> dict:
@@ -300,7 +276,7 @@ def normalize_envelope(raw: dict, ttl_seconds: int | None = None, origin: str = 
     }
 
 
-# --- persisted snapshot: read / merge / record (todo 3226) ---------------
+# --- persisted snapshot derived from the latest successful attempt -------
 
 def _empty_snapshot() -> dict:
     return {
@@ -313,130 +289,29 @@ def _empty_snapshot() -> dict:
     }
 
 
-def merge_providers(old_providers: list, new_providers: list) -> list:
-    """Combine a fresh attempt's normalized providers with the previously
-    persisted snapshot's providers, one row per backend.
-
-    A backend whose new row failed to read *this attempt* (a transient
-    transport/parse code) keeps its previous row, so one bad run does not
-    blank a card that still has real percentages; its freshness degrades
-    naturally on the next read once it ages past READ_FRESH_SECONDS. Every
-    other backend takes the new row — including a durable state like
-    `reauth_required` or `not_logged_in`, which must surface over stale good
-    data rather than being permanently hidden behind it. A backend absent
-    from the new attempt entirely also keeps its previous row.
-    """
-    old_by_backend = {
-        p.get("backend"): _without_extra_windows(p)
-        for p in old_providers
-        if not _dropped_provider(p)
-    }
-    merged = []
-    seen = set()
-    for item in new_providers:
-        if _dropped_provider(item):
-            continue
-        item = _without_extra_windows(item)
-        backend = item.get("backend")
-        seen.add(backend)
-        old = old_by_backend.get(backend)
-        if (
-            item.get("error") in _READ_FAILURE_CODES
-            and old
-            and _has_required_window(old.get("windows") or {})
-        ):
-            merged.append(old)
-        else:
-            merged.append(item)
-    for backend, old in old_by_backend.items():
-        if backend not in seen:
-            merged.append(old)
-    return merged
-
-
-def _with_read_freshness(providers: list) -> list:
-    """Recompute each row's freshness from its own observed_at at read time
-    (never restamped) against READ_FRESH_SECONDS, rather than trusting a
-    freshness value frozen at refresh time — the same row read past
-    READ_FRESH_SECONDS after a successful refresh must not still claim
-    `fresh`."""
-    refreshed = []
-    for item in providers:
-        if _dropped_provider(item):
-            continue
-        row = _without_extra_windows(item)
-        refreshed.append({
-            **row,
-            "freshness": _freshness(
-                row.get("availability") or "unavailable",
-                row.get("observed_at"),
-                row.get("windows") or {},
-                READ_FRESH_SECONDS,
-            ),
-        })
-    return refreshed
-
-
 def read_snapshot(user_id: int) -> dict:
-    """Ordinary `GET /api/usage/limits` read: one preference lookup plus
-    freshness normalization, never VM/SSH/CLI. Returns a bounded
-    `snapshot_unavailable` envelope before the first successful refresh."""
-    pref = user_pref_service.get_preference(user_id, SNAPSHOT_PREFERENCE_KEY)
-    if pref is None or not pref.value:
+    """Ordinary `GET /api/usage/limits` read, derived from the durable attempt
+    tables (todo 4570, dropping the old `usage_limits_latest` preference).
+
+    Providers come from the newest successful attempt; `last_attempt_*` come
+    from the newest attempt of either kind. Freshness is recomputed at read
+    time from each row's own `observed_at`, never stored. A row whose provider
+    failed transiently in the newest successful attempt reports that failure
+    directly instead of being merged with an older snapshot. Returns a
+    bounded `snapshot_unavailable` envelope before the first attempt.
+    """
+    from storage.service import model_usage_limit_history as history
+
+    stored = history.latest_snapshot(user_id)
+    if stored is None:
         snapshot = _empty_snapshot()
         snapshot["errors"] = [{"origin": "snapshot", "error": _SNAPSHOT_UNAVAILABLE}]
         return snapshot
-
-    stored = pref.value
     return {
-        "providers": _with_read_freshness(stored.get("providers") or []),
-        "errors": [
-            entry for entry in (stored.get("errors") or []) if not _dropped_error(entry)
-        ],
+        "providers": history.with_read_freshness(stored.get("providers") or []),
+        "errors": stored.get("errors") or [],
         "last_attempt_at": stored.get("last_attempt_at"),
         "last_success_at": stored.get("last_success_at"),
         "last_attempt_status": stored.get("last_attempt_status"),
         "last_attempt_error": stored.get("last_attempt_error"),
     }
-
-
-def record_refresh_success(user_id: int, envelope: dict, attempt_at: str) -> dict:
-    """Persist a structurally valid attempt (a well-formed envelope, even one
-    carrying isolated provider-level errors) as the new snapshot, merged with
-    whatever was previously stored so one bad provider row in an otherwise
-    good run never destroys good data for the others.
-
-    This write does not read or change any bot's enabled bit.
-    """
-    pref = user_pref_service.get_preference(user_id, SNAPSHOT_PREFERENCE_KEY)
-    previous = pref.value if pref and pref.value else {}
-    merged_providers = merge_providers(previous.get("providers") or [], envelope.get("providers") or [])
-    stored = {
-        "providers": merged_providers,
-        "errors": envelope.get("errors") or [],
-        "last_attempt_at": attempt_at,
-        "last_success_at": attempt_at,
-        "last_attempt_status": "ok",
-        "last_attempt_error": None,
-    }
-    user_pref_service.upsert_preference(user_id, SNAPSHOT_PREFERENCE_KEY, stored)
-    return read_snapshot(user_id)
-
-
-def record_refresh_failure(user_id: int, error_code: str, attempt_at: str) -> dict:
-    """Persist failure metadata for a failed attempt (VM unreachable, SSH,
-    CLI, or transport/bad-payload level) without discarding the last
-    successful provider data; its freshness degrades naturally on read as it
-    ages past READ_FRESH_SECONDS."""
-    pref = user_pref_service.get_preference(user_id, SNAPSHOT_PREFERENCE_KEY)
-    previous = pref.value if pref and pref.value else {}
-    stored = {
-        "providers": previous.get("providers") or [],
-        "errors": [{"origin": "vm", "error": error_code}],
-        "last_attempt_at": attempt_at,
-        "last_success_at": previous.get("last_success_at"),
-        "last_attempt_status": "failed",
-        "last_attempt_error": error_code,
-    }
-    user_pref_service.upsert_preference(user_id, SNAPSHOT_PREFERENCE_KEY, stored)
-    return read_snapshot(user_id)

@@ -1,0 +1,240 @@
+"""Request-detail ledger writes (todo 4570).
+
+Every measured request lands here once, write-through from the point that
+already measures it: transcript uploads, worker result turns (codex / agy) and
+inline local HTTP backends. Rows are append-only; a repeated `(source,
+request_id)` is dropped, never merged. Cost is `estimated` from the public
+OpenRouter catalog when the model resolves, else `unknown`; agy is always
+`unknown` because a subscription has no per-token price.
+"""
+
+import uuid
+from datetime import datetime, timezone
+
+from loguru import logger
+
+from storage.repository import model_request_usage as repo
+from storage.service import model_pricing
+
+
+BASIS_TRANSCRIPT = "transcript_request"
+BASIS_RESULT_TURN = "result_turn"
+BASIS_LOCAL_HTTP = "local_http"
+
+SOURCE_AGY = "agy"
+SOURCE_INLINE = "inline"
+SOURCE_UNKNOWN = "unknown"
+
+
+def _parse_occurred(value) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _counter(value):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: str | None,
+              model: str, request_id: str, chat_id: str | None = None,
+              input_tokens=None, output_tokens=None, cache_read_tokens=None,
+              cache_write_tokens=None, duration_ms=None, estimate: bool = True,
+              catalog: dict | None = None) -> dict | None:
+    """One normalized ledger row, or None when required identity is unusable.
+
+    A NULL counter stays NULL. `estimate=False` records cost `unknown` without
+    touching the catalog (agy / subscription turns).
+    """
+    when = _parse_occurred(occurred_at)
+    if when is None or not model or not request_id or not source:
+        return None
+    counters = {
+        "input_tokens": _counter(input_tokens),
+        "output_tokens": _counter(output_tokens),
+        "cache_read_tokens": _counter(cache_read_tokens),
+        "cache_write_tokens": _counter(cache_write_tokens),
+    }
+    cost_usd = None
+    cost_basis = "unknown"
+    if estimate:
+        cost_usd = model_pricing.estimate_cost_usd(
+            model,
+            counters["input_tokens"],
+            counters["output_tokens"],
+            counters["cache_read_tokens"],
+            counters["cache_write_tokens"],
+            catalog=catalog,
+        )
+        if cost_usd is not None:
+            cost_basis = "estimated"
+    return {
+        "user_id": user_id,
+        "occurred_at": when,
+        "recorded_at": datetime.now(timezone.utc),
+        "source": source,
+        "basis": basis,
+        "backend": backend,
+        "model": model,
+        "request_id": request_id,
+        "chat_id": chat_id,
+        "input_tokens": counters["input_tokens"],
+        "output_tokens": counters["output_tokens"],
+        "cache_read_tokens": counters["cache_read_tokens"],
+        "cache_write_tokens": counters["cache_write_tokens"],
+        "duration_ms": _counter(duration_ms),
+        "cost_usd": cost_usd,
+        "cost_basis": cost_basis,
+    }
+
+
+def _source_for_chat(user_id: int, chat_id: str) -> str:
+    """Provider pipe (openrouter | deepseek | relay) from the chat's current bot."""
+    from storage.database.base import get_db
+    from storage.dto.bot import provider_pipe_of
+    from storage.entity.chat import ChatEntity
+    from storage.service import bot_config as bot_config_service
+
+    try:
+        with get_db() as session:
+            bot_name = session.query(ChatEntity.bot_name).filter(
+                ChatEntity.user_id == user_id,
+                ChatEntity.chat_id == chat_id,
+            ).scalar()
+        if not bot_name:
+            return SOURCE_UNKNOWN
+        config = bot_config_service.get_config(user_id, bot_name)
+        if config is None:
+            return SOURCE_UNKNOWN
+        return provider_pipe_of(config.base_url, config.api_key) or SOURCE_UNKNOWN
+    except Exception as exc:  # noqa: BLE001 - attribution must not fail the write path
+        logger.warning("ledger source lookup failed: chat_id={} error={}", chat_id, type(exc).__name__)
+        return SOURCE_UNKNOWN
+
+
+def _public_user_id(user_id: int) -> str | None:
+    from storage.service.user import get_live_public_user_id
+
+    return get_live_public_user_id(user_id)
+
+
+def record_rows(rows: list[dict]) -> int:
+    """Append rows, deduped by `(source, request_id)`. Never raises to the caller."""
+    clean = [row for row in rows if row]
+    if not clean:
+        return 0
+    try:
+        return repo.insert_rows(clean)
+    except Exception as exc:  # noqa: BLE001 - usage must not break the turn
+        logger.warning("ledger write failed: rows={} error={}", len(clean), type(exc).__name__)
+        return 0
+
+
+def record_transcript_rows(user_id: int, kept: list[dict]) -> int:
+    """Ledger rows for transcript-upload rows that passed attribution."""
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    catalog = model_pricing.fetch_catalog()
+    rows = []
+    for row in kept:
+        rows.append(build_row(
+            user_id=public,
+            occurred_at=row.get("requested_at"),
+            source=_source_for_chat(user_id, row["chat_id"]),
+            basis=BASIS_TRANSCRIPT,
+            backend="claude_code",
+            model=row.get("model") or "",
+            request_id=row.get("request_id") or "",
+            chat_id=row.get("chat_id"),
+            input_tokens=row.get("input_tokens"),
+            output_tokens=row.get("output_tokens"),
+            cache_read_tokens=row.get("cache_read_tokens"),
+            cache_write_tokens=row.get("cache_creation_tokens"),
+            catalog=catalog,
+        ))
+    return record_rows(rows)
+
+
+def record_turn(user_id: int, chat_id: str, backend: str, model: str,
+                requested_at, request_id: str, counters: dict) -> int:
+    """Ledger row for a worker result turn (codex or agy)."""
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    if backend == SOURCE_AGY:
+        source = SOURCE_AGY
+        estimate = False
+    else:
+        source = _source_for_chat(user_id, chat_id)
+        estimate = True
+    row = build_row(
+        user_id=public,
+        occurred_at=requested_at,
+        source=source,
+        basis=BASIS_RESULT_TURN,
+        backend=backend,
+        model=model or "",
+        request_id=request_id,
+        chat_id=chat_id,
+        input_tokens=counters.get("input_tokens"),
+        output_tokens=counters.get("output_tokens"),
+        cache_read_tokens=counters.get("cache_read_tokens"),
+        cache_write_tokens=counters.get("cache_creation_tokens"),
+        estimate=estimate,
+        catalog=model_pricing.fetch_catalog() if estimate else None,
+    )
+    return record_rows([row])
+
+
+def _inline_counters(usage: dict) -> dict:
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        details = usage.get("input_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    cache_read = details.get("cached_tokens")
+    return {
+        "input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
+        "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
+        "cache_read_tokens": cache_read,
+        "cache_write_tokens": None,
+    }
+
+
+def record_inline(user_id: int, chat_id: str, backend: str, model: str,
+                  usage: dict, duration_ms) -> int:
+    """Ledger row for one inline local HTTP call (perplexity / openai / xai)."""
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    counters = _inline_counters(usage)
+    occurred = datetime.now(timezone.utc)
+    row = build_row(
+        user_id=public,
+        occurred_at=occurred,
+        source=SOURCE_INLINE,
+        basis=BASIS_LOCAL_HTTP,
+        backend=backend,
+        model=model or "",
+        request_id=f"inline-{chat_id}-{uuid.uuid4().hex}",
+        chat_id=chat_id,
+        input_tokens=counters["input_tokens"],
+        output_tokens=counters["output_tokens"],
+        cache_read_tokens=counters["cache_read_tokens"],
+        cache_write_tokens=counters["cache_write_tokens"],
+        duration_ms=duration_ms,
+        catalog=model_pricing.fetch_catalog(),
+    )
+    return record_rows([row])

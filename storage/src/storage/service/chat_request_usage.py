@@ -345,6 +345,11 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
         for key in ("index", "attribution", "trace_id"):
             row.pop(key, None)
     stored = repo.upsert_rows(user_id, kept)
+    # Write-through the durable request ledger (todo 4570). A ledger failure is
+    # logged inside the service and never fails the upload.
+    from storage.service import model_request_usage as ledger
+
+    ledger.record_transcript_rows(user_id, kept)
     return {
         "accepted": stored["accepted"],
         "rejected": checked["rejected"],
@@ -398,7 +403,7 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     The worker supplies the owned chat and normalized counters. Uploads keep
     their separate Claude-only attribution checks. `cumulative`, when given, is
     this turn's thread total and is stored beside the delta counters. `backend`
-    names the agent backend (`codex` / `agy`) for the non-relay usage source.
+    names the agent backend (`codex` / `agy`) for the non-Claude usage source.
     """
     counters = {name: usage.get(name) for name in COUNTERS}
     state = usage.get("usage_state")
@@ -416,7 +421,16 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     }
     if cumulative is not None:
         row.update({f"cumulative_{name}": cumulative.get(name) for name in COUNTERS})
-    return repo.upsert_rows(user_id, [row])
+    outcome = repo.upsert_rows(user_id, [row])
+    # Write-through the durable request ledger (todo 4570). Only codex / agy
+    # call this; a ledger failure is logged inside the service and never fails
+    # the turn.
+    from storage.service import model_request_usage as ledger
+
+    ledger.record_turn(
+        user_id, chat_id, backend or "", model, requested_at, request_id, counters,
+    )
+    return outcome
 
 
 def _nonneg_int(value, field: str) -> int:

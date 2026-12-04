@@ -3,17 +3,20 @@ from typing import Optional
 
 
 @dataclass
-class ModelUsageHourly:
+class ModelUsageWindow:
+    """One window row in the legacy API payload shape.
+
+    The storage row is provider-neutral; this DTO keeps the exact keys the Bot
+    Usage UI already reads (`usage_date`, `usage_hour`, computed `all_tokens`).
+    """
+
     id: Optional[int]
-    user_id: int
+    user_id: str
     usage_date: str
-    usage_hour: int
+    usage_hour: Optional[int]
     source: str
     provider: str
     model: str
-    scope: str
-    scope_id: str
-    scope_name: str
     input_tokens: int
     output_tokens: int
     cache_create_tokens: int

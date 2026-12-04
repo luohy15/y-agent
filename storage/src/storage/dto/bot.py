@@ -265,18 +265,14 @@ def effective_openrouter_config(bot_config) -> Optional[Dict]:
     return None
 
 
-# Known providers ignore the stored path. Relay is a cr_ key, not a host.
-# An empty mount means the bare origin.
+# Known providers ignore the stored path. An empty mount means the bare origin.
 _PROVIDER_PATHS = {
-    "relay": {"claude_code": "/api", "pi": "/api", "codex": "/openai", "openai": "/api/v1"},
     "api.deepseek.com": {"claude_code": "/anthropic", "pi": "/anthropic", "codex": "", "openai": ""},
     "openrouter.ai": {"claude_code": "/api", "pi": "/api", "codex": "/api/v1", "openai": "/api/v1"},
 }
 
 
-def _provider_paths(base_url: str, api_key: Optional[str]) -> Optional[Dict[str, str]]:
-    if (api_key or "").strip().startswith("cr_"):
-        return _PROVIDER_PATHS["relay"]
+def _provider_paths(base_url: str) -> Optional[Dict[str, str]]:
     host = (urlsplit(base_url).hostname or "").lower()
     return _PROVIDER_PATHS.get(host)
 
@@ -284,19 +280,44 @@ def _provider_paths(base_url: str, api_key: Optional[str]) -> Optional[Dict[str,
 def provider_base_url(base_url: Optional[str], backend: Optional[str], api_key: Optional[str] = None) -> str:
     """Protocol base for one entry. Unknown host or backend stays unchanged.
 
-    An empty URL stays empty. A known provider, or a relay ``cr_`` key, replaces
-    any stored path with the canonical mount for ``backend``.
+    An empty URL stays empty. A known provider replaces any stored path with
+    the canonical mount for ``backend``. ``api_key`` is accepted for symmetry
+    with callers but no longer selects a provider.
     """
     raw = (base_url or "").strip()
     if not raw:
         return ""
-    paths = _provider_paths(raw, api_key)
+    paths = _provider_paths(raw)
     if paths is None or backend not in paths:
         return raw
     parts = urlsplit(raw)
     if not parts.scheme or not parts.hostname:
         return raw
     return urlunsplit((parts.scheme, parts.netloc, paths[backend], "", "")).rstrip("/")
+
+
+def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> Optional[str]:
+    """The ingestion pipe a bot's requests travel through (todo 4570).
+
+    ``openrouter`` for the stock OpenRouter API and the Cloudflare AI Gateway
+    passthrough, ``deepseek`` for the DeepSeek official Anthropic mount,
+    ``relay`` for a legacy ``cr_`` relay key still in a bot config, else None.
+    This is the transcript/turn ledger `source`. The relay value only labels
+    traffic that has not been repointed yet; no relay deployment is assumed.
+    """
+    raw = (base_url or "").strip().lower()
+    if not raw:
+        return None
+    host = (urlsplit(raw).hostname or "").lower()
+    if host == "openrouter.ai" or raw.rstrip("/").endswith("/openrouter"):
+        return "openrouter"
+    if (api_key or "").strip().startswith("sk-or-"):
+        return "openrouter"
+    if host == "api.deepseek.com":
+        return "deepseek"
+    if (api_key or "").strip().startswith("cr_"):
+        return "relay"
+    return None
 
 
 def _throughput_enabled(bot_config) -> bool:

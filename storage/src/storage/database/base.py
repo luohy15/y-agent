@@ -116,10 +116,10 @@ def init_tables():
     import storage.entity.english_correction  # noqa: F401
     import storage.entity.english_word  # noqa: F401
     import storage.entity.user_cookies  # noqa: F401
-    import storage.entity.model_usage_daily  # noqa: F401
-    import storage.entity.model_usage_hourly  # noqa: F401
-    import storage.entity.model_usage_limit_attempt  # noqa: F401
-    import storage.entity.model_usage_limit_observation  # noqa: F401
+    import storage.entity.model_request_usage  # noqa: F401
+    import storage.entity.model_usage_window  # noqa: F401
+    import storage.entity.subscription_limit_attempt  # noqa: F401
+    import storage.entity.subscription_limit_observation  # noqa: F401
     import storage.entity.model_context_window  # noqa: F401
     import storage.entity.chat_model_activity  # noqa: F401
     import storage.entity.chat_request_usage  # noqa: F401
@@ -128,7 +128,6 @@ def init_tables():
     import storage.entity.api_latency_rollup  # noqa: F401
     import storage.entity.module  # noqa: F401
     import storage.entity.module_version  # noqa: F401
-    import storage.entity.relay_credential  # noqa: F401
     __import__("storage.entity.wechat")
 
     Base.metadata.create_all(bind=_engine)
