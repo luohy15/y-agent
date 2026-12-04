@@ -601,11 +601,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `chat.external_id` is the session id and resume requires the same work dir.
   Step usages are summed into the turn delta in `chat_request_usage`, and each
   step is one `model_request_usage` row (the turn-level ledger row is
-  suppressed to avoid double counting). There is no live stdin channel: a steer
-  ends the turn and closeout relaunches with `--session-id`. dsh refuses image
-  input, has no MCP connector support, writes no resume-gate provenance, and
-  participates in the three-entry connection cap. `gemini_cli`, `grok_build`,
-  and the old `pi_cli`
+  suppressed to avoid double counting). A mid-turn message is delivered live
+  through a `--patch`-inserted `y-agent-steer` Cordis plugin staged beside the
+  launch patch: it captures the live Agent and calls `agent.steer()` for frames
+  y-agent writes into a per-chat `/tmp` spool, so dsh consumes the message at
+  its next step boundary and in-flight tool calls finish (todo 4584). Without
+  the plugin's `ready` marker (pre-plugin dsh, plugin not booted, or image
+  input) a steer ends the turn and closeout relaunches with `--session-id`.
+  dsh refuses image input, has no MCP connector support, writes no
+  resume-gate provenance, and participates in the three-entry connection cap.
+  `gemini_cli`, `grok_build`, and the old `pi_cli`
   backend name stay removed (todo 2930). Anything else is rejected instead of falling through
   to `claude_code`. The non-agentic inline backends stay:
   `perplexity` (`agent/src/agent/perplexity.py`, the `px` web fact-check), `openai`
@@ -642,12 +647,15 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   before the deadline and re-enqueues itself via SQS; the next invocation picks up the
   existing tail offset. `poll_loop.py` unifies the steer / interrupt polling cadence.
 - **Steer** — mid-conversation user messages are delivered to a running Claude Code
-  or pi session through a `tail -f` stdin pipe, and to a Codex `app-server` turn as a
-  `turn/steer` request on the same pipe. `codex exec`, `agy -p` and `dsh` have no
-  input channel, so on those harnesses a steer ends the running turn and the
-  closeout continuation resumes the same thread / `--conversation` /
-  `--session-id` with the message as the next prompt. `y chat stop` is the
-  explicit interrupt path; an interrupt watchdog thread also fires during LLM waits.
+  or pi session through a `tail -f` stdin pipe, to a Codex `app-server` turn as a
+  `turn/steer` request on the same pipe, and to a dsh turn through its staged
+  `y-agent-steer` plugin, which consumes the message at the turn's next step
+  boundary. A dsh turn without that plugin (no `ready` marker), and the
+  `codex exec` / `agy -p` harnesses, have no live input channel: a steer ends
+  the running turn and the closeout continuation resumes the same thread /
+  `--conversation` / `--session-id` with the message as the next prompt.
+  `y chat stop` is the explicit interrupt path; an interrupt watchdog thread
+  also fires during LLM waits.
 - **Context monitor** — per-chat token usage is tracked; when a root-role session
   crosses 50% context or 50 turns, it auto-restarts in a fresh chat with a short
   summary.

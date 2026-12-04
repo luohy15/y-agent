@@ -50,6 +50,7 @@ MCP_PREFIX = "y-mcp-"
 ATTEMPT_SUFFIXES = (
     ".stdin", ".stdout", ".stderr", ".exit", ".model-catalog.json",
     ".dsh-patch.yml", ".killed", ".claude-ec", ".codex-home", "-images",
+    "-steer", "-steer.mjs",
 )
 
 
@@ -517,6 +518,8 @@ def clean(run_dir, chat_id, before):
         paths = [
             os.path.join(run_dir, f"cc-{chat_id}-images"),
             os.path.join(run_dir, f"cc-{chat_id}.codex-home"),
+            os.path.join(run_dir, f"cc-{chat_id}-steer"),
+            os.path.join(run_dir, f"cc-{chat_id}-steer.mjs"),
         ]
         hashed = mcp_hash(chat_id)
         try:

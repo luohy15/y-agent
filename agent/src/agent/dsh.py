@@ -14,9 +14,11 @@ and provide SSH helpers for detached tmux-based execution.
   - result      : the shared launcher's own refusal record (`is_error`), e.g. a
                   missing work dir or the disk-floor check
 
-Exit code is 0 only for a completed final turn. `dsh` has no live stdin
-channel: a mid-run message ends the turn and closeout relaunches the same
-session with `--session-id`.
+Exit code is 0 only for a completed final turn. A mid-run message is delivered
+live through the `y-agent-steer` plugin staged beside the launch patch: the
+running turn consumes it at its next step boundary. When that plugin has not
+confirmed a live agent, the message ends the turn instead and closeout
+relaunches the same session with `--session-id`.
 """
 
 import asyncio
@@ -33,6 +35,7 @@ from loguru import logger
 
 from storage.entity.dto import Message
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
+from agent import dsh_steer
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
@@ -43,7 +46,7 @@ from agent.claude_code import (
     _pkill_tail_cmd,
     _build_tail_cmd,
 )
-from agent.input_ledger import InputLedger
+from agent.input_ledger import InputLedger, SUBMITTED, native_input_uuid
 
 IMAGE_UNSUPPORTED = "dsh does not support image input"
 
@@ -379,19 +382,32 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str]) -> None:
-    """Write the launch patch that selects the model and reasoning effort.
+def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str]) -> str:
+    """The complete launch patch: model selection plus the live steer plugin.
 
     Patching `agent-default-model` replaces its whole config, so the provider
     route is always named explicitly. The route is fixed to the DeepSeek
-    official adapter; only DeepSeek endpoints are supported.
+    official adapter; only DeepSeek endpoints are supported. The inserted
+    plugin is anchored beside the patch file by the loader.
     """
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
         lines.append(f"    model: {json.dumps(model)}")
     if effort:
         lines.append(f"    reasoningEffort: {json.dumps(effort)}")
-    payload = "\n".join(lines) + "\n"
+    lines.extend([
+        "- insert:",
+        "    - id: y-agent-steer",
+        f"      name: {dsh_steer.plugin_name(chat_id)}",
+        "      config:",
+        f"        dir: {dsh_steer.spool_dir(chat_id)}",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str]) -> None:
+    """Write the launch patch that selects the model, effort and steer plugin."""
+    payload = _patch_payload(chat_id, model, effort)
     sftp = client.open_sftp()
     try:
         with sftp.open(patch_path(chat_id), "w") as f:
@@ -405,6 +421,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None) -> "Det
 
     def setup(client, chat_id, prompt, images):
         _write_patch(client, chat_id, model, effort)
+        dsh_steer.install(client, chat_id)
 
     return DetachBackendSpec(
         build_exec=_dsh_build_exec,
@@ -464,11 +481,13 @@ async def tail_dsh_output(
 ) -> dict:
     """Tail a detached dsh process's stdout file via SSH.
 
-    A steer ends the turn once the session id is known. Closeout relaunches
-    that session with the pending message. Interrupt keeps priority. A final
-    with a non-completed reason, an `error` event, a detach sentinel, or an
-    exit with no terminal turn is fatal. A self-kill for steer or interrupt is
-    not a death.
+    A steer is delivered into the running turn when the staged plugin's `ready`
+    marker exists; otherwise the turn is ended and closeout relaunches that
+    session with the pending message. Only a `.consumed` marker settles a
+    steered input as answered. Interrupt keeps priority. A final with a
+    non-completed reason, an `error` event, a detach sentinel, or an exit with
+    no terminal turn is fatal. A self-kill for steer or interrupt is not a
+    death.
 
     `session_id` seeds the converter with the id persisted by a previous
     invocation, so a resumed tail (Lambda handoff at `offset > 0`) accepts a
@@ -547,7 +566,13 @@ async def tail_dsh_output(
                     pass
 
         def _on_steer(text, msg_id, images=None) -> bool:
-            """End the turn so closeout resumes `--session-id` with this message."""
+            """Deliver into the live turn; fall back to ending the turn.
+
+            The plugin consumes steering at the next step boundary, so an
+            in-flight tool call is never aborted. Without a confirmed live
+            agent (pre-plugin dsh, plugin not booted, image input) the turn is
+            ended instead and closeout relaunches the session.
+            """
             nonlocal torn_down
             with steer_lock:
                 if torn_down or not converter.session_id:
@@ -556,6 +581,36 @@ async def tail_dsh_output(
                 # nothing to steer and the kill would only confuse closeout.
                 if result_data is not None or last_error_data is not None:
                     return False
+                if not images:
+                    try:
+                        live_ready = dsh_steer.ready(client, chat_id)
+                    except Exception as exc:
+                        logger.warning("dsh steer: readiness check failed chat_id={} message={}: {}",
+                                       chat_id, msg_id, exc)
+                        live_ready = False
+                    if live_ready:
+                        try:
+                            delivered = dsh_steer.deliver(client, chat_id, msg_id, text)
+                        except Exception as exc:
+                            logger.warning("dsh steer: live delivery failed chat_id={} message={}: {}",
+                                           chat_id, msg_id, exc)
+                            # A frame may already exist; leave the message
+                            # pending rather than kill and risk a duplicate.
+                            return False
+                        if delivered:
+                            # dsh accepted it into the inbox. Record the write
+                            # so a handoff does not deliver it twice; only the
+                            # claim marker settles it as answered at tail end.
+                            # Chain the next assistant block to this user
+                            # message, as the other live steer paths do.
+                            converter.last_message_id = msg_id
+                            input_uuid = native_input_uuid(chat_id, msg_id)
+                            ledger.mark_submitted(input_uuid, [msg_id])
+                            logger.info("dsh steer: delivered live chat_id={} message={}", chat_id, msg_id)
+                            return True
+                        logger.info("dsh steer: no ack chat_id={} message={}; leaving pending",
+                                    chat_id, msg_id)
+                        return False
                 if not _kill_session_marking_self_killed(client, chat_id, node=node):
                     return False
                 torn_down = True
@@ -567,6 +622,34 @@ async def tail_dsh_output(
                     pass
             logger.info("dsh steer: ended turn chat_id={} for message={}", chat_id, msg_id)
             return True
+
+        def _settle_live_steers() -> None:
+            """Promote live-steered inputs that dsh actually claimed.
+
+            An inbox insertion only proves acceptance. A claimed message is
+            answered by the running turn; a discarded or never-claimed one must
+            stay unhandled so closeout relaunches it. A graceful agent teardown
+            cancels with `keepInbox: false` and drops pending steering, while an
+            unclean kill replays the session inbox on `--session-id`, so the
+            plugin's terminal marker is the only reliable signal.
+            """
+            submitted = [msg_id for msg_id, state in ledger.states.items() if state == SUBMITTED]
+            if not submitted:
+                return
+            try:
+                states = dsh_steer.terminal_states(client, chat_id, submitted)
+            except Exception as exc:
+                logger.warning("dsh steer: settle check failed chat_id={} messages={}: {}",
+                               chat_id, submitted, exc)
+                return
+            for msg_id, state in states.items():
+                if state == "consumed":
+                    ledger.observe_lifecycle({
+                        "state": "completed",
+                        "command_uuid": native_input_uuid(chat_id, msg_id),
+                    })
+                elif state == "discarded":
+                    logger.info("dsh steer: dsh discarded chat_id={} message={}", chat_id, msg_id)
 
         poll = PollLoop(
             check_interrupted_fn=check_interrupted_fn,
@@ -641,6 +724,7 @@ async def tail_dsh_output(
             cancelled_result = _view(False, "monitoring", result_data)
 
         poll.stop()
+        _settle_live_steers()
 
         if cancelled_result:
             if owns_client:

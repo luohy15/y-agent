@@ -280,10 +280,11 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
     # already written stays claimed (never write an input twice); only the
     # ledger's own terminal states decide what still needs answering.
     ledger = _load_input_ledger(chat_id, proc)
-    # Build the steer checker. claude_code, pi and the codex app-server harness
-    # forward a steer into the live stdin pipe. `codex exec`, agy and dsh have
-    # no live input channel: their tail ends the running turn, and closeout
-    # relaunches the same thread / conversation / session with the message as
+    # Build the steer checker. claude_code, pi, the codex app-server harness
+    # and dsh forward a steer into the live turn (dsh through its staged
+    # `y-agent-steer` plugin, with a kill-and-relaunch fallback). `codex exec`
+    # and agy have no live input channel: their tail ends the running turn, and
+    # closeout relaunches the same thread / conversation with the message as
     # the prompt.
     from worker.runner import make_steer_checker
     steer_fn = make_steer_checker(chat_id, initial_msg_ids, previously_consumed=ledger.written_ids())
