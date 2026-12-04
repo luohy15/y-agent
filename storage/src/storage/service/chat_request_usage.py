@@ -593,6 +593,84 @@ def _inbound(json_content: str) -> int:
     return sum(1 for message in messages if isinstance(message, dict) and message.get("role") == "user")
 
 
+def _provider_totals(chat_ids: list[str], chats: list, now: datetime) -> dict:
+    """One OpenRouter session query for every chat on the trace (todo 4587).
+
+    The provider's session dimension is bounded to 31 days, checked inside the
+    analytics service; this only builds the trace window and fails open.
+    """
+    if not chat_ids:
+        return {"status": "unavailable", "reason": "no_chats", "chats": {}}
+    starts = [chat.created_at_unix for chat in chats if chat.created_at_unix]
+    start = (
+        datetime.fromtimestamp(min(starts), tz=timezone.utc) - timedelta(minutes=5)
+        if starts else now - timedelta(minutes=5)
+    )
+    try:
+        from storage.service import model_usage_analytics
+
+        return model_usage_analytics.openrouter_session_totals(chat_ids, start, now)
+    except Exception:
+        return {"status": "unavailable", "reason": "unexpected_error", "chats": {}}
+
+
+def _provider_overlay(per_chat: list[dict], provider: dict) -> tuple[dict, dict]:
+    """Per-chat provider blocks and the trace cost envelope (todo 4587).
+
+    Pure: no database or network, so the fixture checks can drive it directly.
+    A chat OpenRouter saw gets its own block with the provider counters, real
+    USD cost and a transcript-coverage pair; the envelope aggregates those
+    chats and names whether the trace is fully, partially or not covered.
+    """
+    totals = provider.get("chats") if provider.get("status") == "ok" else None
+    totals = totals if isinstance(totals, dict) else {}
+    transcript_requests = sum(entry.get("requests_observed", 0) for entry in per_chat)
+    blocks: dict[str, dict] = {}
+    covered: list[str] = []
+    cost = 0.0
+    for entry in per_chat:
+        chat_id = entry.get("chat_id")
+        totals_row = totals.get(chat_id) if isinstance(chat_id, str) else None
+        if not isinstance(totals_row, dict):
+            continue
+        requests = totals_row.get("requests", 0)
+        blocks[chat_id] = {
+            "requests": requests,
+            "input_tokens": totals_row.get("input_tokens", 0),
+            "output_tokens": totals_row.get("output_tokens", 0),
+            "cache_creation_tokens": totals_row.get("cache_creation_tokens", 0),
+            "cache_read_tokens": totals_row.get("cache_read_tokens", 0),
+            "cost_usd": totals_row.get("cost_usd", 0.0),
+            "coverage": {
+                "transcript_requests": entry.get("requests_observed", 0),
+                "provider_requests": requests,
+            },
+        }
+        covered.append(chat_id)
+        cost += totals_row.get("cost_usd") or 0.0
+
+    coverage = {
+        "covered_chats": len(covered),
+        "total_chats": len(per_chat),
+        "provider_requests": sum(blocks[chat_id]["requests"] for chat_id in covered),
+        "transcript_requests": transcript_requests,
+    }
+    if not covered:
+        return {}, {
+            "status": "unavailable",
+            "reason": provider.get("reason") or "no_provider_rows",
+            "cost_usd": None,
+            "covered_chat_ids": [],
+            "coverage": coverage,
+        }
+    return blocks, {
+        "status": "provider" if len(covered) == len(per_chat) else "partial",
+        "cost_usd": round(cost, 10),
+        "covered_chat_ids": covered,
+        "coverage": coverage,
+    }
+
+
 def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None) -> dict:
     """Totals, per model and per chat for one trace, plus scan freshness.
 
@@ -603,7 +681,10 @@ def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None
     activity table (`usage_granularity='assistant_message'`, todo 4483). Other
     non-Claude chats with worker usage rows are collected at turn granularity;
     those without rows remain uncollected. The `tokens` block keeps its
-    uploaded-row observations for its missing-counter counts.
+    uploaded-row observations for its missing-counter counts. `cost` overlays
+    OpenRouter's provider-measured session cost at read time (todo 4587): a
+    chat it saw also gets a `provider` block with real USD and transcript
+    coverage; anything unavailable fails open to the transcript-only report.
     """
     from storage.database.base import get_db
     from storage.entity.chat import ChatEntity
@@ -679,6 +760,13 @@ def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None
         )
         per_model.append({"model": model, **block})
 
+    provider = _provider_totals(chat_ids, chats, now)
+    provider_chats, cost = _provider_overlay(per_chat, provider)
+    for entry in per_chat:
+        block = provider_chats.get(entry["chat_id"])
+        if block is not None:
+            entry["provider"] = block
+
     return {
         "trace_id": trace_id,
         "sessions": len(chats),
@@ -691,7 +779,7 @@ def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None
         "chats": per_chat,
         "collection": _collection(user_id, now),
         "historical_completeness": "unknown",
-        "cost": {"status": "unavailable", "reason": "no_recorded_per_request_cost"},
+        "cost": cost,
     }
 
 

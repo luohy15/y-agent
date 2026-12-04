@@ -584,8 +584,11 @@ later delivery.
 78. As a user, I want the report to say when usage was last scanned and what
     that scan could not attribute, so that I can judge how current the numbers
     are.
-79. As a user, I want cost shown as unavailable, so that I am not given a dollar
-    figure the transcript never recorded.
+79. As a user, I want the trace usage report to show OpenRouter's
+    provider-measured USD cost and its request coverage for the chats it saw,
+    so that I get a real dollar figure without mistaking partial coverage for
+    the whole trace; chats it did not see keep cost unavailable rather than a
+    guessed number.
 80. As a user, I want historical completeness reported as unknown, so that a
     scan of the transcripts present at one moment is not read as a complete
     history.
@@ -2008,11 +2011,28 @@ later delivery.
   machine. Todo 3844 widens this, for context analysis only, to relative
   labels, digests and sizes; see Session context analysis below. Subagent transcripts are not uploaded; they are counted as
   unsupported.
-- **The cost gap.** No validated per-request price is ingested from the
-  transcript, so v1 returns cost as unavailable with the reason
-  `no_recorded_per_request_cost`. There is no price table and no estimate.
-  (Newer CLI transcripts do carry cumulative `cost-state` estimates; they are
-  not per-request charged dollars and are not ingested. See todo 3844.)
+- **Provider cost overlay (todo 4587).** The trace usage read asks OpenRouter
+  Analytics once for all of the trace's chat ids, grouped by
+  `session_id`/`model`, over `[earliest chat - 5 minutes, now]`. A chat whose
+  launch sent `x-session-id: <chat_id>` (todo 4585) therefore gets the
+  provider's own request count, four token counters and real USD
+  `total_usage`; transcript counters are not replaced. Each covered chat
+  carries a `provider` block with that chat's measured cost and a `coverage`
+  pair (`provider_requests` / `transcript_requests`); the envelope `cost`
+  reports `status` `provider` when every chat is covered, `partial` when some
+  are (an official-DeepSeek or pre-header chat has no provider rows), or
+  `unavailable` with a reason. A missing management key, transport or parse
+  error, zero rows, an invalid window, or a trace window wider than the
+  provider's 31-day session limit all fail open to the transcript-only
+  payload; nothing is written. Provider analytics counters are used for the
+  cost figure, never `/generation` tokens, which do not match the response
+  counters. The figure is real provider spend, not a catalog estimate.
+- **The transcript cost gap remains the fallback.** No validated per-request
+  price is ingested from the transcript, so the reason
+  `no_recorded_per_request_cost` stays when no provider data exists. There is
+  no price table and no estimate. (Newer CLI transcripts do carry cumulative
+  `cost-state` estimates; they are not per-request charged dollars and are not
+  ingested. See todo 3844.)
 - **Ledger divergence.** These rows count Claude Code requests observed in a
   transcript. The usage window's totals are global, billed, and
   include traffic with no y-agent chat. The two are expected to differ and are
@@ -2039,11 +2059,14 @@ later delivery.
   replaces them.
   `--dry-run` resolves ids, uploads nothing and writes no checkpoint.
 - **Read surface.** `GET /api/trace/usage?trace_id=` returns the totals, per
-  model, per chat, the collection state and the cost gap. `y todo usage`
-  renders it, showing the summed derived duration when the trace has one. Per
-  chat it shows the chat's current skill, bot and tier, which
-  describe the chat's configuration now, alongside the historical request and
-  token facts.
+  model, per chat, the collection state and the provider cost overlay
+  (todo 4587). `y todo usage` renders it, showing the summed derived duration
+  when the trace has one, `cost: $... (real, N/M chats)` when OpenRouter
+  covered chats, and a per-chat provider line with requests, counters, cost and
+  transcript coverage. When the overlay is unavailable the cost line names the
+  fallback reason. Per chat it shows the chat's current skill, bot and tier,
+  which describe the chat's configuration now, alongside the historical
+  request and token facts.
 
 ### Session context analysis (todo 3844)
 

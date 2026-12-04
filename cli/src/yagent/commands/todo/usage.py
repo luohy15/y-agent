@@ -1,8 +1,10 @@
 """`y todo usage <todo_id>`: the chats on a todo and what they cost in tokens.
 
-The numbers come from GET /api/trace/usage. Cost is shown as unavailable
-because no per-request price is recorded, and historical completeness is
-always unknown because a scan only covers the transcripts present when it ran.
+The numbers come from GET /api/trace/usage. OpenRouter chats also carry the
+provider's real USD session cost and request coverage (todo 4587); other
+chats have no recorded price, so cost falls back to unavailable. Historical
+completeness is always unknown because a scan only covers the transcripts
+present when it ran.
 """
 
 import json
@@ -31,6 +33,21 @@ def _tokens(block: dict) -> str:
             text += f" ({missing[key]} missing)"
         parts.append(text)
     return " ".join(parts)
+
+
+def _usd(value) -> str:
+    """Real USD with at least four decimals, trimmed beyond six.
+
+    Provider costs per chat are often fractions of a cent, so the fixed four
+    decimals of the report line are a floor rather than the precision.
+    """
+    if not isinstance(value, (int, float)):
+        return "unavailable"
+    text = f"{value:.6f}".rstrip("0")
+    whole, _, frac = text.partition(".")
+    if len(frac) < 4:
+        frac = frac.ljust(4, "0")
+    return f"${whole}.{frac}"
 
 
 def _age(seconds) -> str:
@@ -84,7 +101,16 @@ def render(envelope: dict) -> str:
         f"requests={envelope.get('requests', 0)} "
         f"{_tokens(tokens)}{detail}"
     )
-    lines.append("cost: unavailable (no recorded per-request cost)")
+    cost = envelope.get("cost") or {}
+    if cost.get("status") in ("provider", "partial") and cost.get("cost_usd") is not None:
+        coverage = cost.get("coverage") or {}
+        lines.append(
+            f"cost: {_usd(cost['cost_usd'])} (real, "
+            f"{coverage.get('covered_chats', 0)}/{coverage.get('total_chats', 0)} chats)"
+        )
+    else:
+        reason = cost.get("reason") or "no_recorded_per_request_cost"
+        lines.append(f"cost: unavailable ({reason})")
 
     lines.append("")
     lines.append("per model")
@@ -110,13 +136,22 @@ def render(envelope: dict) -> str:
                 f"inbound={chat.get('inbound', 0)} "
                 f"requests not collected ({chat.get('reason', 'unknown')})"
             )
-            continue
-        grain = "turn usage rows" if chat.get("usage_granularity") == "turn" else "requests"
-        lines.append(
-            f"  {chat['chat_id']}  {who}  turns={chat.get('turns', 0)} "
-            f"inbound={chat.get('inbound', 0)} {grain}={chat.get('requests_observed', 0)} "
-            f"{_tokens(chat)}"
-        )
+        else:
+            grain = "turn usage rows" if chat.get("usage_granularity") == "turn" else "requests"
+            lines.append(
+                f"  {chat['chat_id']}  {who}  turns={chat.get('turns', 0)} "
+                f"inbound={chat.get('inbound', 0)} {grain}={chat.get('requests_observed', 0)} "
+                f"{_tokens(chat)}"
+            )
+        provider = chat.get("provider")
+        if provider:
+            coverage = provider.get("coverage") or {}
+            lines.append(
+                f"    provider: requests={provider.get('requests', 0)} "
+                f"{_tokens(provider)} cost={_usd(provider.get('cost_usd'))} "
+                f"coverage={coverage.get('provider_requests', 0)}/"
+                f"{coverage.get('transcript_requests', 0)}"
+            )
     return "\n".join(lines)
 
 

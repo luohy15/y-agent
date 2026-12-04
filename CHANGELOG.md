@@ -14,6 +14,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Added
 
+- **Trace usage cost overlay (4587)**: `GET /api/trace/usage` and `y todo usage` now show OpenRouter's provider-measured USD cost and request coverage for the chats it saw, queried at read time by chat session. A missing management key, a provider error or a window beyond the 31-day session limit keeps the transcript-only report; nothing is written.
+
 - **X account feeds**: an RSS feed can now follow an X profile through the official X API v2 user timeline (`y rss add --type x https://x.com/<handle>`). Post, list and other non-profile URLs are rejected. Set `X_API_BEARER_TOKEN` to enable it; an empty value skips X feeds.
 
 - **Bot usage ledger (4570)**: every measured LLM request now lands in a durable request-detail ledger (`model_request_usage`) from Claude Code transcripts, Codex/agy turns and inline backends, and a merged hour/day `model_usage_window` feeds the Bot Usage views. OpenRouter Analytics supplies real cost and latency; other sources roll up from the ledger, with cost estimated from the public OpenRouter catalog (`real` / `estimated` / `unknown`). Live shows the current-hour run rate again, window-derived inside y-agent: `GET /api/usage/rate` / `y usage rate [--json]` sum the hour's window rows into RPM/TPM over elapsed minutes (floored at 1), with no relay, credentials, or external call on the read path. Apply `migration/4570_usage_ledger_window.sql` before deploying; it creates the new tables and copies the relay's remaining history.

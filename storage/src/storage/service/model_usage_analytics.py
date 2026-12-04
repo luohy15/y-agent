@@ -46,6 +46,24 @@ METRICS = [
     "p50_throughput",
 ]
 
+# Per-session metrics for the trace usage overlay (todo 4587). A chat's
+# OpenRouter requests carry `x-session-id: <chat_id>`, so one
+# (session_id, model) row covers that chat's provider-measured traffic.
+SESSION_METRICS = [
+    "request_count",
+    "tokens_prompt",
+    "tokens_completion",
+    "cached_tokens",
+    "cache_write_tokens",
+    "uncached_input_tokens",
+    "total_usage",
+    "avg_latency",
+]
+SESSION_DIMENSIONS = ["session_id", "model"]
+SESSION_MAX_ROWS = 1000
+# The provider refuses a session/generation-dimension query wider than 31 days.
+MAX_SESSION_DAYS = 31
+
 # The provider rejects `limit` above 10000 with a 400, so this is a hard cap,
 # not a safety margin. A window that needs more rows is silently truncated by
 # the provider (logged as a warning below) until pagination exists.
@@ -169,17 +187,19 @@ def _rows_for(buckets: dict[tuple, dict]) -> list[dict]:
     return out
 
 
-def _query(client: httpx.Client, key: str, start: datetime, end: datetime) -> list[dict]:
-    body = {
-        "metrics": METRICS,
-        "dimensions": ["model"],
-        "granularity": windows.GRAIN_HOUR,
-        "time_range": {
-            "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        },
-        "limit": MAX_ROWS,
+def _time_range(start: datetime, end: datetime) -> dict:
+    return {
+        "start": start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "end": end.strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+
+
+def _post(client: httpx.Client, key: str, body: dict) -> list[dict]:
+    """Run one analytics query and return its row list.
+
+    A malformed envelope raises ValueError so every caller reports one bounded
+    failure code instead of touching a shape it did not expect.
+    """
     resp = client.post(
         OPENROUTER_ANALYTICS_URL,
         json=body,
@@ -199,6 +219,103 @@ def _query(client: httpx.Client, key: str, start: datetime, end: datetime) -> li
             metadata.get("row_count"),
         )
     return rows
+
+
+def _query(client: httpx.Client, key: str, start: datetime, end: datetime) -> list[dict]:
+    body = {
+        "metrics": METRICS,
+        "dimensions": ["model"],
+        "granularity": windows.GRAIN_HOUR,
+        "time_range": _time_range(start, end),
+        "limit": MAX_ROWS,
+    }
+    return _post(client, key, body)
+
+
+def _session_totals() -> dict:
+    return {
+        "requests": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "cost_usd": 0.0,
+    }
+
+
+def fold_session_rows(rows: list[dict]) -> dict[str, dict]:
+    """Sum provider rows per session id, mapping the provider's metric names.
+
+    Chat keys are the caller's own chat ids, so the overlay never has to guess
+    which trace a session belongs to. Field map (todo 4587 probe):
+    `uncached_input_tokens` -> input (falling back to prompt - cached),
+    `tokens_completion` -> output, `cached_tokens` -> cache read,
+    `cache_write_tokens` -> cache creation, `total_usage` -> real USD.
+    """
+    totals: dict[str, dict] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        chat_id = item.get("session_id")
+        if not isinstance(chat_id, str) or not chat_id:
+            continue
+        entry = totals.setdefault(chat_id, _session_totals())
+        prompt = _int(item.get("tokens_prompt"))
+        cached = _int(item.get("cached_tokens"))
+        uncached = item.get("uncached_input_tokens")
+        entry["input_tokens"] += _int(uncached) if uncached is not None else max(0, prompt - cached)
+        entry["output_tokens"] += _int(item.get("tokens_completion"))
+        entry["cache_read_tokens"] += cached
+        entry["cache_creation_tokens"] += _int(item.get("cache_write_tokens"))
+        entry["requests"] += _int(item.get("request_count"))
+        entry["cost_usd"] += _float(item.get("total_usage")) or 0.0
+    for entry in totals.values():
+        entry["cost_usd"] = round(entry["cost_usd"], 10)
+    return totals
+
+
+def openrouter_session_totals(chat_ids, start: datetime, end: datetime,
+                              *, client: httpx.Client | None = None) -> dict:
+    """Provider session aggregates for these chats (todo 4587).
+
+    Returns `{"status": "ok", "chats": {chat_id: totals}}`, or a bounded
+    failure (`unavailable` / `error` with a `reason`) that the trace usage read
+    fails open on. This never raises: a read path must not break because the
+    provider is down, the key is missing, or the window is out of range.
+    """
+    ids = [chat_id for chat_id in (chat_ids or []) if isinstance(chat_id, str) and chat_id]
+    if not ids:
+        return {"status": "unavailable", "reason": "no_chats", "chats": {}}
+    key = _management_key()
+    if not key:
+        return {"status": "unavailable", "reason": "no_management_key", "chats": {}}
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return {"status": "unavailable", "reason": "invalid_window", "chats": {}}
+    start = start.astimezone(timezone.utc)
+    end = end.astimezone(timezone.utc)
+    if end <= start:
+        return {"status": "unavailable", "reason": "invalid_window", "chats": {}}
+    if end - start > timedelta(days=MAX_SESSION_DAYS):
+        return {"status": "unavailable", "reason": "window_too_old", "chats": {}}
+    body = {
+        "metrics": SESSION_METRICS,
+        "dimensions": SESSION_DIMENSIONS,
+        "filters": [{"field": "session_id", "operator": "in", "value": ids}],
+        "time_range": _time_range(start, end),
+        "limit": SESSION_MAX_ROWS,
+    }
+    owns_client = client is None
+    client = client or httpx.Client()
+    try:
+        rows = _post(client, key, body)
+    except Exception as exc:
+        logger.warning("openrouter session analytics pull failed: {}", type(exc).__name__)
+        reason = "transport_error" if isinstance(exc, (httpx.HTTPError, OSError)) else "bad_payload"
+        return {"status": "error", "reason": reason, "chats": {}}
+    finally:
+        if owns_client:
+            client.close()
+    return {"status": "ok", "chats": fold_session_rows(rows)}
 
 
 def sync_analytics(user_id: int, days: int | None = None,

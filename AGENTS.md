@@ -517,9 +517,13 @@ entity + controller + service + CLI slices, and most have a web panel.
   read path. Subscription limits stay on
   `subscription_limit_attempt` / `subscription_limit_observation` with the
   latest successful attempt derived at read time (`usage_limits_latest` is
-  gone). Deployment passes `OPENROUTER_API_KEY` (inference, voice transcription
-  and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to API and worker.
-  See `docs/prd/bot-usage.md`.
+  gone). `GET /api/trace/usage` and `y todo usage` overlay a read-time
+  OpenRouter session aggregate (real cost plus request coverage per chat) on
+  the transcript counters; a missing key, provider error, zero rows or a
+  window over the 31-day session limit falls back to transcript-only, and
+  nothing is stored. Deployment passes `OPENROUTER_API_KEY` (inference, voice
+  transcription and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to
+  API and worker. See `docs/prd/bot-usage.md`.
 - **Auto speed selector (todo 4578)**: every new chat's bot is resolved once at
   row creation by the host, from the owner's `user_preference` key
   `bot_auto_speed`: `speed` (an OpenRouter throughput preset) for every class not
