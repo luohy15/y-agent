@@ -1433,7 +1433,6 @@ DSH_HOME_DEFAULT = "/Users/roy/luohy15/agent/dsh"
 # publish are the S5 sub-task in code/y-module; until it is published, disabled
 # or unreadable, every launch renders the built-in bundle.
 DSH_OVERRIDES_MODULE = "agent"
-DSH_OVERRIDES_PATH = "/overrides"
 # One launch per closeout relaunch; a 60s window keeps a turn's relaunches on
 # one bundle and still applies a publish to the next turn.
 DSH_OVERRIDES_TTL_SECONDS = 60.0
@@ -1459,23 +1458,23 @@ def _clear_dsh_overrides_cache() -> None:
 def _dsh_overrides_manifest(user_id: int) -> object:
     """The owner's published overrides manifest, or None when unavailable.
 
-    Only the transport lives here. A missing module, a disabled one, a module
-    with no API half and an unreachable API all return None so the caller
-    launches on the built-in bundle: the host JSON surface is
-    maintainer-bound, and a non-maintainer owner (`forbidden`) is the ordinary
-    `default` case, not an error worth retrying.
+    The transport is the module's immutable bundle in the shared bucket, not
+    the API-hosted module JSON surface: the worker Lambda carries only the
+    storage and agent layers, so the in-process module runtime does not exist
+    and the sync JSON call cannot run on the dispatch event loop either
+    (todo 4598 review B1). `agent.dsh_module_bundle` repeats the same
+    maintainer and owner gates while reading `overrides/*` from the verified
+    `api.zip`, without executing module code.
+
+    A missing module, a disabled one, a module with no active version, a
+    missing bucket and a hash mismatch all return None so the caller launches
+    on the built-in bundle.
     """
-    from agent.module_host import ModuleHostAuthError, published_module_json
-    from agent.module_json import ModuleJsonError
+    from agent import dsh_module_bundle
 
     try:
-        return published_module_json(user_id, DSH_OVERRIDES_MODULE, "GET", DSH_OVERRIDES_PATH)
-    except (ModuleHostAuthError, ModuleJsonError) as exc:
-        logger.debug("dsh overrides: module unavailable, using built-in defaults: {}", exc)
-        return None
+        return dsh_module_bundle.load_module_overrides(user_id, DSH_OVERRIDES_MODULE)
     except Exception as exc:
-        # No module runtime, no API endpoint, an outage: the launch must not
-        # depend on it. The bundle is logged once per TTL window, not per chat.
         logger.warning("dsh overrides: load failed, using built-in defaults: {}", exc)
         return None
 
@@ -1596,12 +1595,16 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
 def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
                       work_dir=None, trace_id=None, role=None,
                       continuation_from_id=None, handled_input_ids=None,
-                      entry=None):
+                      entry=None, overrides=None):
     """Extract prompt, build cmd/env/cwd for dsh. Resume only when work_dir matches.
 
     Model and reasoning effort live in the launch patch; the env carries the
     DeepSeek endpoint and key. A chat's `launch_env` may isolate `DSH_HOME`
     (the benchmark runner does this per run).
+
+    `overrides` is the bundle `_start_detached` resolved (it is loaded on a
+    worker thread, never on the dispatch event loop); when omitted here the
+    bundle is loaded inline, which is fine off-loop.
     """
     from agent.dsh import IMAGE_UNSUPPORTED, build_dsh_argv, patch_path
     from agent.chat_target import layout
@@ -1632,8 +1635,10 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     # The overrides bundle is resolved once per launch (cached per owner), so
     # the next turn after a publish renders the module's bytes without a
     # worker redeploy (plan D6); an unavailable module yields the built-in
-    # defaults (plan D8).
-    overrides = load_dsh_overrides(user_id)
+    # defaults (plan D8). `_start_detached` loads it on a worker thread; this
+    # inline load only runs when a caller drove the params off the event loop.
+    if overrides is None:
+        overrides = load_dsh_overrides(user_id)
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": [], "input_ids": [m.id for m in selected if m.id],
@@ -1705,12 +1710,15 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                                    handled_input_ids=handled_input_ids,
                                    entry=entry)
     elif effective_backend == "dsh":
+        # The bundle read is DB + S3 and must not block the dispatch loop, so
+        # it runs on a worker thread (same shape as the MCP launch grant).
+        launch_overrides = await asyncio.to_thread(load_dsh_overrides, user_id)
         params = _build_dsh_params(chat, chat_id, user_id, bot_config,
                                    vm_name=vm_name, work_dir=work_dir,
                                    trace_id=trace_id, role=role,
                                    continuation_from_id=continuation_from_id,
                                    handled_input_ids=handled_input_ids,
-                                   entry=entry)
+                                   entry=entry, overrides=launch_overrides)
     elif effective_backend == "claude_code":
         params = _build_claude_code_params(chat, chat_id, user_id, bot_config,
                                             vm_name=vm_name, work_dir=work_dir,
