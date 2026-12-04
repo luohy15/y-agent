@@ -227,6 +227,13 @@ chat_voice_take_links resolves the inbound message each owned voice take
 produced, keyed by take id, with no message body. Apply
 migration/4489_chat_voice_message.sql before deploying this host; the Voice
 module requires v42 and is published after.
+Todo 4598 bumps 42 to 43: `dsh_patch_render` / `dsh_patch_validate` expose the
+host's dsh launch-override mechanism to a module that authors the override
+bundle. Both are pure functions over plain data — no request owner, no
+`user_id`, no database, no VM — so the `agent` module can preview a launch
+patch (`POST /validate`) and the worker's load path (S3) can validate a
+published manifest. Deploy this host before publishing the `agent` module,
+which declares `min_backend_version: 43`.
 """
 
 from __future__ import annotations
@@ -245,7 +252,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 42
+BACKEND_CONTRACT_VERSION = 43
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2076,3 +2083,95 @@ def dev_worktree_update(user_id: int, worktree_id: str, /, **fields: Any) -> dic
 def dev_worktree_remove(user_id: int, worktree_id: str) -> dict[str, Any]:
     _require_dev_worktree_owner(user_id)
     return _dev_worktree_public(_dev_worktree_service().remove_worktree(user_id, worktree_id))
+
+
+# ---------------------------------------------------------------------------
+# dsh launch overrides (v43, todo 4598)
+# ---------------------------------------------------------------------------
+
+# The closed launch parameters `dsh_patch_render` accepts. Anything else in a
+# caller's `params` is refused rather than ignored: a module must not be able
+# to silently ask for a route the host does not render.
+DSH_PATCH_PARAMS = frozenset({"model", "effort", "openrouter", "chat_id"})
+
+
+def dsh_patch_render(
+    manifest: Any,
+    params: Optional[Dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Render one dsh launch patch from a module-authored override bundle.
+
+    Pure: plain data in, plain data out. There is deliberately no `user_id`
+    and no request owner — the bundle is the module's own resource, not any
+    user's state, so no owner check exists to bypass.
+
+    `manifest` is the same transport document the worker loads: a JSON object
+    (or string) with `launch` (the template text), `plugins` (the manifest
+    rows) and `sources` (each plugin file's source text). `params` carries
+    closed launch values (`model`, `effort`, `openrouter`, `chat_id`); the
+    route rows are always host-generated, never taken from the template.
+
+    Returns `{"valid": bool, "codes": [...], "patch": str, "source": str}`.
+    `patch` is only filled when `valid`; an invalid bundle never yields a
+    launchable patch, and the host route rows are rejected like any other
+    route override.
+    """
+    from agent import dsh_overrides
+
+    codes: List[str] = []
+    options = params if params is not None else {}
+    if not isinstance(options, dict):
+        return {"valid": False, "codes": ["params_invalid"], "patch": "", "source": ""}
+    unknown = sorted(set(options) - DSH_PATCH_PARAMS)
+    if unknown:
+        codes.append("params_not_allowed:" + ",".join(unknown))
+    model = options.get("model")
+    effort = options.get("effort")
+    chat_id = options.get("chat_id")
+    openrouter = options.get("openrouter", False)
+    for label, value in (("model", model), ("effort", effort), ("chat_id", chat_id)):
+        if value is not None and not isinstance(value, str):
+            codes.append(f"params_invalid:{label}")
+    if not isinstance(openrouter, bool):
+        codes.append("params_invalid:openrouter")
+    if codes:
+        return {"valid": False, "codes": codes, "patch": "", "source": ""}
+
+    document = manifest
+    sources = None
+    if isinstance(document, dict):
+        sources = document.get("sources")
+        document = {key: value for key, value in document.items() if key != "sources"}
+    bundle, build_codes = dsh_overrides.bundle_from_json(document, sources)
+    if bundle is None:
+        return {"valid": False, "codes": build_codes, "patch": "", "source": ""}
+    codes.extend(build_codes)
+    codes.extend(dsh_overrides.schema_check(bundle))
+    if codes:
+        return {"valid": False, "codes": codes, "patch": "", "source": ""}
+    patch = dsh_overrides.render(
+        bundle, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+    )
+    return {"valid": True, "codes": [], "patch": patch, "source": bundle.source}
+
+
+def dsh_patch_validate(manifest: Any) -> dict[str, Any]:
+    """Validate one override bundle without rendering it.
+
+    Same pure contract as `dsh_patch_render`: no `user_id`, no owner, no
+    database. Returns `{"valid": bool, "codes": [...]}` with every violation
+    code the host's schema check reports.
+    """
+    from agent import dsh_overrides
+
+    document = manifest
+    sources = None
+    if isinstance(document, dict):
+        sources = document.get("sources")
+        document = {key: value for key, value in document.items() if key != "sources"}
+    bundle, codes = dsh_overrides.bundle_from_json(document, sources)
+    if bundle is None:
+        return {"valid": False, "codes": codes}
+    codes = codes + dsh_overrides.schema_check(bundle)
+    return {"valid": not codes, "codes": codes}
+

@@ -1,32 +1,25 @@
 """Live steer delivery for a running headless dsh turn (todo 4584).
 
 dsh's headless runner reads its task from stdin to EOF, so the process has no
-interactive channel of its own. The staged `dsh_steer_plugin.mjs` bridges that
+interactive channel of its own. The staged steer plugin (`y-agent-steer`,
+`cc-<chat_id>-steer.mjs`) bridges that
 gap: it is inserted into the launch patch, captures the live Agent on
 `agent/created`, and calls `agent.steer()` for each frame this module writes
 into a per-chat spool directory. dsh consumes steering at its next step
 boundary, so an in-flight tool call still finishes.
 
 All files live beside the launch patch under `/tmp`. `install` resets them on
-every launch, which keeps a previous turn's frames from being replayed.
+every launch, which keeps a previous turn's frames from being replayed. Only
+the frame protocol and the file placement are host-owned; the plugin bytes
+themselves come from the launch's overrides bundle (todo 4598,
+`agent.dsh_overrides`).
 """
 
 import json
 import time
-from pathlib import Path
 
-PLUGIN_FILENAME = "dsh_steer_plugin.mjs"
 ACK_TIMEOUT_SECONDS = 2.0
 ACK_POLL_SECONDS = 0.1
-
-
-def plugin_name(chat_id: str) -> str:
-    """The insert name written into the launch patch.
-
-    A `./` name is anchored beside the patch file by the dsh loader, so both
-    the patch and the plugin live in the node's `/tmp`.
-    """
-    return f"./cc-{chat_id}-steer.mjs"
 
 
 def plugin_path(chat_id: str) -> str:
@@ -57,12 +50,7 @@ def discarded_path(chat_id: str, msg_id: str) -> str:
     return f"{spool_dir(chat_id)}/{msg_id}.discarded"
 
 
-def plugin_source() -> bytes:
-    """The plugin bytes, read beside this module in the deployed agent tree."""
-    return Path(__file__).with_name(PLUGIN_FILENAME).read_bytes()
-
-
-def install(client, chat_id: str) -> None:
+def install(client, chat_id: str, source: bytes) -> None:
     """Reset this chat's spool, then stage the plugin beside the launch patch."""
     from agent.claude_code import _shell_quote, _ssh_exec
 
@@ -71,7 +59,7 @@ def install(client, chat_id: str) -> None:
     sftp = client.open_sftp()
     try:
         with sftp.open(plugin_path(chat_id), "wb") as f:
-            f.write(plugin_source())
+            f.write(source)
     finally:
         sftp.close()
 

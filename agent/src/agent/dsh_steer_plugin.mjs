@@ -18,8 +18,11 @@
  * pre-plugin kill-and-relaunch steer path. The timer is unref'd so this plugin
  * never outlives the turn.
  *
- * This file is staged beside the launch patch on the execution node, so it
- * imports Node built-ins only: it cannot resolve the dsh packages from /tmp.
+ * This file is staged beside the launch patch on the execution node by
+ * `agent.dsh_overrides`, which sources its bytes from the `agent` module's
+ * `overrides/plugins/` (todo 4598). The frame protocol stays host-owned; only
+ * the plugin source is module-supplied. It imports Node built-ins only: it
+ * cannot resolve the dsh packages from the stage directory.
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'

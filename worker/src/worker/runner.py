@@ -1429,6 +1429,127 @@ def dsh_resume_session(stored_backend, external_id, work_dir_matches):
 
 DSH_HOME_DEFAULT = "/Users/roy/luohy15/agent/dsh"
 
+# The module that authors the dsh launch overrides (todo 4598). Its source and
+# publish are the S5 sub-task in code/y-module; until it is published, disabled
+# or unreadable, every launch renders the built-in bundle.
+DSH_OVERRIDES_MODULE = "agent"
+DSH_OVERRIDES_PATH = "/overrides"
+# One launch per closeout relaunch; a 60s window keeps a turn's relaunches on
+# one bundle and still applies a publish to the next turn.
+DSH_OVERRIDES_TTL_SECONDS = 60.0
+
+# owner -> (monotonic load time, bundle), plus the locks serializing loads.
+_dsh_overrides_cache: dict = {}
+_dsh_overrides_locks: dict = {}
+_dsh_overrides_cache_guard = threading.Lock()
+
+
+def _dsh_overrides_lock(owner) -> "threading.Lock":
+    with _dsh_overrides_cache_guard:
+        return _dsh_overrides_locks.setdefault(owner, threading.Lock())
+
+
+def _clear_dsh_overrides_cache() -> None:
+    """Drop every cached bundle (process restart, or a caller-forced reload)."""
+    with _dsh_overrides_cache_guard:
+        _dsh_overrides_cache.clear()
+        _dsh_overrides_locks.clear()
+
+
+def _dsh_overrides_manifest(user_id: int) -> object:
+    """The owner's published overrides manifest, or None when unavailable.
+
+    Only the transport lives here. A missing module, a disabled one, a module
+    with no API half and an unreachable API all return None so the caller
+    launches on the built-in bundle: the host JSON surface is
+    maintainer-bound, and a non-maintainer owner (`forbidden`) is the ordinary
+    `default` case, not an error worth retrying.
+    """
+    from agent.module_host import ModuleHostAuthError, published_module_json
+    from agent.module_json import ModuleJsonError
+
+    try:
+        return published_module_json(user_id, DSH_OVERRIDES_MODULE, "GET", DSH_OVERRIDES_PATH)
+    except (ModuleHostAuthError, ModuleJsonError) as exc:
+        logger.debug("dsh overrides: module unavailable, using built-in defaults: {}", exc)
+        return None
+    except Exception as exc:
+        # No module runtime, no API endpoint, an outage: the launch must not
+        # depend on it. The bundle is logged once per TTL window, not per chat.
+        logger.warning("dsh overrides: load failed, using built-in defaults: {}", exc)
+        return None
+
+
+def _dsh_overrides_bundle(manifest, user_id: int):
+    """Validate one transport manifest into the built-in bundle or a module one.
+
+    The manifest carries the launch template and its plugin sources. It is
+    accepted only when `bundle_from_json` and `schema_check` are both clean,
+    including every wired plugin being present; anything else falls back to
+    the built-in bundle, so a bad publish degrades to today's bytes rather
+    than to a failed or plugin-less launch (plan D8).
+    """
+    from agent import dsh, dsh_overrides
+
+    if not isinstance(manifest, dict):
+        return dsh._default_overrides()
+    sources = manifest.get("sources")
+    document = {key: value for key, value in manifest.items() if key != "sources"}
+    bundle, build_codes = dsh_overrides.bundle_from_json(document, sources)
+    if bundle is None:
+        logger.warning("dsh_overrides_invalid owner={}: {}", user_id, build_codes)
+        return dsh._default_overrides()
+    bundle = dsh_overrides.DshOverrides(
+        launch_yaml=bundle.launch_yaml,
+        plugins=bundle.plugins,
+        source="module",
+        version=bundle.version,
+        placeholder=bundle.placeholder,
+    )
+    codes = build_codes + dsh_overrides.schema_check(bundle)
+    if codes:
+        logger.warning("dsh_overrides_invalid owner={}: {}", user_id, codes)
+        return dsh._default_overrides()
+    return bundle
+
+
+def load_dsh_overrides(user_id: int, now=None, getter=None):
+    """The dsh overrides bundle this owner's next launch renders (todo 4598, S3).
+
+    `getter(owner)` supplies the transport manifest and defaults to the
+    owner-scoped host JSON call into the `agent` module. The result is cached
+    per owner for `DSH_OVERRIDES_TTL_SECONDS`; `now` is an optional fixed
+    timestamp (seconds on the same clock) for callers and checks that do not
+    want to wait, and defaults to a monotonic timer so a wall-clock adjustment
+    cannot pin a stale bundle. A lock per owner keeps two launches from
+    loading the same bundle twice.
+
+    Every failure path yields the built-in bundle (`source == "default"`):
+    the module does not exist yet (S5), is disabled, has no API half, returns
+    a malformed manifest, or fails validation. Nothing here raises.
+    """
+    import time as _time
+
+    clock = now if now is not None else _time.monotonic()
+    fetch = getter if getter is not None else _dsh_overrides_manifest
+    with _dsh_overrides_lock(user_id):
+        cached = _dsh_overrides_cache.get(user_id)
+        if cached is not None and clock - cached[0] < DSH_OVERRIDES_TTL_SECONDS:
+            return cached[1]
+        try:
+            manifest = fetch(user_id)
+        except Exception as exc:
+            logger.warning("dsh overrides: transport raised, using built-in defaults: {}", exc)
+            manifest = None
+        bundle = _dsh_overrides_bundle(manifest, user_id)
+        if bundle.source == "module":
+            logger.info(
+                "dsh overrides: module bundle owner={} version={} plugins={}",
+                user_id, bundle.version, len(bundle.plugins),
+            )
+        _dsh_overrides_cache[user_id] = (clock, bundle)
+        return bundle
+
 
 def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
                   base_url=None, dsh_home=None):
@@ -1508,6 +1629,11 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     patch_openrouter = provider_pipe_of(
         env.get("DEEPSEEK_BASE_URL"), bot_config.api_key,
     ) == "openrouter"
+    # The overrides bundle is resolved once per launch (cached per owner), so
+    # the next turn after a publish renders the module's bytes without a
+    # worker redeploy (plan D6); an unavailable module yields the built-in
+    # defaults (plan D8).
+    overrides = load_dsh_overrides(user_id)
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": [], "input_ids": [m.id for m in selected if m.id],
@@ -1516,6 +1642,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "last_message_id": last_message_id, "model": model,
         "patch_model": model, "patch_effort": reasoning_effort,
         "patch_openrouter": patch_openrouter,
+        "patch_overrides": overrides,
         "messages": messages,
     }
 
@@ -1674,6 +1801,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             unset_env=params.get("unset_env"),
             model=params.get("patch_model"), effort=params.get("patch_effort"),
             openrouter=bool(params.get("patch_openrouter")),
+            bundle=params.get("patch_overrides"),
         )
     else:
         from agent.claude_code import start_detached_ssh

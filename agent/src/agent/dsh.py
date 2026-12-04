@@ -35,7 +35,7 @@ from loguru import logger
 
 from storage.entity.dto import Message
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-from agent import dsh_openrouter, dsh_prompt, dsh_steer
+from agent import dsh_openrouter, dsh_overrides, dsh_prompt, dsh_steer
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
@@ -56,6 +56,60 @@ MAX_COUNTER = 2_147_483_647
 
 def patch_path(chat_id: str) -> str:
     return f"/tmp/cc-{chat_id}{PATCH_SUFFIX}"
+
+
+def _default_overrides() -> dsh_overrides.DshOverrides:
+    """The built-in overrides bundle, read beside this module in the agent tree.
+
+    The worker normally passes a module-supplied bundle; this is the fallback
+    when the module is absent, disabled or invalid (todo 4598, D8). The bundle
+    is validated like any other, and an invalid built-in copy falls back to the
+    host rows alone (`render` keeps the plugin wiring) so a launch never fails
+    on defaults alone.
+    """
+    from pathlib import Path
+
+    directory = Path(__file__).with_name("dsh_defaults")
+    try:
+        manifest = (directory / "manifest.json").read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("dsh overrides: built-in defaults missing at {}", directory)
+        return dsh_overrides.fallback_bundle()
+    try:
+        document = json.loads(manifest)
+    except ValueError:
+        logger.warning("dsh overrides: built-in manifest unreadable")
+        return dsh_overrides.fallback_bundle()
+    try:
+        launch_file = document.get("launch_yaml")
+        if isinstance(launch_file, str):
+            # The transport carries the launch text itself, not a file name.
+            document["launch"] = (directory / launch_file).read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("dsh overrides: built-in launch template missing")
+    sources = {}
+    for entry in document.get("plugins") or []:
+        name = entry.get("file") if isinstance(entry, dict) else None
+        if not isinstance(name, str):
+            continue
+        try:
+            sources[name] = (directory / "plugins" / name).read_text(encoding="utf-8")
+        except OSError:
+            # Reported as plugin_source_missing by the bundle validation.
+            continue
+    bundle, codes = dsh_overrides.bundle_from_json(document, sources)
+    if bundle is None:
+        logger.warning("dsh overrides: built-in defaults unreadable: {}", codes)
+        return dsh_overrides.fallback_bundle()
+    bundle = dsh_overrides.DshOverrides(
+        launch_yaml=bundle.launch_yaml, plugins=bundle.plugins, source="default",
+        version=bundle.version, placeholder=bundle.placeholder,
+    )
+    codes = dsh_overrides.schema_check(bundle)
+    if codes:
+        logger.warning("dsh overrides: built-in defaults invalid: {}", codes)
+        return dsh_overrides.fallback_bundle()
+    return bundle
 
 
 def normalize_usage(usage) -> dict:
@@ -383,7 +437,8 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
 
 
 def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
-                   openrouter: bool = False) -> str:
+                   openrouter: bool = False,
+                   bundle: Optional[dsh_overrides.DshOverrides] = None) -> str:
     """The complete launch patch: model selection, thinking policy, plugins.
 
     Patching `agent-default-model` replaces its whole config, so the provider
@@ -395,64 +450,66 @@ def _patch_payload(chat_id: str, model: Optional[str], effort: Optional[str],
     normalizer, because the adapter rejects OpenRouter's null cache counters.
     The official DeepSeek route keeps the requested effort and needs neither.
     The inserted plugins are anchored beside the patch file by the loader.
-    The prompt plugin adds one positive statement that every bash call already
-    starts in the session's working directory, and shadows the bash tool
-    description and its `workdir` parameter text with the same statement
-    (todo 4592).
+
+    The prose and the plugin bytes come from the overrides bundle (todo 4598,
+    `agent.dsh_overrides`): the prompt plugin's positive statement that every
+    bash call already starts in the session's working directory, and its
+    shadow of the bash tool description, are authored there. The route rows and
+    the plugin wiring stay host-generated, and a bundle that fails validation
+    never reaches the node: `render` drops its prose, keeps only its
+    individually-valid plugins, and falls back to the built-in bundle when a
+    wired plugin is missing.
     """
-    lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
-    if model:
-        lines.append(f"    model: {json.dumps(model)}")
-    if effort and not openrouter:
-        lines.append(f"    reasoningEffort: {json.dumps(effort)}")
-    if openrouter:
-        # A route config row replaces that row's whole config. The base row is
-        # empty, so these are the only settings this launch imposes.
-        lines.extend([
-            "- id: llm-deepseek",
-            "  config:",
-            "    thinking: disabled",
-            "    reasoningEffort: off",
-        ])
-    lines.append("- insert:")
-    if openrouter:
-        lines.extend([
-            "    - id: dsh-openrouter-usage",
-            f"      name: {dsh_openrouter.plugin_name(chat_id)}",
-        ])
-    lines.extend([
-        "    - id: y-agent-steer",
-        f"      name: {dsh_steer.plugin_name(chat_id)}",
-        "      config:",
-        f"        dir: {dsh_steer.spool_dir(chat_id)}",
-        "    - id: y-agent-prompt",
-        f"      name: {dsh_prompt.plugin_name(chat_id)}",
-    ])
-    return "\n".join(lines) + "\n"
+    return dsh_overrides.render(
+        bundle if bundle is not None else _default_overrides(),
+        model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+    )
 
 
-def _write_patch(client, chat_id: str, model: Optional[str], effort: Optional[str],
-                 openrouter: bool = False) -> None:
-    """Write the launch patch that selects the model, policies and plugins."""
-    payload = _patch_payload(chat_id, model, effort, openrouter)
-    sftp = client.open_sftp()
-    try:
-        with sftp.open(patch_path(chat_id), "w") as f:
-            f.write(payload)
-    finally:
-        sftp.close()
+def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
+                     openrouter: bool = False) -> None:
+    """Stage the plugin bytes of every plugin the launch patch inserts.
+
+    The patch is written first, and only the plugins it names are staged: the
+    usage normalizer rides the OpenRouter route alone, and the steer installer
+    is what resets and creates the spool directory its own config points at.
+    Every wired plugin file is rewritten on each launch, so a file left from an
+    earlier launch can never be loaded in place of a plugin this launch does
+    not insert.
+    """
+    selected = {plugin.id: plugin for plugin in bundle.plugins}
+    installers = {
+        "y-agent-steer": dsh_steer.install,
+        "y-agent-prompt": dsh_prompt.install,
+        "dsh-openrouter-usage": dsh_openrouter.install,
+    }
+    for role_id, install_fn in installers.items():
+        plugin = selected.get(role_id)
+        inserted = not (role_id in dsh_overrides.ROUTE_GATED_ROLES and not openrouter)
+        source = (plugin.source or "").encode("utf-8") if plugin is not None and inserted else b""
+        install_fn(client, chat_id, source)
 
 
 def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
-              openrouter: bool = False) -> "DetachBackendSpec":
+              openrouter: bool = False,
+              bundle: Optional[dsh_overrides.DshOverrides] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
-        _write_patch(client, chat_id, model, effort, openrouter)
-        dsh_prompt.install(client, chat_id)
-        dsh_steer.install(client, chat_id)
-        if openrouter:
-            dsh_openrouter.install(client, chat_id)
+        selected = bundle if bundle is not None else _default_overrides()
+        payload = dsh_overrides.render(
+            selected, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+        )
+        # Rendering validates first, so nothing reaches the node from a
+        # rejected bundle: the caller falls back rather than launching on
+        # unvalidated bytes.
+        sftp = client.open_sftp()
+        try:
+            with sftp.open(patch_path(chat_id), "w") as f:
+                f.write(payload)
+        finally:
+            sftp.close()
+        _stage_overrides(client, chat_id, selected, openrouter)
 
     return DetachBackendSpec(
         build_exec=_dsh_build_exec,
@@ -475,13 +532,15 @@ async def start_detached_dsh_ssh(
     model: Optional[str] = None,
     effort: Optional[str] = None,
     openrouter: bool = False,
+    bundle: Optional[dsh_overrides.DshOverrides] = None,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
     `openrouter` disables thinking and inserts the usage normalizer in the
     launch patch; the official DeepSeek route keeps the requested effort and
-    needs neither. Returns the session id from the initial `session` event,
-    else None.
+    needs neither. `bundle` is the caller-loaded overrides bundle; the
+    built-in defaults apply when it is None. Returns the session id from the
+    initial `session` event, else None.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(
@@ -490,7 +549,7 @@ async def start_detached_dsh_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_dsh_spec(model, effort, openrouter),
+        spec=_dsh_spec(model, effort, openrouter, bundle),
         env=env,
         images=images,
         ssh_client=ssh_client,

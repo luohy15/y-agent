@@ -344,7 +344,9 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v42** (v42 adds owner-bound
+  Backend host contract (`agent.module_host`) is **v43** (v43 adds the pure
+  `dsh_patch_render` / `dsh_patch_validate` launch-override capabilities of todo
+  4598; v42 adds owner-bound
   `chat_voice_take_links`; v41 adds owner-bound
   `chat_message_bounds`; v40 adds owner-bound
   `channel_list` / `channel_unbind`; v39 added `user_is_admin`; todo 3627's v18 adds
@@ -365,6 +367,12 @@ entity + controller + service + CLI slices, and most have a web panel.
   share a transaction-scoped PostgreSQL owner advisory lock (namespace 3397).
   Per-module ownership, routes, CLI, and rollback hazards:
   `code/y-module/<slug>/README.md`. Contract: `docs/prd/module-system.md`.
+  The UI-less `agent` module is the one exception to "domain data only": it
+  ships the dsh launch-override bundle (`overrides/launch.yml` + `plugins/*.mjs`),
+  owns no table and has no panel, and the host keeps every safety rule around
+  it (`agent/src/agent/dsh_overrides.py`, built-in `dsh_defaults/`). Publish it
+  after the v43 host; a prose or plugin edit is `y module publish agent` and
+  applies at the next dsh launch. See `docs/prd/dsh-agent-patch.md`.
 - **API latency monitoring** — an outer pure-ASGI middleware records one bounded,
   privacy-safe event per eligible API attempt, including final streaming duration and
   resolved module child-route identity. Host-owned raw/hourly/daily telemetry is
@@ -602,8 +610,25 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `thinking: disabled` and `reasoningEffort: off` and omits the requested
   effort, because OpenRouter rejects an enabled thinking block without
   `budget_tokens`; the official DeepSeek route keeps the effort unchanged.
-  The same launch inserts `dsh_openrouter_plugin.mjs`, which wraps the turn's
-  fetch and rewrites OpenRouter's null `cache_read_input_tokens` /
+  The launch patch text and the three plugins it inserts are **not**
+  host-owned source since todo 4598: they come from the `agent` module's
+  `overrides/` bundle, loaded at each launch and cached per owner for 60s, so
+  a prose or plugin change is `y module publish agent` and applies at the
+  **next launch** (closeout relaunch, steer-fallback relaunch, or a new chat)
+  with no worker redeploy; a turn in flight is never re-patched.
+  `agent/src/agent/dsh_overrides.py` still renders every route row itself —
+  provider, model, `reasoningEffort` and the `llm-deepseek` /
+  `agent-default-model` blocks are host-authoritative and a template naming
+  one is rejected — and validates each plugin (closed capability set; no bare
+  npm import, dynamic import, `require` or process spawn) before staging it.
+  A missing, disabled, invalid or **non-maintainer** read falls back to the
+  built-in `agent/src/agent/dsh_defaults/` copy, logged as
+  `dsh_overrides_invalid` (or debug on the non-maintainer path) rather than
+  failing the launch; the module read goes through `published_module_json`, so
+  only the configured maintainer's launches render module bytes. One plugin,
+  the bundle's `dsh-openrouter-usage` (staged as
+  `cc-<chat_id>-openrouter.mjs`), wraps the turn's fetch and rewrites
+  OpenRouter's null `cache_read_input_tokens` /
   `cache_creation_input_tokens` to 0 on that route's Messages event stream
   (dsh still rejects null through 0.2.3-alpha.3); the provider route, request
   shape and cache accounting are otherwise unchanged. The env carries

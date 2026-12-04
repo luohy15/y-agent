@@ -1,0 +1,8 @@
+# DeepSeek Harness launch patch (todo 4598).
+# Generated from the launch overrides bundle. The route rows and the plugin
+# wiring are always host-generated; this file carries the banner above and an
+# optional system-prompt section whose `{name}` slots are expanded from
+# the launch parameters (`{chat_id}`, `{model}`, `{effort}`, `{route}`,
+# `{spool}`, `{date}`, `{bash_section}`).
+# y-dsh:model
+system_prompt: "{bash_section}"

@@ -17,8 +17,10 @@
  * The counters mean "no cached tokens", which is the same value OpenRouter
  * reports once it has one, so cache accounting stays accurate.
  *
- * This file is staged beside the launch patch on the execution node, so it
- * imports Node built-ins only: it cannot resolve the dsh packages from /tmp.
+ * This file is staged beside the launch patch on the execution node by
+ * `agent.dsh_overrides`, which sources its bytes from the `agent` module's
+ * `overrides/plugins/` (todo 4598). It imports Node built-ins only: it cannot
+ * resolve the dsh packages from the stage directory.
  */
 
 export const name = 'dsh-openrouter-usage'
