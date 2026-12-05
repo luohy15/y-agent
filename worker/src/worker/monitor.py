@@ -11,6 +11,7 @@ import re
 import time
 
 from loguru import logger
+from sqlalchemy.exc import DBAPIError, OperationalError
 from storage.role import legacy_topic_to_role, validate_role
 
 from agent.input_ledger import COMPLETED, InputLedger
@@ -1469,12 +1470,71 @@ def _dsh_missing_session(error_text) -> bool:
     return bool(isinstance(error_text, str) and _DSH_MISSING_SESSION_RE.search(error_text))
 
 
+def _dsh_context_window(model, chat_id: str):
+    """Badge denominator for a dsh turn from the model context-window row.
+
+    dsh exposes no window of its own, so the only source is the table row for
+    the model this turn resolved. A non-string or empty model resolves to
+    `None` (the table's own contract), which leaves any stored window alone.
+    Only the query itself is contained: an import or contract failure would
+    otherwise silently degrade every dsh chat back to "no badge", so it
+    surfaces to the closeout instead of being logged as a no-row.
+    """
+    from storage.service import model_context
+
+    try:
+        window = model_context.get_context_window(model)
+    except (OperationalError, DBAPIError) as exc:
+        logger.exception(
+            "dsh context window query failed: chat_id={} model={} error={}",
+            chat_id, model, type(exc).__name__,
+        )
+        return None
+    return window if type(window) is int and window > 0 else None
+
+
+def _resolved_dsh_model(dsh_turn, proc: dict) -> str:
+    """The model this dsh turn ran, resolved the way the launch resolves it.
+
+    The tail view carries the launch model it was started with; a hard timeout
+    with no tail view carries it on the process record. Text `None` is the
+    adapter's unset marker, so it resolves to empty (no window) instead of
+    querying the table with it.
+    """
+    model = dsh_turn.get("model") if isinstance(dsh_turn, dict) else None
+    if not (isinstance(model, str) and model.strip()):
+        model = proc.get("model")
+    return model.strip() if isinstance(model, str) else ""
+
+
 def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, chat_id: str,
                           cwd_matches: bool, dsh_turn=None):
-    """Persist a dsh session id, turn badge and error text.
+    """Persist a dsh session id, badge, event totals and error text.
 
-    `context_usage_source` stays unset: dsh writes no trusted prompt-occupancy
-    provenance, so the resume gate stays inert and the badge is display only.
+    dsh reports only per-step counters (`inputTokens` / `outputTokens` /
+    `cacheReadTokens` / `cacheWriteTokens`), never a context window, so the
+    badge denominator comes from the `model_context_window` table for the
+    model this turn resolved. A model with no row leaves any stored window
+    alone rather than guessing. The window depends on the launch's model only,
+    never on whether a single turn's usage survived, so even an output-less
+    turn with a resolvable model fills it (a chat finished before todo 4601
+    keeps its NULL window until a dsh turn lands).
+
+    The badge numerator is the final step's prompt-side counters
+    (`input_tokens` + `cache_read_tokens` + `cache_creation_tokens`, never
+    output), approximated: headless dsh sums a step's committed
+    `assistant/message` with any retried `assistant/attempt` streams, so a step
+    is normally one request but a retried step reads high. dsh does have an
+    exact prompt meter (`dsh-token-meter`, what its ACP `usage_update` uses)
+    that the headless JSON does not emit yet; when it does, this numerator
+    should be replaced by it. The step's own counters also go to the
+    `cumulative_*` session-spend fields.
+
+    `context_usage_source` stays unset: that is the trusted prompt-occupancy
+    marker the resume gate and the handoff reminder read through
+    `prompt_tokens()`. The badge is display only and numbers
+    `used_tokens()`, so neither depends on the approximation. The handoff
+    reminder stays silent on a dsh chat for the same reason.
     """
     from storage.entity.dto import Message
     from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
@@ -1488,8 +1548,13 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
                 "skip external_id update: chat_id={} run_work_dir={} chat_work_dir={} (dsh session_id={})",
                 chat_id, proc.get("work_dir"), fresh.work_dir, effective_id,
             )
+    # Outside the turn gate: an errored or timed-out dsh turn without a usage
+    # view still carries its launch model, and the window is idempotent.
+    window = _dsh_context_window(_resolved_dsh_model(dsh_turn, proc), chat_id)
+    if window:
+        fresh.context_window = window
     if dsh_turn:
-        # The final step's own counters are the closest thing to occupancy; the
+        # The final step's counters are the closest available occupancy; the
         # turn delta is the fallback when no step usage survived a handoff. A
         # request-only row has no counters, so it must leave the stored badge
         # untouched rather than NULL it out.
@@ -1497,10 +1562,21 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
         if any(usage.get(name) is not None for name in (
             "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
         )):
+            prompt = [usage.get(name) for name in (
+                "input_tokens", "cache_read_tokens", "cache_creation_tokens",
+            )]
             fresh.input_tokens = usage.get("input_tokens")
             fresh.output_tokens = usage.get("output_tokens")
             fresh.cache_read_input_tokens = usage.get("cache_read_tokens")
             fresh.cache_creation_input_tokens = usage.get("cache_creation_tokens")
+            # The UI counts output into its ratio; never let a single step's
+            # generation inflate the occupancy it shows.
+            if all(type(value) is int for value in prompt + [usage.get("output_tokens")]):
+                fresh.output_tokens = max(usage["output_tokens"] - sum(prompt), 0)
+            fresh.cumulative_input_tokens = usage.get("input_tokens")
+            fresh.cumulative_output_tokens = usage.get("output_tokens")
+            fresh.cumulative_cache_read_input_tokens = usage.get("cache_read_tokens")
+            fresh.cumulative_cache_creation_input_tokens = usage.get("cache_creation_tokens")
     if result.get("status") == "error":
         error_text = (result_data.get("result") if isinstance(result_data, dict) else None) or "DeepSeek Harness exited with an error."
         if fresh.external_id and _dsh_missing_session(error_text):

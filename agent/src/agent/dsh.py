@@ -152,7 +152,10 @@ class DshStreamConverter:
         self.final_data: Optional[Dict] = None
         self.error_data: Optional[Dict] = None
         self.step_usages: List[Dict] = []
-        # The last step that reported usage is that request's occupancy.
+        # The last step that reported usage. Headless dsh sums a step's committed
+        # assistant message with any retried attempts, so this is one step's
+        # spend, an approximation of the prompt occupancy closeout badges with;
+        # dsh's exact meter (`dsh-token-meter`) is not in the headless JSON.
         self.request_usage: Optional[Dict] = None
         self._step_started: Dict[object, float] = {}
         self._tool_calls: Dict[str, Dict] = {}

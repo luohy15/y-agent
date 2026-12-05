@@ -673,7 +673,19 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `chat.external_id` is the session id and resume requires the same work dir.
   Step usages are summed into the turn delta in `chat_request_usage`, and each
   step is one `model_request_usage` row (the turn-level ledger row is
-  suppressed to avoid double counting). A mid-turn message is delivered live
+  suppressed to avoid double counting). dsh reports per-step counters only
+  (`inputTokens` / `outputTokens` / `cacheReadTokens` / `cacheWriteTokens`)
+  and no context window, so since todo 4601 closeout sets `chat.context_window`
+  from the `model_context_window` row of the model the turn resolved (the
+  Codex fallback), independent of whether step usage survived or the turn
+  errored: a model with no row leaves the window unset rather than guessing,
+  and a query error is logged and leaves it alone. The badge numerator is the
+  final step's prompt-side counters (input + cache read + cache creation,
+  never output), an **approximation**: headless dsh sums a step's committed
+  message with any retried attempts, so a retried step reads high. dsh does
+  have an exact prompt meter (`dsh-token-meter`, what its ACP `usage_update`
+  uses) that the headless JSON does not emit yet; when it does, that numerator
+  should be replaced by it. A mid-turn message is delivered live
   through a `--patch`-inserted `y-agent-steer` Cordis plugin staged beside the
   launch patch: it captures the live Agent and calls `agent.steer()` for frames
   y-agent writes into a per-chat `/tmp` spool, so dsh consumes the message at
@@ -681,7 +693,10 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   the plugin's `ready` marker (pre-plugin dsh, plugin not booted, or image
   input) a steer ends the turn and closeout relaunches with `--session-id`.
   dsh refuses image input, has no MCP connector support, writes no
-  resume-gate provenance, and participates in the three-entry connection cap.
+  resume-gate provenance: `prompt_tokens()` stays None, so its badge number
+  (the session UI's `used_tokens() / context_window`, an approximation) never
+  feeds the resume gate or the handoff reminder, which stays silent on a dsh
+  chat. dsh participates in the three-entry connection cap.
   Since todo 4583 it is the new-chat default: the three DeepSeek bots
   (`deepseek`, `deepseek-throughput`, `deepseek-fast`) each carry dsh as their
   preferred connection and `claude_code` as the second, on the same model,
@@ -801,7 +816,11 @@ exceptions noted):
   per exact API model id. Codex closeout prefers the window and final-request
   occupancy from that thread's rollout; this table is the badge-denominator
   fallback when the rollout read misses. The badge numerator is that
-  final-request occupancy, otherwise the turn delta. A Codex launch also feeds
+  final-request occupancy, otherwise the turn delta. dsh closeout also takes
+  its badge denominator from this row for the model the turn resolved (todo
+  4601), with its final step's prompt-side counters as an approximate
+  display-only numerator; a missing row leaves `chat.context_window` unset, as
+  it does for Codex. A Codex launch also feeds
   the CLI a per-launch `model_catalog_json` built from the node's bundled
   catalog plus this row: the resolved bundled entry (or, for a CLI-unknown
   slug, the first of `gpt-5.2`, `gpt-5.5`, then any entry except
