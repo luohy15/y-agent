@@ -22,6 +22,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **dsh overrides from the agent module (4598)**: the dsh launch patch and its prompt/steer plugins now come from the `agent` module's published overrides bundle, read at each launch from the active `api.zip` in the shared bucket (sha-verified, maintainer-gated, `overrides/*` only, per-owner 60 s cache). A prose or plugin edit is `y module publish agent` and applies at the next launch with no worker redeploy. The host still renders every route row and validates each plugin; when the bundle is unavailable it renders the base patch with no prompt/steer plugins and only the built-in OpenRouter null-cache fallback, and logs one `dsh_overrides_unavailable` warning.
 
+- **dsh tool allowlist (4600)**: a dsh turn now sees exactly `bash`, `edit`, `glob`, `grep`, `read`, `read_image`, `skill` and `write`. The subagent, workflow/job, working-directory, goal, todo and web plugin rows are disabled, and `bash` is narrowed to foreground-only, emitted by the host on every launch for both provider routes and the bundle-less base patch, so a published module bundle cannot widen the surface.
+
 ### Changed
 
 - **Explicit bot resolution (4588)**: a new chat no longer applies the `bot_resolution` policy implicitly. Without `--bot` it keeps the worker default (the tier2 `deepseek` bot, dsh preferred and `claude_code` second); a dispatcher that wants the speed route runs the new top-level `y bot resolve` and passes the printed name as `--bot`. Creation paths call no resolution code; only the advisory preview remains. `deepseek-fast` and `deepseek-throughput` are tier2-only name pins (weight 0), so an explicit pin records its declared tier. Image input on the dsh default is unsupported until todo 4590, with no image-specific creation fallback. The policy row is managed with `y bot policy show|set|clear`; an existing legacy policy key is renamed by `migration/4588_rename_bot_resolution_preference.sql`.
@@ -37,6 +39,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **Subscription limits (4570)**: the Live snapshot is derived from the latest successful attempt in `subscription_limit_attempt` / `subscription_limit_observation`; the `usage_limits_latest` preference is no longer written.
 
 ### Fixed
+
+- **dsh context window and badge (4601)**: a dsh turn now fills `chat.context_window` from the `model_context_window` row for the model it resolved, so the session UI shows a context badge again. The numerator is the final step's prompt-side counters, an approximation because headless dsh sums retried attempts; the resume gate and handoff reminder stay inert on dsh.
 
 - **Direct OpenRouter prompt cache (4585)**: Claude Code launches on the OpenRouter pipe disable the per-turn attribution block and send the chat id as the sticky `x-session-id`, restoring the byte-stable prompt prefix and per-chat provider stickiness that the removed relay provided. Official DeepSeek and Anthropic launches are unchanged.
 
