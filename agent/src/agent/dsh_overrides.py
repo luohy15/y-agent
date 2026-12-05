@@ -22,6 +22,11 @@ The host keeps the mechanism and its safety rules:
   here from the launch's own model / effort / OpenRouter parameters; a
   template directive that touches `agent-default-model`, `llm-deepseek`,
   provider, model or reasoning effort is rejected.
+* **The tool scope is host-owned.** The rows that narrow dsh to the y-agent
+  tool allowlist (todo 4600) are emitted on every launch, including the
+  bundle-less base patch, and a template row naming a base plugin is rejected
+  by `parse_launch_yaml`. A bundle may change prose and plugins, never the
+  tool surface.
 * **Paths are host-chosen.** The patch and its plugins are staged in the
   directory the dsh loader anchors `./` plugin names at; the bundle supplies
   content only, never a filename or a path.
@@ -51,6 +56,66 @@ ROUTE_ROW_IDS = ("agent-default-model", "llm-deepseek")
 ROUTE_DIRECTIVES = frozenset({
     "provider", "model", "reasoningEffort", "thinking", "base_url", "api_key",
 })
+
+# The tool scope of every launch (todo 4600), aligned with the
+# `CLAUDE_TOOLS_ALLOWLIST` surface. dsh 0.2.2-rc.5 has no config-level
+# allow/deny contract, so the scope is whole base-profile plugin rows disabled
+# in the patch. Each row is `(id, name)` as declared by `@deepseek-ai/dsh-base`
+# `cordis.patch.yml`. The loader warns and skips a non-insert patch that names
+# an unknown id, or whose `name` does not match the target plugin, so a wrong
+# `name` costs the whole row; that is why every row restates its `name`.
+#
+# Only whole rows go here. A plugin that also registers a kept tool stays
+# mounted and is narrowed through `TOOL_SCOPE_NARROWED_ROWS` instead: `bash`
+# lives in `tool-bash`, and `read` / `write` / `edit` / `read_image` live in
+# `tool-fs`, so disabling either row would delete an allowlisted core tool.
+TOOL_SCOPE_DISABLED_ROWS = (
+    # Subagent surface: delegation, the agent team and its control tools.
+    ("agent-team", "@deepseek-ai/dsh-agent-team"),
+    ("subagent", "@deepseek-ai/dsh-subagent"),
+    ("subagent-spawn-in-process", "@deepseek-ai/dsh-subagent-spawn-in-process"),
+    ("subagent-fork-in-process", "@deepseek-ai/dsh-subagent-fork-in-process"),
+    ("tool-agent-team", "@deepseek-ai/dsh-tool-agent-team"),
+    ("tool-subagent", "@deepseek-ai/dsh-tool-subagent"),
+    # Second row of the same package: it mounts the `subagent_fork` tool.
+    ("tool-subagent-fork", "@deepseek-ai/dsh-tool-subagent"),
+    ("tool-subagent-control", "@deepseek-ai/dsh-tool-subagent-control"),
+    # Workflow, background jobs and the working-directory tool.
+    ("workflow-ptc", "@deepseek-ai/dsh-workflow-ptc"),
+    ("tool-workflow", "@deepseek-ai/dsh-tool-workflow"),
+    # Both rows: the tools without the registry, or vice versa, is worse than
+    # neither. `enableRunInBackground` below is the third half of this.
+    ("tool-jobs", "@deepseek-ai/dsh-tool-jobs"),
+    ("jobs", "@deepseek-ai/dsh-jobs-local"),
+    ("tool-working-directory", "@deepseek-ai/dsh-tool-working-directory"),
+    # Each of these registers only tools the allowlist does not carry, and
+    # none shares a plugin with a kept tool (`skill` has its own `tool-skill`
+    # row), so the row is the finest available granularity.
+    ("tool-goal", "@deepseek-ai/dsh-tool-goal"),
+    ("tool-todo", "@deepseek-ai/dsh-tool-todo"),
+    ("tool-web", "@deepseek-ai/dsh-tool-web"),
+)
+
+# Rows that stay mounted but carry a narrowed config. A row's `config` is
+# replaced wholesale, never deep-merged, so every key the base profile sets
+# must be restated: omitting `applyPatch` would silently re-enable a default
+# the base profile turns off.
+TOOL_SCOPE_NARROWED_ROWS = (
+    # With background off the plugin registers `bashTool(undefined)` and
+    # `promoteOnTimeout` is short-circuited, so a foreground call can neither
+    # request `run_in_background` nor turn into an uncollectable job on
+    # timeout. `disabled` (the Windows guard) is a separate key and survives.
+    (
+        "tool-bash",
+        "@deepseek-ai/dsh-tool-bash",
+        (("enableRunInBackground", False),),
+    ),
+    # `applyPatch: false` restates the base default. `readImage` is left at
+    # its plugin default (on), so `read_image` stays alongside `read` /
+    # `write` / `edit` on this still-mounted row; disabling the row for
+    # `apply_patch` alone would take all four.
+    ("tool-fs", "@deepseek-ai/dsh-tool-fs", (("applyPatch", False),)),
+)
 
 # The plugin rows the host wires into every launch, in insertion order, with
 # the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`).
@@ -673,6 +738,34 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -
     return lines
 
 
+def _tool_scope_rows() -> List[str]:
+    """The host-generated rows that narrow dsh to the y-agent tool allowlist.
+
+    They are emitted on every launch, both routes and the bundle-less base
+    patch alike, because they are a safety constraint rather than prose: the
+    subagent, workflow, job and goal tools duplicate or fight y-agent's own
+    dispatch, and a bundle must not be able to widen the surface. This is the
+    same host-authority rule as the route rows, and the same reason a template
+    row naming a base plugin is rejected by `parse_launch_yaml`.
+    """
+    lines: List[str] = []
+    for row_id, row_name in TOOL_SCOPE_DISABLED_ROWS:
+        lines.extend([
+            f"- id: {row_id}",
+            f"  name: {json.dumps(row_name)}",
+            "  disabled: true",
+        ])
+    for row_id, row_name, config in TOOL_SCOPE_NARROWED_ROWS:
+        lines.extend([
+            f"- id: {row_id}",
+            f"  name: {json.dumps(row_name)}",
+            "  config:",
+        ])
+        for key, value in config:
+            lines.append(f"    {key}: {json.dumps(value)}")
+    return lines
+
+
 def empty_bundle() -> DshOverrides:
     """The host-generated base patch, before the OpenRouter fallback is added.
 
@@ -730,12 +823,13 @@ def render(
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
-    Route rows are always host-generated. Whether a plugin is inserted is the
-    launch's own decision (the usage normalizer only on the OpenRouter route);
-    the template supplies the banner and an optional system-prompt section
-    whose `{name}` slots are expanded from the launch parameters. That section
-    is also handed to the prompt plugin as its `text` config, which is how the
-    prompt prose reaches the model without living in the plugin source.
+    Route rows and the tool-scope rows are always host-generated. Whether a
+    plugin is inserted is the launch's own decision (the usage normalizer only
+    on the OpenRouter route); the template supplies the banner and an optional
+    system-prompt section whose `{name}` slots are expanded from the launch
+    parameters. That section is also handed to the prompt plugin as its `text`
+    config, which is how the prompt prose reaches the model without living in
+    the plugin source.
 
     An invalid bundle never fails the launch. Its prose (banner, section) is
     skipped, and every plugin is kept only when it passes on its own, so a bad
@@ -789,7 +883,10 @@ def render(
     # plugin without a text and so without a section.
     args["bash_section"] = DEFAULT_BASH_SECTION
     section = _expand_slots(_section_text(directives), args)
-    lines = _route_rows(model, effort, openrouter)
+    # Route and tool-scope rows are host-generated; the template never adds a
+    # row (`parse_launch_yaml` refuses one). Both routes and the base patch get
+    # the same tool scope.
+    lines = _route_rows(model, effort, openrouter) + _tool_scope_rows()
     present = {plugin.id for plugin in bundle.plugins}
     wired = [
         role_id for role_id in PLUGIN_ROLES
@@ -816,11 +913,12 @@ def render(
 
 # The prompt text the anti-redundant-`cd` plugin registers (todo 4592). It
 # lives here rather than in the `.mjs` so a bundle can replace it by prose
-# only, without touching the plugin's code.
+# only, without touching the plugin's code. It names no `working_directory`
+# tool: todo 4600 disables that row, so the model surface no longer has it.
 DEFAULT_BASH_SECTION = (
     "Every bash call already starts in the session's current working directory "
     "(shown in your context), not the workspace root. Do not prefix a command with "
     "`cd <that directory> && `; omit it. For another directory use the bash "
-    "`workdir` argument or the `working_directory` tool. A `cd` inside a command "
-    "still applies to the rest of that command."
+    "`workdir` argument. A `cd` inside a command still applies to the rest of "
+    "that command."
 )

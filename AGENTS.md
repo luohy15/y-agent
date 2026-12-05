@@ -622,10 +622,33 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `agent-default-model` blocks are host-authoritative and a template naming
   one is rejected — and validates each plugin (closed capability set; no bare
   npm import, dynamic import, `require` or process spawn) before staging it.
+  The same renderer enforces the tool scope on **every** launch, module bundle
+  or not (todo 4600). dsh has no config-level allow/deny contract, so 16 whole
+  base-profile plugin rows are disabled (`TOOL_SCOPE_DISABLED_ROWS`:
+  `agent-team`, `subagent`, both in-process spawn providers, `tool-agent-team`,
+  `tool-subagent`, `tool-subagent-fork`, `tool-subagent-control`,
+  `workflow-ptc`, `tool-workflow`, `tool-jobs`, `jobs`,
+  `tool-working-directory`, `tool-goal`, `tool-todo`, `tool-web`). Two rows
+  stay mounted because they also register kept tools and are narrowed instead
+  (`TOOL_SCOPE_NARROWED_ROWS`): `tool-bash` gains
+  `enableRunInBackground: false`, and `tool-fs` keeps `applyPatch: false`
+  without touching its `readImage` default, so `read_image` stays; disabling
+  `tool-fs` would take `read` / `write` / `edit` / `read_image` at once. Each
+  row restates its `name` because the loader warns and skips a non-insert patch
+  whose id is unknown or whose `name` does not match the target plugin, and
+  because `config` is replaced wholesale while `disabled` merges key-by-key
+  (so the bash Windows guard survives, and any base config key must be
+  restated). The model surface drops from 24 to 8 tools: `bash`, `edit`,
+  `glob`, `grep`, `read`, `read_image`, `skill` and `write` stay; `job_*`,
+  `subagent*`, `workflow`, `working_directory`, `create_goal` / `get_goal` /
+  `update_goal`, `todo_write`, `web_fetch` / `web_search` go. `bash` no longer
+  advertises `run_in_background` and never promotes a timeout to an
+  uncollectable job. The NDJSON event stream and the steer / usage paths are
+  unchanged.
   A missing, disabled or **non-maintainer** read renders the host-generated
-  base patch (route rows only: no banner, no prompt section, no prompt or steer
-  plugin), logged as `dsh_overrides_unavailable` rather than failing the
-  launch. The **one** host-owned fallback is the OpenRouter normalization
+  base patch (route and tool-scope rows only: no banner, no prompt section,
+  no prompt or steer plugin), logged as `dsh_overrides_unavailable` rather
+  than failing the launch. The **one** host-owned fallback is the OpenRouter normalization
   plugin: when the module bundle is unavailable, or its
   `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes
   its own copy of those bytes (staged as `cc-<chat_id>-openrouter.mjs`) so an

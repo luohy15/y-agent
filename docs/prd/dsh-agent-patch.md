@@ -56,6 +56,7 @@ and the following turn picks up a publish.
 | --- | --- |
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory | the plugin sources and their declared capabilities |
+| the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
 | validating every bundle before it is staged; the bundle-less base patch and the one OpenRouter fallback | prose that travels as `config.text` |
 
 A template line naming a route id or directive is rejected
@@ -63,6 +64,18 @@ A template line naming a route id or directive is rejected
 Route rows are always produced by the host from the launch's own model,
 effort and route, so a published bundle cannot repoint a turn at another
 provider or model.
+
+### Tool scope (todo 4600)
+
+dsh 0.2.2-rc.5 has no config-level allow/deny contract, so
+`dsh_overrides.render` disables whole base-profile plugin rows on **every**
+launch: `TOOL_SCOPE_DISABLED_ROWS` (16 subagent / workflow / job / workdir /
+goal / todo / web rows) and `TOOL_SCOPE_NARROWED_ROWS` (`tool-bash`
+`enableRunInBackground: false`, `tool-fs` `applyPatch: false` with its
+`readImage` default untouched, so `read_image` stays). The model surface is
+`bash edit glob grep read read_image skill write`. A template row is refused by
+`parse_launch_yaml`, and the bundle-less base patch carries the same rows, so a
+published bundle can change prose and plugins but never the tool surface.
 
 Plugin policy (`dsh_overrides.check_plugin`) fails closed on a bare npm import
 (the node has no package root there, so dsh would fail the install), a dynamic
@@ -76,8 +89,8 @@ The host carries **no** copy of the bundle (todo 4598 no-defaults decision,
 superseding plan D8's former built-in bundle copy). When the module is absent,
 disabled, unreachable, or the caller is not the maintainer, the worker logs
 `dsh_overrides_unavailable` and the launch renders the host-generated **base
-patch**: the authoritative route rows, no banner, no system-prompt section, and
-no plugins — with exactly one exception.
+patch**: the authoritative route rows and tool-scope rows, no banner, no
+system-prompt section, and no plugins — with exactly one exception.
 
 **The OpenRouter normalization plugin is the only host-owned fallback.** An
 OpenRouter-routed dsh turn fails on the provider's null

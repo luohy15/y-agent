@@ -2109,7 +2109,8 @@ def dsh_patch_render(
     (or string) with `launch` (the template text), `plugins` (the manifest
     rows) and `sources` (each plugin file's source text). `params` carries
     closed launch values (`model`, `effort`, `openrouter`, `chat_id`); the
-    route rows are always host-generated, never taken from the template.
+    route rows and the tool-scope rows are always host-generated, never taken
+    from the template.
 
     Returns `{"valid": bool, "codes": [...], "patch": str, "source": str}`.
     `patch` is only filled when `valid`; an invalid bundle never yields a
