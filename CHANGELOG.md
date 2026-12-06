@@ -14,6 +14,16 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Removed
+
+## [0.5.37] - 2026-12-06
+
+### Added
+
 - **Trace usage cost overlay (4587)**: `GET /api/trace/usage` and `y todo usage` now show OpenRouter's provider-measured USD cost and request coverage for the chats it saw, queried at read time by chat session. A missing management key, a provider error or a window beyond the 31-day session limit keeps the transcript-only report; nothing is written.
 
 - **X account feeds**: an RSS feed can now follow an X profile through the official X API v2 user timeline (`y rss add --type x https://x.com/<handle>`). Post, list and other non-profile URLs are rejected. Set `X_API_BEARER_TOKEN` to enable it; an empty value skips X feeds.
@@ -25,6 +35,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **dsh image input (4590)**: an image-bearing chat on the dsh tier2 default now works with no routing or manager special case. y-agent stages the image on the node, names each path in the prompt, and the model reads it through dsh's own `read_image` tool; on the OpenRouter route the host also emits `llm-deepseek.models` with the model's `inputModalities` on every launch, because the adapter refuses an uncatalogued model and a resumed session replays its image blocks. The list comes from the new nullable `model_context_window.input_modalities` (OpenRouter `architecture.input_modalities`, NULL reads text-only); apply `migration/4590_model_input_modalities.sql` before deploying, and the daily sync fills existing rows. A turn with images whose model does not declare image fails the launch with one error naming the model. Backend contract v44 adds the optional `image_input` render parameter.
 
 - **dsh tool allowlist (4600)**: a dsh turn now sees exactly `bash`, `edit`, `glob`, `grep`, `read`, `read_image`, `skill` and `write`. The subagent, workflow/job, working-directory, goal, todo and web plugin rows are disabled, and `bash` is narrowed to foreground-only, emitted by the host on every launch for both provider routes and the bundle-less base patch, so a published module bundle cannot widen the surface.
+
+- **Composer file attachments (4642)**: the chat composer can now attach any file, not just images. The bytes go through the existing S3 upload control plane and the message carries up to ten upload ids; the API resolves each one owner-scoped to the node path and puts it in `Message.files`, so an unknown id is a 400 and a still-transferring one a 409 instead of a silently dropped file. File attachments need a direct VM node, and jump nodes reject them like images.
 
 ### Changed
 
@@ -39,6 +51,18 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **Direct OpenRouter path (4570)**: bots talk to their provider directly. `OPENROUTER_API_KEY` is the inference, voice-transcription and balance key, and the new `OPENROUTER_MANAGEMENT_KEY` powers usage analytics (both API and worker). `OpenRouterInferenceApiKey`, `Y_AGENT_RELAY_CREDENTIAL_MODE` and `Y_AGENT_RELAY_ORIGINS` are removed from deployment.
 
 - **Subscription limits (4570)**: the Live snapshot is derived from the latest successful attempt in `subscription_limit_attempt` / `subscription_limit_observation`; the `usage_limits_latest` preference is no longer written.
+
+- **Urgent traces use the fast bot (4643)**: an open todo tagged `urgent` now makes every new chat on that trace resolve to the policy `fast` bot, whatever its class, so the tag alone is the urgency signal. Resolution also runs for an otherwise unclassifiable traced chat, and an unreadable todo reads as not urgent. Existing chats keep their stored bot.
+
+- **dsh effort on OpenRouter (4616)**: an OpenRouter-routed dsh launch now sends the requested effort level as adaptive thinking on each outbound request, instead of leaving the DeepSeek route's disabled thinking in place. The official DeepSeek route keeps dsh's native mapping; an old bundle or invalid level degrades to no thinking, never a 400.
+
+- **dsh session log (4623)**: OpenRouter-routed dsh launches now disable dsh's session-log upload row, which was putting a 48.5 KB copy of the session in an 80.5 KB first-turn body that OpenRouter ignores. The official route keeps it, and resume is unaffected because it replays the local session file.
+
+- **dsh reported turn cost and session affinity (4597)**: on the OpenRouter route the staged usage plugin now sends `x-session-id: <chat_id>` on every Messages request, restoring per-chat prefix-cache affinity, and spools each reported request cost per chat. A dsh closeout writes the turn's reported total with `cost_basis='real'`, apportioned across its steps by billable tokens; a turn with no reported cost keeps the catalog estimate.
+
+- **Deploy configuration guard (4639)**: both deploy paths now refuse to run with an empty `OPENROUTER_API_KEY` or `OPENROUTER_MANAGEMENT_KEY`, which previously landed as empty env vars and broke voice transcription and usage sync silently. The API and worker also log one `config_missing` line per absent required key at cold start without raising, and the reader-less `FETCHER_URL` is dropped.
+
+- **Markdown reader layout (4635)**: an expanded markdown file or entity read now renders as a centred, bounded reading column with a wider table of contents that highlights the section at the reading position, instead of spanning the whole window. It is a host-internal layout signal, so no module or browser-contract change is needed, and the compact view in public and sidebar mounts is unchanged.
 
 ### Fixed
 
@@ -55,6 +79,20 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 - **X thread order (4553)**: the feed listing keeps one X thread contiguous, root first and replies in post-id order, instead of interleaving threads by time. Reapply `migration/4553_link_thread_order.sql` before deploying, then run `y rss update <id> --reset-x-since` to backfill metadata onto existing rows.
 
 - **dsh through the Cloudflare AI Gateway (4595)**: the OpenRouter null-cache-counter normalization now also recognizes `gateway.ai.cloudflare.com` OpenRouter mounts, so those turns no longer end with `MALFORMED_RESPONSE: invalid cache_read_input_tokens` before producing any text. Other gateway ids and lookalike hosts are untouched.
+
+- **dsh cross-model replay (4599)**: resuming a dsh chat after its bot's model changed no longer fails with `Invalid Anthropic Messages API request`. A host-owned fetch plugin, staged on every launch and in the bundle-less base patch, drops assistant thinking blocks whose signature is missing before sending, and same-model replay bytes are untouched.
+
+- **dsh stream truncation and resume provenance (4618)**: assistant text is held after the last tool boundary and replaced by the lossless `final.text`, cut tool output is marked, and the held text and reasoning survive a Lambda handoff. A dsh closeout writes `dsh_request` provenance from the final observed step counters, so the resume gate sees a real measurement, and the session-title LLM call is disabled on every launch.
+
+- **Day throughput (4614)**: a model usage day row now folds its throughput from the hour rows as an output-token-weighted mean (a plain mean when every hour has zero output, NULL when no hour has a value), instead of keeping the last hour's provider p50. Hour rows keep their reported values.
+
+- **Link batch ids (4630)**: `save_links_batch` now mints ids that are free against every stored row and screens the whole candidate pool in one query, so a rare id collision no longer aborts the entire atomic batch.
+
+- **Chrome sync (4630)**: `y link sync-chrome` now retries a transient batch once and keeps advancing past a failed one, copies the History journal and WAL sidecars, retries a malformed snapshot once, and reports `Synced N of M` with a non-zero exit instead of ending the hourly run silently.
+
+- **agent module dispatch scope (4638)**: a non-maintainer authenticated owner now reads the maintainer's published `agent` overrides bundle when the active version declares `dispatch_scope=authenticated`, after an admission re-check. Owner scoping and every fallback to the host base patch are unchanged.
+
+- **WeChat stale-context sends (4640)**: an outbound notice rejected with `ret=-2` is now queued as `blocked_on_context` instead of failing, so it consumes no retry budget and is delivered after the recipient's next inbound refreshes the token. `-2 invalid arguments` stays an ordinary failure, `-14` still stops the account's poller, and a successful send clears the stale error.
 
 ### Removed
 
