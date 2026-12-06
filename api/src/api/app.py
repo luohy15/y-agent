@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 
 from agent.config import VmConfigError
+from storage.config_check import API_REQUIRED_KEYS, check_required_keys
 from api.controller.auth import router as auth_router
 from api.controller.access import router as access_router
 from api.controller.chat import router as chat_router
@@ -58,6 +59,9 @@ class UnicodeJSONResponse(JSONResponse):
 
 
 install_mcp_access_log_filter()
+
+# Cold start, before LWA readiness: log one line per missing key, never raise.
+check_required_keys(API_REQUIRED_KEYS, "api")
 
 
 @asynccontextmanager

@@ -103,6 +103,14 @@ jobs:
       - name: Deploy to AWS
         run: |
           set +x
+          # Refuse to deploy an empty OpenRouter key: it lands as an empty env
+          # var and breaks voice transcription / usage sync silently (todo 4639).
+          for key in OPENROUTER_API_KEY OPENROUTER_MANAGEMENT_KEY; do
+            if [ -z "${!key}" ]; then
+              echo "::error::$key is empty; refusing to deploy (todo 4639)" >&2
+              exit 1
+            fi
+          done
           PARAM_OVERRIDES=()
           [ -n "$DATABASE_URL" ] && PARAM_OVERRIDES+=("DatabaseUrl=$DATABASE_URL")
           [ -n "$JWT_SECRET_KEY" ] && PARAM_OVERRIDES+=("JwtSecretKey=$JWT_SECRET_KEY")

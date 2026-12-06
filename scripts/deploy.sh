@@ -15,6 +15,15 @@ fi
 
 set -e
 
+# Refuse to deploy an empty OpenRouter key: it lands as an empty env var and
+# breaks voice transcription / usage sync silently (todo 4639).
+for required_key in OPENROUTER_API_KEY OPENROUTER_MANAGEMENT_KEY; do
+    if [ -z "${!required_key}" ]; then
+        echo "ERROR: $required_key is empty; refusing to deploy (todo 4639)" >&2
+        exit 1
+    fi
+done
+
 echo "Starting deployment of y-agent (main)..."
 
 # ============================================================================

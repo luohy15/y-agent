@@ -17,11 +17,15 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "src"))
 
 from loguru import logger
 
+from storage.config_check import WORKER_REQUIRED_KEYS, check_required_keys
 from worker.runner import run_chat
 from worker.process_manager import get_running_processes
 from worker.monitor import _monitor_loop
 
 CONTINUATION_THRESHOLD_MS = 120_000  # 2 min before timeout
+
+# Cold start: log one line per missing key, never raise (todo 4639).
+check_required_keys(WORKER_REQUIRED_KEYS, "worker")
 
 
 def _handle_scheduled_action(action: str, event: dict) -> dict:

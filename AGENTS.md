@@ -1169,10 +1169,11 @@ y file export-pdf <md> [-o <pdf>]
 - Global config: `~/.y-agent/config.toml` (preferred) or `.env` loaded from
   `Y_AGENT_HOME`. Key vars: `DATABASE_URL`, `JWT_SECRET_KEY`, `SQS_QUEUE_URL`,
   `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `GOOGLE_CLIENT_ID`,
-  `Y_AGENT_S3_BUCKET`, `Y_AGENT_TIMEZONE`, `Y_AGENT_WEB_URL`, `FETCHER_URL`, `ALPHAVANTAGE_API_KEY`,
-  `OPENROUTER_API_KEY` (direct inference, voice transcription, account balances),
+  `Y_AGENT_S3_BUCKET`, `Y_AGENT_TIMEZONE`, `Y_AGENT_WEB_URL`, `ALPHAVANTAGE_API_KEY`,
+  `OPENROUTER_API_KEY` (must be the standard inference key, the same one a bot
+  uses: direct inference, voice transcription and account balances; never a copy
+  of the provisioning key),
   `OPENROUTER_MANAGEMENT_KEY` (OpenRouter Analytics usage reads; API and worker),
-  `DEEPSEEK_API_KEY`,
   `Y_AGENT_MODULE_BUNDLE_DIR` (local module bundle store used when
   `Y_AGENT_S3_BUCKET` is unset; defaults to `~/.y-agent/ui-bundles`),
   `Y_AGENT_MODULE_MAINTAINER_USER_ID` (the public string `user.user_id` of the
@@ -1182,6 +1183,8 @@ y file export-pdf <md> [-o <pdf>]
   any environment that publishes or dispatches backend modules. The worker needs it
   too: MCP connectors launch only for this account),
   `Y_AGENT_MCP_GATEWAY_URL` (worker) for MCP connectors (`docs/mcp-connectors.md`).
+  A bot's own provider key is not read from this config: the worker synthesizes
+  `DEEPSEEK_API_KEY` from `bot_config` for each dsh launch.
 - DB migrations: only generate the SQL — the maintainer runs it manually via `psql`.
   Do not wire up automatic migrations. Place new SQL under `migration/` (e.g.
   `migration/<todo_id>_<short_desc>.sql`). The directory is gitignored and shared
