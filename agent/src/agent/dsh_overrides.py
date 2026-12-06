@@ -149,6 +149,22 @@ LAUNCH_DISABLED_ROWS = (
     ("session-title-llm", "@deepseek-ai/dsh-session-title-first-prompt-llm"),
 )
 
+# Rows this host reconfigures on the OpenRouter route only, `(id, name,
+# config)`. The official route keeps dsh's vendor default (todo 4623).
+OPENROUTER_CONFIGURED_ROWS = (
+    # `@deepseek-ai/dsh-session-log-deepseek` uploads a lossless copy of the
+    # session as the top-level `dsh_session_log` field (48.5 KB of an 80.5 KB
+    # first-turn body). OpenRouter ignores the field, so on that route it only
+    # adds upload bytes and a second copy in the AI Gateway's stored request
+    # logs; y-agent never reads it. Resume is unaffected: it replays the local
+    # session file under `DSH_HOME`, and disabling is lossless because the
+    # server never returns the field. The official route keeps it: there the
+    # field reaches a receiver that owns its retry/replay semantics. `config`
+    # is replaced wholesale, and the base row has none, so `maxBytes` keeps
+    # its plugin default.
+    ("session-log-deepseek", "@deepseek-ai/dsh-session-log-deepseek", (("enabled", False),)),
+)
+
 # The plugin rows the host wires into every launch, in insertion order, with
 # the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`). The
 # replay repair is host-owned and always first: it repairs the outbound request
@@ -876,6 +892,22 @@ def _disabled_rows(rows: Sequence[Tuple[str, str]]) -> List[str]:
     return lines
 
 
+def _configured_rows(
+    rows: Sequence[Tuple[str, str, Sequence[Tuple[str, Any]]]],
+) -> List[str]:
+    """Render rows that stay mounted and restate a wholesale-replaced config."""
+    lines: List[str] = []
+    for row_id, row_name, config in rows:
+        lines.extend([
+            f"- id: {row_id}",
+            f"  name: {json.dumps(row_name)}",
+            "  config:",
+        ])
+        for key, value in config:
+            lines.append(f"    {key}: {json.dumps(value)}")
+    return lines
+
+
 def _tool_scope_rows() -> List[str]:
     """The host-generated rows that narrow dsh to the y-agent tool allowlist.
 
@@ -886,16 +918,10 @@ def _tool_scope_rows() -> List[str]:
     same host-authority rule as the route rows, and the same reason a template
     row naming a base plugin is rejected by `parse_launch_yaml`.
     """
-    lines: List[str] = _disabled_rows(TOOL_SCOPE_DISABLED_ROWS)
-    for row_id, row_name, config in TOOL_SCOPE_NARROWED_ROWS:
-        lines.extend([
-            f"- id: {row_id}",
-            f"  name: {json.dumps(row_name)}",
-            "  config:",
-        ])
-        for key, value in config:
-            lines.append(f"    {key}: {json.dumps(value)}")
-    return lines
+    return (
+        _disabled_rows(TOOL_SCOPE_DISABLED_ROWS)
+        + _configured_rows(TOOL_SCOPE_NARROWED_ROWS)
+    )
 
 
 def empty_bundle() -> DshOverrides:
@@ -958,10 +984,11 @@ def render(
     """Render one chat's launch patch from a validated bundle.
 
     Route rows, the tool-scope rows and the launch-disabled rows are always
-    host-generated. `image_input` is the resolved model's declared image
-    capability: on the OpenRouter route it widens the host model catalog row to
-    `[text, image]`, which is what lets `read_image` hand an image to the
-    adapter (todo 4590). Whether a plugin is inserted is the launch's own decision
+    host-generated; the OpenRouter route additionally disables the session-log
+    upload (`OPENROUTER_CONFIGURED_ROWS`). `image_input` is the resolved model's
+    declared image capability: on the OpenRouter route it widens the host model
+    catalog row to `[text, image]`, which is what lets `read_image` hand an
+    image to the adapter (todo 4590). Whether a plugin is inserted is the launch's own decision
     (the usage normalizer only on the OpenRouter route); the template supplies
     the banner and an optional system-prompt section whose `{name}` slots are
     expanded from the launch parameters. That section is also handed to the
@@ -1024,11 +1051,13 @@ def render(
     section = _expand_slots(_section_text(directives), args)
     # Route, tool-scope and launch-disabled rows are host-generated; the
     # template never adds a row (`parse_launch_yaml` refuses one). Both routes
-    # and the base patch get the same rows.
+    # and the base patch get the same rows, except the OpenRouter-only
+    # reconfigured row.
     lines = (
         _route_rows(model, effort, openrouter, image_input)
         + _tool_scope_rows()
         + _disabled_rows(LAUNCH_DISABLED_ROWS)
+        + (_configured_rows(OPENROUTER_CONFIGURED_ROWS) if openrouter else [])
     )
     present = {plugin.id for plugin in bundle.plugins}
     wired = [

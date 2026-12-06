@@ -60,6 +60,7 @@ and the following turn picks up a publish.
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file` / `thinking` / `effort`) | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
 | the launch-disabled rows (`session-title-llm`, todo 4618) | (none: a template row is rejected) |
+| the OpenRouter-only reconfigured row (`session-log-deepseek` `enabled: false`, todo 4623) | (none: a template row is rejected) |
 | validating every bundle before it is staged; the bundle-less base patch and the host-owned plugins | prose that travels as `config.text` |
 
 A template line naming a route id or directive is rejected
@@ -86,6 +87,17 @@ Beyond the tool scope, `LAUNCH_DISABLED_ROWS` disables `session-title-llm`
 with adaptive thinking) generating a session title y-agent never reads. These
 rows are host-emitted like the tool scope, so a bundle cannot re-enable the
 call.
+
+On the OpenRouter route `OPENROUTER_CONFIGURED_ROWS` also turns off
+`session-log-deepseek` (`@deepseek-ai/dsh-session-log-deepseek`, `config:
+enabled: false`, todo 4623). That plugin uploads a lossless copy of the session
+as the top-level `dsh_session_log` field (48.5 KB of an 80.5 KB first-turn
+body); OpenRouter ignores the field, so there it only adds upload bytes and a
+second copy in the AI Gateway's stored request logs. y-agent never reads it,
+and resume replays the local session file under `DSH_HOME`, so disabling it
+loses nothing. The official route keeps the vendor default: there the field
+reaches a receiver that owns its retry/replay semantics. The row is
+host-generated like the others, so a bundle cannot re-enable the upload.
 
 Plugin policy (`dsh_overrides.check_plugin`) fails closed on a bare npm import
 (the node has no package root there, so dsh would fail the install), a dynamic
