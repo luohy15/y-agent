@@ -117,7 +117,13 @@ Parameters:
 
   OpenRouterApiKey:
     Type: String
-    Description: OpenRouter API key for direct inference, voice transcription and account balance reads
+    Description: OpenRouter provisioning key for account balance reads
+    NoEcho: true
+    Default: ""
+
+  OpenRouterInferenceApiKey:
+    Type: String
+    Description: Standard OpenRouter inference key for voice transcription and polish
     NoEcho: true
     Default: ""
 
@@ -479,6 +485,7 @@ Resources:
           Y_AGENT_TIMEZONE: Asia/Shanghai
           ALPHAVANTAGE_API_KEY: !Ref AlphaVantageApiKey
           OPENROUTER_API_KEY: !Ref OpenRouterApiKey
+          OPENROUTER_INFERENCE_API_KEY: !Ref OpenRouterInferenceApiKey
           OPENROUTER_MANAGEMENT_KEY: !Ref OpenRouterManagementKey
           DEEPSEEK_API_KEY: !Ref DeepSeekApiKey
           Y_AGENT_WECHAT_BRIDGE_KEY: !Ref WechatBridgeKey

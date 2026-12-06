@@ -118,6 +118,7 @@ jobs:
           [ -n "$OXYLABS_PASSWORD" ] && PARAM_OVERRIDES+=("OxylabsPassword=$OXYLABS_PASSWORD")
           [ -n "$ALPHAVANTAGE_API_KEY" ] && PARAM_OVERRIDES+=("AlphaVantageApiKey=$ALPHAVANTAGE_API_KEY")
           [ -n "$OPENROUTER_API_KEY" ] && PARAM_OVERRIDES+=("OpenRouterApiKey=$OPENROUTER_API_KEY")
+          [ -n "$OPENROUTER_INFERENCE_API_KEY" ] && PARAM_OVERRIDES+=("OpenRouterInferenceApiKey=$OPENROUTER_INFERENCE_API_KEY")
           [ -n "$OPENROUTER_MANAGEMENT_KEY" ] && PARAM_OVERRIDES+=("OpenRouterManagementKey=$OPENROUTER_MANAGEMENT_KEY")
           [ -n "$DEEPSEEK_API_KEY" ] && PARAM_OVERRIDES+=("DeepSeekApiKey=$DEEPSEEK_API_KEY")
           [ -n "$X_API_BEARER_TOKEN" ] && PARAM_OVERRIDES+=("XApiBearerToken=$X_API_BEARER_TOKEN")

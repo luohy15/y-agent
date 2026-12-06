@@ -99,7 +99,7 @@ def _precheck(user_id, chat, duration_ms):
             raise VoiceRejected("too_long")
     _require_node(user_id, chat)
     _require_module(user_id)
-    if not os.environ.get("OPENROUTER_API_KEY", "").strip():
+    if not os.environ.get("OPENROUTER_INFERENCE_API_KEY", "").strip():
         raise VoiceRejected("not_configured")
 
 
