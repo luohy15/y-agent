@@ -107,7 +107,7 @@ jobs:
           # var and breaks voice transcription / usage sync silently (todo 4639).
           for key in OPENROUTER_API_KEY OPENROUTER_MANAGEMENT_KEY; do
             if [ -z "${!key}" ]; then
-              echo "::error::$key is empty; refusing to deploy (todo 4639)" >&2
+              echo "::error::$key is empty; refusing to deploy (todo 4639)"
               exit 1
             fi
           done

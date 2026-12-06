@@ -1174,6 +1174,8 @@ y file export-pdf <md> [-o <pdf>]
   uses: direct inference, voice transcription and account balances; never a copy
   of the provisioning key),
   `OPENROUTER_MANAGEMENT_KEY` (OpenRouter Analytics usage reads; API and worker),
+  `DEEPSEEK_API_KEY` (DeepSeek account-balance reads in the API process, via the
+  bot module Usage card; a missing key renders `not_configured`),
   `Y_AGENT_MODULE_BUNDLE_DIR` (local module bundle store used when
   `Y_AGENT_S3_BUCKET` is unset; defaults to `~/.y-agent/ui-bundles`),
   `Y_AGENT_MODULE_MAINTAINER_USER_ID` (the public string `user.user_id` of the
@@ -1183,8 +1185,8 @@ y file export-pdf <md> [-o <pdf>]
   any environment that publishes or dispatches backend modules. The worker needs it
   too: MCP connectors launch only for this account),
   `Y_AGENT_MCP_GATEWAY_URL` (worker) for MCP connectors (`docs/mcp-connectors.md`).
-  A bot's own provider key is not read from this config: the worker synthesizes
-  `DEEPSEEK_API_KEY` from `bot_config` for each dsh launch.
+  Separately, the worker synthesizes `DEEPSEEK_API_KEY` into each dsh launch env
+  from `bot_config`; that is the launch credential, not this API-process one.
 - DB migrations: only generate the SQL — the maintainer runs it manually via `psql`.
   Do not wire up automatic migrations. Place new SQL under `migration/` (e.g.
   `migration/<todo_id>_<short_desc>.sql`). The directory is gitignored and shared
