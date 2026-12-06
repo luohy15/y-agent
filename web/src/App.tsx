@@ -107,6 +107,7 @@ import {
 import { migrateFoodTabs } from "./host/moduleSlugMigration";
 import { registerHostCommand, runHostCommand } from "./host/commands";
 import { getArtifactIntent, registerArtifactDetailOpener, setArtifactIntent } from "./host/intents";
+import { ReaderLayoutProvider } from "./host/readerLayout";
 import { publishActivityBarVisibility, registerActivityBarVisibilityCommands } from "./host/activityBarVisibilityBridge";
 import { useActivityBarVisibility } from "./hooks/useActivityBarVisibility";
 import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
@@ -1779,6 +1780,10 @@ export default function App() {
   };
 
   const viewportWidth = useViewportWidth();
+  // Expanded markdown reader (todo 4635): this toggle already hides both side
+  // panes, so it also switches the file/entity markdown detail to the centred
+  // reading column + active TOC (see host/readerLayout.ts).
+  const centerMaximized = !desktopSidebarOpen && rightPanelCollapsed;
   useContentDrawerLifecycle({
     surface: mobileContentSurface(viewportWidth, sidebarOpen, chatListOpen),
     onClose: closeMobileContent,
@@ -1826,13 +1831,13 @@ export default function App() {
           leftOpen={desktopSidebarOpen}
           bottomOpen={!bottomPanelCollapsed}
           rightOpen={!rightPanelCollapsed}
-          maximized={!desktopSidebarOpen && rightPanelCollapsed}
+          maximized={centerMaximized}
           onOpenFileSearch={openFileSearch}
           onToggleLeft={() => setDesktopSidebarOpen(v => !v)}
           onToggleBottom={() => setBottomPanelCollapsed(v => !v)}
           onToggleRight={() => setRightPanelCollapsed(v => !v)}
           onToggleMaximize={() => {
-            if (!desktopSidebarOpen && rightPanelCollapsed) {
+            if (centerMaximized) {
               setDesktopSidebarOpen(true);
               setRightPanelCollapsed(false);
             } else {
@@ -2042,6 +2047,7 @@ export default function App() {
         {/* Center + Right */}
         <div className="flex-1 flex min-w-0 min-h-0">
           {/* Center column */}
+          <ReaderLayoutProvider expanded={centerMaximized}>
           <div data-drawer-background="" className="flex-1 flex flex-col min-w-0 min-h-0">
             {/* Center mode switcher header */}
             <CentreModeTabs
@@ -2124,6 +2130,7 @@ export default function App() {
               </>
             )}
           </div>
+          </ReaderLayoutProvider>
           {/* Right panel (scoped views, always visible independent of chatHide).
               Round-2 gap closure (plan-3046-right-sidebar.md R2/R3): the
               category row lives inside this resizable pane, above the body,

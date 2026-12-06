@@ -1,4 +1,5 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useReaderLayout } from "../../host/readerLayout";
 
 export interface MarkdownBodyHeading {
   text: string;
@@ -20,38 +21,64 @@ function defaultTocItemClassName(level: number): string {
   return level === 3 ? "pl-3" : "";
 }
 
+// Expanded reader layout (todo 4635): the body reads as a centred, bounded
+// document column instead of running the full window width. The class goes on
+// the article (its direct block children are bounded in style.css), not on a
+// wrapper element: the compact DOM and typography's direct-child rules
+// (`> :first-child`, `> ul > li p`, …) stay exactly as they were, toggling still
+// only changes classes, and the article remains the full-width scroll container
+// so the scrollbar sits beside the TOC.
+const EXPANDED_COLUMN_CLASS = "y-markdown-reader-column";
+
+// A heading becomes the active TOC entry once its top is within this many px of
+// the article's (scroll container) top edge.
+const ACTIVE_HEADING_OFFSET_PX = 96;
+
+function findHeadingNode(root: ParentNode, id: string): Element | null {
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return root.querySelector(`#${CSS.escape(id)}`);
+  }
+  return Array.from(root.querySelectorAll("[id]")).find((node) => node.id === id) ?? null;
+}
+
 function MarkdownToc({
   headings,
   articleRef,
   itemClassName,
   onSelect,
+  activeId = null,
+  expanded = false,
 }: {
   headings: MarkdownBodyHeading[];
   articleRef: RefObject<HTMLDivElement | null>;
   itemClassName: (level: number) => string;
   onSelect?: () => void;
+  activeId?: string | null;
+  expanded?: boolean;
 }) {
   return (
     <ul className="space-y-1">
-      {headings.map((heading) => (
-        <li key={heading.id} className={itemClassName(heading.level)}>
-          <a
-            href={`#${heading.id}`}
-            onClick={(event) => {
-              event.preventDefault();
-              const root = articleRef.current ?? document;
-              const target = typeof CSS !== "undefined" && typeof CSS.escape === "function"
-                ? root.querySelector(`#${CSS.escape(heading.id)}`)
-                : Array.from(root.querySelectorAll("[id]")).find((node) => node.id === heading.id) ?? null;
-              target?.scrollIntoView({ block: "start" });
-              onSelect?.();
-            }}
-            className="text-xs text-sol-base0 hover:text-sol-blue no-underline block truncate cursor-pointer"
-          >
-            {heading.text}
-          </a>
-        </li>
-      ))}
+      {headings.map((heading) => {
+        const active = expanded && activeId === heading.id;
+        return (
+          <li key={heading.id} className={itemClassName(heading.level)}>
+            <a
+              href={`#${heading.id}`}
+              aria-current={active ? "location" : undefined}
+              onClick={(event) => {
+                event.preventDefault();
+                const root = articleRef.current ?? document;
+                const target = findHeadingNode(root, heading.id);
+                target?.scrollIntoView({ block: "start" });
+                onSelect?.();
+              }}
+              className={`text-xs no-underline block cursor-pointer ${expanded ? "break-words" : "truncate"} ${active ? "text-sol-blue font-medium" : "text-sol-base0 hover:text-sol-blue"}`}
+            >
+              {heading.text}
+            </a>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -76,17 +103,77 @@ export default function MarkdownBodyPreview({
   const articleRef = articleRefProp ?? internalRef;
   const [tocOpen, setTocOpen] = useState(false);
   const [tocCollapsed, setTocCollapsed] = useState(() => localStorage.getItem("markdownTocCollapsed") === "true");
+  const { expanded } = useReaderLayout();
+  const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+
+  // Expanded TOC follows the article's own scroll position (the article is the
+  // scroll container in both callers). Passive listener + rAF coalescing; the
+  // compact view keeps no highlight, so this effect is a no-op when collapsed.
+  useEffect(() => {
+    if (!expanded || headings.length === 0) {
+      setActiveHeadingId(null);
+      return;
+    }
+    const article = articleRef.current;
+    if (!article) return;
+    let frame = 0;
+    // FileViewer keeps inactive file tabs mounted under display:none (and other
+    // surfaces may mount the reader with no box). There every rect reads 0, so
+    // "last heading within the offset" would wrongly win. Measure only when the
+    // article has a layout box; a ResizeObserver rebuilds as soon as it gets one
+    // (tab re-activation, panel reveal), and the captured load listener covers
+    // image loads that shift heading positions without a scroll or an article
+    // resize. The rAF coalescing keeps repeated observer/scroll bursts cheap.
+    const hasLayoutBox = () => article.clientHeight > 0 && article.offsetParent !== null;
+    const updateActiveHeading = () => {
+      frame = 0;
+      if (!hasLayoutBox()) return;
+      const articleTop = article.getBoundingClientRect().top;
+      let next: string | null = headings[0]?.id ?? null;
+      for (const heading of headings) {
+        const node = findHeadingNode(article, heading.id);
+        if (!node) continue;
+        if (node.getBoundingClientRect().top - articleTop > ACTIVE_HEADING_OFFSET_PX) break;
+        next = heading.id;
+      }
+      // A short trailing section never reaches the top edge, so at the document
+      // bottom the last heading is current. Only when the article really
+      // scrolls; a page that fits entirely keeps its first section highlighted.
+      const scrollable = article.scrollHeight - article.clientHeight > 2;
+      if (scrollable && article.scrollTop + article.clientHeight >= article.scrollHeight - 2) {
+        next = headings[headings.length - 1]?.id ?? next;
+      }
+      setActiveHeadingId(next);
+    };
+    const schedule = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(updateActiveHeading);
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    observer?.observe(article);
+    article.addEventListener("scroll", schedule, { passive: true });
+    // Image (and other resource) loads shift heading positions without a scroll
+    // and without resizing the article itself, so catch their captured events.
+    article.addEventListener("load", schedule, true);
+    updateActiveHeading();
+    return () => {
+      article.removeEventListener("scroll", schedule);
+      article.removeEventListener("load", schedule, true);
+      observer?.disconnect();
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+    };
+  }, [expanded, headings, articleRef]);
+
   return (
     <div className={rootClassName}>
       <div
         ref={(node) => { articleRef.current = node; }}
-        className={articleClassName}
+        className={expanded ? `${articleClassName} ${EXPANDED_COLUMN_CLASS}` : articleClassName}
       >
         {metadata}
         {children}
       </div>
       {headings.length > 0 && (
-        <nav className={`y-markdown-toc-desktop flex-col shrink-0 border-l border-sol-base02 transition-all duration-200 ${tocCollapsed ? "w-8" : "w-48"}`} data-testid="toc-desktop">
+        <nav className={`y-markdown-toc-desktop flex-col shrink-0 border-l border-sol-base02 transition-all duration-200 ${tocCollapsed ? "w-8" : expanded ? "w-60" : "w-48"}`} data-testid="toc-desktop">
           <button
             type="button"
             onClick={() => setTocCollapsed((value) => {
@@ -102,7 +189,7 @@ export default function MarkdownBodyPreview({
           {!tocCollapsed && (
             <div className="overflow-y-auto px-3 pb-3">
               <div className="text-xs text-sol-base01 mb-2">Contents</div>
-              <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} />
+              <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} activeId={activeHeadingId} expanded={expanded} />
             </div>
           )}
         </nav>
@@ -115,7 +202,7 @@ export default function MarkdownBodyPreview({
               <div className="fixed inset-0 z-40" onClick={() => setTocOpen(false)} />
               <nav className="absolute right-0 top-10 z-50 w-56 max-h-64 overflow-y-auto bg-sol-base03 border border-sol-base01 rounded shadow-float p-3">
                 <div className="text-xs text-sol-base01 mb-2">Contents</div>
-                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} />
+                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} />
               </nav>
             </>
           )}
@@ -134,7 +221,7 @@ export default function MarkdownBodyPreview({
               <div className="fixed inset-0 z-40" onClick={() => setTocOpen(false)} />
               <nav className="fixed right-4 bottom-26 z-50 w-56 max-h-64 overflow-y-auto bg-sol-base03 border border-sol-base01 rounded shadow-float p-3">
                 <div className="text-xs text-sol-base01 mb-2">Contents</div>
-                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} />
+                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} />
               </nav>
             </>
           )}

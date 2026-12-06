@@ -46,6 +46,22 @@ html {
   }
 }
 
+/* Expanded markdown reader (todo 4635): bound the reading measure on the
+ * article's direct block children instead of adding a wrapper element, so the
+ * compact DOM and typography's direct-child rules (`>:first-child`,
+ * `> ul > li p`, …) stay exactly as they were. 46rem renders as ~810px because
+ * html sets font-size:110%. The article stays the full-width scroll container,
+ * so the scrollbar sits beside the TOC rather than mid-window.
+ * The `.prose` in the selector is not decorative: `.prose pre` / `.prose table`
+ * (0-1-1, unlayered, `max-width:100%`) would otherwise beat a 0-1-0 child rule and
+ * let top-level code blocks and tables keep the window width. At 0-2-0 this rule
+ * wins for every direct child while those rules keep `overflow-x:auto` (they set
+ * other properties, so the internal horizontal scroll is untouched). */
+.prose.y-markdown-reader-column > * {
+  max-width: 46rem;
+  margin-inline: auto;
+}
+
 /* Keep the owner panel outside utility layers so a module's scoped .fixed
  * cannot override its desktop anchor. */
 .y-share-popover {
