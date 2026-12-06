@@ -1,16 +1,18 @@
 """Function-based link repository using SQLAlchemy sessions."""
 
 from collections import OrderedDict
-from typing import List, Optional, Set
+from typing import Callable, List, Optional, Set
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, func, or_
+from sqlalchemy.exc import IntegrityError
+from loguru import logger
 
 from storage.entity.link import LinkEntity, LinkActivityEntity
 from storage.entity.entity_tag import EntityTagEntity
 from storage.entity.dto import LinkActivity, LinkSummary
 from storage.database.base import get_db
-from storage.util import apply_time_filter, generate_id, generate_long_id
+from storage.util import apply_time_filter, generate_id, generate_long_id, mint_link_ids
 from storage.crypto.query import match_bidx
 
 
@@ -525,11 +527,63 @@ def _batch_generate_long_ids(n: int, existing: Optional[Set[str]] = None) -> Lis
     return ids
 
 
+_MINT_ROUNDS = 8
+
+
+def _mint_free_link_ids(n: int, taken_among: Callable[[List[str]], Set[str]]) -> List[str]:
+    """Mint `n` 6-hex ids that `taken_among(pool)` reports as free.
+
+    One round draws a superset pool (`n` plus slack) and screens the whole pool
+    in one call, so every returned id is known free against the full stored set
+    rather than just against the collisions of a first sample (todo 4630,
+    review round 1). Extra rounds only run if the pool comes up short, which at
+    281k of 16.7M stored ids (~98.3% free) does not happen in practice.
+    """
+    if n <= 0:
+        return []
+    free: List[str] = []
+    reserved: Set[str] = set()
+    for round_index in range(_MINT_ROUNDS):
+        if round_index:
+            logger.debug(
+                "_mint_free_link_ids: extra pool round {} for n={}", round_index, n
+            )
+        want = n - len(free)
+        pool = mint_link_ids(want + max(32, want), reserved)
+        stored = taken_among(pool)
+        free.extend(candidate for candidate in pool if candidate not in stored)
+        reserved.update(pool)
+        if len(free) >= n:
+            return free[:n]
+    raise RuntimeError(
+        f"Failed to mint {n} free link ids after {_MINT_ROUNDS} pool rounds"
+    )
+
+
 def save_links_batch(user_id: int, links: List[dict]) -> int:
-    """Batch upsert links and insert activities. Returns count of activities created."""
+    """Batch upsert links and insert activities. Returns count of activities created.
+
+    New `link_id`s are minted against the ids already stored, so a batch no longer
+    dies on `link_link_id_key`. A unique violation that still slips through (for
+    example a concurrent writer) retries the whole batch once with fresh ids;
+    the batch is atomic either way (todo 4630).
+    """
     if not links:
         return 0
 
+    try:
+        return _save_links_batch_once(user_id, links)
+    except IntegrityError:
+        logger.warning(
+            "save_links_batch: unique violation, retrying once with fresh ids "
+            "(user_id={}, links={})",
+            user_id,
+            len(links),
+        )
+        return _save_links_batch_once(user_id, links)
+
+
+def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
     with get_db() as session:
         # 1. Collect all base_urls and timestamps
         base_url_map: dict[str, dict] = {}  # base_url -> latest item (for title update)
@@ -566,6 +620,22 @@ def save_links_batch(user_id: int, links: List[dict]) -> int:
         existing_ts: Set[int] = {row.timestamp for row in existing_activities}
 
         # 4. Upsert links (only new ones need insert, existing get title updated)
+        new_base_urls = [base_url for base_url in base_url_map if base_url not in link_by_base_url]
+        new_link_ids: dict[str, str] = {}
+        if new_base_urls:
+            # Pre-check the whole minted pool in one query, so the ids kept are
+            # free against every stored row (not just a first sample).
+            minted = _mint_free_link_ids(
+                len(new_base_urls),
+                lambda pool: {
+                    row.link_id
+                    for row in session.query(LinkEntity.link_id).filter(
+                        LinkEntity.link_id.in_(pool)
+                    )
+                },
+            )
+            new_link_ids = dict(zip(new_base_urls, minted, strict=True))
+
         for base_url, item in base_url_map.items():
             entity = link_by_base_url.get(base_url)
             published_at = item.get('published_at')
@@ -576,9 +646,8 @@ def save_links_batch(user_id: int, links: List[dict]) -> int:
                 if published_at is not None and entity.published_at is None:
                     entity.published_at = published_at
             else:
-                link_id = generate_id()
                 entity = LinkEntity(
-                    link_id=link_id,
+                    link_id=new_link_ids[base_url],
                     user_id=user_id if active(session, user_id) else None,
                     base_url=base_url,
                     title=item.get('title'),

@@ -2,7 +2,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import Iterable, List, Optional
 from urllib.parse import urlparse
 from loguru import logger
 
@@ -149,6 +149,35 @@ def generate_unique_id(exists, attempts: int = 5) -> str:
         if not exists(candidate):
             return candidate
     raise RuntimeError(f"Failed to generate a unique id after {attempts} attempts")
+
+
+def mint_link_ids(n: int, existing_ids: Iterable[str] = ()) -> List[str]:
+    """Mint `n` distinct 6-hex ids, none of them in `existing_ids`.
+
+    Pure (no DB access): the caller supplies the ids already taken, so a batch
+    insert can pre-check them in one query instead of letting a 6-hex birthday
+    collision abort the whole transaction (todo 4630). The DB unique constraint
+    remains the final guard.
+    """
+    if n < 0:
+        raise ValueError(f"n must be >= 0, got {n}")
+    taken = set(existing_ids)
+    minted: List[str] = []
+    attempts = 0
+    max_attempts = max(1000, n * 20)
+    while len(minted) < n:
+        if attempts >= max_attempts:
+            raise RuntimeError(
+                f"Failed to mint {n} link ids avoiding {len(taken)} taken ids "
+                f"after {attempts} attempts"
+            )
+        attempts += 1
+        candidate = generate_id()
+        if candidate in taken:
+            continue
+        taken.add(candidate)
+        minted.append(candidate)
+    return minted
 
 
 _BASE62_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
