@@ -8,9 +8,19 @@ APP = {"iLink-App-Id": "bot", "iLink-App-ClientVersion": str(0x030001)}
 
 
 class ProviderError(Exception):
-    def __init__(self, code):
+    def __init__(self, code, errmsg=None):
         self.code = code
+        self.errmsg = errmsg if isinstance(errmsg, str) else None
         super().__init__("WeChat provider request failed")
+
+
+def provider_errmsg(data):
+    """The provider's reason text, kept content-free by the caller's clipping."""
+    for key in ("errmsg", "error_msg"):
+        value = data.get(key)
+        if isinstance(value, str):
+            return value
+    return None
 
 
 def provider_base(url):
@@ -39,14 +49,20 @@ class Client:
         data = response.json()
         for key in ("errcode", "ret"):
             if data.get(key, 0):
-                raise ProviderError(data[key])
+                raise ProviderError(data[key], provider_errmsg(data))
         return data
 
     def send(self, row):
-        data = self.post("sendmessage", {"msg": {
+        # The token-free retry omits `context_token` instead of sending null:
+        # a null field would be "invalid arguments" to the provider.
+        msg = {
             "from_user_id": "", "to_user_id": row["peer"], "client_id": row["outbox_id"],
-            "message_type": 2, "message_state": 2, "context_token": row["context_token"],
+            "message_type": 2, "message_state": 2,
             "item_list": [{"type": 1, "text_item": {"text": row["text"]}}],
-        }})
+        }
+        token = row.get("context_token")
+        if token is not None:
+            msg["context_token"] = token
+        data = self.post("sendmessage", {"msg": msg})
         message_id = data.get("message_id")
         return None if message_id is None else str(message_id)

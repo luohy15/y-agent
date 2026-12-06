@@ -365,6 +365,14 @@ def _note(db, account, peer_id, message, now):
         account.last_error = message
 
 
+def _clear_send_error(db, account, peer_id):
+    """Drop a stale send error once the channel proves itself again."""
+    row = peer_key(db, account.account, peer_id)
+    if row and (row.last_error or "").startswith("send_"):
+        row.last_error = None
+        row.last_error_at = None
+
+
 def activate(db, account, binding):
     sender = binding.peer
     current = db.scalar(select(Peer).where(Peer.peer == sender, Peer.status == "active"))
@@ -434,6 +442,7 @@ def _remember_context(db, account, peer, owner, context_token):
     context.context_token = context_token
     for row in db.scalars(select(Outbox).filter_by(account=account.account, peer=peer, status="blocked_on_context")):
         row.status = "pending"
+    _clear_send_error(db, account, peer)
 
 
 def _quote_context(db, account, owner, peer, quote):
@@ -958,13 +967,38 @@ def claim(db, account):
     return {"item": None}
 
 
+def send_outcome(code, errmsg):
+    """Classify one provider rejection into what the outbox should do.
+
+    `blocked` means a missing, stale, or spent `context_token`: the notice is
+    kept, consumes no retry budget, and is delivered after the recipient's next
+    inbound refreshes the token. iLink reports a stale token and a malformed
+    request as the same `ret=-2`, so `-2 invalid arguments` stays an ordinary
+    failure instead of waiting forever. `fatal` stops the account's poller;
+    `failed` keeps the existing bounded retry.
+    """
+    try:
+        value = int(code)
+    except (TypeError, ValueError):
+        return "failed"
+    if value == 0:
+        return "ok"
+    if value == -14:
+        return "fatal"
+    text = errmsg.strip().lower() if isinstance(errmsg, str) else ""
+    if value == -2 and text != "invalid arguments":
+        return "blocked"
+    return "failed"
+
+
 def finish(row, ok, now):
     row.lease = None
     row.status = "sent" if ok else ("failed" if row.attempts >= 5 else "pending")
     row.available = now + 2 ** row.attempts if row.status == "pending" else 0
 
 
-def ack(db, account, outbox_id, lease, ok, provider_message_id=None):
+def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
+        error_code=None, error_msg=None):
     row = db.scalar(select(Outbox).filter_by(account=account.account, outbox_id=outbox_id))
     if not row or row.status != "leased" or not secrets.compare_digest(row.lease or "", lease):
         raise ChannelError(409, "Stale lease")
@@ -972,7 +1006,21 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None):
     if ok and pid:
         row.provider_message_id = pid
     now = int(time.time())
-    finish(row, ok, now)
-    if not ok:
-        _note(db, account, row.peer, "send_attempts_exhausted" if row.status == "failed" else "send_rejected", now)
+    if ok:
+        finish(row, True, now)
+        _clear_send_error(db, account, row.peer)
+        return {"ok": True}
+    if send_outcome(error_code, error_msg) == "blocked":
+        row.lease = None
+        row.status = "blocked_on_context"
+        row.attempts = 0
+        row.available = 0
+        _note(db, account, row.peer, "send_blocked:context(-2)", now)
+        return {"ok": True}
+    finish(row, False, now)
+    if error_code is None:
+        reason = "send_attempts_exhausted" if row.status == "failed" else "send_rejected"
+    else:
+        reason = f"send_failed:{error_code}"
+    _note(db, account, row.peer, reason, now)
     return {"ok": True}

@@ -94,6 +94,8 @@ class Ack(BaseModel):
     lease: Identifier
     ok: bool
     provider_message_id: Annotated[str, Field(max_length=256)] | None = None
+    error_code: int | None = None
+    error_msg: Annotated[str, Field(max_length=512)] | None = None
 
 
 class Claim(BaseModel):
@@ -232,7 +234,8 @@ def bridge_action(action, token, data):
                 return wechat.claim(db, account)
             else:
                 return wechat.ack(db, account, outbox_id=body.outbox_id, lease=body.lease,
-                                  ok=body.ok, provider_message_id=body.provider_message_id)
+                                  ok=body.ok, provider_message_id=body.provider_message_id,
+                                  error_code=body.error_code, error_msg=body.error_msg)
         if action == "inbound":
             asyncio.run(wechat.deliver_receipt(body.account, body.message_id))
         return result

@@ -359,7 +359,12 @@ def _maybe_notice(user_id: int, todo_id: str, todo: Optional[Todo], entered: boo
     if todo and entered:
         try:
             lang = language or user_pref_service.get_language(user_id)
-            gateway_service.send(user_id, awaiting_notice_text(todo, extra, lang))
+            result = gateway_service.send(user_id, awaiting_notice_text(todo, extra, lang))
+            if not result.ok:
+                logger.warning(
+                    "todo awaiting notice undelivered: user_id={} todo_id={} channel={} preference={}",
+                    user_id, todo_id, result.channel, result.preference,
+                )
         except Exception:
             logger.exception(
                 "todo awaiting notice failed: user_id={} todo_id={}", user_id, todo_id,

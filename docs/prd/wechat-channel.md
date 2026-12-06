@@ -427,10 +427,26 @@ Outbound:
    every peer.
 2. The bridge claims each active account's rows with the deployment key, sends
    `sendmessage` with that account's bot credential and the peer's latest
-   `context_token`, and acks the result. A missing or expired token leaves the
-   row `blocked_on_context`; it is delivered after that peer's next inbound
-   message refreshes the token. Failures retry with bounded backoff and then
-   become a visible per-peer operator error, never an unbounded loop.
+   `context_token`, and acks the result, carrying the provider's `ret` code and
+   `errmsg` when it rejected the send. A `ret=-2` whose `errmsg` is not
+   `invalid arguments` means the recipient's token is missing, stale, or spent:
+   the row returns to `blocked_on_context` with its retry budget reset and
+   `wechat_peer.last_error` naming `send_blocked:context(-2)`, and it is
+   delivered after that peer's next inbound message refreshes the token. The
+   bridge first retries such a rejection once with the token omitted from the
+   request body, reusing the outbox id as the provider client id; only a second
+   rejection queues the row. The ack's code and `errmsg` always come from the
+   first with-token attempt, so a retry rejected for a different reason cannot
+   turn the notice into a terminal failure; the retry's own rejection is only a
+   log field. `-14` stops that account's poll, and any other code (including
+   `-2 invalid arguments`) retries with bounded backoff and then becomes a
+   visible per-peer operator error `send_failed:<code>`, never an unbounded
+   loop. Every send attempt, including a `-14` that stops the poll, prints one
+   content-free outcome line (outbox id, ok, provider code, retry code, whether
+   the token-free retry ran). WeChat proactive delivery cannot be made
+   inbound-independent: the provider only accepts a token minted by the
+   recipient's own message, so there is no bypass and a lost notice is never
+   faked.
 3. Markdown becomes WeChat-readable plain text: code fences and markup removed,
    links reduced to display text, artifact fences reduced to the same
    placeholders Telegram uses. Long messages are split with an explicit

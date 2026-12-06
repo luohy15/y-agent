@@ -161,4 +161,6 @@ def send(user_id, text, reply_chat=None) -> GatewayResult:
             )
         logger.info("gateway sent user_id={} channel={} preference={}", user_id, channel, pref)
         return GatewayResult(True, channel=channel, fallback_from=fallback, preference=pref)
+    logger.warning("gateway undelivered user_id={} preference={} order={}",
+                   user_id, pref, ",".join(order) or "none")
     return GatewayResult(False, preference=pref)

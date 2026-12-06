@@ -414,6 +414,18 @@ def api_call(http, api, key, action, body=None, timeout=40):
     return response.json()
 
 
+def _log_outcome(outbox_id, ok, error, retried, retry_error=None):
+    """One content-free journald line per send attempt: id, result, provider code."""
+    line = {"outbox": outbox_id, "ok": ok}
+    if error is not None:
+        line["code"] = error.code
+    if retry_error is not None:
+        line["retry_code"] = retry_error.code
+    if retried:
+        line["retried_without_token"] = True
+    print("bridge send", json.dumps(line), file=sys.stderr, flush=True)
+
+
 def drain(client, http, api, key, account, entry, path, state, lock):
     for _ in range(100):
         row = api_call(http, api, key, "claim", {"account": account})["item"]
@@ -421,20 +433,50 @@ def drain(client, http, api, key, account, entry, path, state, lock):
             return
         receipts = entry["sent_unacked"]
         ok = row["outbox_id"] in receipts
+        error = None
+        retry_error = None
+        retried = False
         if not ok:
             try:
                 provider_message_id = client.send(row)
             except ProviderError as exc:
                 if exc.code == -14:
+                    _log_outcome(row["outbox_id"], False, exc, retried)
                     raise
+                # The ack is classified from this with-token rejection. The
+                # token-free retry below only decides success, never the reason.
+                error = exc
+                if exc.code == -2:
+                    # iLink reports a stale or spent `context_token` and a
+                    # malformed request as the same `ret=-2`. One token-free
+                    # retry is the only recovery the provider offers; it keeps
+                    # the client id so the provider can deduplicate.
+                    retried = True
+                    body = {key: value for key, value in row.items() if key != "context_token"}
+                    try:
+                        provider_message_id = client.send(body)
+                    except ProviderError as retry:
+                        if retry.code == -14:
+                            _log_outcome(row["outbox_id"], False, error, retried, retry)
+                            raise
+                        retry_error = retry
+                    else:
+                        ok = True
             else:
                 ok = True
+            if ok:
                 with lock:
                     receipts[row["outbox_id"]] = provider_message_id
                     save(path, state)
+            _log_outcome(row["outbox_id"], ok, error, retried, retry_error)
         ack = {"account": account, "outbox_id": row["outbox_id"], "lease": row["lease"], "ok": ok}
         if receipts.get(row["outbox_id"]):
             ack["provider_message_id"] = receipts[row["outbox_id"]]
+        if not ok and error is not None:
+            ack["error_code"] = error.code
+            reason = _clip(error.errmsg, 500)
+            if reason:
+                ack["error_msg"] = reason
         api_call(http, api, key, "ack", ack)
         if ok:
             with lock:
