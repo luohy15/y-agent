@@ -56,12 +56,14 @@ history import copies the relay's remaining dated window when the pipeline
 starts. A thin usage API exposes the raw rows filtered by the same time grammar
 the finance views use (specific dates, months, quarters, ranges, ytd/mtd/all),
 plus a per-day totals endpoint for the contribution heatmap. The bot page gains
-a Usage view with two modes: Live (donut of model shares with totals in the
-center, a per-model table, Account balances, subscription limits, and a
-GitHub-style daily contribution heatmap) and Over-time (stacked per-period
-chart plus a per-model-by-period table with daily / weekly / monthly
-granularity), with a Tokens / Cost / Requests metric toggle for the additive
-surfaces and Tok/s added on Over-time as an output-token-weighted mean.
+a Usage view with two modes: Live (a donut of model shares whose center hole
+holds the active metric's total, a hairline strip beneath it with the other
+range totals and an output-token-weighted Tok/s, a per-model table, Account
+balances, subscription limits, and a GitHub-style daily contribution heatmap)
+and Over-time (stacked per-period chart plus a per-model-by-period table with
+daily / weekly / monthly granularity), with a Tokens / Cost / Requests metric
+toggle for the additive surfaces and Tok/s added on Over-time as an
+output-token-weighted mean.
 
 The Live mode also presents a current subscription-limit status section for
 GPT (Codex), Grok, and Gemini (agy), read **directly from each provider**
@@ -360,9 +362,11 @@ later delivery.
     metric over the selected time range, top seven models plus an "Other"
     slice, sorted by share descending, so that I can see at a glance which
     models dominate.
-43. As a web user, I want the range totals for tokens, cost, and requests
-    displayed inside the donut's center hole, so that headline numbers and the
-    breakdown share one compact card.
+43. As a web user, I want the donut's center hole to show one hero number, the
+    active metric's range total, with the two other additive totals and the
+    output-token-weighted Tok/s in a hairline strip directly beneath the ring,
+    so that the hole encodes the slice fraction while every range headline
+    stays in one compact card.
 44. As a web user, I want a clean donut with a bottom dot-legend (no on-slice
     labels) and hover tooltips showing model, value, and percent share, with
     the tooltip rendering above the center overlay, so that the chart reads
@@ -436,9 +440,9 @@ later delivery.
 
 ### Throughput (todo 4614)
 
-58a. As a web user, I want Live's model rows and the Over-time view to show an
-    output tok/s figure, so that generation speed is visible next to tokens,
-    cost and requests.
+58a. As a web user, I want Live's model rows, the Model share strip under the
+    ring, and the Over-time view to show an output tok/s figure, so that
+    generation speed is visible next to tokens, cost and requests.
 58b. As a web user, I want each tok/s figure labelled by its measurement basis:
     for `source=openrouter` the provider's p50 throughput (a generation-only
     rate), and for ledger sources the timed output tokens divided by the summed
@@ -1772,15 +1776,21 @@ later delivery.
   [Design Language](design-language.md): one canvas, hairline sections with 16px
   gaps and 12px top padding, `text-xs font-medium uppercase tracking-wide`
   section titles, 11px metadata, `text-xs` rows, `.y-field text-sm` input, and
-  `text-base font-semibold tabular-nums` balance amounts and donut totals.
+  `text-base font-semibold tabular-nums` balance amounts plus a 20px center
+  hero total over a 9px uppercase metric label on the donut.
   Config/usage/provider use underline tabs; Live/Over-time uses a quiet track
   switch. Run rate is a Live-only dot plus `live`, RPM and TPM, with neutral
   loading/unavailable states and the existing explanatory title. Date or
   resolved range and timezone share a metadata line beside it on wide panels
   and below controls on narrow panels. No decorative LIVE badge remains.
-  Model share's quiet Tokens/Cost/Requests toggle sits in its section header;
-  the 190px donut uses outer/inner radii 78/60, 9px center keys and an 11px
-  wrapping legend. Chart ticks remain 10px. Shared `modelColors()` order is
+  Model share's quiet Tokens/Cost/Requests toggle sits in its section header
+  and drives both the center hero and the strip. The 190px donut uses
+  outer/inner radii 78/60; the hole holds only the active metric's range total,
+  and a three-cell hairline strip directly beneath the ring shows the two
+  inactive additive totals in fixed tokens / cost / requests order then the
+  output-token-weighted Tok/s. The 11px legend wraps below that strip, which
+  stays one row at the narrow panel width. Chart ticks remain 10px. Shared
+  `modelColors()` order is
   blue, cyan, violet, magenta, orange, green, yellow, red for both donut and
   Over-time, with unchanged data and tooltips. Existing Solarized separation
   limitations remain; labels and the table supplement color identity.
@@ -1824,7 +1834,9 @@ later delivery.
   untimed cells read `-`, and the contribution card and averages strip are
   hidden because a rate has no per-day contribution to chart. Live keeps the
   additive three options; a Tok/s selection made in Over-time renders Live as
-  Tokens, and Live shows tok/s as its own table column instead.
+  Tokens. Live never uses Tok/s to drive the donut: its Model share strip shows
+  the weighted Tok/s beside the two inactive totals, and the table has its own
+  Tok/s column (the weighted-mean Total cell).
 - **Top-N convention: two folds that coexist.** The *series* fold is top seven
   models by the selected metric over the range, descending, remainder into
   "Other". The donut and the Live table always use it. The over-time stack
@@ -1893,10 +1905,16 @@ later delivery.
   prefers:
   no on-slice labels, a bottom dot-legend (wrapped a few items per centered
   row, sorted by share descending to match slice order), hover tooltip with
-  model, value, and percent. The three range totals render in the donut hole
-  as an HTML overlay pinned to the chart center (a chart-library center label
-  drifts when the legend reserves space), with explicit stacking order so the
-  tooltip renders above the overlay. Solarized palette throughout, not the
+  model, value, and percent. The center hole holds one hero number, the active
+  metric's range total over its metric label, as an HTML overlay pinned to the
+  chart center (a chart-library center label drifts when the legend reserves
+  space). A three-cell hairline strip directly beneath the ring carries the
+  two inactive additive totals, in fixed tokens / cost / requests order, then
+  the output-token-weighted Tok/s (`-` when no source row is timed, with a
+  title restating the weighted mean). Switching the metric swaps the hero and
+  the two inactive strip cells; Tok/s stays put. The slice tooltip keeps its
+  per-model weighted Tok/s line. Explicit stacking order keeps the tooltip
+  above the hero overlay. Solarized palette throughout, not the
   dashboard's raw hex palette: the adopted element is the layout, not the colors.
 - **Live table.** Percent column relative to the active numeric sort column's
   total; metric-first column order; sticky header and sticky Total row over an
