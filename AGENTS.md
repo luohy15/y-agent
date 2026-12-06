@@ -536,32 +536,35 @@ entity + controller + service + CLI slices, and most have a web panel.
   nothing is stored. Deployment passes `OPENROUTER_API_KEY` (inference, voice
   transcription and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to
   API and worker. See `docs/prd/bot-usage.md`.
-- **Bot resolution (todo 4578; advisory only since 4588)**: a new chat's bot is
-  never chosen implicitly, and no creation path calls resolution code. Without
+- **Bot resolution (todos 4578 / 4588 / 4643; advisory only)**: a new chat's bot
+  is never chosen implicitly, and no creation path calls resolution code. Without
   `--bot` it keeps the worker default, which is the tier2 `deepseek` bot (dsh
   preferred, `claude_code` second; the old `deepseek-dsh` row is deleted). A
-  dispatcher that wants the speed route runs `y bot resolve` (new chat metadata
+  dispatcher that wants the policy route runs `y bot resolve` (new chat metadata
   `--role` / `--skill` / `--trace-id` / `--on`) and passes the printed name as
-  `--bot` while omitting `--tier`. The recommendation is `speed` (an OpenRouter
-  throughput preset) for every class not listed in `nitro_for` while
-  `speed_when` matches the clock, or `nitro` for the `nitro_for` classes (the
-  live row: `manager`) regardless of the clock. Classes are `manager`,
-  `interactive`, `leader`, `dev`, `trace`; `speed_when` is `peak` (default),
-  `always` or `off_peak` (01-04 and 06-10 UTC, Mon-Fri).
+  `--bot` while omitting `--tier`. The policy row is two bots,
+  `{"default": "deepseek", "fast": "deepseek-fast"}`: `manager` gets `fast` and
+  every other class gets `default` (classes: `manager`, `interactive`, `leader`,
+  `dev`). An open todo tagged `urgent` on the chat's trace overrides the class
+  pick, so every new chat on that trace, including an unclassifiable traced
+  skill worker, resolves to `fast`. The tag is the only urgency signal: only the
+  user's explicit urgent request puts it on a todo, never an agent's guess.
+  Existing chats keep their stored bot, so urgency affects new chats only.
   `storage/src/storage/service/bot_resolution.py` holds the validator,
-  classifier, `decide` and `resolve_new_chat`; the API preview is
+  classifier and `resolve_new_chat`; the API preview is
   `GET /api/chat/bot-resolution`. Advisory guards: a stored bot/backend,
-  explicit tier/effort/backend, a subscription node or an unclassifiable chat
-  yields no recommendation. **The worker keeps no selection or routing logic**;
-  it runs the stored bot or the default pool. Image input is not a routing or
-  creation input: the dsh default reads an attached image through its own
-  `read_image` tool (todo 4590), with no capability-aware selection, manager
-  special case or image-specific creation fallback. An absent, legacy
-  (`fast`/`fast_for`/`fast_when`) or malformed
-  policy disables resolution, and a missing or disabled route bot fails open.
-  `y bot policy show|set|clear` manages the row, and deleting it is the kill
-  switch. `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so
-  route-2 usage keeps the real model id.
+  explicit tier/effort/backend, a subscription node or an explicit bot differing
+  from the recommendation yields no recommendation. **The worker keeps no
+  selection or routing logic**; it runs the stored bot or the default pool.
+  Image input is not a routing or creation input: the dsh default reads an
+  attached image through its own `read_image` tool (todo 4590), with no
+  capability-aware selection, manager special case or image-specific creation
+  fallback. An absent, legacy (`speed`/`nitro`/`speed_when`/`nitro_for`) or
+  malformed (not exactly `default` + `fast`) policy disables resolution, and a
+  missing or disabled route bot fails open to `deepseek`. `y bot policy
+  show|set|clear` manages the row, and deleting it is the kill switch.
+  `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so route-2
+  usage keeps the real model id.
 
 ## Agent Runtime
 
@@ -802,7 +805,10 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   the running turn and the closeout continuation resumes the same thread /
   `--conversation` / `--session-id` with the message as the next prompt.
   `y chat stop` is the explicit interrupt path; an interrupt watchdog thread
-  also fires during LLM waits.
+  also fires during LLM waits. Switching a running chat's bot is stop then
+  resend: `y chat stop <id>`, wait for the run to close out (up to ~10s), then
+  `y chat --chat-id <id> --bot <name> -m "..."`. A `--bot` carried into a turn
+  that is still running does not move that turn.
 - **Context monitor** — per-chat token usage is tracked; when a root-role session
   crosses 50% context or 50 turns, it auto-restarts in a fresh chat with a short
   summary.

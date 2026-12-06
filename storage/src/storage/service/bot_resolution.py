@@ -6,6 +6,9 @@ The lineage is two bots in one policy row in ``user_preference`` key
     {"default": "deepseek", "fast": "deepseek-fast"}
 
 ``manager`` resolves to ``fast``; every other class resolves to ``default``.
+An open todo tagged ``urgent`` on the chat's trace overrides the class pick, so
+every class resolves to ``fast`` for that trace (todo 4643). Urgency is
+explicit state the resolver reads from the todo, never a caller's guess.
 There is no clock: the answer is the same at any hour (the DeepSeek peak
 window and its speed/nitro route split were deleted).
 
@@ -24,8 +27,9 @@ are per-tier subscription maps, so a relay default is unrunnable) or when an
 explicit tier / effort / backend or a stored bot wins.
 
 The worker only runs the bot stored on the chat. Everything here is pure except
-preference / bot / node reads, and no function raises: a legacy, malformed or
-unavailable policy resolves to the default name.
+preference / bot / node / todo reads, and no function raises: a legacy,
+malformed or unavailable policy resolves to the default name, and an
+unreadable trace todo reads as not urgent.
 """
 
 from typing import Any, Dict, Mapping, Optional
@@ -35,6 +39,7 @@ from loguru import logger
 from storage.service import bot_config as bot_service
 from storage.service import user_preference as pref_service
 from storage.service import vm_config as vm_service
+from storage.todo_sla import OPEN_STATUSES
 
 POLICY_KEY = "bot_resolution"
 
@@ -46,6 +51,10 @@ _MAX_REF_DEPTH = 5
 # The documented tier2 default bot: what ``y bot resolve`` names when no policy
 # bot applies, so a dispatcher always has a concrete name to pass as --bot.
 DEFAULT_BOT = "deepseek"
+
+# Reserved owner-vocabulary tag: an open todo carrying it marks its trace as
+# urgent, so every new chat on that trace resolves to the policy ``fast`` bot.
+URGENT_TAG = "urgent"
 
 
 def _field(chat: Any, name: str) -> Any:
@@ -109,9 +118,31 @@ def load_policy(user_id: int) -> Optional[Dict[str, str]]:
         return None
 
 
-def _pick(policy: Dict[str, str], chat_class: str) -> tuple:
-    """Apply the two-bot rule: manager -> fast, everything else -> default."""
-    if chat_class == "manager":
+def _trace_is_urgent(user_id: int, trace_id: Optional[str]) -> bool:
+    """True when the trace's open todo carries the reserved ``urgent`` tag.
+
+    The todo read is imported lazily so this module stays out of the todo
+    service import graph, and any read failure reads as not urgent: urgency
+    only ever widens the fast bot, so it must fail open to the default.
+    """
+    if not trace_id:
+        return False
+    try:
+        from storage.service import todo as todo_service
+
+        todo = todo_service.get_todo(user_id, str(trace_id))
+    except Exception as exc:  # noqa: BLE001 - an unreadable trace is not urgent
+        _warn(f"cannot read trace todo {trace_id}: {type(exc).__name__}: {exc}")
+        return False
+    if todo is None or todo.status not in OPEN_STATUSES:
+        return False
+    return URGENT_TAG in (todo.tags or ())
+
+
+def _pick(policy: Dict[str, str], chat_class: Optional[str],
+          urgent: bool = False) -> tuple:
+    """Apply the two-bot rule: manager or an urgent trace -> fast, else default."""
+    if urgent or chat_class == "manager":
         return "fast", policy["fast"]
     return "default", policy["default"]
 
@@ -156,7 +187,10 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
     two-bot rule selects, ``default`` for ``DEFAULT_BOT`` when no policy bot
     applies (absent or malformed policy, missing/disabled/too-deep bot,
     unclassifiable class, or any read failure), and ``none`` for the empty
-    answer. Explicit tier, effort or backend, a chat that already carries a bot
+    answer. An open ``urgent`` todo on the chat's trace resolves every class,
+    including an unclassifiable traced chat, to the policy ``fast`` bot; the
+    ``class`` field keeps the classified value (null when unclassifiable).
+    Explicit tier, effort or backend, a chat that already carries a bot
     or backend, and a subscription node (per-tier map bots, with no relay
     default to name) keep the empty answer ``None``. An explicit bot that
     differs from the policy bot is a caller pin and keeps it; one that names
@@ -172,10 +206,11 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
         if _node_auth_mode(user_id, _field(chat, "execution_target")) != "relay":
             return None
         chat_class = classify_chat(chat)
+        urgent = _trace_is_urgent(user_id, _field(chat, "trace_id"))
         bot, source = DEFAULT_BOT, "default"
-        policy = load_policy(user_id) if chat_class else None
+        policy = load_policy(user_id) if (chat_class or urgent) else None
         if policy is not None:
-            _, name = _pick(policy, chat_class)
+            _, name = _pick(policy, chat_class, urgent)
             config = _route_bot_config(user_id, name)
             if config is None:
                 logger.info(
@@ -188,8 +223,8 @@ def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = N
                 bot, source = config.name, "policy"
         decision = {"bot": bot, "source": source, "class": chat_class}
         logger.info(
-            "bot resolution chat={} class={} bot={} source={}",
-            _field(chat, "id"), chat_class, bot, source,
+            "bot resolution chat={} class={} urgent={} bot={} source={}",
+            _field(chat, "id"), chat_class, urgent, bot, source,
         )
         return decision
     except Exception as exc:  # noqa: BLE001 - resolution must not fail a preview
