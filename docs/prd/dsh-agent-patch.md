@@ -56,7 +56,7 @@ and the following turn picks up a publish.
 
 | Host-owned | Module-owned |
 | --- | --- |
-| the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
+| the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek.models` catalog row (`id`, `inputModalities`, todo 4590), the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file` / `thinking` / `effort`) | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
 | the launch-disabled rows (`session-title-llm`, todo 4618) | (none: a template row is rejected) |
@@ -175,6 +175,36 @@ On the stream side, dsh's `thinking` event becomes reasoning content on the
 next committed message (the answer text or the tool call it precedes) rather
 than an empty assistant message, so the web chat shows no blank bubbles.
 
+## Image input (todo 4590)
+
+Headless dsh builds exactly one `{type:"text"}` user message and has no image
+flag or stdin attachment, so an attached image reaches the model through dsh's
+own `read_image` tool rather than a native content block. y-agent makes each
+image readable on the node (a host-local or `s3://` source is staged under
+`/tmp/cc-<chat_id>-images/`; a path that already exists there, such as an EC2
+asset path, is passed through unchanged), and `_dsh_build_exec` appends a
+**host-owned** prompt block that names each resulting path and requires
+`read_image` before answering.
+
+The DeepSeek Messages adapter refuses an image for an uncatalogued model
+(`IMAGE_UNSUPPORTED_MODEL`), so on the OpenRouter route the host also emits
+`llm-deepseek.models: [{id: <exact request model string, preset included>,
+inputModalities: [text(, image)]}]`. It rides **every** launch, not only image
+turns: a resumed session replays its image blocks through the adapter. The
+official route keeps dsh's built-in catalog and `/models` discovery, so it
+emits no row.
+
+The modality list comes from `model_context_window.input_modalities`, filled by
+the daily OpenRouter catalog sync from `architecture.input_modalities` (NULL
+reads as text-only). `dsh_overrides.render(..., image_input=...)` and the
+backend contract v44 `image_input` launch parameter carry it; the host resolver
+is `model_context.get_image_capable`. On the OpenRouter route a turn with images
+whose model is not image-capable fails the launch with one error naming the
+model instead of letting `read_image` fail inside the turn. Image input is not
+a routing or creation input: there is no capability-aware bot selection and no
+manager special case. A mid-turn steer with images still ends the running turn
+and relaunches it (no plugin image support).
+
 ## Maintainer-bound limitation
 
 The launch-time read is **maintainer-bound**. The worker cannot use the
@@ -211,7 +241,9 @@ The `agent` module requires **backend contract v43**, which adds the pure
 `dsh_patch_render(manifest, params)` and `dsh_patch_validate(manifest)`
 capabilities (no `user_id`, no request owner, no session — the bundle is not
 owner data). `y agent overrides list|check` validates locally, so a candidate
-can be checked from a worktree before it is published.
+can be checked from a worktree before it is published. Contract v44 (todo 4590)
+adds the optional `image_input` launch parameter; it is additive, so the module
+keeps its v43 floor.
 
 ## Deployment order
 

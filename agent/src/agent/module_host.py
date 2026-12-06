@@ -234,6 +234,11 @@ bundle. Both are pure functions over plain data — no request owner, no
 patch (`POST /validate`) and the worker's load path (S3) can validate a
 published manifest. Deploy this host before publishing the `agent` module,
 which declares `min_backend_version: 43`.
+Todo 4590 bumps 43 to 44: `dsh_patch_render` accepts `image_input`, the
+resolved model's declared image capability, and reflects it in the host model
+catalog row on the OpenRouter route. `model_context_window.input_modalities`
+backs it, so apply `migration/4590_model_input_modalities.sql` before
+deploying this host.
 """
 
 from __future__ import annotations
@@ -252,7 +257,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 43
+BACKEND_CONTRACT_VERSION = 44
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2086,13 +2091,13 @@ def dev_worktree_remove(user_id: int, worktree_id: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# dsh launch overrides (v43, todo 4598)
+# dsh launch overrides (v43, todo 4598; v44 adds image_input, todo 4590)
 # ---------------------------------------------------------------------------
 
 # The closed launch parameters `dsh_patch_render` accepts. Anything else in a
 # caller's `params` is refused rather than ignored: a module must not be able
 # to silently ask for a route the host does not render.
-DSH_PATCH_PARAMS = frozenset({"model", "effort", "openrouter", "chat_id"})
+DSH_PATCH_PARAMS = frozenset({"model", "effort", "openrouter", "chat_id", "image_input"})
 
 
 def dsh_patch_render(
@@ -2130,11 +2135,14 @@ def dsh_patch_render(
     effort = options.get("effort")
     chat_id = options.get("chat_id")
     openrouter = options.get("openrouter", False)
+    image_input = options.get("image_input", False)
     for label, value in (("model", model), ("effort", effort), ("chat_id", chat_id)):
         if value is not None and not isinstance(value, str):
             codes.append(f"params_invalid:{label}")
     if not isinstance(openrouter, bool):
         codes.append("params_invalid:openrouter")
+    if not isinstance(image_input, bool):
+        codes.append("params_invalid:image_input")
     if codes:
         return {"valid": False, "codes": codes, "patch": "", "source": ""}
 
@@ -2152,6 +2160,7 @@ def dsh_patch_render(
         return {"valid": False, "codes": codes, "patch": "", "source": ""}
     patch = dsh_overrides.render(
         bundle, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+        image_input=image_input,
     )
     return {"valid": True, "codes": [], "patch": patch, "source": bundle.source}
 

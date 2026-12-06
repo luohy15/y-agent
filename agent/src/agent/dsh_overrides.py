@@ -824,7 +824,8 @@ def _comment(lines: Sequence[str]) -> str:
     return "\n".join(f"# {line}" if line else "#" for line in lines) + "\n"
 
 
-def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -> List[str]:
+def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool,
+                image_input: bool = False) -> List[str]:
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
         lines.append(f"    model: {json.dumps(model)}")
@@ -840,6 +841,20 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -
             "    thinking: disabled",
             "    reasoningEffort: off",
         ])
+        if model:
+            # The provider's `/models` listing is followed only on
+            # api.deepseek.com, so on OpenRouter the model catalog is host
+            # data. `read_image` refuses an uncatalogued model, and a resumed
+            # session replays its image blocks through the adapter, so the row
+            # rides every launch (todo 4590). `id` is the exact request model
+            # string, preset included.
+            modalities = ["text", "image"] if image_input else ["text"]
+            lines.extend([
+                "    models:",
+                f"      - id: {json.dumps(model)}",
+                "        inputModalities:",
+            ])
+            lines.extend(f"          - {value}" for value in modalities)
     else:
         # The official route keeps dsh's native shape. Its effort enum has only
         # low / high / max, so the finer levels collapse to the nearest one and
@@ -938,11 +953,15 @@ def render(
     effort: Optional[str] = None,
     openrouter: bool = False,
     chat_id: Optional[str] = None,
+    image_input: bool = False,
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
     Route rows, the tool-scope rows and the launch-disabled rows are always
-    host-generated. Whether a plugin is inserted is the launch's own decision
+    host-generated. `image_input` is the resolved model's declared image
+    capability: on the OpenRouter route it widens the host model catalog row to
+    `[text, image]`, which is what lets `read_image` hand an image to the
+    adapter (todo 4590). Whether a plugin is inserted is the launch's own decision
     (the usage normalizer only on the OpenRouter route); the template supplies
     the banner and an optional system-prompt section whose `{name}` slots are
     expanded from the launch parameters. That section is also handed to the
@@ -1007,7 +1026,7 @@ def render(
     # template never adds a row (`parse_launch_yaml` refuses one). Both routes
     # and the base patch get the same rows.
     lines = (
-        _route_rows(model, effort, openrouter)
+        _route_rows(model, effort, openrouter, image_input)
         + _tool_scope_rows()
         + _disabled_rows(LAUNCH_DISABLED_ROWS)
     )

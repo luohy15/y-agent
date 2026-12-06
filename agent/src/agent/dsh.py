@@ -49,7 +49,15 @@ from agent.claude_code import (
 )
 from agent.input_ledger import InputLedger, SUBMITTED, native_input_uuid
 
-IMAGE_UNSUPPORTED = "dsh does not support image input"
+# Headless dsh builds exactly one `{type:"text"}` user message, so an attached
+# image reaches the model through its own `read_image` tool rather than a native
+# content block (todo 4590). This block is host-owned: it names every staged
+# path and is never reworded by a module bundle.
+ATTACHED_IMAGES_HEADER = "Attached images for this turn are staged on the node:"
+ATTACHED_IMAGES_FOOTER = (
+    "Call the `read_image` tool on each path above before answering, and answer "
+    "from what the image shows."
+)
 # `--json` bounds every string and key of a projected event to 8 KiB and the
 # whole line to 32 KiB, flagging the event with `truncated: true`; only the
 # terminal `final` is exempt. A tool payload over the cap reaches us cut, so
@@ -440,13 +448,18 @@ def build_dsh_argv(patch_path: Optional[str] = None, session_id: Optional[str] =
     return cmd
 
 
+def attached_images_block(images: List[str]) -> str:
+    """The host-owned prompt block naming this turn's staged image paths."""
+    lines = [ATTACHED_IMAGES_HEADER, *(f"- {path}" for path in images), "", ATTACHED_IMAGES_FOOTER]
+    return "\n".join(lines)
+
+
 def _dsh_build_exec(cmd: List[str], chat_id: str, prompt: str, images: Optional[List[str]] = None) -> str:
-    """`printf '%s' <prompt> | dsh ... -`. Images have no input path."""
-    if images:
-        raise ValueError(IMAGE_UNSUPPORTED)
+    """`printf '%s' <prompt> | dsh ... -`, with staged images named in it."""
+    text = prompt if not images else f"{prompt}\n\n{attached_images_block(list(images))}"
     argv = list(cmd) or ["dsh", "--profile", "headless", "--json", "-"]
     quoted = " ".join(_shell_quote(part) for part in argv)
-    return f"printf '%s' {_shell_quote(prompt)} | {quoted}"
+    return f"printf '%s' {_shell_quote(text)} | {quoted}"
 
 
 def _dsh_parse_initial(obj: Dict) -> Optional[str]:
@@ -484,7 +497,8 @@ def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
 
 def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
               openrouter: bool = False,
-              bundle: Optional[dsh_overrides.DshOverrides] = None) -> "DetachBackendSpec":
+              bundle: Optional[dsh_overrides.DshOverrides] = None,
+              image_input: bool = False) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
@@ -500,6 +514,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         selected = dsh_overrides.ensure_replay_plugin(selected)
         payload = dsh_overrides.render(
             selected, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+            image_input=image_input,
         )
         # Rendering validates and degrades a bad bundle (prose dropped, each
         # valid plugin kept), so nothing reaches the node from an unvalidated
@@ -516,7 +531,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         build_exec=_dsh_build_exec,
         parse_initial=_dsh_parse_initial,
         setup=setup,
-        upload_images=False,
+        upload_images=True,
     )
 
 
@@ -534,6 +549,7 @@ async def start_detached_dsh_ssh(
     effort: Optional[str] = None,
     openrouter: bool = False,
     bundle: Optional[dsh_overrides.DshOverrides] = None,
+    image_input: bool = False,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
@@ -541,7 +557,10 @@ async def start_detached_dsh_ssh(
     launch patch; the official DeepSeek route keeps the requested effort and
     needs neither. `bundle` is the caller-loaded overrides bundle; the
     host-generated base patch plus the OpenRouter fallback applies when it is
-    None. Returns the session id from the initial `session` event, else None.
+    None. `image_input` is the resolved model's declared image capability: it
+    widens the host model catalog row so `read_image` may hand the adapter an
+    image (todo 4590). Returns the session id from the initial `session` event,
+    else None.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(
@@ -550,7 +569,7 @@ async def start_detached_dsh_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_dsh_spec(model, effort, openrouter, bundle),
+        spec=_dsh_spec(model, effort, openrouter, bundle, image_input),
         env=env,
         images=images,
         ssh_client=ssh_client,

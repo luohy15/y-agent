@@ -533,3 +533,7 @@ escalate effort. `max` and `low` are used only when the user asks.
   this feature owns only whether those model-type bots can be selected.
 - A context-window guard on re-bot: nothing stops re-botting a long chat
   onto a smaller-context model.
+- Image input as a routing input: whether a model declares `image` says
+  nothing about bot selection. A new chat keeps its resolved bot, and the dsh
+  backend delivers an attached image through its own `read_image` tool (todo
+  4590) rather than a capability-aware route or a manager special case.

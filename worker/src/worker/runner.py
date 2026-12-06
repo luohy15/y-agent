@@ -1619,14 +1619,12 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     worker thread, never on the dispatch event loop); when omitted here the
     bundle is loaded inline, which is fine off-loop.
     """
-    from agent.dsh import IMAGE_UNSUPPORTED, build_dsh_argv, patch_path
+    from agent.dsh import build_dsh_argv, patch_path
     from agent.chat_target import layout
 
     messages = list(chat.messages)
     selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     prompt, images = _prompt_from_inputs(selected)
-    if images:
-        raise ValueError(IMAGE_UNSUPPORTED)
     reasoning_effort = resolve_reasoning_effort(selected, "dsh")
     node = layout(user_id, getattr(chat, "execution_target", None))
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
@@ -1645,6 +1643,20 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     patch_openrouter = provider_pipe_of(
         env.get("DEEPSEEK_BASE_URL"), bot_config.api_key,
     ) == "openrouter"
+    # Only the OpenRouter route needs a host model catalog: dsh follows the
+    # provider's `/models` listing on api.deepseek.com alone, so the official
+    # route keeps its built-in catalog and discovers modalities there (todo
+    # 4590). An unknown or text-only model refuses this turn's images at the
+    # adapter instead of letting dsh run and fail inside `read_image`.
+    patch_image_input = False
+    if patch_openrouter:
+        from storage.service import model_context
+
+        patch_image_input = model_context.get_image_capable(model)
+        if images and not patch_image_input:
+            raise ValueError(
+                f"model {model} has no image input; dsh cannot read the attached image"
+            )
     # The overrides bundle is resolved once per launch (cached per owner), so
     # the next turn after a publish renders the module's bytes without a
     # worker redeploy (plan D6); an unavailable module yields the host-generated
@@ -1655,12 +1667,13 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         overrides = load_dsh_overrides(user_id)
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
-        "images": [], "input_ids": [m.id for m in selected if m.id],
+        "images": images, "input_ids": [m.id for m in selected if m.id],
         "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
         "session_id": session_id, "resume": bool(session_id),
         "last_message_id": last_message_id, "model": model,
         "patch_model": model, "patch_effort": reasoning_effort,
         "patch_openrouter": patch_openrouter,
+        "patch_image_input": patch_image_input,
         "patch_overrides": overrides,
         "messages": messages,
     }
@@ -1824,6 +1837,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             model=params.get("patch_model"), effort=params.get("patch_effort"),
             openrouter=bool(params.get("patch_openrouter")),
             bundle=params.get("patch_overrides"),
+            image_input=bool(params.get("patch_image_input")),
         )
     else:
         from agent.claude_code import start_detached_ssh

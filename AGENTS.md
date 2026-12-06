@@ -344,9 +344,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v43** (v43 adds the pure
-  `dsh_patch_render` / `dsh_patch_validate` launch-override capabilities of todo
-  4598; v42 adds owner-bound
+  Backend host contract (`agent.module_host`) is **v44** (v44 adds the optional
+  `image_input` launch parameter to the dsh patch renderer, todo 4590; v43 adds
+  the pure `dsh_patch_render` / `dsh_patch_validate` launch-override capabilities
+  of todo 4598; v42 adds owner-bound
   `chat_voice_take_links`; v41 adds owner-bound
   `chat_message_bounds`; v40 adds owner-bound
   `channel_list` / `channel_unbind`; v39 added `user_is_admin`; todo 3627's v18 adds
@@ -372,7 +373,8 @@ entity + controller + service + CLI slices, and most have a web panel.
   owns no table and has no panel, and the host keeps every safety rule around
   it (`agent/src/agent/dsh_overrides.py`; its host-owned plugins are the
   OpenRouter normalization fallback and the cross-model replay repair). Publish
-  it after the v43 host; a prose or plugin edit is `y module publish agent` and
+  it after the v44 host (its v43 floor covers the renderer); a prose or plugin
+  edit is `y module publish agent` and
   applies at the next dsh launch.
   See `docs/prd/dsh-agent-patch.md`.
 - **API latency monitoring** — an outer pure-ASGI middleware records one bounded,
@@ -551,9 +553,11 @@ entity + controller + service + CLI slices, and most have a web panel.
   `GET /api/chat/bot-resolution`. Advisory guards: a stored bot/backend,
   explicit tier/effort/backend, a subscription node or an unclassifiable chat
   yields no recommendation. **The worker keeps no selection or routing logic**;
-  it runs the stored bot or the default pool. Image input is not supported by
-  the dsh default yet (todo 4590), and this host has no image-specific creation
-  fallback. An absent, legacy (`fast`/`fast_for`/`fast_when`) or malformed
+  it runs the stored bot or the default pool. Image input is not a routing or
+  creation input: the dsh default reads an attached image through its own
+  `read_image` tool (todo 4590), with no capability-aware selection, manager
+  special case or image-specific creation fallback. An absent, legacy
+  (`fast`/`fast_for`/`fast_when`) or malformed
   policy disables resolution, and a missing or disabled route bot fails open.
   `y bot policy show|set|clear` manages the row, and deleting it is the kill
   switch. `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so
@@ -725,7 +729,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   its next step boundary and in-flight tool calls finish (todo 4584). Without
   the plugin's `ready` marker (pre-plugin dsh, plugin not booted, or image
   input) a steer ends the turn and closeout relaunches with `--session-id`.
-  dsh refuses image input and has no MCP connector support. Since todo 4618 it
+  dsh has no MCP connector support. An attached image is not a native content
+  block: y-agent stages it on the node, names the paths in the prompt, and the
+  model reads them through dsh's own `read_image` tool (todo 4590). Headless dsh
+  builds one text-only user message and the adapter refuses an uncatalogued
+  model, so the host emits `llm-deepseek.models` with
+  `[{id: <exact request model>, inputModalities: [text(, image)]}]` on every
+  OpenRouter launch; the official route keeps dsh's built-in catalog. The
+  modality comes from `model_context_window.input_modalities` (NULL reads
+  text-only). A turn with images whose model does not declare image fails the
+  OpenRouter launch with one error naming the model. Since todo 4618 it
   writes `dsh_request` provenance from the final observed step counters, with
   `observed_at` taken at that `step_end` rather than the turn start, so
   `prompt_tokens()` feeds the resume gate and the handoff reminder. Those
@@ -734,13 +747,12 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   measurement. The badge number itself stays
   `used_tokens() / context_window`, an approximation. dsh participates in the
   three-entry connection cap.
-  Both DeepSeek bots (`deepseek`, `deepseek-fast`) carry `claude_code` as
-  their preferred connection and dsh as the second, on the same model, base
-  and key, so a new chat with no explicit backend pin runs `claude_code`; a
-  new chat reaches dsh with `y chat --new --backend dsh`, and a dsh-first
-  cohort is a separate, authorized bot-order change. Image input is not
-  supported there yet (todo 4590). Existing chats keep their persisted
-  backend, so a dual-entry bot resumes on its `claude_code` entry. The session
+  Both DeepSeek bots (`deepseek`, `deepseek-fast`) carry dsh as their
+  preferred connection and `claude_code` as the second, on the same model, base
+  and key, so a new chat with no explicit backend pin runs `dsh`; an explicit
+  `y chat --backend claude_code` still selects the second entry. Existing chats
+  keep their persisted backend, so a dual-entry bot resumes on the entry it
+  already ran. The session
   tree lives under `DSH_HOME` and is archived hourly to
   `/Users/roy/luohy15/lifelog/sessions/dsh/sessions`.
   `gemini_cli`, `grok_build`, and the old `pi_cli`
@@ -849,7 +861,9 @@ exceptions noted):
   `window_kind`. The Live snapshot is derived from the newest successful
   attempt; no `user_preference` row is written.
 - **Model context window** (todo 4318): `model_context_window`. One global row
-  per exact API model id. Codex closeout prefers the window and final-request
+  per exact API model id, with a nullable `input_modalities` list (`text,image`,
+  NULL reads text-only) that gates the dsh `read_image` catalog row (todo 4590,
+  `migration/4590_model_input_modalities.sql`). Codex closeout prefers the window and final-request
   occupancy from that thread's rollout; this table is the badge-denominator
   fallback when the rollout read misses. The badge numerator is that
   final-request occupancy, otherwise the turn delta. dsh closeout also takes
@@ -866,7 +880,7 @@ exceptions noted):
   reports `context_window` = `max_context_window` = the row at 100% effective,
   so the reported window is the real one and auto-compaction starts at 90%. A
   missing row, an exam run, or a dump/staging failure launches unchanged.
-  `init_db` creates the table and does not seed it. The daily admin action `sync_model_context_window` adds missing enabled-backend models from OpenRouter without changing existing rows and reports unresolved IDs. The fifteen initial rows are
+  `init_db` creates the table and does not seed it. The daily admin action `sync_model_context_window` adds missing enabled-backend models from OpenRouter, fills a NULL `input_modalities` from the catalog (never rewriting a known value), and reports unresolved IDs. The fifteen initial rows are
   OpenRouter `context_length` values for bot-list models, including
   `gpt-6.1-sol` = 1050000, plus alias rows `opus[1m]`, `sonnet[1m]`, `fable`,
   and `deepseek-flash`. `grok-4-1-fast` has no row. No row leaves
