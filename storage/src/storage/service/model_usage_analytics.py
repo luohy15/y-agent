@@ -109,8 +109,21 @@ def _float(value) -> float | None:
         return None
 
 
+# Provider p50 values that a day bucket must aggregate instead of overwriting.
+MEAN_METRICS = ("duration_ms", "throughput_tps")
+
+COUNTER_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "requests",
+    "cost",
+)
+
+
 def _bucket_totals() -> dict:
-    return {
+    totals = {
         "input_tokens": 0,
         "output_tokens": 0,
         "cache_read_tokens": 0,
@@ -120,6 +133,36 @@ def _bucket_totals() -> dict:
         "duration_ms": None,
         "throughput_tps": None,
     }
+    for metric in MEAN_METRICS:
+        # `*_weight` is the output-token weight of the value retained by this
+        # bucket; the other three accumulate a day bucket over its hour rows.
+        totals[f"{metric}_weight"] = 0
+        totals[f"{metric}_weighted"] = 0.0
+        totals[f"{metric}_values"] = 0.0
+        totals[f"{metric}_count"] = 0
+    return totals
+
+
+def _fold_mean(day_bucket: dict, hour_totals: dict, metric: str) -> None:
+    value = hour_totals[metric]
+    if value is None:
+        return
+    weight = hour_totals[f"{metric}_weight"]
+    day_bucket[f"{metric}_weight"] += weight
+    day_bucket[f"{metric}_weighted"] += value * weight
+    day_bucket[f"{metric}_values"] += value
+    day_bucket[f"{metric}_count"] += 1
+
+
+def _mean(totals: dict, metric: str) -> float | None:
+    """Output-token-weighted mean over the folded hours, plain mean if unweighted."""
+    weight = totals[f"{metric}_weight"]
+    if weight > 0:
+        return round(totals[f"{metric}_weighted"] / weight, 4)
+    count = totals[f"{metric}_count"]
+    if count:
+        return round(totals[f"{metric}_values"] / count, 4)
+    return None
 
 
 def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict]:
@@ -129,8 +172,14 @@ def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict
     `aliases` rewrites it to the bare catalog id before bucketing. `aliases is
     None` means the catalog could not be read: the provider id is written
     unchanged.
+
+    Hour rows keep the provider's p50 as reported for that hour. A day row is
+    folded from the hour rows instead of retaining one arbitrary hour: its
+    `duration_ms` / `throughput_tps` are the output-token-weighted mean of the
+    hours that carry a value (unweighted mean when every hour has zero output
+    tokens). Summed counters are identical either way.
     """
-    buckets: dict[tuple, dict] = {}
+    hour_buckets: dict[tuple, dict] = {}
     for item in rows:
         if not isinstance(item, dict):
             continue
@@ -141,33 +190,52 @@ def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict
         if aliases is not None:
             model = model_pricing.canonical_usage_model(model, aliases)
         local = when.astimezone(tz)
+        output = _int(item.get("tokens_completion"))
         prompt = _int(item.get("tokens_prompt"))
         cached = _int(item.get("cached_tokens"))
         uncached = item.get("uncached_input_tokens")
         input_tokens = _int(uncached) if uncached is not None else max(0, prompt - cached)
-        for grain, start in (
-            (windows.GRAIN_DAY, windows.day_start_utc(local.date())),
-            (windows.GRAIN_HOUR, windows.hour_start_utc(local.date(), local.hour)),
-        ):
-            bucket = buckets.setdefault((grain, start, model), _bucket_totals())
-            bucket["input_tokens"] += input_tokens
-            bucket["output_tokens"] += _int(item.get("tokens_completion"))
-            bucket["cache_read_tokens"] += cached
-            bucket["cache_write_tokens"] += _int(item.get("cache_write_tokens"))
-            bucket["requests"] += _int(item.get("request_count"))
-            bucket["cost"] += _float(item.get("total_usage")) or 0.0
-            duration = _float(item.get("p50_latency"))
-            if duration is not None:
-                bucket["duration_ms"] = duration
-            throughput = _float(item.get("p50_throughput"))
-            if throughput is not None:
-                bucket["throughput_tps"] = throughput
+        bucket = hour_buckets.setdefault(
+            (local.date(), windows.hour_start_utc(local.date(), local.hour), model),
+            _bucket_totals(),
+        )
+        bucket["input_tokens"] += input_tokens
+        bucket["output_tokens"] += output
+        bucket["cache_read_tokens"] += cached
+        bucket["cache_write_tokens"] += _int(item.get("cache_write_tokens"))
+        bucket["requests"] += _int(item.get("request_count"))
+        bucket["cost"] += _float(item.get("total_usage")) or 0.0
+        duration = _float(item.get("p50_latency"))
+        if duration is not None:
+            bucket["duration_ms"] = duration
+            bucket["duration_ms_weight"] = output
+        throughput = _float(item.get("p50_throughput"))
+        if throughput is not None:
+            bucket["throughput_tps"] = throughput
+            bucket["throughput_tps_weight"] = output
+
+    buckets: dict[tuple, dict] = {}
+    for (day, hour, model), hour_totals in hour_buckets.items():
+        buckets[(windows.GRAIN_HOUR, hour, model)] = hour_totals
+        day_bucket = buckets.setdefault(
+            (windows.GRAIN_DAY, windows.day_start_utc(day), model), _bucket_totals()
+        )
+        for name in COUNTER_FIELDS:
+            day_bucket[name] += hour_totals[name]
+        for metric in MEAN_METRICS:
+            _fold_mean(day_bucket, hour_totals, metric)
     return buckets
 
 
 def _rows_for(buckets: dict[tuple, dict]) -> list[dict]:
     out = []
     for (grain, start, model), totals in buckets.items():
+        if grain == windows.GRAIN_DAY:
+            duration = _mean(totals, "duration_ms")
+            throughput = _mean(totals, "throughput_tps")
+        else:
+            duration = totals["duration_ms"]
+            throughput = totals["throughput_tps"]
         out.append({
             "grain": grain,
             "window_start": start,
@@ -179,8 +247,8 @@ def _rows_for(buckets: dict[tuple, dict]) -> list[dict]:
             "cache_read_tokens": totals["cache_read_tokens"],
             "cache_write_tokens": totals["cache_write_tokens"],
             "requests": totals["requests"],
-            "duration_ms": totals["duration_ms"],
-            "throughput_tps": totals["throughput_tps"],
+            "duration_ms": duration,
+            "throughput_tps": throughput,
             "cost": round(totals["cost"], 10),
             "cost_basis": "real",
         })

@@ -60,7 +60,8 @@ a Usage view with two modes: Live (donut of model shares with totals in the
 center, a per-model table, Account balances, subscription limits, and a
 GitHub-style daily contribution heatmap) and Over-time (stacked per-period
 chart plus a per-model-by-period table with daily / weekly / monthly
-granularity), with a Tokens / Cost / Requests metric toggle shared across both.
+granularity), with a Tokens / Cost / Requests metric toggle for the additive
+surfaces and Tok/s added on Over-time as an output-token-weighted mean.
 
 The Live mode also presents a current subscription-limit status section for
 GPT (Codex), Grok, and Gemini (agy), read **directly from each provider**
@@ -401,12 +402,16 @@ later delivery.
 52. As a web user, I want a Live | Over-time mode toggle on the usage view
     styled after the finance viewer's mode toggle, so that the two analytics
     panels feel like one system.
-53. As a web user, I want an over-time stacked chart of the selected metric per
-    period, top seven models plus "Other", with daily / weekly / monthly
-    granularity bucketed client-side, so that trends are visible at the grain I
-    choose (the finance views stop at weekly; usage goes down to daily).
+53. As a web user, I want an over-time stacked chart of the selected additive
+    metric (Tokens, Cost or Requests) per period, top seven models plus
+    "Other", with daily / weekly / monthly granularity bucketed client-side, so
+    that trends are visible at the grain I choose (the finance views stop at
+    weekly; usage goes down to daily). Tok/s charts one weighted-mean series
+    instead (58f).
 54. As a web user, I want one metric charted at a time via a Tokens | Cost |
-    Requests toggle, so that the axis and stacking stay meaningful.
+    Requests toggle, so that the axis and stacking stay meaningful. Over-time
+    also offers Tok/s, whose single-series chart and weighted-mean totals are
+    defined by 58f.
 55. As a web user, I want a per-model-by-period table under the chart with a
     range-sum column and a per-column totals row consistent with the chart's
     per-period totals for the same model set, so that chart and table never
@@ -415,7 +420,8 @@ later delivery.
     legend click changes only the chart). A non-empty query lists every match
     in global rank order, with no Other row and no cap, and each column total
     equals that period's matched
-    chart total (story 66e).
+    chart total (story 66e). For Tok/s the same table shape carries weighted
+    means and a `Range mean` final column (58f).
 56. As a web user, I want the over-time table to open scrolled to the most
     recent periods (and re-apply that on metric switch), with monthly headers
     rendered as month-plus-full-year, so that current data is what I see first.
@@ -428,12 +434,45 @@ later delivery.
     entirely, so that it remains focused on spend history instead of current
     provider capacity.
 
+### Throughput (todo 4614)
+
+58a. As a web user, I want Live's model rows and the Over-time view to show an
+    output tok/s figure, so that generation speed is visible next to tokens,
+    cost and requests.
+58b. As a web user, I want each tok/s figure labelled by its measurement basis:
+    for `source=openrouter` the provider's p50 throughput (a generation-only
+    rate), and for ledger sources the timed output tokens divided by the summed
+    request wall time (a whole-request average that includes queue, prefill and
+    tool wait), so that two different quantities are never compared under one
+    name.
+58c. As a web user, I want a period total or any other multi-row tok/s number
+    to be the output-token-weighted mean of the rows that carry a value, never a
+    sum, and unavailable when nothing is timed, so that tok/s is not added up
+    like tokens.
+58d. As a web user, I want a day-grain figure to be the output-token-weighted
+    mean of that day's hour rows, so that it is never one arbitrary hour
+    presented as a daily rate.
+58e. As a web user, I want sources that record no duration (Codex and agy
+    result turns, legacy `relay` rows) to show unavailable rather than zero or
+    a guessed rate, so that a coverage hole stays visible.
+58f. As a web user, I want the Tok/s metric (58a-58e) to supersede the additive
+    over-time contract of stories 53, 54, 55, 59 and 66e rather than be
+    reinterpreted through it: the toggle gains a fourth Tok/s option, the chart
+    is one output-token-weighted mean series per period (not stacked, no
+    top-seven / "Other" fold, no legend), every model that reports a rate is
+    listed in range-mean order, the table's per-period cells and its last
+    column are weighted means with `Range mean` instead of `Range Σ`, untimed
+    cells read `-`, and the contribution card and averages strip are hidden, so
+    that a rate is never summed, stacked or ranked like an additive metric.
+
 ### Over-time legend and chart filter
 
-59. As a web user, I want a legend row under the over-time chart listing the top
-    five models by the selected metric plus an "Other" bucket, each with the
+59. As a web user, I want a legend row under the over-time stacked chart (the
+    additive metrics) listing the top five models by the selected metric plus
+    an "Other" bucket, each with the
     color swatch used for its stack segments, so that I can tell which color is
-    which model without hovering every bar.
+    which model without hovering every bar. The Tok/s single-series chart has
+    no legend (58f).
 60. As a web user, I want clicking a legend entry to filter the chart down to
     just that model's per-period values, and clicking the same entry again to
     clear the filter, so that I can read one model's trend without the other
@@ -518,7 +557,9 @@ later delivery.
     partial exclusions, and hourly missing-versus-zero stay based on coverage
     rather than on which models matched. The history table then lists each
     match as its own row in global rank order, with no Other row and no cap,
-    and each column Total is the sum of those rows. The heatmap applies that
+    and each column Total is the sum of those rows for the additive metrics
+    (with Tok/s selected the table shows weighted means and a `Range mean`
+    instead; 58f). The heatmap applies that
     same substring to its own window, including models absent from the current
     Over-time range. An empty query still paints from daily totals. An active
     query reads model-daily for the heatmap window once; editing the query
@@ -861,7 +902,8 @@ later delivery.
   and `window_start` is a timestamptz holding the local bucket start in UTC, so
   a local date/hour round-trips exactly. Counters are 64-bit; `requests` counts
   measured requests; `duration_ms` / `throughput_tps` carry provider p50 values
-  or a value derived from output tokens over duration; `updated_at` is the
+  or a value derived from output tokens over duration (todo 4614 defines both
+  bases and the day aggregation); `updated_at` is the
   freshness marker (no separate `synced_at`). `all_tokens` is not stored: the
   API payload computes input + output + cache-read + cache-write, and
   `cache_create_tokens` is the stored `cache_write_tokens`. The model-daily and
@@ -971,6 +1013,40 @@ later delivery.
   start, so a local date/hour round-trips exactly on read.
 - **No streaming caveat.** There is no proxy parser to keep in step: each
   adapter reads the provider or the ledger, not a relay stream.
+
+### Throughput and latency aggregation (todo 4614)
+
+- **Two bases share one column.** `source=openrouter` stores the provider's
+  `p50_throughput` (p50 output tokens per generation second, a generation-only
+  streaming rate) and `p50_latency` (per-request ms), both provider aggregates
+  for a `(model, bucket)` that cannot be recomputed from the row's counters.
+  Every ledger-rollup source (`deepseek`, `agy`, `inline`, `unknown`, legacy
+  `relay`) stores its `duration_ms` as the sum over the requests that carry a
+  duration and `throughput_tps` as their output tokens divided by that sum
+  (todo 4577): an output-token-weighted mean of whole-request rates, including
+  queue, prefill, generation and any tool wait inside a dsh step. It is neither
+  a streaming-only rate nor TTFT, and a figure from one basis is never
+  displayed as if it came from the other.
+- **Hour rows stay as reported; day rows are folded.** An
+  `openrouter` hour row keeps the provider's p50 for that bucket. Its day row
+  does not retain one arbitrary hour (the pre-4614 behavior): `duration_ms` and
+  `throughput_tps` are the output-token-weighted mean over the day's hour rows
+  that carry a value, with each hour's `tokens_completion` as its weight. A
+  zero-output hour keeps its own value on the hour row but does not enter the
+  day mean; a day whose hours all have zero output tokens falls back to a plain
+  mean; a day with no timed hour row stores NULL; the summed counters are
+  unaffected. `model_usage_analytics._fold` folds hour buckets into the day
+  bucket and `_rows_for` resolves the day means, so the stored day row is
+  already the aggregate. Ledger day rows are computed from ledger rows at both
+  grains and are unchanged.
+- **Never additive.** A period total, a stacked series or any other multi-row
+  tok/s number is the same output-token-weighted mean over the rows that carry
+  a value, shown unavailable when nothing is timed. Sources that record no
+  duration (Codex and agy result turns, legacy `relay` rows) stay NULL and are
+  excluded from the mean, never counted as zero.
+- **Read path unchanged.** The model-daily and model-hourly payloads keep
+  carrying the stored nullable values; the aggregation is a write-side fold,
+  not a read-time recompute.
 
 ### History import (one-shot)
 
@@ -1713,8 +1789,8 @@ later delivery.
   keyboard-reachable with `aria-sort`; rows use `text-xs` and numeric columns
   align right with tabular figures. The section header names the active sort.
   Model / % / Tokens / Cost remain visible at every width; Requests / Sessions /
-  Turns / Avg / Input / Output appear at 560px; Cache (cr/rd) / Cache Hit appear
-  at 700px (container widths). Total cells mirror those reveals. This reuses
+  Turns / Avg / Input / Output / Tok/s appear at 560px; Cache (cr/rd) / Cache
+  Hit appear at 700px (container widths). Total cells mirror those reveals. This reuses
   `@y/design` table semantics without adopting its smaller default type scale.
   The shared quiet metric toggle also applies to Over-time, but todo 4146's
   `data-overtime-controls` row, Filter models placement and filtering behavior
@@ -1738,7 +1814,17 @@ later delivery.
   zone: it exists so one panel never mixes two calendars.
 - **Metric selector.** One metric at a time (Tokens default, Cost, Requests),
   shared by the donut, heatmap, over-time chart, and tables' default sort.
-  Tokens means total tokens including cache.
+  Tokens means total tokens including cache. Over-time adds Tok/s as a fourth
+  option (todo 4614). Tok/s is a rate, not an additive metric: it does not
+  drive the donut, heatmap, hourly strip or daily-averages strip. With it
+  selected the over-time chart is one output-token-weighted mean per period
+  (a single mean series, not a stack: no legend, no "Other" fold, and every
+  model that reports a rate is listed in mean order), the table's period cells
+  are weighted means, its last column is `Range mean` rather than `Range Σ`,
+  untimed cells read `-`, and the contribution card and averages strip are
+  hidden because a rate has no per-day contribution to chart. Live keeps the
+  additive three options; a Tok/s selection made in Over-time renders Live as
+  Tokens, and Live shows tok/s as its own table column instead.
 - **Top-N convention: two folds that coexist.** The *series* fold is top seven
   models by the selected metric over the range, descending, remainder into
   "Other". The donut and the Live table always use it. The over-time stack
@@ -1820,7 +1906,13 @@ later delivery.
   headers with reduced horizontal padding so Cache Hit remains readable. They
   carry no partial-coverage asterisks. Loading, unavailable, and partial states
   appear in the shared tooltip and in a status line only while one of those
-  states applies; there is no permanent total-scope caption.
+  states applies; there is no permanent total-scope caption. The Tok/s column
+  (wide reveal tier, after Output) shows the row's stored rate, marks
+  `openrouter` rows `p50`, and reads `-` when the source has no timed value; its
+  header tooltip states both measurement bases. The Tok/s Total cell is the
+  output-token-weighted mean over the rows that report a rate, never a sum, and
+  the `%` column falls back to each model's share of total tokens while Tok/s is
+  the active sort column because a rate has no summable denominator.
 - **Cache-hit share is a first-class column.** The one number that makes
   bridged-model caching diagnosable (`cache_read / all_tokens`, already on
   every row) is rendered as a per-model percentage alongside the tokens/cost
