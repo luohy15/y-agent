@@ -13,8 +13,22 @@ ATTACHMENTS_DIR = Path(os.environ.get(
     "Y_AGENT_ATTACHMENTS_DIR", "/Users/roy/luohy15/assets/attachments",
 ))
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+CHAT_ATTACHMENTS_SUBDIR = "chat"
 
 _SSH_POOL = None
+
+
+def chat_attachment_dest(batch_id: str) -> str:
+    """Node-side directory holding one composer attachment batch.
+
+    The server owns this path (todo 4642): the composer names a batch, never a
+    VM destination. ``batch_id`` must be a canonical UUID so the resulting
+    directory cannot escape the attachments root.
+    """
+    from storage.service.upload_job import validate_batch_id
+
+    validate_batch_id(batch_id)
+    return str(ATTACHMENTS_DIR.expanduser().resolve() / CHAT_ATTACHMENTS_SUBDIR / batch_id)
 
 
 def _get_ssh_pool():

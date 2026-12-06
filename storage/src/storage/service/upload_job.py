@@ -177,6 +177,7 @@ def retry_upload(public_user_id, upload_id):
 
 # The worker uses the same service boundary; state transitions remain single SQL statements.
 get = repo.get
+get_many = repo.get_many
 promote = repo.promote
 claim = repo.claim
 finish_attempt = repo.finish_attempt

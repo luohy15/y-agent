@@ -38,6 +38,16 @@ def batch(user_id, batch_id):
             Job.user_id == user_id, Job.batch_id == batch_id).order_by(Job.id))]
 
 
+def get_many(user_id, upload_ids):
+    """Owner-scoped rows for the requested ids; unknown ids are simply absent."""
+    wanted = list(dict.fromkeys(upload_ids))
+    if not wanted:
+        return []
+    with get_db() as session:
+        return [_dict(row) for row in session.scalars(select(Job).where(
+            Job.user_id == user_id, Job.upload_id.in_(wanted)))]
+
+
 def active(user_id):
     # Include the whole batch while any job is in flight, plus recently finished
     # batches so expired authorizations remain discoverable after a reload.

@@ -1,12 +1,13 @@
 import asyncio
 import json
 import time
+from pathlib import Path
 from typing import Annotated, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from storage.role import legacy_topic_to_role, validate_role
 from storage.dto.chat import validate_launch_env
 from sse_starlette.sse import EventSourceResponse
@@ -14,11 +15,14 @@ from sse_starlette.sse import EventSourceResponse
 from storage.service import bot_config as bot_service
 from storage.service import chat as chat_service
 from storage.service import chat_wakeup as wakeup_service
+from storage.service import upload_job as uploads
+from storage.service import user as users
 from storage.service.chat import send_chat_message
 from storage.service.chat_wakeup import ChatWakeupInvalid
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
 from storage.entity.dto import Chat, Message
 from storage.repository.chat import ChatIdCollision
+from api.util.attachments import chat_attachment_dest
 from api.util.images import resolve_message_image_paths
 from api.util.tool_content import (
     TOOL_CONTENT_LIMIT_MAX,
@@ -68,11 +72,20 @@ class VoiceTakeRef(BaseModel):
 
 VoiceTakes = Annotated[List[VoiceTakeRef], Field(max_length=20)]
 
+# A composer message carries at most ten staged files, each named by its
+# canonical (36-character) upload id. The bytes already sit on the node.
+MAX_ATTACHMENTS_PER_MESSAGE = 10
+AttachmentUploadId = Annotated[str, Field(min_length=1, max_length=36)]
+AttachmentUploadIds = Annotated[
+    List[AttachmentUploadId], Field(max_length=MAX_ATTACHMENTS_PER_MESSAGE)
+]
+
 
 class CreateChatRequest(BaseModel):
     prompt: str
     images: Optional[List[str]] = None
     image_uploads: Optional[List[ImageUpload]] = None
+    attachment_upload_ids: Optional[AttachmentUploadIds] = None
     voice_takes: Optional[VoiceTakes] = None
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
@@ -94,6 +107,7 @@ class SendMessageRequest(BaseModel):
     chat_id: Optional[str] = None
     images: Optional[List[str]] = None
     image_uploads: Optional[List[ImageUpload]] = None
+    attachment_upload_ids: Optional[AttachmentUploadIds] = None
     voice_takes: Optional[VoiceTakes] = None
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
@@ -166,7 +180,8 @@ class StopChatRequest(BaseModel):
 _INLINE_STOP_BACKENDS = {"perplexity", "openai", "xai_web", "xai_x"}
 
 
-def admit_execution_target(user_id: int, requested, existing_target, has_images: bool, *, existing: bool = False):
+def admit_execution_target(user_id: int, requested, existing_target, has_images: bool, *,
+                           has_files: bool = False, existing: bool = False):
     """Accept a node name or reject it with 422.
 
     ``existing`` is separate from the stored value: an ordinary orchestrator
@@ -175,7 +190,7 @@ def admit_execution_target(user_id: int, requested, existing_target, has_images:
     differs from that resolved node, including a node name against a NULL row.
     Omitting the request keeps the current node. A disabled node admits no new
     turn at all, even on an existing chat; only stop and monitor resolve it
-    (with ``allow_disabled=True``). Images need a direct VM node.
+    (with ``allow_disabled=True``). Images and files need a direct VM node.
     """
     from agent.chat_target import ChatTargetUnavailable, UnknownChatTarget, layout, resolve_target
 
@@ -190,15 +205,20 @@ def admit_execution_target(user_id: int, requested, existing_target, has_images:
             detail=f"execution_target mismatch: chat is '{current}', got '{resolved}'",
         )
     effective = resolved if resolved is not None else current
-    if has_images:
+    if has_images or has_files:
         try:
             node = layout(user_id, effective, use_cache=False)
         except (UnknownChatTarget, ChatTargetUnavailable) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        if not node.supports_images:
+        if has_images and not node.supports_images:
             raise HTTPException(
                 status_code=422,
                 detail=f"image attachments are not supported on node '{effective}'",
+            )
+        if has_files and not node.supports_files:
+            raise HTTPException(
+                status_code=422,
+                detail=f"file attachments are not supported on node '{effective}'",
             )
     return resolved
 
@@ -220,6 +240,41 @@ def execution_target_detail(chat) -> dict:
 
 def _has_image_request(images, image_uploads) -> bool:
     return bool(images or image_uploads)
+
+
+def _has_file_request(attachment_upload_ids) -> bool:
+    return bool(attachment_upload_ids)
+
+
+async def resolve_attachment_files(user_id: int, attachment_upload_ids: Optional[List[str]]) -> Optional[List[str]]:
+    """Resolve composer attachment upload ids to node paths for `Message.files`.
+
+    One owner-scoped lookup covers the whole message. Every id must be one of
+    the caller's own uploads and already placed on the node (`saved`): an
+    unknown id is a 400 and a still-transferring one a 409, so a file is never
+    dropped silently. Paths are server-composed from the upload row's own
+    destination directory and filename.
+    """
+    if not attachment_upload_ids:
+        return None
+    wanted = list(dict.fromkeys(attachment_upload_ids))
+    rows = await asyncio.to_thread(uploads.get_many, user_id, wanted)
+    by_id = {row["upload_id"]: row for row in rows}
+    paths = []
+    for upload_id in wanted:
+        row = by_id.get(upload_id)
+        if row is None:
+            raise HTTPException(status_code=400, detail=f"attachment upload '{upload_id}' was not found")
+        if row["status"] != "saved":
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"attachment '{row['filename']}' is {uploads.public_job(row)['state']}; "
+                    "wait for it or retry the upload"
+                ),
+            )
+        paths.append(str(Path(row["dest_dir"]) / row["filename"]))
+    return paths
 
 
 class AttachImageRequest(BaseModel):
@@ -416,7 +471,7 @@ def _message_voice(takes: Optional[List[VoiceTakeRef]]) -> Optional[dict]:
     return {"takes": [{"take_id": t.take_id, "duration_ms": t.duration_ms} for t in takes]}
 
 
-def _message_dict(role: str, content: str, images: Optional[List[str]] = None, reasoning_effort: Optional[str] = None, voice: Optional[dict] = None) -> dict:
+def _message_dict(role: str, content: str, images: Optional[List[str]] = None, reasoning_effort: Optional[str] = None, voice: Optional[dict] = None, files: Optional[List[str]] = None) -> dict:
     data = {
         "role": role,
         "content": content,
@@ -426,6 +481,8 @@ def _message_dict(role: str, content: str, images: Optional[List[str]] = None, r
     }
     if images:
         data["images"] = images
+    if files:
+        data["files"] = files
     if voice:
         data["voice"] = voice
     if reasoning_effort is not None:
@@ -489,6 +546,7 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     # Generated ids: create_chat retries allocate+insert on race (no pre-mint).
     admitted = admit_execution_target(
         user_id, req.execution_target, None, _has_image_request(req.images, req.image_uploads),
+        has_files=_has_file_request(req.attachment_upload_ids),
     )
     pinned_backend = _new_chat_backend(
         user_id, bot_name=req.bot_name, bot_tier=req.bot_tier, requested=req.backend,
@@ -497,9 +555,10 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     from agent.config import resolve_vm_config
     vm_config = resolve_vm_config(user_id, req.vm_name, work_dir=req.work_dir)
     images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
+    files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
 
     # Build user message
-    user_msg = Message.from_dict(_message_dict("user", req.prompt, images, req.reasoning_effort, _message_voice(req.voice_takes)))
+    user_msg = Message.from_dict(_message_dict("user", req.prompt, images, req.reasoning_effort, _message_voice(req.voice_takes), files=files))
 
     try:
         chat = await chat_service.create_chat(
@@ -523,6 +582,59 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
 
     send_chat_message(chat.id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, vm_name=req.vm_name, work_dir=req.work_dir, post_hooks=req.post_hooks)
     return CreateChatResponse(chat_id=chat.id)
+
+
+class AuthorizeAttachmentRequest(BaseModel):
+    """One composer file the browser wants to stage for a chat (todo 4642).
+
+    The server owns the destination directory: the browser names the batch,
+    file, size and checksum only. An existing chat contributes its own node;
+    a new chat passes the one it will launch on.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    batch_id: str
+    filename: str
+    size_bytes: StrictInt
+    checksum_sha256_b64: str
+    chat_id: Optional[str] = None
+    execution_target: Optional[str] = None
+    overwrite_ack: StrictBool = False
+
+
+@router.post("/attachments/authorize")
+async def post_authorize_attachment(req: AuthorizeAttachmentRequest, request: Request):
+    """Authorize one composer file for placement on the chat's node.
+
+    Reuses the `/api/upload` control plane end to end: this route only proves
+    the chat's node can receive files and supplies the server-composed
+    destination. Bytes then go browser -> S3, and the worker places them on the
+    node. Polling and retry stay on `/api/upload/active` and
+    `/api/upload/{id}/retry`.
+    """
+    user_id = _get_user_id(request)
+    chat = None
+    if req.chat_id:
+        chat = await chat_service.get_chat(user_id, req.chat_id)
+        if chat is None:
+            raise HTTPException(status_code=404, detail="chat not found")
+    admit_execution_target(
+        user_id, req.execution_target, chat.execution_target if chat else None, False,
+        has_files=True, existing=chat is not None,
+    )
+    public_user_id = users.get_live_public_user_id(user_id)
+    if not public_user_id:
+        raise HTTPException(status_code=401, detail="The authenticated user was not found.")
+    try:
+        dest_dir = chat_attachment_dest(req.batch_id)
+        return await asyncio.to_thread(
+            uploads.authorize, public_user_id,
+            batch_id=req.batch_id, filename=req.filename, size_bytes=req.size_bytes,
+            checksum_sha256_b64=req.checksum_sha256_b64, dest_dir=dest_dir, vm_name="default",
+            work_dir=getattr(chat, "work_dir", None), overwrite_ack=req.overwrite_ack,
+        )
+    except uploads.UploadError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
 
 
 def _is_dispatch_shaped(req: SendMessageRequest) -> bool:
@@ -606,18 +718,19 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         _admit_launch_effort(user_id, reasoning_effort, chat=chat, bot_name=req.bot_name, bot_tier=req.bot_tier)
         admit_execution_target(
             user_id, req.execution_target, chat.execution_target, _has_image_request(req.images, req.image_uploads),
-            existing=True,
+            has_files=_has_file_request(req.attachment_upload_ids), existing=True,
         )
 
         from agent.config import resolve_vm_config
         vm_config = resolve_vm_config(user_id, req.vm_name, work_dir=work_dir)
         images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
+        files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
 
         from storage.repository.chat import EffortOnRunningChat
         try:
             chat = await chat_service.deliver_user_message(
                 user_id, chat, req.prompt, human_reply=True,
-                images=images, voice=_message_voice(req.voice_takes),
+                images=images, files=files, voice=_message_voice(req.voice_takes),
                 reasoning_effort=reasoning_effort,
                 bot_name=req.bot_name, bot_tier=req.bot_tier,
                 vm_name=req.vm_name, work_dir=work_dir, post_hooks=req.post_hooks,
@@ -677,6 +790,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     from agent.config import resolve_vm_config
     vm_config = resolve_vm_config(user_id, work_dir=vm_work_dir)
     has_images = _has_image_request(req.images, req.image_uploads)
+    has_files = _has_file_request(req.attachment_upload_ids)
 
     # Resolve work_dir and append/create chat
     work_dir = req.work_dir
@@ -688,8 +802,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         _admit_chat_backend(user_id, target, req.bot_name, req.bot_tier)
         if req.launch_env is not None:
             raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
-        admit_execution_target(user_id, req.execution_target, target.execution_target, has_images, existing=True)
+        admit_execution_target(user_id, req.execution_target, target.execution_target, has_images,
+                               has_files=has_files, existing=True)
         images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
+        files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
         handoff_state, handoff_warning = chat_service.build_target_reuse_check(
             target, from_chat_id=req.from_chat_id,
         )
@@ -705,7 +821,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             delivered = await chat_service.deliver_dispatch(
                 user_id, target, req.prompt,
                 from_chat_id=req.from_chat_id, from_role=req.from_role,
-                images=images, voice=_message_voice(req.voice_takes),
+                images=images, files=files, voice=_message_voice(req.voice_takes),
                 reasoning_effort=reasoning_effort,
                 bot_name=req.bot_name, bot_tier=req.bot_tier,
                 work_dir=resolved, trace_id=req.trace_id, role=req.role, skill=skill,
@@ -747,17 +863,18 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
     # create_chat mints + inserts with race retry; rebuild the message so
     # to_chat: matches the final id.
-    admitted = admit_execution_target(user_id, req.execution_target, None, has_images)
+    admitted = admit_execution_target(user_id, req.execution_target, None, has_images, has_files=has_files)
     pinned_backend = _new_chat_backend(
         user_id, bot_name=req.bot_name, bot_tier=req.bot_tier, requested=req.backend,
         execution_target=req.execution_target,
     )
     images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
+    files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
     voice = _message_voice(req.voice_takes)
 
     def build(new_id: str):
         user_msg = Message.from_dict(
-            _message_dict("user", _dispatch_content(new_id), images, reasoning_effort, voice)
+            _message_dict("user", _dispatch_content(new_id), images, reasoning_effort, voice, files=files)
         )
         chat = Chat(
             id=new_id,

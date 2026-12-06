@@ -48,9 +48,12 @@ mode (`-i`) serves a human at a terminal.
   downloads directly, and render/export never fetches file bytes. Without an
   image scope or token, or with `allowLocalAttachments=false`, chips are dimmed
   and inert. A missing File module shows "Files module is unavailable." The
-  chat module carries the field into the shared host presentation. No assistant
-  attachment producer, composer upload, inline preview or Telegram outbound
-  change is added.
+  chat module carries the field into the shared host presentation. Every
+  composer entry accepts any file type (todo 4642): non-image bytes go browser
+  → S3 → the chat's node through the existing upload control plane, the
+  message carries server-resolved paths in `Message.files`, and the agent
+  reads them with its own tools. No assistant attachment producer, inline
+  preview or Telegram outbound change is added.
 
 ## User Stories
 
@@ -216,8 +219,13 @@ mode (`-i`) serves a human at a terminal.
 ### GUI: sending
 
 22. As a web user, I want to start a new chat by typing a prompt (optionally
-    with pasted or uploaded images), so that starting a conversation is one
-    action.
+    with pasted or uploaded images or any file), so that starting a
+    conversation is one action. Attaching a file shows one chip per file with
+    its name, size and upload state, and Send waits until every chip is saved.
+22a. As a web user, I want a file attachment to fail visibly, never silently:
+     a node that cannot receive files names that node, a file over 200 MB or an
+     eleventh file is rejected before upload with the limit text, and a failed
+     transfer offers retry while the draft and the other chips are kept.
 23. As a web user, I want the new chat to appear at the top of the list
     immediately (optimistic update) and its running state to show without
     waiting for the worker, so that the UI confirms my send instantly.
@@ -843,6 +851,32 @@ mode (`-i`) serves a human at a terminal.
   fire-and-forget semantics. Wait polls pass `tool_content_limit=4096`; only
   the interrupted branch resolves a truncated last tool message through
   `/api/chat/messages/content` before printing (todo 3515).
+- **Composer file attachments** (todo 4642): every composer entry (picker,
+  drop, paste) accepts any file, with no type gate anywhere. Images
+  `jpeg/png/gif/webp` keep the native `image_uploads` path; every other file,
+  HEIC and PDF included, takes the existing `/api/upload` staging path, so no
+  bytes ride the chat request and no base64 file transport exists.
+  `POST /api/chat/attachments/authorize` admits one file: it checks chat
+  ownership, the chat's execution node, and composes
+  `dest_dir = <Y_AGENT_ATTACHMENTS_DIR>/chat/<batch_id>`; the browser never
+  names a VM path. The browser then posts straight to S3 under the same
+  presigned POST, exact-length/checksum conditions and version rules as the
+  File module (200,000,000 B per file, ten files per message); polling and
+  retry stay on `/api/upload/active` and `/api/upload/{id}/retry`.
+  A send carries `attachment_upload_ids` (at most ten, each at most 36
+  characters), on create and on every send arm. The server resolves one
+  owner-scoped `upload_job` lookup into `Message.files` paths and requires
+  `status == "saved"`, which proves placement on the node: an unknown id is a
+  400 and a still-transferring one a 409, never a silent drop. The worker
+  renders one `[attached file] name (mime) at path` line per file on both
+  launch and steer. Nothing is extracted or inlined: the file already sits on
+  the node, so the agent reads it with its own tools when it matters, at the
+  cost of one prompt line per file. A node without file placement
+  (`supports_files`, the same direct-VM boundary as `supports_images`) returns
+  a 422 naming the node from the authorize route and from the send, before any
+  byte or row exists. Chips show name, size and state (uploading percentage /
+  waiting / failed with retry); Send waits for every chip to be saved, drafts
+  and chips survive a failure, and a file-only message is allowed.
 - **Composer Return key** (todo 3860): module `ChatInput` (new chat,
   follow-up, and steer) and host `ChatFallbackView` share one heuristic,
   duplicated per bundle because the module does not import host product
@@ -990,6 +1024,14 @@ mode (`-i`) serves a human at a terminal.
   API-level tests with a stubbed queue — prior art exists as an API test
   suite for the former `/notify` route (todo 3167 repoints it at the unified
   handler).
+- Composer file attachments (todo 4642) are asserted without a database: the
+  destination helper refuses a non-canonical batch id and composes
+  `<attachments root>/chat/<batch>`, both request models accept ten ids and
+  reject eleven or a 37-character id, the worker renders exactly one path line
+  per file, and `_message_dict(files=...)` carries the resolved paths. Owner
+  scoping and the saved-state 400/409 plus the node 422 are deployed-route
+  behavior; the lookup stays one owner-scoped statement. Manual A1-A6 cover
+  the browser flow. No local database-connected test.
 - The completion predicate deserves table-driven tests (message tail shapes ×
   running/interrupted flags) since three consumers depend on it agreeing.
 - CLI `--wait` behavior (reply ready, interrupted, timeout: what is printed,
