@@ -32,7 +32,7 @@ code/y-module/agent/overrides/{launch.yml, plugins/*.mjs, manifest.json}
   │  y module publish agent          → immutable module_version (api.zip)
   ▼
 shared bucket: <api_storage_key>     → sha256-verified, overrides/* only
-  │  worker: maintainer-gated, owner-scoped, 60s per-owner cache
+  │  worker: dispatch-scope-gated, owner-scoped, 60s per-owner cache
   ▼
 worker _dsh_overrides_bundle         → validate; no bundle → base + OR plugin
   ▼
@@ -109,10 +109,10 @@ declares capabilities from a closed set (`fs:read`, `fs:write`, `fs:spool`,
 
 The host carries **no** copy of the bundle (todo 4598 no-defaults decision,
 superseding plan D8's former built-in bundle copy). When the module is absent,
-disabled, unreachable, or the caller is not the maintainer, the worker logs
-`dsh_overrides_unavailable` and the launch renders the host-generated **base
-patch**: the authoritative route rows and tool-scope rows, no banner, no
-system-prompt section, and only the host-owned plugins below.
+disabled, unreachable, or its active version is not published to this caller's
+scope, the worker logs `dsh_overrides_unavailable` and the launch renders the
+host-generated **base patch**: the authoritative route rows and tool-scope rows,
+no banner, no system-prompt section, and only the host-owned plugins below.
 
 **The OpenRouter normalization plugin is the conditional fallback.** An
 OpenRouter-routed dsh turn fails on the provider's null
@@ -217,35 +217,43 @@ a routing or creation input: there is no capability-aware bot selection and no
 manager special case. A mid-turn steer with images still ends the running turn
 and relaunches it (no plugin image support).
 
-## Maintainer-bound limitation
+## Scope of the launch-time read
 
-The launch-time read is **maintainer-bound**. The worker cannot use the
-API-hosted `GET /api/module/agent/overrides` document: its Lambda carries only
-the storage and agent layers, and the sync `published_module_json` call cannot
-run on the dispatch event loop. `agent.dsh_module_bundle` therefore reads the
-active version's immutable `api.zip` straight from the shared bucket: it
-resolves the owner's `agent` module row, verifies `api_sha256`, lifts only
-`overrides/*`, and never imports or executes module code. It applies the same
-maintainer gate, so only the configured maintainer's launches can ever render
-module bytes.
+The launch-time read follows the active version's `dispatch_scope` (todo 4638),
+the same per-version exposure the module HTTP dispatcher honors. The worker
+cannot use the API-hosted `GET /api/module/agent/overrides` document: its
+Lambda carries only the storage and agent layers, and the sync
+`published_module_json` call cannot run on the dispatch event loop.
+`agent.dsh_module_bundle` therefore reads the active version's immutable
+`api.zip` straight from the shared bucket: it resolves the maintainer's
+`agent` module row, verifies `api_sha256`, lifts only `overrides/*`, and never
+imports or executes module code.
 
 - The deployment sets `Y_AGENT_MODULE_MAINTAINER_USER_ID` (public string
   `user_id`, resolved to the internal id at call time).
-- Any other owner — including on a node where that variable is unset — gets no
-  bundle and launches the host-generated base patch plus the OpenRouter
+- The maintainer reads their own active row. Any other owner reads the
+  maintainer's row only when that active version declared
+  `dispatch_scope: authenticated`, and only when the caller passes the
+  deployment's admission check. The dispatcher works the same way: it resolves
+  one owner's version and widens only the caller.
+- A version left at the `maintainer` default stays private. Any other owner
+  gets no bundle and launches the host-generated base patch plus the OpenRouter
   fallback. That is the no-defaults path, not an error: the transport returns
   `None`, the worker logs `dsh_overrides_unavailable`, and the turn still runs.
 - The module's `GET /api/module/agent/overrides` route is still a v23
-  `published_module_json` surface, maintainer-bound there as well. Module
-  `dispatch: authenticated` makes the *route* reachable by any admitted
-  caller, but the host JSON capability adds the maintainer gate on top, so
-  `authenticated` alone does not let a non-maintainer launch render module
-  bytes. Whether a non-maintainer owner should eventually receive module bytes
-  is an open product question, recorded here rather than decided.
+  `published_module_json` surface, maintainer-bound there. The worker path does
+  not go through it, so the two audiences are decided separately: the route
+  keeps its maintainer gate, and the launch read follows `dispatch_scope`.
+- The bundle is the maintainer's bytes, never owner data: `dispatch_scope`
+  widens who may render them, not whose rows are read. A republish that states
+  `dispatch: authenticated` widens that one module's launch overrides to every
+  admitted account, and a rollback restores the scope the older version was
+  published with.
 
-In practice this is single-operator software: the maintainer is the account
-that publishes, so the limitation costs nothing today and is written down so a
-future multi-user deployment is not surprised.
+This is single-operator software today, so the maintainer is normally the only
+account that publishes; the scope column is what lets a second admitted
+account's dsh launches render the same bundle without a maintainer-only special
+case.
 
 ## Contract
 
@@ -276,10 +284,12 @@ before the first dsh turn is expected to carry the prompt and steer plugins.
   accepted by the worker's bundle path (not silently defaulted) and renders
   **byte-identical** to the pre-change module render for every route
   combination.
-- A non-maintainer owner or an unreachable module launches on the host base
-  patch plus the host-owned plugins (the replay repair always, the OpenRouter
-  normalization on that route), logs `dsh_overrides_unavailable`, and does not
-  raise.
+- A version published with the default `maintainer` scope or an unreachable
+  module launches on the host base patch plus the host-owned plugins (the
+  replay repair always, the OpenRouter normalization on that route), logs
+  `dsh_overrides_unavailable`, and does not raise. Todo 4638 widened this:
+  an `authenticated`-scoped active version now reaches an admitted
+  non-maintainer owner from the maintainer's row.
 - A module bundle whose `dsh-openrouter-usage` plugin is missing or invalid
   still renders the host copy of that plugin, and a bundle that declares
   `dsh-replay-repair` has it replaced by the host copy (todo 4599).

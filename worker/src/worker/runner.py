@@ -1463,8 +1463,8 @@ def _dsh_overrides_manifest(user_id: int) -> object:
     storage and agent layers, so the in-process module runtime does not exist
     and the sync JSON call cannot run on the dispatch event loop either
     (todo 4598 review B1). `agent.dsh_module_bundle` repeats the same
-    maintainer and owner gates while reading `overrides/*` from the verified
-    `api.zip`, without executing module code.
+    per-version scope and admission gates while reading `overrides/*` from the
+    verified `api.zip`, without executing module code.
 
     A missing module, a disabled one, a module with no active version, a
     missing bucket and a hash mismatch all return None so the caller launches
@@ -1483,12 +1483,13 @@ def _dsh_overrides_bundle(manifest, user_id: int):
     """Validate one transport manifest into the bundle this launch renders.
 
     The manifest carries the launch template and its plugin sources. When no
-    manifest is available (module absent, disabled, unreachable or
-    non-maintainer) the launch renders the host-generated base patch, with the
-    host's OpenRouter normalization plugin and no other plugin; that one
-    fallback is logged as `dsh_overrides_unavailable` (todo 4598 no-defaults
-    decision, superseding D8). An available but invalid bundle keeps `render`'s
-    behavior: prose skipped, each individually valid plugin kept.
+    manifest is available (module absent, disabled, unreachable or not
+    published to this owner) the launch renders the host-generated base patch,
+    with the host's OpenRouter normalization plugin and no other plugin; that
+    one fallback is logged as `dsh_overrides_unavailable` (todo 4598
+    no-defaults decision, superseding D8). An available but invalid bundle
+    keeps `render`'s behavior: prose skipped, each individually valid plugin
+    kept.
     """
     from agent import dsh_overrides
 

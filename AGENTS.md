@@ -663,7 +663,7 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   LLM call (~55 KB body) on a session title y-agent never reads. The NDJSON
   event stream and the steer / usage paths are
   unchanged.
-  A missing, disabled or **non-maintainer** read renders the host-generated
+  A missing, disabled or scope-restricted read renders the host-generated
   base patch (route and tool-scope rows only: no banner, no prompt section,
   no prompt or steer plugin), logged as `dsh_overrides_unavailable` rather
   than failing the launch. The OpenRouter normalization plugin is the only
@@ -679,9 +679,11 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `Invalid Anthropic Messages API request`. An invalid
   bundle keeps the renderer's long-standing behavior: invalid prose skipped,
   each valid plugin kept, logged as `dsh_overrides_invalid`. The worker reads
-  the active version's `api.zip` from the shared bucket under the same
-  maintainer gate (sha-verified, `overrides/*` only, module code not
-  executed), so only the configured maintainer's launches render module bytes.
+  the active version's `api.zip` from the shared bucket honoring that version's
+  `dispatch_scope` (the maintainer's row for an admitted non-maintainer;
+  sha-verified, `overrides/*` only, module code not executed), so a version
+  published to `authenticated` reaches another owner's launches while the
+  `maintainer` default stays private.
   One plugin, the bundle's `dsh-openrouter-usage` (staged as
   `cc-<chat_id>-openrouter.mjs`), wraps the turn's fetch and rewrites
   OpenRouter's null `cache_read_input_tokens` /

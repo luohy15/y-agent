@@ -16,11 +16,18 @@ this path, and only the `overrides/` resource files are read.
 The gates the API-hosted path applies are repeated here, because this path is
 one layer further from them:
 
-* **Maintainer only.** The module JSON surface is maintainer-bound, and the
-  overrides are the maintainer's own resource; a non-maintainer owner gets no
-  bundle, exactly as they do through `published_module_json`.
-* **Owner scoped.** The module row is read for `(user_id, "agent")`, so one
-  owner can never resolve another's published bytes.
+* **Scope of the active version, never an implicit widening.** The maintainer
+  reads their own `agent` row. Any other owner reads the maintainer's row only
+  when that active version declared `dispatch_scope: authenticated` (todo
+  4638), the same per-version scope the module HTTP dispatcher honors: the
+  dispatcher also resolves the maintainer's version and then decides whether
+  the caller may reach it.
+* **Admitted caller.** A non-maintainer owner must still pass the deployment's
+  admission check, so `authenticated` means "any signed-in admitted account",
+  matching the API layer's authentication gate.
+* **Owner scoped.** The owner's own row is read for `(user_id, "agent")`, and
+  a non-maintainer read resolves only the maintainer's `(maintainer, "agent")`
+  row, so a caller can never name another owner's bytes.
 * **Immutable + verified.** The bundle is content-addressed, so a hash
   mismatch is a failed read, never a partially-trusted one.
 
@@ -81,6 +88,18 @@ def _read_bundle_bytes(storage_key: str) -> bytes:
     return body
 
 
+def _caller_admitted(user_id: int) -> bool:
+    """Whether the caller is an admitted account, like the API auth gate.
+
+    `authenticated` scope means any signed-in admitted user; the worker only
+    sees a chat owner's internal id, so this re-checks admission with the same
+    service the middleware uses. A miss refuses the bundle.
+    """
+    from storage.service.user_access import request_admitted
+
+    return bool(request_admitted(user_id, None).get("admitted"))
+
+
 def _resolve_active_version(user_id: int, slug: str):
     """The owner's active module version row, or raise when unusable."""
     from storage.repository import module as module_repo
@@ -94,6 +113,26 @@ def _resolve_active_version(user_id: int, slug: str):
         raise DshBundleUnavailable(f"module {slug!r} has no active version")
     if not version.api_sha256 or not version.api_storage_key:
         raise DshBundleUnavailable(f"module {slug!r} v{version.version_no} has no API bundle")
+    return version
+
+
+def _version_for_caller(maintainer: int, user_id: int, slug: str):
+    """The version whose overrides this caller may render, or raise.
+
+    The maintainer reads their own active row. Any other owner reads the
+    maintainer's row only when that active version declared
+    `dispatch_scope: authenticated`; the module HTTP dispatcher works the same
+    way, resolving one owner's version and widening only the caller.
+    """
+    if maintainer == user_id:
+        return _resolve_active_version(user_id, slug)
+    if not _caller_admitted(user_id):
+        raise DshBundleUnavailable("dsh overrides: caller is not admitted")
+    version = _resolve_active_version(maintainer, slug)
+    if version.dispatch_scope != "authenticated":
+        raise DshBundleUnavailable(
+            f"module {slug!r} v{version.version_no} is not published to authenticated users"
+        )
     return version
 
 
@@ -158,24 +197,27 @@ def _extract_overrides(api_bytes: bytes, expected_sha256: str) -> Dict[str, Any]
 
 
 def load_module_overrides(user_id: int, slug: str = "agent") -> Optional[Dict[str, Any]]:
-    """The owner's published overrides manifest, or None when unavailable.
+    """The overrides manifest this owner's launch may render, or None.
 
-    Maintainer-bound and owner-scoped exactly like the module JSON surface,
-    but read straight from the immutable bundle in S3 so a worker process
-    without the `api` package can reach it. Never raises.
+    The maintainer gets their own active version. Any other owner gets the
+    maintainer's active version only when it declared
+    `dispatch_scope: authenticated` and the caller is admitted (todo 4638),
+    matching the module HTTP dispatcher's per-version scope; a version left at
+    the `maintainer` default stays private. Read straight from the immutable
+    bundle in S3 so a worker process without the `api` package can reach it.
+    Never raises.
     """
     try:
         maintainer = _maintainer_internal_id()
-        if maintainer is None or maintainer != user_id:
-            # The module JSON surface is maintainer-bound; so is this.
-            logger.debug("dsh overrides: owner {} is not the module maintainer", user_id)
+        if maintainer is None:
+            logger.debug("dsh overrides: module maintainer is not configured")
             return None
-        version = _resolve_active_version(user_id, slug)
+        version = _version_for_caller(maintainer, user_id, slug)
         api_bytes = _read_bundle_bytes(version.api_storage_key)
         document = _extract_overrides(api_bytes, version.api_sha256)
         logger.info(
-            "dsh overrides: read module {!r} v{} from the bundle store",
-            slug, version.version_no,
+            "dsh overrides: read module {!r} v{} from the bundle store owner={} scope={}",
+            slug, version.version_no, user_id, version.dispatch_scope,
         )
         return document
     except Exception as exc:
