@@ -654,7 +654,10 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `subagent*`, `workflow`, `working_directory`, `create_goal` / `get_goal` /
   `update_goal`, `todo_write`, `web_fetch` / `web_search` go. `bash` no longer
   advertises `run_in_background` and never promotes a timeout to an
-  uncollectable job. The NDJSON event stream and the steer / usage paths are
+  uncollectable job. `LAUNCH_DISABLED_ROWS` also disables `session-title-llm`
+  on every launch (todo 4618): dsh would otherwise spend an extra first-prompt
+  LLM call (~55 KB body) on a session title y-agent never reads. The NDJSON
+  event stream and the steer / usage paths are
   unchanged.
   A missing, disabled or **non-maintainer** read renders the host-generated
   base patch (route and tool-scope rows only: no banner, no prompt section,
@@ -697,6 +700,10 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   events are `session` / `status` (turn/step, usage on `step_end`) /
   `thinking` / `text` / `tool_call` / `tool_result` / `final` / `error`;
   `chat.external_id` is the session id and resume requires the same work dir.
+  Every event but `final` is bounded to 8 KiB per string and flagged
+  `truncated` when cut, so assistant text is held and replaced by the lossless
+  `final.text`, and a cut tool payload carries a
+  `[dsh output truncated: 8 KiB json cap]` marker (todo 4618).
   Step usages are summed into the turn delta in `chat_request_usage`, and each
   step is one `model_request_usage` row (the turn-level ledger row is
   suppressed to avoid double counting). dsh reports per-step counters only
@@ -718,17 +725,20 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   its next step boundary and in-flight tool calls finish (todo 4584). Without
   the plugin's `ready` marker (pre-plugin dsh, plugin not booted, or image
   input) a steer ends the turn and closeout relaunches with `--session-id`.
-  dsh refuses image input, has no MCP connector support, writes no
-  resume-gate provenance: `prompt_tokens()` stays None, so its badge number
-  (the session UI's `used_tokens() / context_window`, an approximation) never
-  feeds the resume gate or the handoff reminder, which stays silent on a dsh
-  chat. dsh participates in the three-entry connection cap.
-  Since todo 4583 it is the new-chat default: the three DeepSeek bots
-  (`deepseek`, `deepseek-throughput`, `deepseek-fast`) each carry dsh as their
-  preferred connection and `claude_code` as the second, on the same model,
-  base and key, so a new chat with no explicit bot/tier/effort/backend pin
-  runs dsh (the peak speed route and a manager chat included) and the deleted
-  `deepseek-dsh` row's chats fall back to the tier2 pool. Image input is not
+  dsh refuses image input and has no MCP connector support. Since todo 4618 it
+  writes `dsh_request` provenance from the final observed step counters, with
+  `observed_at` taken at that `step_end` rather than the turn start, so
+  `prompt_tokens()` feeds the resume gate and the handoff reminder. Those
+  counters are an approximation (a retried step reads high), and an unobserved
+  closeout leaves the previous provenance in place instead of inventing a
+  measurement. The badge number itself stays
+  `used_tokens() / context_window`, an approximation. dsh participates in the
+  three-entry connection cap.
+  Both DeepSeek bots (`deepseek`, `deepseek-fast`) carry `claude_code` as
+  their preferred connection and dsh as the second, on the same model, base
+  and key, so a new chat with no explicit backend pin runs `claude_code`; a
+  new chat reaches dsh with `y chat --new --backend dsh`, and a dsh-first
+  cohort is a separate, authorized bot-order change. Image input is not
   supported there yet (todo 4590). Existing chats keep their persisted
   backend, so a dual-entry bot resumes on its `claude_code` entry. The session
   tree lives under `DSH_HOME` and is archived hourly to
@@ -897,7 +907,7 @@ Grouped by feature area:
   lists, shared detail, visit, public history), `reminder.py`, `calendar_event.py`, `note.py`
   (five host share routes and sharing helpers only), `entity.py`,
   `entity_note_relation.py`, `entity_rss_relation.py`
-- **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, and Pi's assistant `usage` with `timestamp + durationMs`. The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder stays `min(50% of the context window, 200k)` for every chat and is independent of the gate; Pi persists no context window, so it has neither reminder nor badge.
+- **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi`, `dsh` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, Pi's assistant `usage` with `timestamp + durationMs`, and dsh's final observed `step_end` counters (`dsh_request`, approximated: a retried step reads high). The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder stays `min(50% of the context window, 200k)` for every chat and is independent of the gate; Pi persists no context window, so it has neither reminder nor badge.
 - **Content pipelines**: `link.py`, `link_todo_relation.py`, `rss_feed.py`, `email.py`,
   `english_correction.py`, `english_word.py` (`/english/vocab`),
   `model_usage.py` (window reads `model-daily` / `model-hourly` /

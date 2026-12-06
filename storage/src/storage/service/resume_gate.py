@@ -65,7 +65,7 @@ _PROMPT_COUNTERS = ("input_tokens", "cache_read_tokens", "cache_creation_tokens"
 AGENTIC_BACKENDS = frozenset({"claude_code", "codex", "pi", "dsh"})
 # Persisted provenance values whose counters are prompt occupancy of the final
 # request. Every other explicit marker is newer untrusted evidence.
-_PROMPT_SOURCES = ("main_request", "codex_request", "pi_request")
+_PROMPT_SOURCES = ("main_request", "codex_request", "pi_request", "dsh_request")
 # The stored-row fallback predates provenance and exists only for this backend.
 _ROW_FALLBACK_BACKEND = "claude_code"
 
@@ -124,8 +124,8 @@ def effective_limit(bot_config):
     """The bot's own limit, else the global default for every agentic backend.
 
     Backend eligibility is the caller's: this stays keyed on the bot only, so
-    the same limit applies to a `claude_code`, `codex` or `pi` launch. `0`
-    disables the gate for that bot.
+    the same limit applies to a `claude_code`, `codex`, `pi` or `dsh` launch.
+    `0` disables the gate for that bot.
     """
     if bot_config is None:
         return None
@@ -251,8 +251,8 @@ def resolve_measurement(user_id: int, chat: Chat, *, session=None, pending_input
 
     Each backend reports the occupancy of the final request under its own
     provenance marker. The stored-row fallback exists only for legacy
-    `claude_code` chats; a Codex or Pi chat with no persisted request source is
-    unknown, and its turn delta is never used as context.
+    `claude_code` chats; a Codex, Pi or dsh chat with no persisted request
+    source is unknown, and its turn delta is never used as context.
     """
     if live_steer or not limit_applicable or chat.backend not in AGENTIC_BACKENDS or not chat.external_id:
         return UNKNOWN

@@ -50,6 +50,11 @@ from agent.claude_code import (
 from agent.input_ledger import InputLedger, SUBMITTED, native_input_uuid
 
 IMAGE_UNSUPPORTED = "dsh does not support image input"
+# `--json` bounds every string and key of a projected event to 8 KiB and the
+# whole line to 32 KiB, flagging the event with `truncated: true`; only the
+# terminal `final` is exempt. A tool payload over the cap reaches us cut, so
+# the result carries this marker instead of silently looking complete.
+TRUNCATION_SUFFIX = "[dsh output truncated: 8 KiB json cap]"
 
 PATCH_SUFFIX = ".dsh-patch.yml"
 MAX_COUNTER = 2_147_483_647
@@ -143,7 +148,15 @@ def _tool_error_text(error) -> str:
 
 
 class DshStreamConverter:
-    """Stateful NDJSON converter. Every committed block is one message."""
+    """Stateful NDJSON converter. Every committed block is one message.
+
+    Assistant text is held after the last tool boundary instead of emitted at
+    once: a bounded `text` event may be cut at 8 KiB, while the terminal
+    `final.text` is the lossless answer. A `tool_call` / `tool_result` /
+    `thinking` / `error` event flushes the held text (it is the answer so far,
+    and the next event starts a new block), and `final` replaces the held batch
+    with its own text when it carries one.
+    """
 
     def __init__(self, last_message_id: Optional[str] = None):
         self.last_message_id = last_message_id
@@ -157,6 +170,8 @@ class DshStreamConverter:
         # assistant message with any retried attempts, so this is one step's
         # spend, an approximation of the prompt occupancy closeout badges with;
         # dsh's exact meter (`dsh-token-meter`) is not in the headless JSON.
+        # `observed_at` is the `step_end` clock the resume gate ages this
+        # evidence by (todo 4618), never the turn start.
         self.request_usage: Optional[Dict] = None
         self._step_started: Dict[object, float] = {}
         self._tool_calls: Dict[str, Dict] = {}
@@ -166,6 +181,8 @@ class DshStreamConverter:
         # committed message, so a thinking block never becomes an empty
         # assistant bubble on its own (todo 4616).
         self._pending_reasoning: List[str] = []
+        # Assistant text since the last tool boundary, not yet committed.
+        self._pending_text: List[str] = []
 
     def _emit(self, msg: Message) -> Message:
         msg.parent_id = self.last_message_id
@@ -180,6 +197,15 @@ class DshStreamConverter:
         reasoning = "".join(self._pending_reasoning)
         self._pending_reasoning = []
         return reasoning
+
+    def _flush_text(self) -> List[Message]:
+        """Commit the held assistant text as one message, if any is held."""
+        if not self._pending_text:
+            return []
+        content = "".join(self._pending_text)
+        self._pending_text = []
+        self._saw_assistant_text = True
+        return [self._emit(self._assistant(content, reasoning=self._take_reasoning()))]
 
     def _assistant(self, content: str, tool_calls=None, reasoning: Optional[str] = None) -> Message:
         payload = {
@@ -216,12 +242,18 @@ class DshStreamConverter:
             "usage": usage,
         })
         if usage.get("usage_state") == "observed":
-            self.request_usage = usage
+            # The evidence's clock is this `step_end`; a resumed segment keeps
+            # it in the pending state, and closeout ages it from here.
+            self.request_usage = dict(usage, observed_at=get_utc_iso8601_timestamp())
         return []
 
     def _tool_call(self, obj: Dict) -> List[Message]:
+        messages = self._flush_text()
         call_id = obj.get("callId") or generate_message_id()
         tool = obj.get("tool") or "tool"
+        if obj.get("truncated"):
+            # The call itself still runs; only the arguments we persist are cut.
+            logger.warning("dsh tool call args truncated: tool={} call_id={}", tool, call_id)
         raw_input = obj.get("input")
         if isinstance(raw_input, str):
             try:
@@ -233,14 +265,16 @@ class DshStreamConverter:
         else:
             arguments = raw_input
         self._tool_calls[call_id] = {"name": tool, "arguments": arguments}
-        return [self._emit(self._assistant("", [{
+        messages.append(self._emit(self._assistant("", [{
             "id": call_id,
             "type": "function",
             "function": {"name": tool, "arguments": json.dumps(arguments)},
             "status": "approved",
-        }], reasoning=self._take_reasoning()))]
+        }], reasoning=self._take_reasoning())))
+        return messages
 
     def _tool_result(self, obj: Dict) -> List[Message]:
+        messages = self._flush_text()
         call_id = obj.get("callId")
         info = self._tool_calls.pop(call_id, {"name": "tool", "arguments": {}}) if call_id else {
             "name": "tool", "arguments": {}}
@@ -254,7 +288,11 @@ class DshStreamConverter:
         if obj.get("status") == "error":
             suffix = f"[dsh tool error] {_tool_error_text(obj.get('error'))}"
             content = f"{content.rstrip()}\n{suffix}" if content else suffix
-        return [self._emit(Message.from_dict({
+        if obj.get("truncated"):
+            # Last, so the marker is the suffix a reader checks for even when the
+            # cutoff already looks like a complete answer.
+            content = f"{content.rstrip()}\n{TRUNCATION_SUFFIX}" if content else TRUNCATION_SUFFIX
+        messages.append(self._emit(Message.from_dict({
             "role": "tool",
             "content": content,
             "timestamp": get_utc_iso8601_timestamp(),
@@ -263,7 +301,8 @@ class DshStreamConverter:
             "tool": info.get("name"),
             "arguments": info.get("arguments"),
             "tool_call_id": call_id,
-        }))]
+        })))
+        return messages
 
     def _final(self, obj: Dict) -> List[Message]:
         sid = obj.get("sessionId")
@@ -276,12 +315,17 @@ class DshStreamConverter:
             self.final_data = {"is_error": False, "result": text if isinstance(text, str) else ""}
         else:
             self.error_data = {"is_error": True, "result": error_text}
-        # `text` events already carried the answer; use final.text only when the
-        # turn produced none, mirroring agy's result fallback. A non-completed
-        # final may still carry a partial answer.
-        if isinstance(text, str) and text and not self._saw_assistant_text:
-            self._saw_assistant_text = True
-            messages.append(self._emit(self._assistant(text, reasoning=self._take_reasoning())))
+        # `final` is the only lossless event in the stream; the bounded `text`
+        # blocks that followed the last tool boundary are replaced by it rather
+        # than emitted twice. Without a terminal text, the held batch is all this
+        # turn has (a non-completed final may still carry a partial answer).
+        if isinstance(text, str) and text:
+            if self._pending_text or not self._saw_assistant_text:
+                self._pending_text = []
+                self._saw_assistant_text = True
+                messages.append(self._emit(self._assistant(text, reasoning=self._take_reasoning())))
+        else:
+            messages.extend(self._flush_text())
         return messages
 
     def process_line(self, line: str) -> List[Message]:
@@ -297,15 +341,16 @@ class DshStreamConverter:
         if event == "status":
             return self._status(obj)
         if event == "thinking":
+            # A new thinking block closes the answer text it follows.
+            messages = self._flush_text()
             text = obj.get("text")
             if isinstance(text, str) and text:
                 self._pending_reasoning.append(text)
-            return []
+            return messages
         if event == "text":
             text = obj.get("text")
             if isinstance(text, str) and text:
-                self._saw_assistant_text = True
-                return [self._emit(self._assistant(text, reasoning=self._take_reasoning()))]
+                self._pending_text.append(text)
             return []
         if event == "tool_call":
             return self._tool_call(obj)
@@ -314,6 +359,7 @@ class DshStreamConverter:
         if event == "final":
             return self._final(obj)
         if event == "result" and obj.get("is_error"):
+            messages = self._flush_text()
             # The shared detached launcher writes its own refusal record into
             # the same stdout file (missing work dir, disk floor). dsh itself
             # only emits `final` / `error`, so surface this rather than fall
@@ -323,14 +369,15 @@ class DshStreamConverter:
                 "is_error": True,
                 "result": result if isinstance(result, str) and result else "dsh launch failed",
             }
-            return []
+            return messages
         if event == "error":
+            messages = self._flush_text()
             message = obj.get("message")
             self.error_data = {
                 "is_error": True,
                 "result": message if isinstance(message, str) and message else "dsh failed",
             }
-            return []
+            return messages
         return []
 
 
@@ -339,7 +386,9 @@ def _dsh_pending_state(converter: DshStreamConverter) -> dict:
 
     Accumulated step usage, final-request occupancy and any terminal result
     ride along so a later segment neither loses the earlier steps nor reports a
-    completed turn as still running.
+    completed turn as still running. Held text and its reasoning ride along too:
+    they were not emitted by this segment, so dropping them would lose the
+    answer (or attach it to the wrong block) after the handoff.
     """
     return {
         "type": "dsh_pending",
@@ -347,6 +396,8 @@ def _dsh_pending_state(converter: DshStreamConverter) -> dict:
         "model": converter.model,
         "step_usages": list(converter.step_usages),
         "request_usage": converter.request_usage,
+        "pending_text": list(converter._pending_text),
+        "pending_reasoning": list(converter._pending_reasoning),
         "has_usable_output": converter.has_usable_output,
         "result_data": converter.final_data or converter.error_data,
     }
@@ -366,6 +417,12 @@ def _restore_dsh_pending(converter: DshStreamConverter, data) -> Optional[dict]:
     carried_usage = data.get("request_usage")
     if isinstance(carried_usage, dict):
         converter.request_usage = carried_usage
+    carried_text = data.get("pending_text")
+    if isinstance(carried_text, list):
+        converter._pending_text = [item for item in carried_text if isinstance(item, str)]
+    carried_reasoning = data.get("pending_reasoning")
+    if isinstance(carried_reasoning, list):
+        converter._pending_reasoning = [item for item in carried_reasoning if isinstance(item, str)]
     converter.has_usable_output = bool(data.get("has_usable_output")) or converter.has_usable_output
     carried_terminal = data.get("result_data")
     return carried_terminal if isinstance(carried_terminal, dict) else None
@@ -769,6 +826,15 @@ async def tail_dsh_output(
                 from agent.chat_target import close_owned_client
                 close_owned_client(client)
             return cancelled_result
+
+        # A segment that ends without a terminal event (a killed turn, a crash)
+        # still owes the answer text it held back for `final`; a deadline keeps
+        # it in the pending state for the next segment instead.
+        if exit_reason is None or exit_reason == "interrupted":
+            produced = converter._flush_text()
+            if produced and message_callback:
+                for msg in produced:
+                    message_callback(msg)
 
         # Steer success is decided by our own teardown: `_on_steer` only tears
         # down a turn that had no terminal result yet. The process exits 1 with

@@ -140,6 +140,15 @@ TOOL_SCOPE_NARROWED_ROWS = (
     ("tool-fs", "@deepseek-ai/dsh-tool-fs", (("applyPatch", False),)),
 )
 
+# Rows this host disables on every launch beyond the tool scope. They are
+# host-authoritative for the same reason: a bundle must not re-enable a call
+# the launch does not pay for.
+LAUNCH_DISABLED_ROWS = (
+    # dsh generates a session title with an extra first-prompt LLM call (a
+    # ~55 KB body with adaptive thinking); y-agent never reads it.
+    ("session-title-llm", "@deepseek-ai/dsh-session-title-first-prompt-llm"),
+)
+
 # The plugin rows the host wires into every launch, in insertion order, with
 # the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`). The
 # replay repair is host-owned and always first: it repairs the outbound request
@@ -841,6 +850,17 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -
     return lines
 
 
+def _disabled_rows(rows: Sequence[Tuple[str, str]]) -> List[str]:
+    lines: List[str] = []
+    for row_id, row_name in rows:
+        lines.extend([
+            f"- id: {row_id}",
+            f"  name: {json.dumps(row_name)}",
+            "  disabled: true",
+        ])
+    return lines
+
+
 def _tool_scope_rows() -> List[str]:
     """The host-generated rows that narrow dsh to the y-agent tool allowlist.
 
@@ -851,13 +871,7 @@ def _tool_scope_rows() -> List[str]:
     same host-authority rule as the route rows, and the same reason a template
     row naming a base plugin is rejected by `parse_launch_yaml`.
     """
-    lines: List[str] = []
-    for row_id, row_name in TOOL_SCOPE_DISABLED_ROWS:
-        lines.extend([
-            f"- id: {row_id}",
-            f"  name: {json.dumps(row_name)}",
-            "  disabled: true",
-        ])
+    lines: List[str] = _disabled_rows(TOOL_SCOPE_DISABLED_ROWS)
     for row_id, row_name, config in TOOL_SCOPE_NARROWED_ROWS:
         lines.extend([
             f"- id: {row_id}",
@@ -927,13 +941,13 @@ def render(
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
-    Route rows and the tool-scope rows are always host-generated. Whether a
-    plugin is inserted is the launch's own decision (the usage normalizer only
-    on the OpenRouter route); the template supplies the banner and an optional
-    system-prompt section whose `{name}` slots are expanded from the launch
-    parameters. That section is also handed to the prompt plugin as its `text`
-    config, which is how the prompt prose reaches the model without living in
-    the plugin source.
+    Route rows, the tool-scope rows and the launch-disabled rows are always
+    host-generated. Whether a plugin is inserted is the launch's own decision
+    (the usage normalizer only on the OpenRouter route); the template supplies
+    the banner and an optional system-prompt section whose `{name}` slots are
+    expanded from the launch parameters. That section is also handed to the
+    prompt plugin as its `text` config, which is how the prompt prose reaches
+    the model without living in the plugin source.
 
     An invalid bundle never fails the launch. Its prose (banner, section) is
     skipped, and every plugin is kept only when it passes on its own, so a bad
@@ -989,10 +1003,14 @@ def render(
     # plugin without a text and so without a section.
     args["bash_section"] = DEFAULT_BASH_SECTION
     section = _expand_slots(_section_text(directives), args)
-    # Route and tool-scope rows are host-generated; the template never adds a
-    # row (`parse_launch_yaml` refuses one). Both routes and the base patch get
-    # the same tool scope.
-    lines = _route_rows(model, effort, openrouter) + _tool_scope_rows()
+    # Route, tool-scope and launch-disabled rows are host-generated; the
+    # template never adds a row (`parse_launch_yaml` refuses one). Both routes
+    # and the base patch get the same rows.
+    lines = (
+        _route_rows(model, effort, openrouter)
+        + _tool_scope_rows()
+        + _disabled_rows(LAUNCH_DISABLED_ROWS)
+    )
     present = {plugin.id for plugin in bundle.plugins}
     wired = [
         role_id for role_id in PLUGIN_ROLES

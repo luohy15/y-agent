@@ -1542,11 +1542,11 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
     should be replaced by it. The step's own counters also go to the
     `cumulative_*` session-spend fields.
 
-    `context_usage_source` stays unset: that is the trusted prompt-occupancy
-    marker the resume gate and the handoff reminder read through
-    `prompt_tokens()`. The badge is display only and numbers
-    `used_tokens()`, so neither depends on the approximation. The handoff
-    reminder stays silent on a dsh chat for the same reason.
+    The same final observed step is the `dsh_request` provenance the resume
+    gate and the handoff reminder read through `prompt_tokens()` (todo 4618),
+    aged from that `step_end` rather than the turn start. An unobserved
+    closeout leaves the previous provenance in place rather than faking a
+    measurement from the turn delta.
     """
     from storage.entity.dto import Message
     from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
@@ -1589,6 +1589,18 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
             fresh.cumulative_output_tokens = usage.get("output_tokens")
             fresh.cumulative_cache_read_input_tokens = usage.get("cache_read_tokens")
             fresh.cumulative_cache_creation_input_tokens = usage.get("cache_creation_tokens")
+        request_usage = dsh_turn.get("request_usage")
+        observed_at = request_usage.get("observed_at") if isinstance(request_usage, dict) else None
+        if (
+            isinstance(request_usage, dict)
+            and request_usage.get("usage_state") == "observed"
+            and isinstance(observed_at, str)
+            and observed_at
+        ):
+            # This turn's own final-step evidence is the prompt occupancy the
+            # gate may trust; age it from the step_end that observed it.
+            fresh.context_usage_source = "dsh_request"
+            fresh.context_usage_requested_at = observed_at
     if result.get("status") == "error":
         error_text = (result_data.get("result") if isinstance(result_data, dict) else None) or "DeepSeek Harness exited with an error."
         if fresh.external_id and _dsh_missing_session(error_text):

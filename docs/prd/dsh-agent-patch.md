@@ -59,6 +59,7 @@ and the following turn picks up a publish.
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file` / `thinking` / `effort`) | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
+| the launch-disabled rows (`session-title-llm`, todo 4618) | (none: a template row is rejected) |
 | validating every bundle before it is staged; the bundle-less base patch and the host-owned plugins | prose that travels as `config.text` |
 
 A template line naming a route id or directive is rejected
@@ -78,6 +79,13 @@ goal / todo / web rows) and `TOOL_SCOPE_NARROWED_ROWS` (`tool-bash`
 `bash edit glob grep read read_image skill write`. A template row is refused by
 `parse_launch_yaml`, and the bundle-less base patch carries the same rows, so a
 published bundle can change prose and plugins but never the tool surface.
+
+Beyond the tool scope, `LAUNCH_DISABLED_ROWS` disables `session-title-llm`
+(`@deepseek-ai/dsh-session-title-first-prompt-llm`) on every launch (todo
+4618). dsh would otherwise spend an extra first-prompt LLM call (a ~55 KB body
+with adaptive thinking) generating a session title y-agent never reads. These
+rows are host-emitted like the tool scope, so a bundle cannot re-enable the
+call.
 
 Plugin policy (`dsh_overrides.check_plugin`) fails closed on a bare npm import
 (the node has no package root there, so dsh would fail the install), a dynamic
