@@ -50,7 +50,8 @@ MCP_PREFIX = "y-mcp-"
 ATTEMPT_SUFFIXES = (
     ".stdin", ".stdout", ".stderr", ".exit", ".model-catalog.json",
     ".dsh-patch.yml", ".killed", ".claude-ec", ".codex-home", "-images",
-    "-steer", "-steer.mjs", "-prompt.mjs",
+    "-steer", "-steer.mjs", "-prompt.mjs", "-openrouter.mjs",
+    "-openrouter-cost.jsonl",
 )
 
 

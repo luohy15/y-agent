@@ -670,8 +670,17 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `cc-<chat_id>-openrouter.mjs`), wraps the turn's fetch and rewrites
   OpenRouter's null `cache_read_input_tokens` /
   `cache_creation_input_tokens` to 0 on that route's Messages event stream
-  (dsh still rejects null through 0.2.3-alpha.3); the provider route, request
-  shape and cache accounting are otherwise unchanged. The env carries
+  (dsh still rejects null through 0.2.3-alpha.3). The same plugin also supplies
+  what the dsh adapter drops on that route (todo 4597): it adds
+  `x-session-id: <chat_id>` to every Messages request (the same key todo 4585
+  sets for claude_code, so `y todo usage` can group the chat's provider cost)
+  and appends each billed request's reported `cost` to a per-chat spool
+  `/tmp/cc-<chat_id>-openrouter-cost.jsonl`. `session_id` / `cost_file` are
+  host-rendered plugin config; `dsh_openrouter.install` truncates the spool at
+  every launch, and closeout reads it so the turn's step rows carry the real
+  total (`cost_basis='real'`, apportioned by billable tokens) instead of a
+  catalog estimate. The provider route, request shape and cache accounting are
+  otherwise unchanged. The env carries
   `DEEPSEEK_BASE_URL` (Anthropic Messages root),
   `DEEPSEEK_API_KEY`, `DSH_HOME` (absolute default `/Users/roy/luohy15/agent/dsh`,
   overridable through `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`.

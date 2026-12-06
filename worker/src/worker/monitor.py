@@ -532,7 +532,7 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                     if agy_turn:
                         _rollup_agy_usage(user_id, chat_id)
                 elif backend_type == "dsh":
-                    dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc)
+                    dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc, client)
                     _record_dsh_turn_usage(user_id, fresh, dsh_turn)
                     if dsh_turn:
                         _rollup_dsh_usage(user_id, chat_id)
@@ -553,7 +553,7 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc)
             dsh_turn = None
             if backend_type == "dsh":
-                dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc)
+                dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc, client)
 
             def _apply_metadata(chat):
                 try:
@@ -917,20 +917,25 @@ def _rollup_agy_usage(user_id: int, chat_id: str) -> None:
         logger.warning("agy usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
-def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict):
-    """Turn delta, final-request occupancy and step rows for one dsh launch.
+def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict, client):
+    """Turn delta, final-request occupancy, step rows and reported cost for one dsh launch.
 
     Every launch that produced output is one observed Request, whatever its
     terminal status. The delta is the sum of the `step_end` usages the tail
     collected; a missing identity or an output-less launch returns None and
     leaves the stored badge alone. `step_usages` is carried so the ledger can
     write one row per step instead of a turn-level row.
+
+    `reported_cost_usd` is read from the node's per-chat cost spool, where the
+    OpenRouter usage plugin appends each billed request (todo 4597); None when
+    the route reported no cost and the ledger keeps its catalog estimate.
     """
     if not (result.get("has_usable_output") or proc.get("has_usable_output")):
         return None
     try:
         from datetime import datetime, timezone
         from agent.dsh import sum_step_usage
+        from agent.dsh_openrouter import read_reported_cost
         from storage.service import bot_config
 
         # A hard timeout with no tail view carries the last segment's step usage
@@ -964,10 +969,16 @@ def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
             request_usage = pending.get("request_usage")
         if not isinstance(request_usage, dict) or request_usage.get("usage_state") != "observed":
             request_usage = None
+        # The spool is truncated at every launch, so its lines belong to this
+        # turn; the launch instant is only a clock-skew-tolerant backstop.
+        reported_cost = read_reported_cost(
+            client, chat_id, since_ms=int(started_at * 1000) - 60_000,
+        )
         return {
             "delta": delta,
             "request_usage": request_usage,
             "step_usages": steps,
+            "reported_cost_usd": reported_cost,
             "usage_state": delta.get("usage_state", "missing"),
             "session_id": session_id,
             "model": model,
@@ -1003,6 +1014,7 @@ def _record_dsh_turn_usage(user_id: int, chat, dsh_turn):
         model_request_usage.record_steps(
             user_id, chat.id, "dsh", dsh_turn["model"],
             dsh_turn["requested_at"], dsh_turn["started_at"], dsh_turn["step_usages"],
+            reported_cost_usd=dsh_turn.get("reported_cost_usd"),
         )
     except Exception as exc:
         logger.warning("dsh usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
@@ -1770,9 +1782,15 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
 
     # 1. Kill tmux session on the node
     user_id = proc["user_id"]
+    client = None
+    dsh_turn = None
     try:
         node = layout(user_id, proc.get("target_id") or "default", allow_disabled=True)
         client = ssh_pool.get_or_create(node) if ssh_pool else None
+        if proc.get("backend_type") == "dsh":
+            # Read the reported-cost spool before the terminal cleanup below
+            # removes it (todo 4597).
+            dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result or {}, proc, client)
         if client:
             from agent.detach import _tmux_kill_cmd, attempt_artifact_cleanup_cmd, reset_attempt_logs_shell
             client.exec_command(
@@ -1801,7 +1819,6 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
             if agy_turn:
                 _rollup_agy_usage(user_id, chat_id)
         elif proc.get("backend_type") == "dsh":
-            dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result or {}, proc)
             _record_dsh_turn_usage(user_id, fresh, dsh_turn)
             if dsh_turn:
                 _rollup_dsh_usage(user_id, chat_id)

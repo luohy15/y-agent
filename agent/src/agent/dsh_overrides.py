@@ -7,8 +7,8 @@ worker loads at launch time (from the `agent` module, cached per owner), and
 this module turns that bundle into the launch files. The host ships no built-in
 bundle: when no bundle is reachable the launch renders the host-generated base
 patch (route rows, no banner or system-prompt section) plus the two plugins the
-host owns, the OpenRouter cache-counter normalizer and the cross-model replay
-repair:
+host owns, the OpenRouter usage plugin (cache-counter normalization, session
+affinity and the reported-cost spool) and the cross-model replay repair:
 
   launch template   declarative text generation. The host owns the route
                     (provider, model, thinking policy, reasoning effort) and
@@ -56,6 +56,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from loguru import logger
+
+from agent import dsh_openrouter
 
 # The launch patch's two host-authoritative rows. A template line naming either
 # id is a route override, not text, and is rejected.
@@ -627,14 +629,17 @@ def schema_check(bundle: DshOverrides) -> List[str]:
 
 
 def host_openrouter_plugin() -> Optional[PluginBundle]:
-    """The host's own OpenRouter normalization plugin, read beside this module.
+    """The host's own OpenRouter usage plugin, read beside this module.
 
     This is the only resource the host keeps a copy of: without it an
     OpenRouter-routed dsh turn fails on the provider's null cache counters
-    before any text arrives. The bytes are the same as the module's
-    `overrides/plugins/dsh_openrouter_plugin.mjs`.
+    before any text arrives, and it also carries the session-affinity header
+    and the reported-cost spool (todo 4597). The bytes are the same as the
+    module's `overrides/plugins/dsh_openrouter_plugin.mjs`.
     """
-    return _read_host_plugin(FALLBACK_PLUGIN_ID, FALLBACK_PLUGIN_FILE)
+    return _read_host_plugin(
+        FALLBACK_PLUGIN_ID, FALLBACK_PLUGIN_FILE, ("net:fetch", "fs:spool"),
+    )
 
 
 def ensure_openrouter_plugin(bundle: DshOverrides) -> Tuple[DshOverrides, bool]:
@@ -701,7 +706,8 @@ def host_replay_plugin() -> Optional[PluginBundle]:
 
 
 @lru_cache(maxsize=8)
-def _read_host_plugin(plugin_id: str, filename: str) -> Optional[PluginBundle]:
+def _read_host_plugin(plugin_id: str, filename: str,
+                      capabilities: Tuple[str, ...] = ("net:fetch",)) -> Optional[PluginBundle]:
     try:
         source = (FALLBACK_PLUGIN_DIR / filename).read_text(encoding="utf-8")
     except OSError:
@@ -711,7 +717,7 @@ def _read_host_plugin(plugin_id: str, filename: str) -> Optional[PluginBundle]:
         id=plugin_id,
         filename=filename,
         source=source,
-        capabilities=("net:fetch",),
+        capabilities=capabilities,
         plugins_dir="plugins",
     )
 
@@ -767,6 +773,15 @@ def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, s
     """The host-decided config of one wired plugin row."""
     if role_id == "y-agent-steer":
         return {"dir": spool_dir(chat_id)}
+    if role_id == "dsh-openrouter-usage":
+        # The plugin's own identifiers are host-rendered, never bundle text:
+        # the chat id becomes the provider's `x-session-id`, and the spool is
+        # the per-chat file this launch's closeout reads (todo 4597).
+        cid = chat_id or ""
+        return {
+            "session_id": json.dumps(cid),
+            "cost_file": json.dumps(dsh_openrouter.cost_path(cid) if cid else ""),
+        }
     if role_id == "y-agent-prompt" and section:
         # The section prose rides the patch as the plugin's `text` config, so
         # it is written by the bundle and the plugin carries no wording.

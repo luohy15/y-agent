@@ -11,7 +11,8 @@ status: implemented
 A `dsh` turn starts with a `--patch` file: a YAML launch patch naming the
 provider, model and reasoning effort, plus three module-owned Cordis plugin
 sources that y-agent inserts into that same patch (prompt section, live steer,
-OpenRouter cache-counter normalization). All of it used to live inside the
+OpenRouter cache-counter normalization with session affinity and reported-cost
+spooling). All of it used to live inside the
 deployed `y-agent` tree — the patch as a Python string builder, the plugins as
 `.mjs` files beside the backend. A fourth plugin, the cross-model replay repair
 (todo 4599), is host-owned from the start and never comes from the bundle.
@@ -56,7 +57,7 @@ and the following turn picks up a publish.
 | Host-owned | Module-owned |
 | --- | --- |
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
-| when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory | the plugin sources and their declared capabilities |
+| when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file`) | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
 | validating every bundle before it is staged; the bundle-less base patch and the host-owned plugins | prose that travels as `config.text` |
 
@@ -100,10 +101,17 @@ arrives, so when the module bundle is unavailable, or its
 `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes its
 own copy of those bytes into the patch (staged as
 `cc-<chat_id>-openrouter.mjs`) and logs the same `dsh_overrides_unavailable`
-warning. There is no fallback for the prompt or steer plugins: without the
-module, those are simply absent, and a mid-turn message ends the turn and
-closeout relaunches it, the pre-plugin behavior. The host does not fail the
-launch on a missing bundle.
+warning. The same plugin also supplies what the dsh adapter omits (todo 4597):
+it adds `x-session-id` to every Messages request on that route, and appends
+each billed request's reported `cost` to a per-chat spool
+(`/tmp/cc-<chat_id>-openrouter-cost.jsonl`). Both values are host-rendered
+config (`session_id`, `cost_file`), never bundle text; `dsh_openrouter.install`
+truncates the spool at every launch, and closeout reads it to record the turn's
+real cost in `model_request_usage` (`cost_basis='real'`, apportioned across the
+turn's step rows). There is no fallback for the prompt or steer plugins:
+without the module, those are simply absent, and a mid-turn message ends the
+turn and closeout relaunches it, the pre-plugin behavior. The host does not
+fail the launch on a missing bundle.
 
 **The cross-model replay repair is unconditional and host-owned** (todo 4599).
 dsh 0.2.2-rc.5 keeps a thinking block's `signature` only when the stored
@@ -198,7 +206,10 @@ before the first dsh turn is expected to carry the prompt and steer plugins.
   transport) skips its prose and keeps each valid plugin rather than failing
   the launch.
 - The agent layer no longer ships the former built-in bundle copy; the
-  OpenRouter fallback bytes equal the module's `a94dca1` plugin.
+  OpenRouter fallback bytes equal the module's `a94dca1` plugin. (Todo 4597
+  changed both copies together: the fallback stays byte-identical to the
+  module's `dsh_openrouter_plugin.mjs` and now also carries the
+  `x-session-id` header and the cost spool.)
 
 ## Out of scope
 

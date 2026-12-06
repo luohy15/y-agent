@@ -56,11 +56,13 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
               model: str, request_id: str, chat_id: str | None = None,
               input_tokens=None, output_tokens=None, cache_read_tokens=None,
               cache_write_tokens=None, duration_ms=None, estimate: bool = True,
-              catalog: dict | None = None,
+              reported_cost_usd=None, catalog: dict | None = None,
               aliases: dict | None = None) -> dict | None:
     """One normalized ledger row, or None when required identity is unusable.
 
-    A NULL counter stays NULL. `estimate=False` records cost `unknown` without
+    A NULL counter stays NULL. `reported_cost_usd` is a provider-reported cost
+    (todo 4597): it is recorded verbatim with `cost_basis='real'`, replacing
+    the catalog estimate. `estimate=False` records cost `unknown` without
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
     the bare catalog id before pricing. `duration_ms` is a locally derived
     per-request duration when the source can derive one (todo 4577).
@@ -77,7 +79,10 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     }
     cost_usd = None
     cost_basis = "unknown"
-    if estimate:
+    if reported_cost_usd is not None:
+        cost_usd = reported_cost_usd
+        cost_basis = "real"
+    elif estimate:
         cost_usd = model_pricing.estimate_cost_usd(
             model,
             counters["input_tokens"],
@@ -218,13 +223,52 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
     return record_rows([row])
 
 
+def _apportion_cost(total: float, steps: list[dict]) -> list[float]:
+    """Split a reported turn cost across step rows by billable tokens.
+
+    A step's weight is input + output + cache read + cache write. The last row
+    takes the remainder so the rows sum to `total` exactly. With no counter
+    anywhere (nothing to weigh by), the first row carries the whole total
+    rather than dropping a real billed cost.
+    """
+    if not steps:
+        return []
+    weights = []
+    for step in steps:
+        usage = step.get("usage") if isinstance(step.get("usage"), dict) else {}
+        weight = 0
+        for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"):
+            value = usage.get(name)
+            if type(value) is int and value > 0:
+                weight += value
+        weights.append(weight)
+    total_weight = sum(weights)
+    if total_weight <= 0:
+        return [total] + [0.0] * (len(steps) - 1)
+    shares = []
+    assigned = 0.0
+    for index, weight in enumerate(weights):
+        if index == len(weights) - 1:
+            shares.append(total - assigned)
+        else:
+            share = total * weight / total_weight
+            shares.append(share)
+            assigned += share
+    return shares
+
+
 def record_steps(user_id: int, chat_id: str, backend: str, model: str,
-                 requested_at, started_at, steps: list[dict]) -> int:
+                 requested_at, started_at, steps: list[dict],
+                 reported_cost_usd: float | None = None) -> int:
     """One ledger row per dsh step (todo 4579).
 
     dsh reports usage per step, so the step is the request: each row carries
     that step's counters and wall-clock duration. Public user, source and the
     catalog/alias map are resolved once per turn.
+
+    `reported_cost_usd` is the provider-reported turn total (todo 4597): each
+    row's cost becomes real, apportioned by billable tokens, instead of a
+    catalog estimate. Without it, costs stay estimates.
     """
     public = _public_user_id(user_id)
     if not public:
@@ -232,10 +276,11 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
     source = _source_for_chat(user_id, chat_id)
     catalog = model_pricing.fetch_catalog()
     aliases = used_aliases(catalog)
+    valid = [step for step in steps or () if isinstance(step, dict)]
+    shares = (_apportion_cost(reported_cost_usd, valid)
+              if reported_cost_usd is not None else [None] * len(valid))
     rows = []
-    for step in steps or ():
-        if not isinstance(step, dict):
-            continue
+    for step, share in zip(valid, shares, strict=True):
         usage = step.get("usage") if isinstance(step.get("usage"), dict) else {}
         turn = step.get("turn")
         index = step.get("step")
@@ -253,6 +298,7 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
             cache_read_tokens=usage.get("cache_read_tokens"),
             cache_write_tokens=usage.get("cache_creation_tokens"),
             duration_ms=step.get("duration_ms"),
+            reported_cost_usd=share,
             catalog=catalog,
             aliases=aliases,
         ))
