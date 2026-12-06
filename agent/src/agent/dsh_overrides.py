@@ -1,13 +1,14 @@
 """Host-validated dsh launch overrides (todo 4598, S1).
 
-The dsh launch patch and its three Cordis plugins used to be Python string
-builders and files inside the deployed agent tree, so any prose change needed a
+The dsh launch patch and its Cordis plugins used to be Python string builders
+and files inside the deployed agent tree, so any prose change needed a
 y-agent redeploy. The bytes now come from an `overrides` bundle that the
 worker loads at launch time (from the `agent` module, cached per owner), and
 this module turns that bundle into the launch files. The host ships no built-in
-copy: when no bundle is reachable the launch renders the host-generated base
-patch (route rows, no banner or system-prompt section) plus the one plugin the
-host keeps, the OpenRouter cache-counter normalizer:
+bundle: when no bundle is reachable the launch renders the host-generated base
+patch (route rows, no banner or system-prompt section) plus the two plugins the
+host owns, the OpenRouter cache-counter normalizer and the cross-model replay
+repair:
 
   launch template   declarative text generation. The host owns the route
                     (provider, model, thinking policy, reasoning effort) and
@@ -27,6 +28,12 @@ The host keeps the mechanism and its safety rules:
   bundle-less base patch, and a template row naming a base plugin is rejected
   by `parse_launch_yaml`. A bundle may change prose and plugins, never the
   tool surface.
+* **The replay repair is host-owned on every launch.** dsh 0.2.2-rc.5 sends a
+  thinking block without its `signature` whenever a session is replayed under
+  another model, which the provider rejects before any text. The host always
+  inserts `dsh-replay-repair` from its own bytes (replacing a bundle-declared
+  copy) on both routes and in the bundle-less base patch, so a bundle cannot
+  skip or weaken it.
 * **Paths are host-chosen.** The patch and its plugins are staged in the
   directory the dsh loader anchors `./` plugin names at; the bundle supplies
   content only, never a filename or a path.
@@ -118,22 +125,36 @@ TOOL_SCOPE_NARROWED_ROWS = (
 )
 
 # The plugin rows the host wires into every launch, in insertion order, with
-# the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`).
+# the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`). The
+# replay repair is host-owned and always first: it repairs the outbound request
+# on both routes and in the bundle-less base patch.
 PLUGIN_ROLES = {
+    "dsh-replay-repair": "replay",
     "dsh-openrouter-usage": "openrouter",
     "y-agent-steer": "steer",
     "y-agent-prompt": "prompt",
 }
+# The plugins a module bundle must supply. The replay repair is never required
+# from the bundle: the host always substitutes its own bytes, so a bundle that
+# omits (or ships) it is neither missing a role nor trusted with the repair.
+BUNDLE_PLUGIN_ROLES = ("dsh-openrouter-usage", "y-agent-steer", "y-agent-prompt")
 # Only the OpenRouter route inserts the usage normalizer.
 ROUTE_GATED_ROLES = frozenset({"dsh-openrouter-usage"})
 
-# The one bundle resource the host also keeps (todo 4598 no-defaults decision):
+# The bundle resource the host also keeps (todo 4598 no-defaults decision):
 # an OpenRouter-routed dsh turn fails before any text when the provider's null
 # cache counters are not normalized, so a missing or invalid
-# `dsh-openrouter-usage` plugin is replaced by this host copy. Nothing else has
-# a host fallback.
+# `dsh-openrouter-usage` plugin is replaced by this host copy.
 FALLBACK_PLUGIN_ID = "dsh-openrouter-usage"
 FALLBACK_PLUGIN_FILE = "openrouter_usage_plugin.mjs"
+
+# The replay repair the host always inserts (todo 4599). dsh 0.2.2-rc.5 drops a
+# thinking block's `signature` when the session was written under another model,
+# and the provider rejects the whole request; the normalization is launch
+# safety, not prose, so the host owns the bytes on every route.
+REPLAY_PLUGIN_ID = "dsh-replay-repair"
+REPLAY_PLUGIN_FILE = "replay_repair_plugin.mjs"
+
 FALLBACK_PLUGIN_DIR = Path(__file__).with_name("dsh_fallback")
 
 # Every plugin capability a bundle may declare. Anything else (process spawn,
@@ -310,7 +331,7 @@ def bundle_from_json(
     # The route rows already point at every wired plugin by its host-chosen
     # name, so a bundle that omits one would launch without that plugin.
     present = {plugin.id for plugin in plugins}
-    for role_id in PLUGIN_ROLES:
+    for role_id in BUNDLE_PLUGIN_ROLES:
         if role_id not in present:
             codes.append(f"plugin_missing:{role_id}")
     version = manifest.get("version")
@@ -605,7 +626,6 @@ def schema_check(bundle: DshOverrides) -> List[str]:
     return codes
 
 
-@lru_cache(maxsize=1)
 def host_openrouter_plugin() -> Optional[PluginBundle]:
     """The host's own OpenRouter normalization plugin, read beside this module.
 
@@ -614,27 +634,17 @@ def host_openrouter_plugin() -> Optional[PluginBundle]:
     before any text arrives. The bytes are the same as the module's
     `overrides/plugins/dsh_openrouter_plugin.mjs`.
     """
-    try:
-        source = (FALLBACK_PLUGIN_DIR / FALLBACK_PLUGIN_FILE).read_text(encoding="utf-8")
-    except OSError:
-        logger.warning("dsh overrides: host OpenRouter fallback missing")
-        return None
-    return PluginBundle(
-        id=FALLBACK_PLUGIN_ID,
-        filename="dsh_openrouter_plugin.mjs",
-        source=source,
-        capabilities=("net:fetch",),
-        plugins_dir="plugins",
-    )
+    return _read_host_plugin(FALLBACK_PLUGIN_ID, FALLBACK_PLUGIN_FILE)
 
 
 def ensure_openrouter_plugin(bundle: DshOverrides) -> Tuple[DshOverrides, bool]:
     """Replace a missing or invalid `dsh-openrouter-usage` with the host copy.
 
-    Returns `(bundle, used_fallback)`. The host fallback is the only plugin it
-    keeps: the prompt and steer plugins have no host copy, so an unavailable
+    Returns `(bundle, used_fallback)`. This is the only *conditional* host
+    fallback: the prompt and steer plugins have no host copy, so an unavailable
     module leaves them out of the launch entirely. A valid module-supplied
-    plugin is never replaced.
+    plugin is never replaced. The replay repair is separate and unconditional
+    (`ensure_replay_plugin`).
     """
     declared = {plugin.filename for plugin in bundle.plugins}
     for plugin in bundle.plugins:
@@ -653,6 +663,57 @@ def ensure_openrouter_plugin(bundle: DshOverrides) -> Tuple[DshOverrides, bool]:
         version=bundle.version,
         placeholder=bundle.placeholder,
     ), True
+
+
+def ensure_replay_plugin(bundle: DshOverrides) -> DshOverrides:
+    """Replace any bundle-declared replay plugin with the host copy.
+
+    The repair runs on the wire, so every launch needs it on both routes and in
+    the bundle-less base patch. A bundle that ships the same id is replaced
+    outright rather than trusted: its bytes can skip or weaken a normalization
+    the turn depends on. A missing host copy leaves the bundle as it is, and
+    the launch still runs (the pre-todo-4599 behavior).
+    """
+    fallback = host_replay_plugin()
+    if fallback is None:
+        return bundle
+    plugins = tuple(
+        plugin for plugin in bundle.plugins if plugin.id != REPLAY_PLUGIN_ID
+    ) + (fallback,)
+    return DshOverrides(
+        launch_yaml=bundle.launch_yaml,
+        plugins=plugins,
+        source=bundle.source,
+        version=bundle.version,
+        placeholder=bundle.placeholder,
+    )
+
+
+def host_replay_plugin() -> Optional[PluginBundle]:
+    """The host's own cross-model replay repair, read beside this module.
+
+    dsh 0.2.2-rc.5 serializes a replayed thinking block without its
+    `signature` when the stored message's model differs from the request's, and
+    the provider rejects the whole Messages request. Dropping those blocks is
+    the upstream fix this host carries until dsh does it itself.
+    """
+    return _read_host_plugin(REPLAY_PLUGIN_ID, REPLAY_PLUGIN_FILE)
+
+
+@lru_cache(maxsize=8)
+def _read_host_plugin(plugin_id: str, filename: str) -> Optional[PluginBundle]:
+    try:
+        source = (FALLBACK_PLUGIN_DIR / filename).read_text(encoding="utf-8")
+    except OSError:
+        logger.warning("dsh overrides: host plugin missing: {}", plugin_id)
+        return None
+    return PluginBundle(
+        id=plugin_id,
+        filename=filename,
+        source=source,
+        capabilities=("net:fetch",),
+        plugins_dir="plugins",
+    )
 
 
 def plugin_allowlist() -> Dict[str, Any]:
@@ -767,12 +828,13 @@ def _tool_scope_rows() -> List[str]:
 
 
 def empty_bundle() -> DshOverrides:
-    """The host-generated base patch, before the OpenRouter fallback is added.
+    """The host-generated base patch, before the host-owned plugins are added.
 
     This is what a launch starts from when no module bundle is available (todo
     4598 no-defaults decision, superseding D8's built-in copy).
-    `ensure_openrouter_plugin` adds the one host-kept plugin; `render` omits
-    the whole `insert:` block when there is no plugin to wire, and the
+    `ensure_replay_plugin` always adds the replay repair and
+    `ensure_openrouter_plugin` adds the usage normalizer when needed; `render`
+    omits the whole `insert:` block when there is no plugin to wire, and the
     `unavailable` source also suppresses the banner and prompt section.
     """
     return DshOverrides(launch_yaml=DEFAULT_PLACEHOLDER, source="unavailable")
@@ -843,8 +905,9 @@ def render(
         raise ValueError("bundle_invalid")
     codes = schema_check(bundle)
     if codes:
-        # Keep every role plugin that is clean on its own; the template's prose
-        # is dropped by rendering the bare `# y-dsh:model` line as its template.
+        # Keep every role plugin that is clean on its own (the two host-owned
+        # plugins included); the template's prose is dropped by rendering the
+        # bare `# y-dsh:model` line as its template.
         logger.warning(
             "dsh overrides: bundle rejected, prose skipped, invalid plugins dropped: {}",
             codes,
@@ -863,8 +926,9 @@ def render(
         )
     if bundle.source == "unavailable":
         # The host base patch has no authored banner or prose to carry; only
-        # the route rows (and the one fallback plugin on the OpenRouter route)
-        # are rendered.
+        # the route rows (and the host-owned plugins: the always-present replay
+        # repair, plus the usage normalizer on the OpenRouter route) are
+        # rendered.
         parsed: Dict[str, Any] = {"comments": [], "directives": {}}
     else:
         parsed = _template(bundle)

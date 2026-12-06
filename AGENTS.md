@@ -370,9 +370,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   The UI-less `agent` module is the one exception to "domain data only": it
   ships the dsh launch-override bundle (`overrides/launch.yml` + `plugins/*.mjs`),
   owns no table and has no panel, and the host keeps every safety rule around
-  it (`agent/src/agent/dsh_overrides.py`; its only host-owned fallback is the
-  OpenRouter normalization plugin). Publish it after the v43 host; a prose or
-  plugin edit is `y module publish agent` and applies at the next dsh launch.
+  it (`agent/src/agent/dsh_overrides.py`; its host-owned plugins are the
+  OpenRouter normalization fallback and the cross-model replay repair). Publish
+  it after the v43 host; a prose or plugin edit is `y module publish agent` and
+  applies at the next dsh launch.
   See `docs/prd/dsh-agent-patch.md`.
 - **API latency monitoring** — an outer pure-ASGI middleware records one bounded,
   privacy-safe event per eligible API attempt, including final streaming duration and
@@ -611,8 +612,9 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `thinking: disabled` and `reasoningEffort: off` and omits the requested
   effort, because OpenRouter rejects an enabled thinking block without
   `budget_tokens`; the official DeepSeek route keeps the effort unchanged.
-  The launch patch text and the three plugins it inserts are **not**
-  host-owned source since todo 4598: they come from the `agent` module's
+  The launch patch text and the three module-owned Cordis plugins it inserts
+  are **not** host-owned source since todo 4598: they come from the `agent`
+  module's
   `overrides/` bundle, loaded at each launch and cached per owner for 60s, so
   a prose or plugin change is `y module publish agent` and applies at the
   **next launch** (closeout relaunch, steer-fallback relaunch, or a new chat)
@@ -648,11 +650,17 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   A missing, disabled or **non-maintainer** read renders the host-generated
   base patch (route and tool-scope rows only: no banner, no prompt section,
   no prompt or steer plugin), logged as `dsh_overrides_unavailable` rather
-  than failing the launch. The **one** host-owned fallback is the OpenRouter normalization
-  plugin: when the module bundle is unavailable, or its
-  `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes
+  than failing the launch. The OpenRouter normalization plugin is the only
+  *conditional* host-owned fallback: when the module bundle is unavailable, or
+  its `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes
   its own copy of those bytes (staged as `cc-<chat_id>-openrouter.mjs`) so an
-  OpenRouter-routed turn does not fail on null cache counters. An invalid
+  OpenRouter-routed turn does not fail on null cache counters. The cross-model
+  replay repair (`dsh-replay-repair`, staged as `cc-<chat_id>-replay.mjs`) is
+  host-owned *unconditionally* (todo 4599): every launch, on both routes and
+  the base patch, carries the host bytes, replacing a bundle-declared copy, and
+  drops assistant thinking blocks whose `signature` the replay cannot provide,
+  so a session resumed after a bot model change no longer fails with
+  `Invalid Anthropic Messages API request`. An invalid
   bundle keeps the renderer's long-standing behavior: invalid prose skipped,
   each valid plugin kept, logged as `dsh_overrides_invalid`. The worker reads
   the active version's `api.zip` from the shared bucket under the same

@@ -9,11 +9,12 @@ status: implemented
 ## Problem
 
 A `dsh` turn starts with a `--patch` file: a YAML launch patch naming the
-provider, model and reasoning effort, plus three Cordis plugin sources that
-y-agent inserts into that same patch (prompt section, live steer, OpenRouter
-cache-counter normalization). All of it used to live inside the deployed
-`y-agent` tree — the patch as a Python string builder, the plugins as `.mjs`
-files beside the backend.
+provider, model and reasoning effort, plus three module-owned Cordis plugin
+sources that y-agent inserts into that same patch (prompt section, live steer,
+OpenRouter cache-counter normalization). All of it used to live inside the
+deployed `y-agent` tree — the patch as a Python string builder, the plugins as
+`.mjs` files beside the backend. A fourth plugin, the cross-model replay repair
+(todo 4599), is host-owned from the start and never comes from the bundle.
 
 That made the cheapest possible change — one sentence of prompt prose, or a
 line in a plugin — cost a full worker redeploy, with everything else a redeploy
@@ -57,7 +58,7 @@ and the following turn picks up a publish.
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
 | when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
-| validating every bundle before it is staged; the bundle-less base patch and the one OpenRouter fallback | prose that travels as `config.text` |
+| validating every bundle before it is staged; the bundle-less base patch and the host-owned plugins | prose that travels as `config.text` |
 
 A template line naming a route id or directive is rejected
 (`route_override_not_allowed`, `launch_directive_not_allowed`), not merged.
@@ -83,16 +84,16 @@ import, `require`, a process spawn, and a second default export. Each plugin
 declares capabilities from a closed set (`fs:read`, `fs:write`, `fs:spool`,
 `net:fetch`, `none`); anything else refuses the bundle.
 
-### No built-in bundle; one host-owned fallback
+### No built-in bundle; two host-owned plugins
 
 The host carries **no** copy of the bundle (todo 4598 no-defaults decision,
 superseding plan D8's former built-in bundle copy). When the module is absent,
 disabled, unreachable, or the caller is not the maintainer, the worker logs
 `dsh_overrides_unavailable` and the launch renders the host-generated **base
 patch**: the authoritative route rows and tool-scope rows, no banner, no
-system-prompt section, and no plugins — with exactly one exception.
+system-prompt section, and only the host-owned plugins below.
 
-**The OpenRouter normalization plugin is the only host-owned fallback.** An
+**The OpenRouter normalization plugin is the conditional fallback.** An
 OpenRouter-routed dsh turn fails on the provider's null
 `cache_read_input_tokens` / `cache_creation_input_tokens` before any text
 arrives, so when the module bundle is unavailable, or its
@@ -104,10 +105,24 @@ module, those are simply absent, and a mid-turn message ends the turn and
 closeout relaunches it, the pre-plugin behavior. The host does not fail the
 launch on a missing bundle.
 
+**The cross-model replay repair is unconditional and host-owned** (todo 4599).
+dsh 0.2.2-rc.5 keeps a thinking block's `signature` only when the stored
+message's model equals the request's model; on a bot model change it emits the
+block without the key and the provider rejects the whole Messages request with
+`Invalid Anthropic Messages API request`. Every launch therefore inserts
+`dsh-replay-repair` from the host bytes beside
+`agent/src/agent/dsh_fallback/replay_repair_plugin.mjs` (staged as
+`cc-<chat_id>-replay.mjs`), on both routes and in the bundle-less base patch. A
+bundle that declares the same plugin id is replaced outright rather than
+trusted: the repair is launch safety, not prose. The plugin only drops
+assistant thinking blocks whose `signature` is not a string; a same-model
+replay is fully signed and its request bytes are returned unchanged.
+
 An available but **invalid** bundle keeps the renderer's long-standing
 behavior: the invalid template prose is skipped and every plugin that passes
-its own check is kept, so one bad plugin does not discard the other two; a
-missing or invalid OpenRouter plugin is additionally covered by the host copy.
+its own check is kept, so one bad plugin does not discard the others; a
+missing or invalid OpenRouter plugin is additionally covered by the host copy,
+and the replay repair survives because the host inserted it before rendering.
 
 The bundle lives only in `code/y-module/agent/overrides/`; a change there is
 one `y module publish agent` and applies at the next launch. This makes the
@@ -156,12 +171,13 @@ can be checked from a worktree before it is published.
 ## Deployment order
 
 1. Deploy the v43 host (worker + agent layer). It no longer carries the former
-   built-in bundle; only the OpenRouter normalization fallback remains at
-   `agent/src/agent/dsh_fallback/openrouter_usage_plugin.mjs`.
+   built-in bundle; only the two host-owned plugins remain at
+   `agent/src/agent/dsh_fallback/openrouter_usage_plugin.mjs` and
+   `agent/src/agent/dsh_fallback/replay_repair_plugin.mjs`.
 2. Land and publish the `agent` module (`y module publish agent`).
 
 A v43 host without the published module launches every dsh turn on the
-host-generated base patch plus the OpenRouter fallback, so publish the module
+host-generated base patch plus the host-owned plugins, so publish the module
 before the first dsh turn is expected to carry the prompt and steer plugins.
 
 ## Acceptance (todo 4598)
@@ -172,10 +188,12 @@ before the first dsh turn is expected to carry the prompt and steer plugins.
   **byte-identical** to the pre-change module render for every route
   combination.
 - A non-maintainer owner or an unreachable module launches on the host base
-  patch plus the OpenRouter normalization plugin (and no other plugin),
-  logs `dsh_overrides_unavailable`, and does not raise.
+  patch plus the host-owned plugins (the replay repair always, the OpenRouter
+  normalization on that route), logs `dsh_overrides_unavailable`, and does not
+  raise.
 - A module bundle whose `dsh-openrouter-usage` plugin is missing or invalid
-  still renders the host copy of that plugin.
+  still renders the host copy of that plugin, and a bundle that declares
+  `dsh-replay-repair` has it replaced by the host copy (todo 4599).
 - An invalid bundle (route override, bare-npm plugin import, garbage
   transport) skips its prose and keeps each valid plugin rather than failing
   the launch.
