@@ -40,7 +40,7 @@ ARTIFACT_PLACEHOLDERS = {
 REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 CODEX_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh"}
 AGY_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh"}
-DSH_REASONING_EFFORT_LEVELS = {"low", "high", "max"}
+DSH_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 SUPPORTED_REASONING_EFFORT_BACKENDS = agent_config.SUPPORTED_REASONING_EFFORT_BACKENDS
 
 
@@ -78,7 +78,7 @@ def resolve_reasoning_effort(messages, backend: str) -> str | None:
         )
     if backend == "dsh" and reasoning_effort not in DSH_REASONING_EFFORT_LEVELS:
         raise ValueError(
-            f"dsh does not support reasoning_effort '{reasoning_effort}'; expected low, high, or max"
+            f"dsh does not support reasoning_effort '{reasoning_effort}'; expected low, medium, high, xhigh, or max"
         )
     return reasoning_effort
 

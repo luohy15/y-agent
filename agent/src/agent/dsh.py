@@ -5,7 +5,8 @@ and provide SSH helpers for detached tmux-based execution.
 
   - session     : sessionId, once, before the task is submitted
   - status      : turn_start / step_start / step_end (usage on step_end)
-  - thinking    : one committed assistant reasoning block
+  - thinking    : one committed assistant reasoning block, buffered into the
+                  next committed message (todo 4616)
   - text        : one committed assistant answer block
   - tool_call   : callId, tool, input
   - tool_result : callId, status, result
@@ -160,12 +161,25 @@ class DshStreamConverter:
         self._step_started: Dict[object, float] = {}
         self._tool_calls: Dict[str, Dict] = {}
         self._saw_assistant_text = False
+        # Thinking blocks arrive as their own events, ahead of the answer or a
+        # tool call they explain. They are buffered and attached to the next
+        # committed message, so a thinking block never becomes an empty
+        # assistant bubble on its own (todo 4616).
+        self._pending_reasoning: List[str] = []
 
     def _emit(self, msg: Message) -> Message:
         msg.parent_id = self.last_message_id
         self.last_message_id = msg.id
         self.has_usable_output = True
         return msg
+
+    def _take_reasoning(self) -> Optional[str]:
+        """The buffered thinking so far, consumed by the next message."""
+        if not self._pending_reasoning:
+            return None
+        reasoning = "".join(self._pending_reasoning)
+        self._pending_reasoning = []
+        return reasoning
 
     def _assistant(self, content: str, tool_calls=None, reasoning: Optional[str] = None) -> Message:
         payload = {
@@ -224,7 +238,7 @@ class DshStreamConverter:
             "type": "function",
             "function": {"name": tool, "arguments": json.dumps(arguments)},
             "status": "approved",
-        }]))]
+        }], reasoning=self._take_reasoning()))]
 
     def _tool_result(self, obj: Dict) -> List[Message]:
         call_id = obj.get("callId")
@@ -267,7 +281,7 @@ class DshStreamConverter:
         # final may still carry a partial answer.
         if isinstance(text, str) and text and not self._saw_assistant_text:
             self._saw_assistant_text = True
-            messages.append(self._emit(self._assistant(text)))
+            messages.append(self._emit(self._assistant(text, reasoning=self._take_reasoning())))
         return messages
 
     def process_line(self, line: str) -> List[Message]:
@@ -285,13 +299,13 @@ class DshStreamConverter:
         if event == "thinking":
             text = obj.get("text")
             if isinstance(text, str) and text:
-                return [self._emit(self._assistant("", reasoning=text))]
+                self._pending_reasoning.append(text)
             return []
         if event == "text":
             text = obj.get("text")
             if isinstance(text, str) and text:
                 self._saw_assistant_text = True
-                return [self._emit(self._assistant(text))]
+                return [self._emit(self._assistant(text, reasoning=self._take_reasoning()))]
             return []
         if event == "tool_call":
             return self._tool_call(obj)

@@ -607,11 +607,20 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   DeepSeek Harness 0.2.2-rc.5, todo 4579) runs
   `dsh --profile headless --patch <file> --json -` with the prompt on stdin.
   The launch patch (launcher flag, before `--json`) selects provider
-  `deepseek-official`, the model, and reasoning effort (`low` / `high` / `max`).
-  An OpenRouter-routed launch instead patches the `llm-deepseek` route with
-  `thinking: disabled` and `reasoningEffort: off` and omits the requested
-  effort, because OpenRouter rejects an enabled thinking block without
-  `budget_tokens`; the official DeepSeek route keeps the effort unchanged.
+  `deepseek-official`, the model, and reasoning effort. The dsh bots accept
+  `y chat --effort low|medium|high|xhigh|max`; no explicit effort means `high`
+  (todo 4616). An OpenRouter-routed launch patches the `llm-deepseek` route row
+  with `thinking: disabled` and `reasoningEffort: off`, because dsh's own
+  schema accepts only `off|low|high|max` and OpenRouter rejects an enabled
+  thinking block without `budget_tokens`; the exact level instead rides the
+  `dsh-openrouter-usage` plugin config as host-rendered
+  `thinking: "adaptive"` + `effort`, and the plugin rewrites each outbound
+  Messages body to `thinking: {type: adaptive}` with `output_config.effort`
+  (no-op when that config is absent or the level invalid, so either
+  host/plugin deployment order degrades to no thinking, never a 400). The
+  official DeepSeek route keeps dsh's native shape and maps `medium` to `high`
+  and `xhigh` to `max`. On the stream side a `thinking` event is buffered onto
+  the next committed message instead of becoming an empty assistant bubble.
   The launch patch text and the three module-owned Cordis plugins it inserts
   are **not** host-owned source since todo 4598: they come from the `agent`
   module's

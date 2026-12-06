@@ -66,6 +66,20 @@ ROUTE_DIRECTIVES = frozenset({
     "provider", "model", "reasoningEffort", "thinking", "base_url", "api_key",
 })
 
+# Thinking policy of every dsh turn (todo 4616). dsh's `llm-deepseek` schema
+# accepts only `off|low|high|max`, so the launch patch keeps the OpenRouter
+# route row at `thinking: disabled` / `reasoningEffort: off` (an enabled block
+# without `budget_tokens` is rejected) and the exact level rides the wire
+# plugin's config instead. The plugin rewrites the outbound Messages body to an
+# adaptive thinking block with that level, which the provider accepts.
+OPENROUTER_THINKING = "adaptive"
+# No explicit effort means think at `high` (claude_code's default; dsh's own
+# default effort is high too).
+DEFAULT_THINKING_EFFORT = "high"
+# The official `api.deepseek.com` route keeps dsh's native shape, whose effort
+# enum has only low / high / max; the two finer levels collapse to the nearest.
+OFFICIAL_EFFORT_MAP = {"medium": "high", "xhigh": "max"}
+
 # The tool scope of every launch (todo 4600), aligned with the
 # `CLAUDE_TOOLS_ALLOWLIST` surface. dsh 0.2.2-rc.5 has no config-level
 # allow/deny contract, so the scope is whole base-profile plugin rows disabled
@@ -769,18 +783,23 @@ def _plugin_name(role_id: str, chat_id: Optional[str]) -> str:
 
 
 def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, str],
-                   section: str) -> Dict[str, str]:
+                   section: str, effort: Optional[str] = None) -> Dict[str, str]:
     """The host-decided config of one wired plugin row."""
     if role_id == "y-agent-steer":
         return {"dir": spool_dir(chat_id)}
     if role_id == "dsh-openrouter-usage":
         # The plugin's own identifiers are host-rendered, never bundle text:
         # the chat id becomes the provider's `x-session-id`, and the spool is
-        # the per-chat file this launch's closeout reads (todo 4597).
+        # the per-chat file this launch's closeout reads (todo 4597). The
+        # thinking policy is host-rendered too (todo 4616): the route row
+        # cannot express an adaptive block or the two finer effort levels, so
+        # the plugin rewrites the outbound body from these two values.
         cid = chat_id or ""
         return {
             "session_id": json.dumps(cid),
             "cost_file": json.dumps(dsh_openrouter.cost_path(cid) if cid else ""),
+            "thinking": json.dumps(OPENROUTER_THINKING),
+            "effort": json.dumps(effort or DEFAULT_THINKING_EFFORT),
         }
     if role_id == "y-agent-prompt" and section:
         # The section prose rides the patch as the plugin's `text` config, so
@@ -800,17 +819,25 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool) -
     lines = ["- id: agent-default-model", "  config:", "    provider: deepseek-official"]
     if model:
         lines.append(f"    model: {json.dumps(model)}")
-    if effort and not openrouter:
-        lines.append(f"    reasoningEffort: {json.dumps(effort)}")
     if openrouter:
         # A route config row replaces that row's whole config. The base row is
-        # empty, so these are the only settings this launch imposes.
+        # empty, so these are the only settings this launch imposes. The wire
+        # plugin (todo 4616) replaces the disabled thinking block with an
+        # adaptive one carrying the exact requested effort, so this row stays
+        # within dsh's own effort schema.
         lines.extend([
             "- id: llm-deepseek",
             "  config:",
             "    thinking: disabled",
             "    reasoningEffort: off",
         ])
+    else:
+        # The official route keeps dsh's native shape. Its effort enum has only
+        # low / high / max, so the finer levels collapse to the nearest one and
+        # no explicit effort means high.
+        level = effort or DEFAULT_THINKING_EFFORT
+        effective = OFFICIAL_EFFORT_MAP.get(level, level)
+        lines.append(f"    reasoningEffort: {json.dumps(effective)}")
     return lines
 
 
@@ -978,7 +1005,7 @@ def render(
     for role_id in wired:
         lines.append(f"    - id: {role_id}")
         lines.append(f"      name: {_plugin_name(role_id, chat_id)}")
-        config = _plugin_config(role_id, chat_id, directives, section)
+        config = _plugin_config(role_id, chat_id, directives, section, effort)
         if config:
             lines.append("      config:")
             for key, value in config.items():

@@ -11,8 +11,8 @@ status: implemented
 A `dsh` turn starts with a `--patch` file: a YAML launch patch naming the
 provider, model and reasoning effort, plus three module-owned Cordis plugin
 sources that y-agent inserts into that same patch (prompt section, live steer,
-OpenRouter cache-counter normalization with session affinity and reported-cost
-spooling). All of it used to live inside the
+OpenRouter cache-counter normalization with session affinity, reported-cost
+spooling and the adaptive-thinking rewrite). All of it used to live inside the
 deployed `y-agent` tree — the patch as a Python string builder, the plugins as
 `.mjs` files beside the backend. A fourth plugin, the cross-model replay repair
 (todo 4599), is host-owned from the start and never comes from the bundle.
@@ -57,7 +57,7 @@ and the following turn picks up a publish.
 | Host-owned | Module-owned |
 | --- | --- |
 | the route rows: `provider`, `model`, `reasoningEffort`, `thinking`, the `llm-deepseek` and `agent-default-model` blocks | the launch template text, its banner comment and optional system-prompt section, `{name}` slot values |
-| when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file`) | the plugin sources and their declared capabilities |
+| when and where the patch is written, argv, the spawn anchor, the stage path, the spool directory, each wired plugin's config values (steer spool dir, prompt section text, OpenRouter `session_id` / `cost_file` / `thinking` / `effort`) | the plugin sources and their declared capabilities |
 | the tool-scope rows that narrow dsh to the y-agent tool allowlist (todo 4600) | (none: a template row is rejected) |
 | validating every bundle before it is staged; the bundle-less base patch and the host-owned plugins | prose that travels as `config.text` |
 
@@ -108,7 +108,9 @@ each billed request's reported `cost` to a per-chat spool
 config (`session_id`, `cost_file`), never bundle text; `dsh_openrouter.install`
 truncates the spool at every launch, and closeout reads it to record the turn's
 real cost in `model_request_usage` (`cost_basis='real'`, apportioned across the
-turn's step rows). There is no fallback for the prompt or steer plugins:
+turn's step rows). The same plugin carries the thinking rewrite described
+below; its `thinking` / `effort` config is host-rendered there too. There is no
+fallback for the prompt or steer plugins:
 without the module, those are simply absent, and a mid-turn message ends the
 turn and closeout relaunches it, the pre-plugin behavior. The host does not
 fail the launch on a missing bundle.
@@ -137,6 +139,33 @@ one `y module publish agent` and applies at the next launch. This makes the
 module the single source of truth, so an unpublished or unreachable module
 means a base patch with the OpenRouter fallback rather than a silently stale
 host copy.
+
+## Thinking and effort (todo 4616)
+
+Every dsh turn thinks adaptively at the requested effort. `y chat --effort
+low|medium|high|xhigh|max` is admitted for the dsh bots; no explicit effort
+means `high` (claude_code's default, and dsh's own default effort).
+
+dsh's `llm-deepseek` route schema accepts only `off|low|high|max`, and an
+enabled thinking block without `budget_tokens` is rejected, so the route row
+cannot carry the policy. The launch patch therefore keeps the OpenRouter route
+row at `thinking: disabled` / `reasoningEffort: off`, and the exact level rides
+the `dsh-openrouter-usage` plugin config as host-rendered
+`thinking: "adaptive"` + `effort: "<level>"`. On each Messages POST to an
+OpenRouter mount, the plugin rewrites the outbound body to
+`thinking: {type: adaptive}` with `output_config.effort` set; without that
+config, or with a level outside the five values, the body is untouched. That
+keeps any host/plugin version mix safe: a plugin that predates the config
+ignores it (no thinking), and a host that predates the config renders none.
+
+The official `api.deepseek.com` route keeps dsh's native shape and its own
+three-value effort enum, so `medium` maps to `high` and `xhigh` to `max` there.
+The bots in service route through OpenRouter, so this only affects future
+configs.
+
+On the stream side, dsh's `thinking` event becomes reasoning content on the
+next committed message (the answer text or the tool call it precedes) rather
+than an empty assistant message, so the web chat shows no blank bubbles.
 
 ## Maintainer-bound limitation
 
