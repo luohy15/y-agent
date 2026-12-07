@@ -812,9 +812,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   resend: `y chat stop <id>`, wait for the run to close out (up to ~10s), then
   `y chat --chat-id <id> --bot <name> -m "..."`. A `--bot` carried into a turn
   that is still running does not move that turn.
-- **Context monitor** — per-chat token usage is tracked; when a root-role session
-  crosses 50% context or 50 turns, it auto-restarts in a fresh chat with a short
-  summary.
+- **Context monitor** — per-chat prompt occupancy is tracked from the final
+  request. An accepted incoming message gets a `[context-handoff-reminder]`
+  block once usage crosses `min(50% of the context window, 200k tokens)`,
+  clamped below the chat's resume gate by `min(20k, 20% of the limit)` so the
+  reminder can arrive before the gate refuses. A settled agentic chat at or above
+  `bot_config.resume_context_limit` (else `Y_AGENT_RESUME_CONTEXT_LIMIT`,
+  default 100000) turns read-only: there is no automatic restart or summary
+  rollover, the session or its manager hands off to a new chat from durable
+  state. The user also gets one gateway notice per user-facing chat on the
+  first accepted message at 85% of the gate, naming the handoff command.
 - **Tools** — `agent/tools/` holds shims for `bash`, `file_read/write/edit`, `local_exec`,
   `ssh_exec`. These are surfaced to Claude Code as JSON tool descriptors.
 - **Skills** — discovered from `~/.agents/skills/`; each skill is a directory with
@@ -932,7 +939,7 @@ Grouped by feature area:
   lists, shared detail, visit, public history), `reminder.py`, `calendar_event.py`, `note.py`
   (five host share routes and sharing helpers only), `entity.py`,
   `entity_note_relation.py`, `entity_rss_relation.py`
-- **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi`, `dsh` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, Pi's assistant `usage` with `timestamp + durationMs`, and dsh's final observed `step_end` counters (`dsh_request`, approximated: a retried step reads high). The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder stays `min(50% of the context window, 200k)` for every chat and is independent of the gate; Pi persists no context window, so it has neither reminder nor badge.
+- **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi`, `dsh` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, Pi's assistant `usage` with `timestamp + durationMs`, and dsh's final observed `step_end` counters (`dsh_request`, approximated: a retried step reads high). The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder fires at `min(50% of the context window, 200k tokens)`, clamped below the gate by `min(20k, 20% of the limit)` so it can arrive before a refusal; the gate's own refusal threshold is independent of that reminder. On an existing-chat dispatch the advisory `handoff_warning` also covers a `leader`/`manager` target when the sender is a human or manager dispatch, never a worker callback, and the user gets one gateway notice per user-facing chat on the first accepted message at 85% of the gate. Pi persists no context window, so it has neither reminder nor badge.
 - **Content pipelines**: `link.py`, `link_todo_relation.py`, `rss_feed.py`, `email.py`,
   `english_correction.py`, `english_word.py` (`/english/vocab`),
   `model_usage.py` (window reads `model-daily` / `model-hourly` /

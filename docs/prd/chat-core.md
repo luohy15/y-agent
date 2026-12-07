@@ -420,11 +420,13 @@ mode (`-i`) serves a human at a terminal.
     actually used, so an accepted re-bot is persisted rather than refused.
 53. As a user sending a message into a chat that has already used more
     tokens than the recommended context-handoff threshold
-    (`min(50% of its context window, 200k tokens)`), I want a
+    (`min(50% of its context window, 200k tokens, its resume gate minus
+    ~20k headroom)`), I want a
     `[context-handoff-reminder]` block before my message's task text (after a dispatch trace prefix),
     stating the session's actual usage, so that the receiving session is
     nudged to wrap up and hand off per AGENTS.md rather than running
-    unboundedly long.
+    unboundedly long. Because the threshold is clamped below the gate, the
+    reminder can arrive before the gate refuses the message.
 54. As a running agent session, I want an explicit built-in command
     (`y chat attention [CHAT_ID]`, defaulting to `Y_CHAT_ID`, with `--clear`
     to reverse it) that flips a chat's `needs_attention` signal, so that I can
@@ -967,10 +969,19 @@ mode (`-i`) serves a human at a terminal.
   reminder wording states the session's actual usage percentage and token
   count rather than a fixed threshold percentage, since the effective
   percentage now varies by window size.
+- **The threshold is clamped below the resume gate** (todo 4648 P1, in both
+  `maybe_append_handoff_reminder` and `build_target_reuse_check`): the limit is
+  `min(0.5 * window, 200k, gate - headroom)`, with headroom = min(20k, 20% of
+  the gate). Without it, a 1M-window chat whose gate is 100k could never see
+  the 200k reminder before the gate started refusing its messages. The clamp
+  is ordering only: the gate's own refusal threshold is unchanged and never
+  reads the reminder threshold. When the gate is known the reminder also names
+  it.
 
 ### Context handoff visibility and reuse advice (todo 4211)
 
-- The advisory threshold remains strictly greater than `min(50% window, 200k)`.
+- The advisory threshold is the same `min(50% window, 200k, gate - headroom)`
+  value as the reminder (todo 4648 P1).
   Prefer prompt tokens (input + cache read + cache creation), not generated
   output or cumulative spend, when `context_usage_source` is `main_request` or
   `codex_request`. `codex_request` is observed Codex rollout final-request
@@ -982,10 +993,15 @@ mode (`-i`) serves a human at a terminal.
   Plain sends prepend the same reminder without a trace line. Pending-batch
   deduplication remains; English correction strips both new leading reminders
   and historical trailing ones. No sender/reuse notice is persisted in the body.
-- Existing-chat dispatches with `from_chat_id` check the prospective target,
-  excluding leader/manager targets, before accepting the message. The response
-  includes nullable `handoff_state` and `handoff_warning`; fresh chats, ordinary
-  human sends and coordinator callbacks have neither. Both explicit chat-id and
+- Existing-chat dispatches check the prospective target before accepting the
+  message. A non-coordinator target needs `from_chat_id`; a `leader`/`manager`
+  target is checked only when the sender is a human or manager dispatch
+  (`from_role == manager`, or no caller chat), never for a worker callback,
+  because only those senders can restart the coordinator (todo 4648 P2).
+  The response
+  includes nullable `handoff_state` and `handoff_warning`; fresh chats,
+  coordinator callbacks and ordinary human sends to non-coordinator chats have
+  neither. Both explicit chat-id and
   same-phase reuse share this check. This is a pre-accept snapshot, not a locked
   guarantee about a concurrently changing target.
 - For an idle target, `over` / `under` require a known positive target window,
@@ -1003,6 +1019,21 @@ mode (`-i`) serves a human at a terminal.
   parent must not duplicate the accepted assignment; finish at a safe boundary,
   preserve durable state and use `--new` for subsequent work. No threshold,
   forced restart, rejection or tool allowlist change is part of this advice.
+- **One gateway notice per user-facing chat at 85% of the gate** (todo 4648 P4):
+  the first accepted message at 85% of a `leader`/`manager` chat's resume limit,
+  or of any chat receiving a human send, DMs the owner the used share of the
+  limit (percentage and tokens) plus the `y chat --new` command from
+  `resume_gate.build_handoff`, while a handoff can still be made. The notice
+  states the crossing, not an imminent refusal: at 85-99% the gate still
+  accepts, and only a settled chat at or above the limit turns read-only.
+  A human send surfaces that refusal in its own channel; an agent callback only
+  sees the 409. `chat.handoff_notified_at` (JSON only) is claimed under the chat
+  row lock, so concurrent sends cannot duplicate it; a notice that no channel
+  delivers releases the claim for the next accepted send. The WeChat inbound
+  accept runs inside its own transaction, so that path runs the same notice
+  after the commit (`wechat.notice_handoff_crossing`). Leaf worker chats
+  that only receive callbacks are excluded, since their parent agent resolves
+  the handoff. The notice text follows the owner's language preference.
 - The worker passes stored `chat.context_window` as `Y_CONTEXT_WINDOW` to the
   launch. The standalone advisory PreToolUse hook in y-history prefers that
   value, then `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, otherwise stays silent. Fresh
@@ -1136,8 +1167,11 @@ mode (`-i`) serves a human at a terminal.
   thresholds): a policy layered on top of chats, worth its own PRD if it
   changes. Distinct from the context-handoff reminder above: the reminder is
   an earlier, softer nag appended to in-band message content once usage
-  exceeds `min(50% of context window, 200k tokens)`; it does not restart or
-  roll over a chat by itself.
+  exceeds `min(50% of context window, 200k tokens, gate - headroom)`; it does
+  not restart or roll over a chat by itself, and there is no automatic
+  summary/rollover today. A settled chat over its resume limit turns
+  read-only; a session or its manager continues in a new chat from durable
+  state.
 - **Handoff reminder wording and per-role handoff mechanics**: the handoff
   reminder text is role-agnostic in code (`build_handoff_reminder`, no branching on
   chat.role / chat.skill) and defers classification (callback vs.

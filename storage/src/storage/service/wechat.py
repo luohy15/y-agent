@@ -623,7 +623,9 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
                 if not accepted.already_running:
                     receipt.enqueue_chat = accepted.chat.id
                     receipt.enqueue_seq = accepted.chat.run_seq
-                return {"result": "accepted"}
+                # The P4 crossing notice runs after this transaction commits,
+                # never inside it (todo 4648 P4).
+                return {"result": "accepted", "chat_id": accepted.chat.id}
             except chats.resume_gate.ChatReadOnly:
                 notice = "This conversation is read-only. Send /clear to start a new one."
         enqueue(db, account, peer, notice, event, active.user_id)
@@ -661,7 +663,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             receipt.enqueue_chat = accepted.chat.id
             receipt.enqueue_seq = accepted.chat.run_seq
         if not reset:
-            return {"result": "accepted"}
+            return {"result": "accepted", "chat_id": accepted.chat.id}
         notice = "Started a new manager conversation."
     except chats.resume_gate.ChatReadOnly:
         notice = "This conversation is read-only. Send /clear to start a new one."
@@ -687,6 +689,32 @@ async def deliver_receipt(account, message_id):
             trace_id=getattr(chat, "trace_id", None), work_dir=getattr(chat, "work_dir", None),
         )
         receipt.enqueue_chat = None
+
+
+async def notice_handoff_crossing(account, message_id, chat_id):
+    """Post-commit P4 crossing notice for one accepted WeChat destination chat.
+
+    WeChat accepts inside the inbound transaction, so the shared accept path
+    skips its own notice; this runs after that commit and resolves the gate
+    itself (todo 4648 P4). Best effort: the message is already accepted, so a
+    notice failure must never turn the bridge call into an error.
+    """
+    from storage.repository import chat as chat_repo
+    from storage.service import chat as chats
+
+    if not chat_id:
+        return
+    try:
+        with get_db() as db:
+            receipt = db.get(Inbound, (account, message_id))
+            user_id = receipt.user_id if receipt is not None else None
+        if not user_id:
+            return
+        chat = await chat_repo.get_chat(user_id, chat_id)
+        if chat is not None:
+            chats.maybe_notice_handoff_crossing(user_id, chat, user_facing=True)
+    except Exception:
+        logger.exception("wechat handoff notice failed chat_id={}", chat_id)
 
 
 def enqueue(db, account, peer, body, key, user_id):

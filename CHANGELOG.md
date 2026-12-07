@@ -16,6 +16,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Changed
 
+- **Proactive handoff before the resume gate (4648)**: the `[context-handoff-reminder]` threshold is now clamped below the chat's resume gate, `min(50% of the window, 200k, gate - headroom)` with headroom = min(20k, 20% of the gate), in both the accepted-message reminder and the reuse advisory. A 1M-window chat whose gate is 100k therefore sees the reminder at 80k instead of never; the gate's own refusal threshold is unchanged. The reuse advisory now also covers a `leader`/`manager` target when the sender is a human or manager dispatch (never a worker callback), and the owner gets one gateway notice per user-facing chat on the first accepted message at 85% of the gate, naming the `y chat --new` handoff command. The notice marker is `chat.handoff_notified_at` (JSON only, claimed under the chat row lock); a notice no channel delivers releases it for the next accepted send. Doc corrections drop the stale 50%-context/50-turn auto-restart claim.
+
 ### Fixed
 
 ### Removed

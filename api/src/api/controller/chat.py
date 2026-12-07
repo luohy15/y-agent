@@ -806,8 +806,14 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                                has_files=has_files, existing=True)
         images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
         files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
+        current_limit, pending_limit = chat_service.resume_gate.limit_bounds(
+            user_id, target, req.bot_name, req.bot_tier,
+        )
         handoff_state, handoff_warning = chat_service.build_target_reuse_check(
-            target, from_chat_id=req.from_chat_id,
+            target, from_chat_id=req.from_chat_id, from_role=req.from_role,
+            limit=chat_service.resume_gate.pick_limit(
+                current_limit, pending_limit, target.prompt_tokens(),
+            ),
         )
         resolved = work_dir
         if req.trace_id and target.trace_id and req.trace_id != target.trace_id:

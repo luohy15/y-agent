@@ -201,6 +201,10 @@ class Chat:
     # (`main_request`, `codex_request`, `pi_request` or `dsh_request`). JSON
     # only: legacy rows omit it and stay valid for size, unknown for age.
     context_usage_requested_at: Optional[str] = None
+    # Aware ISO8601 time of the one user-facing resume-gate crossing notice
+    # (todo 4648 P4). JSON only; a chat that already crossed never notifies
+    # again, and an undeliverable notice clears it for the next accepted send.
+    handoff_notified_at: Optional[str] = None
     # Cumulative modelUsage for this session. Its scope follows the CLI:
     # current launch on 2.1.259, prior launches included on 2.1.280. Spend
     # only, never a context estimate.
@@ -249,6 +253,8 @@ class Chat:
             context_usage_source=data.get('context_usage_source'),
             context_usage_requested_at=data.get('context_usage_requested_at')
             if isinstance(data.get('context_usage_requested_at'), str) else None,
+            handoff_notified_at=data.get('handoff_notified_at')
+            if isinstance(data.get('handoff_notified_at'), str) else None,
             cumulative_input_tokens=data.get('cumulative_input_tokens'),
             cumulative_output_tokens=data.get('cumulative_output_tokens'),
             cumulative_cache_read_input_tokens=data.get('cumulative_cache_read_input_tokens'),
@@ -320,6 +326,8 @@ class Chat:
             result['context_usage_source'] = self.context_usage_source
         if self.context_usage_requested_at:
             result['context_usage_requested_at'] = self.context_usage_requested_at
+        if self.handoff_notified_at:
+            result['handoff_notified_at'] = self.handoff_notified_at
         if self.cumulative_input_tokens is not None:
             result['cumulative_input_tokens'] = self.cumulative_input_tokens
         if self.cumulative_output_tokens is not None:

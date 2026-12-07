@@ -37,7 +37,30 @@ CONTEXT_HANDOFF_RATIO = 0.50
 # usage (200k tokens) - the same absolute token budget either way, rather than
 # a flat ratio that would fire 5x earlier in absolute terms on the 200k bot.
 CONTEXT_HANDOFF_ABSOLUTE_TOKENS = 200_000
+# Leaves this much room between the advisory threshold and the resume gate so
+# the receiving session gets at least one accepted message to act on before the
+# gate refuses the next one (20% of the gate, at most 20k tokens).
+CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS = 20_000
+# The user-facing notice fires once per chat on the first accepted message at
+# this share of the gate, while a handoff can still be made.
+CONTEXT_HANDOFF_NOTICE_RATIO = 0.85
+HANDOFF_NOTICE_ROLES = ("leader", "manager")
 HANDOFF_REMINDER_MARKER = "[context-handoff-reminder]"
+
+
+def handoff_threshold(window, limit=None):
+    """Advisory threshold in prompt tokens: 50% of the window, capped at 200k.
+
+    `limit` is the resume gate this send is judged by; when known the threshold
+    is clamped below it. That clamp is ordering, not gate policy: the gate
+    refuses what it accepts at `limit`, so a reminder above the gate could never
+    arrive (plan-4648 P1).
+    """
+    threshold = min(window * CONTEXT_HANDOFF_RATIO, CONTEXT_HANDOFF_ABSOLUTE_TOKENS)
+    if limit is not None and limit > 0:
+        headroom = min(CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS, int(limit * 0.2))
+        threshold = min(threshold, limit - headroom)
+    return threshold
 
 
 def chat_message_bounds(user_id: int, chat_ids: list[str]) -> dict:
@@ -177,9 +200,19 @@ def context_prompt_tokens(chat: Chat) -> Optional[int]:
     return chat.used_tokens()
 
 
-def build_target_reuse_check(chat: Chat, *, from_chat_id=None):
-    """Advisory snapshot before reuse, never a send gate or live usage claim."""
-    if not from_chat_id or chat.role in {"leader", "manager"}:
+def build_target_reuse_check(chat: Chat, *, from_chat_id=None, from_role=None, limit=None):
+    """Advisory snapshot before reuse, never a send gate or live usage claim.
+
+    Coordinator targets (`leader` / `manager`) only advise a human send or a
+    manager dispatch: a callback from a worker cannot act on advice about its
+    target, and only those senders can restart the coordinator (plan-4648 P2).
+    `limit` is the resume gate this send is judged by; the threshold is clamped
+    below it.
+    """
+    if chat.role in {"leader", "manager"}:
+        if from_chat_id and from_role != "manager":
+            return None, None
+    elif not from_chat_id:
         return None, None
     prefix = "running_" if chat.running else ""
     tokens = chat.prompt_tokens()
@@ -195,7 +228,7 @@ def build_target_reuse_check(chat: Chat, *, from_chat_id=None):
         return prefix + "unknown", None
     if observed.timestamp() * 1000 < last_user:
         return prefix + "stale", None
-    if tokens <= min(window * CONTEXT_HANDOFF_RATIO, CONTEXT_HANDOFF_ABSOLUTE_TOKENS):
+    if tokens <= handoff_threshold(window, limit):
         return prefix + "under", None
     return prefix + "over", (
         f"Target chat {chat.id}: last settled at {chat.context_usage_requested_at}, "
@@ -206,7 +239,7 @@ def build_target_reuse_check(chat: Chat, *, from_chat_id=None):
     )
 
 
-def build_handoff_reminder(chat: Chat, ratio: float) -> str:
+def build_handoff_reminder(chat: Chat, ratio: float, limit: Optional[int] = None) -> str:
     """Build the (role-agnostic) handoff reminder for an over-threshold send.
 
     Wording is grounded in the AGENTS.md "Context handoff" playbook (todo 2976):
@@ -216,10 +249,15 @@ def build_handoff_reminder(chat: Chat, ratio: float) -> str:
     """
     pct = round(ratio * 100)
     used = context_prompt_tokens(chat)
+    gate = (
+        f" The resume gate refuses this chat at {limit:,} tokens; hand off "
+        "before that."
+        if limit and limit > 0 else ""
+    )
     return (
         f"{HANDOFF_REMINDER_MARKER} This session is at {pct}% of its context "
-        f"window ({used:,} tokens used) and has crossed the handoff threshold. "
-        "Wrap up at a clean boundary and hand off per AGENTS.md 'Context "
+        f"window ({used:,} tokens used) and has crossed the handoff threshold."
+        f"{gate} Wrap up at a clean boundary and hand off per AGENTS.md 'Context "
         "handoff': if a parent is awaiting your result, record durable state "
         "in the todo and callback to the parent (do not self-restart); "
         "otherwise restart yourself into a fresh session per your skill's "
@@ -227,26 +265,25 @@ def build_handoff_reminder(chat: Chat, ratio: float) -> str:
     )
 
 
-def maybe_append_handoff_reminder(chat: Chat, content: str) -> str:
+def maybe_append_handoff_reminder(chat: Chat, content: str, limit: Optional[int] = None) -> str:
     """Prepend a handoff reminder (after trace metadata) when over threshold.
 
+    `limit` is the resume gate this send is judged by; when known the threshold
+    is clamped below it so the reminder can arrive before the gate refuses.
     No-op when: usage is unknown (ratio is None), usage is at/under the
-    min(ratio, absolute) threshold, or a trailing user message (since the last
+    clamped advisory threshold, or a trailing user message (since the last
     non-user message) already carries the marker (one reminder per pending
-    batch, see plan-2951 I2). The resume-gate limit does not change this
-    threshold or wording: they are independent.
+    batch, see plan-2951 I2). The gate's own refusal decision is independent:
+    it never reads the reminder threshold.
     """
     used = context_prompt_tokens(chat)
     if used is None or not chat.context_window or chat.context_window <= 0:
         return content
     ratio = used / chat.context_window
-    threshold_tokens = min(
-        chat.context_window * CONTEXT_HANDOFF_RATIO,
-        CONTEXT_HANDOFF_ABSOLUTE_TOKENS,
-    )
+    threshold_tokens = handoff_threshold(chat.context_window, limit)
     if used <= threshold_tokens:
         return content
-    reminder = build_handoff_reminder(chat, ratio)
+    reminder = build_handoff_reminder(chat, ratio, limit)
 
     for msg in trailing_user_messages(chat.messages):
         msg_content = msg.content if isinstance(msg.content, str) else str(msg.content)
@@ -633,7 +670,8 @@ async def accept_user_message(
     current_limit, pending_limit = resume_gate.limit_bounds(
         user_id, chat, _ignored.get("bot_name"), _ignored.get("bot_tier"),
     )
-    msg_content = maybe_append_handoff_reminder(chat, content)
+    gate_limit = resume_gate.pick_limit(current_limit, pending_limit, chat.prompt_tokens())
+    msg_content = maybe_append_handoff_reminder(chat, content, limit=gate_limit)
     msg_dict = {
         "role": "user",
         "content": msg_content,
@@ -666,9 +704,105 @@ async def accept_user_message(
         raise
     if session is None:
         clear_attention_on_reply(user_id, chat.id)
+        # Outside the durable sender's transaction: the notice claims a marker
+        # on the chat row under its own lock and sends through the gateway. A
+        # durable sender (WeChat inbound) runs it after its own commit instead.
+        maybe_notice_handoff_crossing(
+            user_id, chat, current_limit, pending_limit, user_facing=human_reply,
+        )
     else:
         chat_repo.clear_attention_and_unread(user_id, chat.id, session=session)
     return DispatchAcceptance(chat=chat, already_running=already_running)
+
+
+def _handoff_notice_text(user_id: int, chat: Chat, tokens: int, limit: int) -> str:
+    """Owner DM for the first accepted message at 85% of the resume gate."""
+    from storage.service import user_preference as user_pref_service
+
+    handoff = resume_gate.build_handoff(user_id, chat)
+    trace = f" (trace {chat.trace_id})" if chat.trace_id else ""
+    en = (
+        f"Chat {chat.id}{trace} is at {tokens / limit:.0%} of its {limit:,}-token "
+        f"resume limit ({tokens:,} prompt tokens used). Hand off before the chat "
+        f"reaches the limit; from that point every message is refused as "
+        f"read-only. Continue in a new chat:\n"
+        f"{handoff['command']}"
+    )
+    if user_pref_service.get_language(user_id) != "zh":
+        return en
+    zh = (
+        f"会话 {chat.id}{trace} 已用到恢复上限（{limit:,} tokens）的 "
+        f"{tokens / limit:.0%}（已用 {tokens:,} prompt tokens）。请在到达上限前"
+        f"交接；到上限后每条消息都会被拒绝为只读。请换一个新会话继续：\n"
+        f"{handoff['command']}"
+    )
+    return zh
+
+
+def maybe_notice_handoff_crossing(
+    user_id: int, chat: Chat, current_limit=None, pending_limit=None, *, user_facing: bool,
+) -> None:
+    """Send one gateway notice when a user-facing chat first nears its gate.
+
+    The refusal itself is returned to the sender (an agent); a human send on
+    Telegram, WeChat or the web gets the channel's read-only notice instead, so
+    this notices the owner while a handoff can still be made. The marker is
+    claimed under the chat's row lock, so concurrent sends cannot deliver a
+    duplicate; an undeliverable notice releases the claim for the next accepted
+    send (plan-4648 P4).
+
+    `current_limit` / `pending_limit` are the accept path's already-resolved
+    gate bounds. Omitted (the WeChat post-commit call), they are resolved here.
+    """
+    if current_limit is None and pending_limit is None:
+        current_limit, pending_limit = resume_gate.limit_bounds(user_id, chat)
+    if not (user_facing or chat.role in HANDOFF_NOTICE_ROLES):
+        return
+    if chat.handoff_notified_at:
+        return
+    tokens = context_prompt_tokens(chat)
+    limit = resume_gate.pick_limit(current_limit, pending_limit, chat.prompt_tokens())
+    if tokens is None or limit is None or tokens < limit * CONTEXT_HANDOFF_NOTICE_RATIO:
+        return
+
+    def claim(target: Chat):
+        if target.handoff_notified_at:
+            return None
+        target.handoff_notified_at = get_utc_iso8601_timestamp()
+        return target.handoff_notified_at
+
+    try:
+        _, stamp = chat_repo.mutate_chat_locked(chat.id, claim, user_id=user_id)
+    except Exception:
+        logger.exception("handoff notice claim failed chat {}", chat.id)
+        return
+    if not stamp:
+        return
+    from storage.service import gateway as gateway_service
+
+    try:
+        result = gateway_service.send(user_id, _handoff_notice_text(user_id, chat, tokens, limit))
+    except Exception:
+        logger.exception("handoff notice send failed chat {}", chat.id)
+        result = None
+    if result is not None and result.ok:
+        logger.info(
+            "handoff notice sent chat {} at {:,}/{:,} tokens", chat.id, tokens, limit,
+        )
+        return
+
+    def release(target: Chat):
+        if target.handoff_notified_at == stamp:
+            target.handoff_notified_at = None
+        return None
+
+    try:
+        chat_repo.mutate_chat_locked(chat.id, release, user_id=user_id)
+    except Exception:
+        logger.exception("handoff notice claim release failed chat {}", chat.id)
+    logger.warning(
+        "handoff notice undelivered chat {} at {:,}/{:,} tokens", chat.id, tokens, limit,
+    )
 
 
 def enqueue_chat_run(
