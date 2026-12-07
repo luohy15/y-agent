@@ -164,6 +164,7 @@ async def list_chats(
     routine_name: Optional[str] = None,
     routine_only: Optional[bool] = None,
     tag: Optional[str] = None,
+    trace_tag: Optional[str] = None,
     on: Optional[str] = None,
     from_: Optional[str] = None,
     to: Optional[str] = None,
@@ -227,6 +228,19 @@ async def list_chats(
                     EntityTagEntity.user_id == user_id,
                     EntityTagEntity.entity_type == "chat",
                     match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                )
+            ))
+        # The tag lives on the todo of the chat's trace: chats carry no tag
+        # authoring surface of their own, so an exact tag match resolves through
+        # entity_tag's `todo` rows and chat.trace_id.
+        if trace_tag:
+            from storage.crypto.query import match_bidx
+            from storage.entity.entity_tag import EntityTagEntity
+            q = q.filter(ChatEntity.trace_id.in_(
+                session.query(EntityTagEntity.entity_id).filter(
+                    EntityTagEntity.user_id == user_id,
+                    EntityTagEntity.entity_type == "todo",
+                    match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", trace_tag),
                 )
             ))
         if trace_id:

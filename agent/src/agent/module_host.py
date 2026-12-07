@@ -238,7 +238,12 @@ Todo 4590 bumps 43 to 44: `dsh_patch_render` accepts `image_input`, the
 resolved model's declared image capability, and reflects it in the host model
 catalog row on the OpenRouter route. `model_context_window.input_modalities`
 backs it, so apply `migration/4590_model_input_modalities.sql` before
-deploying this host.
+deploying this host. Todo 4651 bumps 44 to 45: `chat_list` accepts optional
+`trace_tag`, an exact tag on the todo of the chat's trace (matching
+entity_tag's `todo` rows through `chat.trace_id`), so `y chat search` can
+filter by tag without changing `tag` (the chat entity tag) or the list
+semantics. The chat module raises its floor to 45 when it forwards the filter;
+deploy this host before publishing that module.
 """
 
 from __future__ import annotations
@@ -257,7 +262,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 44
+BACKEND_CONTRACT_VERSION = 45
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -654,6 +659,7 @@ async def chat_list(
     routine_name: Optional[str] = None,
     routine_only: Optional[bool] = None,
     tag: Optional[str] = None,
+    trace_tag: Optional[str] = None,
     on: Optional[str] = None,
     from_: Optional[str] = None,
     to: Optional[str] = None,
@@ -671,6 +677,8 @@ async def chat_list(
     Optional `sort_by` / `sort_order` (v7) select the closed server-side order:
     sort_by is `updated_at` or `created_at`, sort_order is `asc` or `desc`,
     defaulting to updated_at + desc. Unknown values raise ValueError.
+    `tag` matches a tag on the chat itself; `trace_tag` (v45) matches an exact
+    tag on the todo of the chat's trace.
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service
@@ -691,6 +699,7 @@ async def chat_list(
         routine_name=routine_name,
         routine_only=routine_only,
         tag=tag,
+        trace_tag=trace_tag,
         on=on,
         from_=from_,
         to=to,
