@@ -111,8 +111,9 @@ def run_bridge(bot):
     """Run the relay poller for every active account (reads bridge env config)."""
     try:
         bridge.run(bridge.state_path(bot))
-    except (OSError, ValueError, KeyError):
-        raise click.ClickException("Bridge stopped: check binding, state permissions and concurrent processes") from None
+    except (OSError, ValueError, KeyError) as exc:
+        raise click.ClickException(
+            f"Bridge stopped: {type(exc).__name__}: {exc}") from None
 
 
 @wechat_group.command()

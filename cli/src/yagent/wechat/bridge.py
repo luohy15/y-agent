@@ -403,15 +403,77 @@ def load_state(path):
     return {"accounts": {str(name): account_entry(value) for name, value in accounts.items()}}
 
 
-def api_call(http, api, key, action, body=None, timeout=40):
+AUTH_FAILURE_LIMIT = 5
+
+
+class BridgeRevoked(ValueError):
+    """Consecutive auth rejections exhausted; the bridge must stop."""
+
+
+class ApiError(Exception):
+    """A bridge API response the caller should retry, optionally after a wait."""
+
+    def __init__(self, message, retry_after=3):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+_auth_failures = 0
+_auth_lock = threading.Lock()
+
+
+def _note_auth_failure(action, status):
+    """Count one auth rejection; return the backoff before the next attempt.
+
+    A revoked key is fatal only after `AUTH_FAILURE_LIMIT` failures in a row, so
+    a transient upstream auth error (an API redeploy window) does not stop the
+    poller for good. Any later 2xx resets the streak.
+    """
+    global _auth_failures
+    with _auth_lock:
+        _auth_failures += 1
+        count = _auth_failures
+    if count >= AUTH_FAILURE_LIMIT:
+        raise BridgeRevoked(
+            f"Bridge revoked or access denied ({count} consecutive {status} on {action})")
+    return min(30, 2 ** count)
+
+
+def _body_keys(value):
+    """Top-level keys for a diagnostic line, never any values."""
+    keys = sorted(str(key) for key in value) if isinstance(value, dict) else []
+    return keys[:20]
+
+
+def api_call(http, api, key, action, body=None, timeout=40, expect=None):
+    global _auth_failures
     response = http.post(api + "/api/wechat/bridge/" + action, json=body or {},
                          headers={"Authorization": "Bearer " + key}, timeout=timeout)
     if response.status_code in (401, 403):
-        raise ValueError("Bridge revoked or access denied")
+        raise ApiError(
+            f"bridge {action}: HTTP {response.status_code}",
+            retry_after=_note_auth_failure(action, response.status_code),
+        )
     if response.status_code == 404:
         raise AccountUnavailable()
     response.raise_for_status()
-    return response.json()
+    try:
+        payload = response.json()
+    except ValueError:
+        raise ApiError(f"bridge {action}: HTTP {response.status_code} body is not JSON") from None
+    if expect is not None and not (isinstance(payload, dict) and expect in payload):
+        # A proxy or Lambda adapter error can arrive as a 2xx JSON object; the
+        # shape, not the HTTP status, is the real signal here. Log the status
+        # and top-level keys only, never the body.
+        keys = _body_keys(payload)
+        print("bridge api", json.dumps({"action": action, "status": response.status_code,
+                                        "keys": keys}), file=sys.stderr, flush=True)
+        raise ApiError(
+            f"bridge {action}: HTTP {response.status_code} body missing {expect!r}"
+            f" keys={keys}")
+    with _auth_lock:
+        _auth_failures = 0
+    return payload
 
 
 def _log_outcome(outbox_id, ok, error, retried, retry_error=None):
@@ -426,9 +488,15 @@ def _log_outcome(outbox_id, ok, error, retried, retry_error=None):
     print("bridge send", json.dumps(line), file=sys.stderr, flush=True)
 
 
+def _log_retry(where, exc):
+    """One content-free journald line when a loop step fails and will retry."""
+    print("bridge retry", json.dumps({"where": where, "error": type(exc).__name__}),
+          file=sys.stderr, flush=True)
+
+
 def drain(client, http, api, key, account, entry, path, state, lock):
     for _ in range(100):
-        row = api_call(http, api, key, "claim", {"account": account})["item"]
+        row = api_call(http, api, key, "claim", {"account": account}, expect="item")["item"]
         if not row:
             return
         receipts = entry["sent_unacked"]
@@ -477,7 +545,7 @@ def drain(client, http, api, key, account, entry, path, state, lock):
             reason = _clip(error.errmsg, 500)
             if reason:
                 ack["error_msg"] = reason
-        api_call(http, api, key, "ack", ack)
+        api_call(http, api, key, "ack", ack, expect="ok")
         if ok:
             with lock:
                 receipts.pop(row["outbox_id"], None)
@@ -492,7 +560,7 @@ def account_loop(account, target, entry, path, state, lock, api, key, stop):
         try:
             while not stop.is_set():
                 try:
-                    api_call(http, api, key, "heartbeat", {"account": account})
+                    api_call(http, api, key, "heartbeat", {"account": account}, expect="ok")
                     if time.time() < entry["paused_until"]:
                         stop.wait(REFRESH_SECONDS)
                         continue
@@ -513,7 +581,8 @@ def account_loop(account, target, entry, path, state, lock, api, key, stop):
                         with lock:
                             entry["get_updates_buf"] = batch["get_updates_buf"]
                             save(path, state)
-                    api_call(http, api, key, "heartbeat", {"account": account, "polled": True})
+                    api_call(http, api, key, "heartbeat", {"account": account, "polled": True},
+                             expect="ok")
                     timeout = min(120, max(1, (batch.get("longpolling_timeout_ms") or 35000) / 1000))
                 except ProviderError as exc:
                     if exc.code == -14:
@@ -525,6 +594,17 @@ def account_loop(account, target, entry, path, state, lock, api, key, stop):
                     stop.wait(3)
                 except AccountUnavailable:
                     return
+                except BridgeRevoked:
+                    raise
+                except ApiError as exc:
+                    _log_retry(account, exc)
+                    stop.wait(exc.retry_after)
+                except Exception as exc:
+                    # A thread must never die silently: one bad iteration (a
+                    # shape change, a disk error) is logged by class and the
+                    # poller keeps running.
+                    _log_retry(account, exc)
+                    stop.wait(3)
         finally:
             if started:
                 with suppress(httpx.HTTPError, ProviderError):
@@ -543,12 +623,18 @@ def run(path):
         try:
             while True:
                 try:
-                    listing = api_call(http, api, key, "accounts")["accounts"]
-                except httpx.HTTPError:
-                    time.sleep(REFRESH_SECONDS)
+                    listing = api_call(http, api, key, "accounts", expect="accounts")["accounts"]
+                    targets = {row["account"]: row for row in listing
+                               if isinstance(row, dict) and row.get("account")}
+                except BridgeRevoked:
+                    raise
+                except Exception as exc:
+                    # A Lambda/proxy error body, a missing response key or a
+                    # transient network failure must not end the supervisor:
+                    # log the class and retry after the backoff.
+                    _log_retry("accounts", exc)
+                    time.sleep(getattr(exc, "retry_after", REFRESH_SECONDS))
                     continue
-                targets = {row["account"]: row for row in listing
-                           if isinstance(row, dict) and row.get("account")}
                 for account, worker in list(workers.items()):
                     target = targets.get(account)
                     if target is None or target != worker["target"] or not worker["thread"].is_alive():
@@ -557,9 +643,14 @@ def run(path):
                 for account, target in targets.items():
                     if account in workers:
                         continue
-                    with lock:
-                        entry = state["accounts"].setdefault(account, account_entry({}))
-                        save(path, state)
+                    try:
+                        with lock:
+                            entry = state["accounts"].setdefault(account, account_entry({}))
+                            save(path, state)
+                    except Exception as exc:
+                        _log_retry("save", exc)
+                        time.sleep(getattr(exc, "retry_after", REFRESH_SECONDS))
+                        continue
                     stop = threading.Event()
                     thread = threading.Thread(
                         target=account_loop,
