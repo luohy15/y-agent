@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useI18n } from "../i18n";
 
 export type ShareMode = "public" | "generate" | "custom";
 
@@ -29,7 +30,8 @@ interface SharePopoverProps {
   hasGrants?: boolean;
 }
 
-export default function SharePopover({ onCreate, buildUrl, buttonClassName, buttonLabel = "share", align = "right", iconOnly = false, existingShare, onRefresh, onDelete, extra, ownerPanel, hasGrants }: SharePopoverProps) {
+export default function SharePopover({ onCreate, buildUrl, buttonClassName, buttonLabel, align = "right", iconOnly = false, existingShare, onRefresh, onDelete, extra, ownerPanel, hasGrants }: SharePopoverProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<ShareMode>("public");
   const [customPassword, setCustomPassword] = useState("");
@@ -121,7 +123,12 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
     }
   };
 
-  const label = status === "copied" ? "copied!" : status === "error" ? "error" : status === "deleted" ? "deleted" : status === "refreshed" ? "refreshed" : existingShare ? "shared" : buttonLabel;
+  const label = status === "copied" ? t("share.copiedBang")
+    : status === "error" ? t("share.error")
+    : status === "deleted" ? t("share.deleted")
+    : status === "refreshed" ? t("share.refreshed")
+    : existingShare ? t("share.shared")
+    : buttonLabel ?? t("share.share");
   const stateCls =
     status === "copied" ? "bg-sol-green/20 text-sol-green" :
     status === "error" ? "bg-sol-red/20 text-sol-red" :
@@ -129,7 +136,12 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
     status === "refreshed" ? "bg-sol-green/20 text-sol-green" :
     existingShare ? "bg-sol-green/10 text-sol-green" :
     "";
-  const iconLabel = status === "copied" ? "Copied" : status === "error" ? "Share failed" : status === "deleted" ? "Unshared" : status === "refreshed" ? "Refreshed" : existingShare ? "Shared" : "Share";
+  const iconLabel = status === "copied" ? t("share.copied")
+    : status === "error" ? t("share.failed")
+    : status === "deleted" ? t("share.unshared")
+    : status === "refreshed" ? t("share.refreshed")
+    : existingShare ? t("share.shared")
+    : t("share.share");
   const iconStateCls =
     status === "copied" || status === "refreshed" || (status === "idle" && existingShare) ? "text-sol-green" :
     status === "error" ? "text-sol-red" :
@@ -142,8 +154,8 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
           type="button"
           onClick={() => setOpen((v) => !v)}
           className={`${buttonClassName ?? ""} ${hasGrants ? "text-sol-green" : iconStateCls}`}
-          title={hasGrants ? "Shared" : iconLabel}
-          aria-label={hasGrants ? "Shared" : iconLabel}
+          title={hasGrants ? t("share.shared") : iconLabel}
+          aria-label={hasGrants ? t("share.shared") : iconLabel}
           aria-haspopup="dialog"
           aria-expanded={open}
         >
@@ -164,10 +176,10 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
         </button>
       )}
       {open && (
-        <div role="dialog" aria-label="Share" className={`${ownerPanel ? "y-share-popover overflow-hidden p-0" : `absolute ${align === "left" ? "left-0" : "right-0"} top-full w-64 p-2`} mt-1 z-20 bg-sol-base03 border border-sol-base02 rounded shadow-float text-xs`}>
+        <div role="dialog" aria-label={t("share.share")} className={`${ownerPanel ? "y-share-popover overflow-hidden p-0" : `absolute ${align === "left" ? "left-0" : "right-0"} top-full w-64 p-2`} mt-1 z-20 bg-sol-base03 border border-sol-base02 rounded shadow-float text-xs`}>
           {ownerPanel ?? (existingShare ? (
             <>
-              <div className="text-sol-base01 mb-1.5">Currently shared</div>
+              <div className="text-sol-base01 mb-1.5">{t("share.currentlyShared")}</div>
               <div className="bg-sol-base02/50 rounded px-2 py-1 mb-2 font-mono text-[0.65rem] text-sol-base0 break-all">
                 {buildUrl(existingShare.share_id)}
                 {existingShare.has_password && <span className="ml-1 text-sol-base01">[password]</span>}
@@ -178,7 +190,7 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
                   disabled={busy}
                   className="flex-1 px-2 py-1 bg-sol-blue text-sol-base03 rounded font-semibold text-xs cursor-pointer disabled:opacity-50"
                 >
-                  Copy link
+                  {t("share.copyLink")}
                 </button>
                 {onRefresh && (
                   <button
@@ -186,7 +198,7 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
                     disabled={busy}
                     className="flex-1 px-2 py-1 bg-sol-base02 text-sol-cyan rounded text-xs cursor-pointer disabled:opacity-50"
                   >
-                    {busy ? "..." : "Refresh"}
+                    {busy ? "..." : t("share.refresh")}
                   </button>
                 )}
                 {onDelete && (
@@ -195,47 +207,47 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
                       onClick={doDelete}
                       disabled={busy}
                       className="flex-1 px-2 py-1 bg-sol-red text-sol-base03 rounded font-semibold text-xs cursor-pointer disabled:opacity-50"
-                      title="Click to confirm"
+                      title={t("share.confirmHint")}
                     >
-                      {busy ? "..." : "Confirm"}
+                      {busy ? "..." : t("share.confirm")}
                     </button>
                   ) : (
                     <button
                       onClick={() => setConfirmDelete(true)}
                       disabled={busy}
                       className="flex-1 px-2 py-1 bg-sol-base02 text-sol-red rounded text-xs cursor-pointer disabled:opacity-50"
-                      title="The URL will return 404"
+                      title={t("share.unshareHint")}
                     >
-                      Unshare
+                      {t("share.unshare")}
                     </button>
                   )
                 )}
               </div>
               {confirmDelete && (
-                <div className="mt-1 text-[0.6rem] text-sol-base01">URL will return 404.</div>
+                <div className="mt-1 text-[0.6rem] text-sol-base01">{t("share.url404")}</div>
               )}
             </>
           ) : (
             <>
-              <div className="text-sol-base01 mb-1.5">Share as</div>
+              <div className="text-sol-base01 mb-1.5">{t("share.shareAs")}</div>
               <label className="flex items-center gap-2 py-0.5 cursor-pointer">
                 <input type="radio" name="share-mode" checked={mode === "public"} onChange={() => setMode("public")} />
-                <span className="text-sol-base0">Public link</span>
+                <span className="text-sol-base0">{t("share.publicLink")}</span>
               </label>
               <label className="flex items-center gap-2 py-0.5 cursor-pointer">
                 <input type="radio" name="share-mode" checked={mode === "generate"} onChange={() => setMode("generate")} />
-                <span className="text-sol-base0">Auto-generate password</span>
+                <span className="text-sol-base0">{t("share.generatePassword")}</span>
               </label>
               <label className="flex items-center gap-2 py-0.5 cursor-pointer">
                 <input type="radio" name="share-mode" checked={mode === "custom"} onChange={() => setMode("custom")} />
-                <span className="text-sol-base0">Custom password</span>
+                <span className="text-sol-base0">{t("share.customPassword")}</span>
               </label>
               {mode === "custom" && (
                 <input
                   type="text"
                   value={customPassword}
                   onChange={(e) => setCustomPassword(e.target.value)}
-                  placeholder="password"
+                  placeholder={t("share.passwordPlaceholder")}
                   className="mt-1 w-full px-2 py-1 bg-sol-base02 text-sol-base1 rounded text-xs outline-none"
                 />
               )}
@@ -245,7 +257,7 @@ export default function SharePopover({ onCreate, buildUrl, buttonClassName, butt
                 disabled={busy || (mode === "custom" && !customPassword.trim())}
                 className="mt-2 w-full px-2 py-1 bg-sol-blue text-sol-base03 rounded font-semibold text-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                {busy ? "..." : "Copy link"}
+                {busy ? "..." : t("share.copyLink")}
               </button>
             </>
           ))}

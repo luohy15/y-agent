@@ -270,13 +270,53 @@ declare module "@y/host" {
   }
   export function useUserPreference<T>(key: string, options: UseUserPreferenceOptions): UseUserPreferenceResult<T>;
 
+  // i18n (contract v36, todo 4653) — the host-owned catalog runtime. A module
+  // calls `useI18n()` and renders every string through `t`; it must not ship
+  // its own catalogs. Fallback chain: `zhs` -> `en` -> key (a key missing from
+  // both is recorded once by the host). `translate` / `normalizeLanguage` are
+  // the pure halves for code that renders outside a hook.
+  /** Closed language set. `zh` is accepted on read as a legacy alias of `zhs`. */
+  export type Language = "en" | "zhs";
+  export const LANGUAGES: readonly Language[];
+  export const DEFAULT_LANGUAGE: Language;
+  export interface TranslateParams {
+    [name: string]: string | number;
+  }
+  export type TFunction = (key: string, params?: TranslateParams, fallback?: string) => string;
+  export interface I18n {
+    language: Language;
+    /** Switch instantly in-app, then persist the account preference. */
+    setLanguage: (language: Language) => void;
+    t: TFunction;
+  }
+  export function useI18n(): I18n;
+  /** Provider the host mounts once; modules never mount their own. */
+  export function LanguageProvider(props: { children?: any }): any;
+  /** Pure translator; `fallback` is used when the key is absent from both catalogs. */
+  export function translate(
+    language: Language | string | null | undefined,
+    key: string,
+    params?: TranslateParams,
+    fallback?: string,
+  ): string;
+  /** Missing / invalid / legacy (`zh`) values resolve to the closed set. */
+  export function normalizeLanguage(value: unknown): Language;
+
   // badges.tsx
   export const TRACE_BADGE: string;
   export const CHAT_BADGE: string;
   export function topicBadgeClass(topic: string): string;
   export function statusBadgeClass(status: string): string;
+  /** Localized todo status label (contract v36); unknown tokens stay as-is. */
+  export function statusLabel(status: string, language?: Language): string;
   export function priorityColorClass(priority: string): string;
+  /** Localized todo priority label; unknown tokens stay as-is. */
+  export function priorityLabel(priority: string, language?: Language): string;
   export function actionBadgeClass(action: string): string;
+  /** Localized todo history action label; unknown tokens stay as-is. */
+  export function actionLabel(action: string, language?: Language): string;
+  /** Localized closed role name (manager / leader), empty for other values. */
+  export function roleLabel(role: string, language?: Language): string;
   export function getTopicColor(topic: string): { bg: string; text: string };
   export function getTopicChartColors(topic: string): { fill: string; stroke: string };
   /** Strip a leading `[trace:<id> ...]` / `[from:... to_chat:...]` / `[routine:<name>]` prefix from message content. */

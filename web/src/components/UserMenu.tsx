@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTheme } from "../hooks/useTheme";
+import { useI18n } from "../i18n";
 import SettingsModal from "./SettingsModal";
 import UserInfoModal from "./UserInfoModal";
 
@@ -13,6 +14,7 @@ interface UserMenuProps {
 }
 
 export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenModules }: UserMenuProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -65,12 +67,12 @@ export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenMo
         <button
           onClick={() => setOpen((v) => !v)}
           className={triggerClass}
-          title={email || "Account"}
+          title={email || t("menu.account")}
           aria-haspopup="menu"
           aria-expanded={open}
         >
           {avatarBadge}
-          {mobile && <span className="truncate">{email || "Account"}</span>}
+          {mobile && <span className="truncate">{email || t("menu.account")}</span>}
         </button>
         {open && (
           <div
@@ -94,7 +96,7 @@ export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenMo
               <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="10" /><line x1="12" y1="16" x2="12" y2="12" /><line x1="12" y1="8" x2="12.01" y2="8" />
               </svg>
-              <span>User info</span>
+              <span>{t("menu.userInfo")}</span>
             </button>
             {onOpenModules && (
               <button
@@ -105,7 +107,7 @@ export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenMo
                 <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="m7.5 4.27 9 5.15" /><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" /><path d="M3.29 7 12 12l8.71-5" /><path d="M12 22V12" />
                 </svg>
-                <span>Modules</span>
+                <span>{t("menu.modules")}</span>
               </button>
             )}
             <button
@@ -116,7 +118,7 @@ export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenMo
               <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.12 2.12-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.55V20h-3v-.09a1.7 1.7 0 0 0-1.03-1.55 1.7 1.7 0 0 0-1.88.34l-.06.06-2.12-2.12.06-.06A1.7 1.7 0 0 0 7 14.7a1.7 1.7 0 0 0-1.55-1.03H5v-3h.09A1.7 1.7 0 0 0 6.64 9.64a1.7 1.7 0 0 0-.34-1.88l-.06-.06 2.12-2.12.06.06A1.7 1.7 0 0 0 10.3 6a1.7 1.7 0 0 0 1.03-1.55V4.4h3v.09A1.7 1.7 0 0 0 15.36 6a1.7 1.7 0 0 0 1.88-.34l.06-.06 2.12 2.12-.06.06A1.7 1.7 0 0 0 19 9.64a1.7 1.7 0 0 0 1.55 1.03h.12v3h-.09A1.7 1.7 0 0 0 19.4 15Z" />
               </svg>
-              <span>Settings</span>
+              <span>{t("menu.settings")}</span>
             </button>
             <button
               role="menuitem"
@@ -126,7 +128,7 @@ export default function UserMenu({ email, isLoggedIn, mobile, onLogout, onOpenMo
               <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" /><polyline points="16 17 21 12 16 7" /><line x1="21" y1="12" x2="9" y2="12" />
               </svg>
-              <span>Sign out</span>
+              <span>{t("menu.signOut")}</span>
             </button>
           </div>
         )}

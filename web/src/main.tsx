@@ -8,6 +8,7 @@ import ShareView from "./components/ShareView";
 import PublicTraceApp from "./components/PublicTraceApp";
 import ShareNoteView from "./components/ShareNoteView";
 import { AuthProvider, useAuth } from "./hooks/useAuth";
+import { LanguageProvider } from "./i18n";
 import { abortMiddleware } from "./utils/swrAbort";
 import { localStorageProvider } from "./utils/swrPersistedCache";
 import { applyPrefs, loadPrefs } from "./utils/theme";
@@ -44,18 +45,20 @@ createRoot(rootEl).render(
   <SWRConfig value={{ use: [abortMiddleware], provider: localStorageProvider }}>
     <BrowserRouter>
       <AuthProvider>
-        <ThemeRouteSync />
-        <Routes>
-          <Route path="/" element={<RootGate />} />
-          <Route path="/docs/*" element={<Navigate to="/" replace />} />
-          <Route path="/s/:shareId" element={<ShareView />} />
-          <Route path="/share/:shareId" element={<ShareView />} />
-          <Route path="/t/:shareId" element={<PublicTraceApp />} />
-          <Route path="/n/:shareId" element={<ShareNoteView />} />
-          <Route path="/trace/:traceId" element={<RootGate />} />
-          <Route path="/ui/*" element={<Navigate to="/" replace />} />
-          <Route path="/*" element={<RootGate />} />
-        </Routes>
+        <LanguageProvider>
+          <ThemeRouteSync />
+          <Routes>
+            <Route path="/" element={<RootGate />} />
+            <Route path="/docs/*" element={<Navigate to="/" replace />} />
+            <Route path="/s/:shareId" element={<ShareView />} />
+            <Route path="/share/:shareId" element={<ShareView />} />
+            <Route path="/t/:shareId" element={<PublicTraceApp />} />
+            <Route path="/n/:shareId" element={<ShareNoteView />} />
+            <Route path="/trace/:traceId" element={<RootGate />} />
+            <Route path="/ui/*" element={<Navigate to="/" replace />} />
+            <Route path="/*" element={<RootGate />} />
+          </Routes>
+        </LanguageProvider>
       </AuthProvider>
     </BrowserRouter>
   </SWRConfig>

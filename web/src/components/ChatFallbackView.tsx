@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, authFetch, getToken } from "../api";
 import { runHostCommand } from "../host/commands";
+import { useI18n } from "../i18n";
 import { enterIsImeConfirm, usesNewlineOnEnter } from "./enter-policy";
 import HostMessageView, {
   filterTrailingEmptyAssistantMessages,
@@ -26,6 +27,7 @@ export default function ChatFallbackView({
   botName,
   onChatCreated,
 }: ChatFallbackViewProps) {
+  const { t } = useI18n();
   const [messages, setMessages] = useState<HostMessage[]>([]);
   const [completed, setCompleted] = useState(false);
   const [draft, setDraft] = useState("");
@@ -238,17 +240,17 @@ export default function ChatFallbackView({
             enterKeyHint="enter"
             rows={1}
             disabled={sending}
-            placeholder={chatId ? "Send a message…" : "Start a chat…"}
+            placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
             className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base01/60 disabled:opacity-50"
           />
           <button
             type="button"
-            aria-label="Send"
+            aria-label={t("chatFallback.send")}
             onClick={() => void send()}
             disabled={sending || !draft.trim()}
             className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-cyan text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan"
           >
-            {sending ? "…" : "Send"}
+            {sending ? "…" : t("chatFallback.send")}
           </button>
         </div>
       </div>

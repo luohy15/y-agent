@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { API } from "../api";
+import { useI18n } from "../i18n";
 import DiffViewer from "./DiffViewer";
 import TraceView, { type TraceChatsResponse, type TraceNote } from "./TraceView";
 import ArtifactView, { type ArtifactMode, type ArtifactType } from "./ArtifactView";
@@ -96,6 +97,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   onSelectChat?: (chatId: string) => void;
   onOpenNote?: (note: TraceNote) => void;
 }) {
+  const { t } = useI18n();
   const [cache, setCache] = useState<Record<string, PublicNoteCache>>({});
 
   useEffect(() => {
@@ -170,7 +172,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
           return (
             <div key={shareId} className={`absolute inset-0 overflow-auto ${isActive ? "" : "hidden"}`}>
               {!fileData || fileData.loading ? (
-                <p className="text-sol-base01 italic text-sm p-3">Loading...</p>
+                <p className="text-sol-base01 italic text-sm p-3">{t("list.loading")}</p>
               ) : fileData.error ? (
                 <p className="text-sol-red text-sm p-3">{fileData.error}</p>
               ) : fileData.content !== undefined ? (
@@ -185,6 +187,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
 }
 
 export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffFiles, artifactTabs, sharedItemTabs = {}, fileTabs = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+  const { t } = useI18n();
   const [mdPreview, setMdPreview] = useState<Record<string, boolean>>({});
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
@@ -324,7 +327,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                 {!isArtifact && !isUiArtifact && !isSharedItem && <button
                   onClick={() => navigator.clipboard.writeText(activeFile.replace(/^\.\//, ""))}
                   className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5 ml-1 shrink-0"
-                  title="Copy path"
+                  title={t("file.copyPath")}
                 >
                   <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
                     <path d="M4 2a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6z" />
@@ -412,7 +415,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                   nonce={sharedItemTabs[filePath]?.nonce ?? 0}
                 />
               ) : (
-                <p className="text-sol-base01 italic text-sm p-3">Unknown tab.</p>
+                <p className="text-sol-base01 italic text-sm p-3">{t("file.unknownTab")}</p>
               )}
             </div>
           );

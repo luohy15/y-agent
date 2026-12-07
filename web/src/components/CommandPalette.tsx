@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from "react";
+import { useI18n } from "../i18n";
 
 export interface CommandAction {
   id: string;
@@ -14,6 +15,7 @@ interface CommandPaletteProps {
 }
 
 export default function CommandPalette({ open, onClose, actions }: CommandPaletteProps) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -63,7 +65,7 @@ export default function CommandPalette({ open, onClose, actions }: CommandPalett
             value={query}
             onChange={(e) => { setQuery(e.target.value); setSelectedIndex(0); }}
             onKeyDown={handleKeyDown}
-            placeholder="Type a command..."
+            placeholder={t("command.placeholder")}
             className="flex-1 bg-transparent text-sm text-sol-base1 outline-none placeholder:text-sol-base01"
           />
         </div>
@@ -84,7 +86,7 @@ export default function CommandPalette({ open, onClose, actions }: CommandPalett
           </div>
         )}
         {query && filtered.length === 0 && (
-          <div className="px-3 py-3 text-xs text-sol-base01 italic">No commands found</div>
+          <div className="px-3 py-3 text-xs text-sol-base01 italic">{t("command.empty")}</div>
         )}
       </div>
     </div>

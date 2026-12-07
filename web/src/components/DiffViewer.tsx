@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
 import { API, authFetch } from "../api";
+import { useI18n } from "../i18n";
 
 interface DiffViewerProps {
   filePath: string;
@@ -247,6 +248,7 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
 }
 
 export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProps) {
+  const { t } = useI18n();
   const [diff, setDiff] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -273,13 +275,13 @@ export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProp
   }, [filePath, vmQuery]);
 
   if (loading) {
-    return <p className="text-sol-base01 italic text-sm p-3">Loading diff...</p>;
+    return <p className="text-sol-base01 italic text-sm p-3">{t("diff.loading")}</p>;
   }
   if (error) {
     return <p className="text-sol-red text-sm p-3">{error}</p>;
   }
   if (!diff) {
-    return <p className="text-sol-base01 text-sm p-3">No changes</p>;
+    return <p className="text-sol-base01 text-sm p-3">{t("git.noChanges")}</p>;
   }
 
   return (

@@ -88,10 +88,10 @@ import FileSearchDialog from "./components/FileSearchDialog";
 import { usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
 import ErrorBoundary from "./components/ErrorBoundary";
+import { useI18n } from "./i18n";
 import type { ArtifactType } from "./components/ArtifactView";
 import ArtifactMount from "./host/ArtifactMount";
 import {
-  artifactLabel,
   artifactSlugFromPanel,
   artifactSlugFromTab,
   artifactTabKey,
@@ -166,6 +166,15 @@ const RIGHT_DIFF_ITEM: PanelItem<"diff"> = { key: "diff", label: "Diff", icon: <
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
   const auth = useAuth();
+  const { t } = useI18n();
+  // Nav labels are slug-keyed with a fallback to the module's published label
+  // (contract v36), so module chrome speaks the account's language without the
+  // module shipping its own catalog.
+  const moduleLabel = useCallback(
+    (artifact: { slug: string; active_version?: { label?: string | null } | null }) =>
+      t(`module.${artifact.slug}`, undefined, artifact.active_version?.label?.trim() || artifact.slug),
+    [t],
+  );
   // Todo 4468: the persisted host selection. A signed-in account paints only
   // its own cache; a cold device waits for the preference GET.
   const initialWorkspaceOwner = useMemo(() => readHostWorkspaceOwner(localStorage), []);
@@ -232,9 +241,9 @@ export default function App() {
   const paletteModules = useMemo(
     () => modulesFromPayload(moduleListResponse).map((module) => ({
       slug: module.slug,
-      label: module.active_version?.label?.trim() || module.slug,
+      label: moduleLabel(module),
     })),
-    [moduleListResponse],
+    [moduleListResponse, moduleLabel],
   );
   const activityBarPins = useActivityBarVisibility(auth.isLoggedIn ? auth.email : null);
   const authorizedModuleSlugs = useMemo(
@@ -263,8 +272,13 @@ export default function App() {
       ...buildLinkPanelItem(uiArtifacts),
       ...buildFilePanelItem(uiArtifacts),
       RIGHT_DIFF_ITEM,
-    ],
-    [uiArtifacts],
+    ].map((item) => ({
+      ...item,
+      label: item.key === "diff"
+        ? t("shell.diff")
+        : t(`module.${item.key.slice("artifact:".length)}`, undefined, item.label),
+    })),
+    [uiArtifacts, t],
   );
   // D1a (plan-3042-chatview.md V1): the lowest-slug enabled module claiming
   // the `shell` surface. Mounted once below, keyed only on its version_id, so
@@ -1743,7 +1757,7 @@ export default function App() {
   const commandActions: CommandAction[] = useMemo(() => [
     {
       id: 'close-file-tab',
-      label: 'Close File Tab',
+      label: t("command.closeFileTab"),
       shortcut: closeTabShortcut,
       execute: () => {
         if (activeFileRef.current) handleCloseFile(activeFileRef.current);
@@ -1751,10 +1765,10 @@ export default function App() {
     },
     {
       id: 'close-all-editors',
-      label: 'Close All Editors',
+      label: t("command.closeAllEditors"),
       execute: handleCloseAllFiles,
     },
-  ], [closeTabShortcut, handleCloseAllFiles, handleCloseFile]);
+  ], [closeTabShortcut, handleCloseAllFiles, handleCloseFile, t]);
 
   const renderRightPanel = (mobile = false) => {
     const artifactSlug = artifactSlugFromPanel(rightPanel);
@@ -1767,7 +1781,7 @@ export default function App() {
           slug={artifact.slug}
           artifactId={artifact.module_id}
           version={artifact.active_version}
-          label={artifactLabel(artifact)}
+          label={moduleLabel(artifact)}
           surface="panel"
           panelLocation="right"
           onRolledBack={() => { void mutateUiArtifacts(); }}
@@ -1798,7 +1812,7 @@ export default function App() {
           <button
             onClick={() => applySurface({ type: "toggle", surface: "activity" })}
             className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${activityBarOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
-            title="Menu"
+            title={t("shell.menu")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
@@ -1807,7 +1821,7 @@ export default function App() {
           <button
             onClick={openFileSearch}
             className="h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 text-sol-base01 hover:text-sol-base1"
-            title="Search files (Ctrl+P)"
+            title={t("shell.searchFiles")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -1816,7 +1830,7 @@ export default function App() {
           <button
             onClick={() => applySurface({ type: "toggle", surface: "right" })}
             className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${chatListOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={chatListOpen ? "Hide chat list" : "Show chat list"}
+            title={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -1859,7 +1873,7 @@ export default function App() {
                 <button
                   onClick={() => { if (!selectedChatId) setVmDropdownOpen((v) => !v); }}
                   className={`p-0 bg-transparent border-0 ${selectedChatId ? "cursor-default" : vmDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
-                  title={`VM: ${selectedVM || "default"}`}
+                  title={t("shell.vmTitle", { name: selectedVM || "default" })}
                 >
                   {selectedVM || "default"}
                 </button>
@@ -1883,13 +1897,15 @@ export default function App() {
                   </div>
                 )}
               </div>
-              {botListError && <span className="text-sol-red" title={botListError}>bot options unavailable</span>}
+              {botListError && <span className="text-sol-red" title={botListError}>{t("shell.botUnavailable")}</span>}
               {botList.length > 1 && (
                 <div className="relative shrink-0" ref={botDropdownRef}>
                   <button
                     onClick={() => setBotDropdownOpen((v) => !v)}
                     className={`p-0 bg-transparent border-0 ${botDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
-                    title={selectedChatId ? `Bot: ${selectedBot || chatBotName || "default"} (pick another to switch this chat on its next run)` : `Bot: ${selectedBot || "default"}`}
+                    title={selectedChatId
+                      ? t("shell.botSwitchTitle", { name: selectedBot || chatBotName || "default" })
+                      : t("shell.botTitle", { name: selectedBot || "default" })}
                   >
                     {selectedBot || (selectedChatId ? chatBotName : null) || "default"}
                   </button>
@@ -1986,7 +2002,7 @@ export default function App() {
             const artifactSlug = artifactSlugFromPanel(sidebarPanel);
             const sidebarArtifact = artifactSlug ? uiArtifactBySlug.get(artifactSlug) : undefined;
             const panelFile = sidebarArtifact && uiArtifactHasDetail[sidebarArtifact.slug]
-              ? { path: artifactTabKey(sidebarArtifact.slug), label: `Open ${artifactLabel(sidebarArtifact)} full view` }
+              ? { path: artifactTabKey(sidebarArtifact.slug), label: t("shell.openFullView", { label: moduleLabel(sidebarArtifact) }) }
               : undefined;
             // A module panel's own "Open ... full view" row gets a trailing
             // refresh control too (contract v19 host half): the registry and
@@ -2002,7 +2018,7 @@ export default function App() {
                     slug={sidebarArtifact.slug}
                     artifactId={sidebarArtifact.module_id}
                     version={sidebarArtifact.active_version}
-                    label={artifactLabel(sidebarArtifact)}
+                    label={moduleLabel(sidebarArtifact)}
                     surface="panel"
                     panelLocation="left"
                     onRolledBack={() => { void mutateUiArtifacts(); }}
@@ -2030,7 +2046,7 @@ export default function App() {
                     </button>
                     {isModulePanelFile && auth.isLoggedIn && (
                       <TabRefreshButton
-                        title="Refresh"
+                        title={t("shell.refresh")}
                         spinning={sidebarRefreshChrome.isRefreshing(sidebarRefreshKey)}
                         onClick={() => sidebarRefreshChrome.triggerScoped(sidebarRefreshKey)}
                       />
@@ -2038,7 +2054,7 @@ export default function App() {
                   </div>
                 ) : null}
                 <div className="flex-1 min-h-0 overflow-hidden">
-                  <ErrorBoundary label="Panel">{body}</ErrorBoundary>
+                  <ErrorBoundary label={t("shell.panel")}>{body}</ErrorBoundary>
                 </div>
               </div>
             );
@@ -2059,12 +2075,12 @@ export default function App() {
             <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
               {!viewSelectionReady && (
                 <div className="absolute inset-0 z-10 flex items-center justify-center bg-sol-base03 text-sol-base01 text-xs font-mono">
-                  Loading...
+                  {t("shell.loading")}
                 </div>
               )}
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
-                <ErrorBoundary label="Panel">
+                <ErrorBoundary label={t("shell.panel")}>
                   <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} vmName={selectedVM} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffFiles={diffFiles} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
@@ -2073,7 +2089,7 @@ export default function App() {
               <div className={`absolute inset-0 flex flex-col ${chatHide ? "hidden" : ""}`}>
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
-                    Loading chat surface…
+                    {t("shell.loadingChatSurface")}
                   </div>
                 ) : shellSlot === "module" && shellArtifact ? (
                   // D1a: a module claiming `shell` replaces the host ChatView
@@ -2159,7 +2175,7 @@ export default function App() {
                 refreshing={rightPanelSpinning}
               />
               <div className="flex-1 min-h-0 overflow-hidden">
-                <ErrorBoundary label="Panel">{renderRightPanel()}</ErrorBoundary>
+                <ErrorBoundary label={t("shell.panel")}>{renderRightPanel()}</ErrorBoundary>
               </div>
             </div>
           )}
@@ -2173,7 +2189,7 @@ export default function App() {
               refreshing={rightPanelSpinning}
             />
             <div className={`flex-1 min-h-0 overflow-auto ${CONTENT_DRAWER_BODY_CLASS}`}>
-              <ErrorBoundary label="Panel">{renderRightPanel(true)}</ErrorBoundary>
+              <ErrorBoundary label={t("shell.panel")}>{renderRightPanel(true)}</ErrorBoundary>
             </div>
           </RightContentDrawer>
         </div>

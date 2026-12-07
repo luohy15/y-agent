@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { MODES, type Mode, type ThemePrefs } from "../utils/theme";
+import { LANGUAGES, useI18n, type Language } from "../i18n";
 import { listAudioInputs, readInputDeviceId, writeInputDeviceId, type AudioInput } from "../utils/voiceInput";
 
 interface SettingsModalProps {
@@ -10,6 +11,7 @@ interface SettingsModalProps {
 }
 
 function MicrophoneField() {
+  const { t } = useI18n();
   const [devices, setDevices] = useState<AudioInput[]>([]);
   const [deviceId, setDeviceId] = useState(() => readInputDeviceId(window.localStorage));
   const [unavailable, setUnavailable] = useState(false);
@@ -43,10 +45,10 @@ function MicrophoneField() {
   const known = devices.some((device) => device.deviceId === deviceId);
   return (
     <div>
-      <label htmlFor="settings-microphone" className="text-xs font-medium text-sol-base1">Microphone</label>
+      <label htmlFor="settings-microphone" className="text-xs font-medium text-sol-base1">{t("settings.microphone")}</label>
       <select
         id="settings-microphone"
-        aria-label="Microphone"
+        aria-label={t("settings.microphone")}
         value={deviceId}
         onChange={(event) => {
           const next = event.target.value;
@@ -55,22 +57,23 @@ function MicrophoneField() {
         }}
         className="y-field mt-2 w-full rounded px-2 py-1.5 text-sm"
       >
-        <option value="">Default</option>
+        <option value="">{t("settings.microphoneDefault")}</option>
         {devices.map((device) => (
           <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
         ))}
-        {deviceId && !known ? <option value={deviceId}>Saved microphone</option> : null}
+        {deviceId && !known ? <option value={deviceId}>{t("settings.microphoneSaved")}</option> : null}
       </select>
       <p className="mt-1 text-sol-base01 text-xs">
         {unavailable
-          ? "Microphone list unavailable in this browser."
-          : "Saved in this browser. The next recording uses it."}
+          ? t("settings.microphoneUnavailable")
+          : t("settings.microphoneHint")}
       </p>
     </div>
   );
 }
 
 export default function SettingsModal({ open, prefs, onModeChange, onClose }: SettingsModalProps) {
+  const { language, setLanguage, t } = useI18n();
   useEffect(() => {
     if (!open) return;
     const handler = (event: KeyboardEvent) => {
@@ -97,14 +100,14 @@ export default function SettingsModal({ open, prefs, onModeChange, onClose }: Se
       >
         <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-sol-base02">
           <div>
-            <h2 id="settings-title" className="text-sol-base1 text-sm font-semibold">Settings</h2>
-            <p className="mt-0.5 text-sol-base01 text-xs">Appearance is saved to your account.</p>
+            <h2 id="settings-title" className="text-sol-base1 text-sm font-semibold">{t("settings.title")}</h2>
+            <p className="mt-0.5 text-sol-base01 text-xs">{t("settings.subtitle")}</p>
           </div>
           <button
             onClick={onClose}
             className="shrink-0 p-1 text-sol-base01 hover:text-sol-base1 rounded cursor-pointer"
-            title="Close"
-            aria-label="Close settings"
+            title={t("settings.close")}
+            aria-label={t("settings.close")}
           >
             <svg className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
@@ -113,8 +116,8 @@ export default function SettingsModal({ open, prefs, onModeChange, onClose }: Se
         </div>
         <div className="px-4 py-4 space-y-4">
           <div>
-            <div className="text-xs font-medium text-sol-base1">Mode</div>
-            <div role="radiogroup" aria-label="Mode" className="grid grid-cols-3 gap-1 mt-2 rounded border border-sol-base02 p-1">
+            <div className="text-xs font-medium text-sol-base1">{t("settings.mode")}</div>
+            <div role="radiogroup" aria-label={t("settings.mode")} className="grid grid-cols-3 gap-1 mt-2 rounded border border-sol-base02 p-1">
               {MODES.map((option) => {
                 const active = option.value === prefs.mode;
                 return (
@@ -129,11 +132,26 @@ export default function SettingsModal({ open, prefs, onModeChange, onClose }: Se
                         : "text-sol-base00 hover:bg-sol-base02 hover:text-sol-base1"
                     }`}
                   >
-                    {option.label}
+                    {t(`settings.theme.${option.value}`)}
                   </button>
                 );
               })}
             </div>
+          </div>
+          <div>
+            <label htmlFor="settings-language" className="text-xs font-medium text-sol-base1">{t("settings.language")}</label>
+            <select
+              id="settings-language"
+              aria-label={t("settings.language")}
+              value={language}
+              onChange={(event) => setLanguage(event.target.value as Language)}
+              className="y-field mt-2 w-full rounded px-2 py-1.5 text-sm"
+            >
+              {LANGUAGES.map((value) => (
+                <option key={value} value={value}>{t(`settings.language.${value}`)}</option>
+              ))}
+            </select>
+            <p className="mt-1 text-sol-base01 text-xs">{t("settings.languageHint")}</p>
           </div>
           <MicrophoneField />
         </div>

@@ -6,11 +6,15 @@
 import { API, authFetch, getToken, jsonFetcher } from "../api";
 import {
   actionBadgeClass,
+  actionLabel,
   CHAT_BADGE,
   getTopicChartColors,
   getTopicColor,
   priorityColorClass,
+  priorityLabel,
+  roleLabel,
   statusBadgeClass,
+  statusLabel,
   stripTracePrefix,
   topicBadgeClass,
   TRACE_BADGE,
@@ -26,6 +30,14 @@ import { useTabDirty, useTabRefresh } from "./tabRefresh";
 import { navigateTo } from "./navigation";
 import { readThemeColors, useThemeColors } from "./theme";
 import { useUserPreference } from "../hooks/useUserPreference";
+import {
+  DEFAULT_LANGUAGE,
+  LANGUAGES,
+  LanguageProvider,
+  normalizeLanguage,
+  translate,
+  useI18n,
+} from "../i18n";
 import { optimisticListMutate } from "../utils/optimisticMutate";
 import { PatchDiff } from "@pierre/diffs/react";
 import ArtifactView from "../components/ArtifactView";
@@ -85,6 +97,18 @@ export const hostSdk = {
   // offline/conflict logic never gets copied across the module boundary.
   useUserPreference,
 
+  // i18n (contract v36, todo 4653) — the host-owned catalog runtime. A module
+  // calls `useI18n()` for `{ language, setLanguage, t }`; the fallback chain is
+  // zhs -> en -> key and a fully missing key is recorded by the host. Modules
+  // must not ship their own catalogs. `translate` / `normalizeLanguage` are the
+  // pure halves for code that renders outside a hook.
+  useI18n,
+  LanguageProvider,
+  translate,
+  normalizeLanguage,
+  LANGUAGES,
+  DEFAULT_LANGUAGE,
+
   // badges.tsx
   TRACE_BADGE,
   CHAT_BADGE,
@@ -95,6 +119,12 @@ export const hostSdk = {
   getTopicColor,
   getTopicChartColors,
   stripTracePrefix,
+  // i18n label helpers (contract v36) — localized status/priority/action/role
+  // words with the token itself as the fallback for an unknown value.
+  statusLabel,
+  priorityLabel,
+  actionLabel,
+  roleLabel,
 
   // navigation.ts
   navigateTo,
@@ -280,3 +310,9 @@ export type {
   ResolvedInstantRange,
 } from "../utils/resolvedRange";
 export type { ChatImageProps, ChatImageScopeMode } from "../components/ChatImage";
+export type {
+  I18nContextValue as I18n,
+  Language,
+  TFunction,
+  TranslateParams,
+} from "../i18n";

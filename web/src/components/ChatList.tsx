@@ -5,6 +5,7 @@ import { API, jsonFetcher as fetcher } from "../api";
 import { TRACE_BADGE, CHAT_BADGE, topicBadgeClass, roleLabel, chatDisplayTitle } from "./badges";
 import { formatDateTime } from "../utils/formatTime";
 import { ListEmpty, ListError, ListLoading } from "./ListStates";
+import { useI18n } from "../i18n";
 
 interface Chat {
   chat_id: string;
@@ -44,6 +45,7 @@ interface ChatListProps {
 const PAGE_SIZE = 50;
 
 export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, refreshKey, traceId: externalTraceId, onClearTraceId, onSelectTrace, hideFilters, routineName: externalRoutineName, onClearRoutineName, routineOnly, onToggleRoutineOnly, onClearRoutineOnly, items }: ChatListProps) {
+  const { t, language } = useI18n();
   const [search, setSearch] = useState("");
   const [spinning, setSpinning] = useState(false);
   const [internalTraceId, setInternalTraceId] = useState("");
@@ -139,7 +141,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
       <div className="h-full bg-sol-base03 flex flex-col text-xs sm:text-[0.65rem]">
         <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
-            <ListEmpty label="chats" />
+            <ListEmpty label={t("list.subject.chats")} />
           ) : (
             items.map((c) => {
               const sel = c.chat_id === selectedChatId;
@@ -161,7 +163,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                         <button
                           onClick={(e) => { e.stopPropagation(); if (onSelectTrace) onSelectTrace(firstTraceId); else navigator.clipboard.writeText(firstTraceId); }}
                           className={`text-[0.55rem] cursor-pointer ${TRACE_BADGE}`}
-                          title="Copy todo ID"
+                          title={t("chat.copyTodoId")}
                         >
                           #{firstTraceId.slice(0, 8)}
                         </button>
@@ -169,12 +171,12 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                       <button
                         onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(c.chat_id); }}
                         className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                        title="Copy chat ID"
+                        title={t("chat.copyChatId")}
                       >
                         <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         {c.chat_id.slice(0, 8)}
                       </button>
-                      {c.role && <span className={`text-[0.55rem] truncate ${topicBadgeClass(c.role)}`}>{roleLabel(c.role)}</span>}
+                      {c.role && <span className={`text-[0.55rem] truncate ${topicBadgeClass(c.role)}`}>{roleLabel(c.role, language)}</span>}
                       {c.skill && c.skill !== c.role && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01">{c.skill}</span>}
                     </div>
                   )}
@@ -209,7 +211,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
           <div className="flex gap-1.5">
             <input
               type="text"
-              placeholder="Search tasks..."
+              placeholder={t("chat.search")}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="y-field flex-1 px-2 py-1 rounded"
@@ -217,7 +219,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             <button
               onClick={() => { mutate(); mutatePinnedManager(); setSpinning(true); setTimeout(() => setSpinning(false), 600); }}
               className="px-1.5 py-1 bg-sol-base02 border border-sol-base01 rounded text-sol-base01 hover:text-sol-base0 hover:border-sol-base0 transition-colors cursor-pointer"
-              title="Refresh"
+              title={t("shell.refresh")}
             >
               <svg className={`w-3.5 h-3.5 ${spinning ? "animate-spin" : ""}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
             </button>
@@ -226,7 +228,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             <div className="relative flex-1">
               <input
                 type="text"
-                placeholder="Todo ID..."
+                placeholder={t("chat.filter.todo")}
                 value={traceId}
                 onChange={(e) => setInternalTraceId(e.target.value)}
                 className="y-field w-full px-2 py-1 rounded"
@@ -236,7 +238,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 <button
                   onClick={() => { if (onClearTraceId) onClearTraceId(); setInternalTraceId(""); }}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer"
-                  title="Clear todo filter"
+                  title={t("chat.clear.todo")}
                 >
                   ✕
                 </button>
@@ -245,7 +247,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             <div className="relative w-24">
               <input
                 type="text"
-                placeholder="Role..."
+                placeholder={t("chat.filter.role")}
                 value={roleFilter}
                 onChange={(e) => setRoleFilter(e.target.value)}
                 className="y-field w-full px-2 py-1 rounded"
@@ -254,7 +256,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 <button
                   onClick={() => setRoleFilter("")}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer"
-                  title="Clear role filter"
+                  title={t("chat.clear.role")}
                 >
                   ✕
                 </button>
@@ -263,15 +265,15 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
           </div>
           <div className="flex gap-1.5">
             <div className="relative flex-1">
-              <input type="text" placeholder="Bot..." value={botFilter} onChange={(e) => setBotFilter(e.target.value)} className="y-field w-full px-2 py-1 rounded" />
-              {botFilter && <button onClick={() => setBotFilter("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer" title="Clear bot filter">✕</button>}
+              <input type="text" placeholder={t("chat.filter.bot")} value={botFilter} onChange={(e) => setBotFilter(e.target.value)} className="y-field w-full px-2 py-1 rounded" />
+              {botFilter && <button onClick={() => setBotFilter("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer" title={t("chat.clear.bot")}>✕</button>}
             </div>
           </div>
           <div className="flex gap-1.5">
             <div className="relative flex-1">
               <input
                 type="text"
-                placeholder="Routine name..."
+                placeholder={t("chat.filter.routine")}
                 value={routineName}
                 onChange={(e) => setInternalRoutineName(e.target.value)}
                 className="y-field w-full px-2 py-1 rounded"
@@ -281,7 +283,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 <button
                   onClick={() => { if (onClearRoutineName) onClearRoutineName(); setInternalRoutineName(""); }}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer"
-                  title="Clear routine filter"
+                  title={t("chat.clear.routine")}
                 >
                   ✕
                 </button>
@@ -290,7 +292,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             <div className="relative w-24">
               <input
                 type="text"
-                placeholder="Skill..."
+                placeholder={t("chat.filter.skill")}
                 value={skillFilter}
                 onChange={(e) => setSkillFilter(e.target.value)}
                 className="y-field w-full px-2 py-1 rounded"
@@ -299,7 +301,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 <button
                   onClick={() => setSkillFilter("")}
                   className="absolute right-2 top-1/2 -translate-y-1/2 text-sol-base01 hover:text-sol-base1 cursor-pointer"
-                  title="Clear skill filter"
+                  title={t("chat.clear.skill")}
                 >
                   ✕
                 </button>
@@ -311,14 +313,14 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
               onClick={() => { const v = statusFilter === "running" ? "" : "running"; setStatusFilter(v); localStorage.setItem("chatStatusFilter", v); }}
               className={`px-1.5 py-0.5 rounded text-[0.6rem] cursor-pointer transition-colors ${statusFilter === "running" ? "bg-sol-blue/30 text-sol-blue" : "bg-sol-base02 text-sol-base01 hover:text-sol-base0"}`}
             >
-              running
+              {t("chat.filter.running")}
             </button>
             {onToggleRoutineOnly && (
               <button
                 onClick={() => onToggleRoutineOnly()}
                 className={`px-1.5 py-0.5 rounded text-[0.6rem] cursor-pointer transition-colors ${routineOnly ? "bg-sol-cyan/30 text-sol-cyan" : "bg-sol-base02 text-sol-base01 hover:text-sol-base0"}`}
               >
-                routine
+                {t("chat.filter.routineOnly")}
               </button>
             )}
           </div>
@@ -333,11 +335,11 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             }`}
           >
             <div className="flex items-center gap-1 mb-0.5">
-              <span className={`text-[0.55rem] ${topicBadgeClass("manager")}`}>manager</span>
+              <span className={`text-[0.55rem] ${topicBadgeClass("manager")}`}>{roleLabel("manager", language)}</span>
               <button
                 onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(pinnedManager.chat_id); }}
                 className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                title="Copy chat ID"
+                title={t("chat.copyChatId")}
               >
                 <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 {pinnedManager.chat_id.slice(0, 8)}
@@ -364,13 +366,13 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
       )}
       <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
         {!isLoggedIn ? (
-          <p className="text-sol-base01 italic p-2">Sign in to view tasks</p>
+          <p className="text-sol-base01 italic p-2">{t("chat.signIn")}</p>
         ) : isLoading || isValidating ? (
           <ListLoading />
         ) : error && chats.length === 0 ? (
           <ListError error={error} />
         ) : chats.length === 0 ? (
-          search ? <p className="text-sol-base01 italic p-2">No matching tasks</p> : <ListEmpty label="tasks" />
+          search ? <p className="text-sol-base01 italic p-2">{t("chat.noMatch")}</p> : <ListEmpty label={t("list.subject.tasks")} />
         ) : (
           <>
             {chats.map((c) => {
@@ -393,7 +395,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                         <button
                           onClick={(e) => { e.stopPropagation(); filterByTrace(firstTraceId); }}
                           className={`text-[0.55rem] cursor-pointer ${TRACE_BADGE}`}
-                          title={`Filter by todo ${firstTraceId}`}
+                          title={t("chat.filterByTodo", { id: firstTraceId })}
                         >
                           #{firstTraceId.slice(0, 8)}
                         </button>
@@ -401,7 +403,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                       <button
                         onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(c.chat_id); }}
                         className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                        title="Copy chat ID"
+                        title={t("chat.copyChatId")}
                       >
                         <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         {c.chat_id.slice(0, 8)}
@@ -410,22 +412,22 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                         <button
                           onClick={(e) => { e.stopPropagation(); filterByRole(c.role!); }}
                           className={`text-[0.55rem] truncate cursor-pointer ${topicBadgeClass(c.role)}`}
-                          title={`Filter by role ${c.role}`}
+                          title={t("chat.filterByRole", { role: c.role })}
                         >
-                          {roleLabel(c.role)}
+                          {roleLabel(c.role, language)}
                         </button>
                       )}
                       {c.skill && c.skill !== c.role && (
                         <button
                           onClick={(e) => { e.stopPropagation(); filterBySkill(c.skill!); }}
                           className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01 cursor-pointer"
-                          title={`Filter by skill ${c.skill}`}
+                          title={t("chat.filterBySkill", { skill: c.skill })}
                         >
                           {c.skill}
                         </button>
                       )}
                       {c.bot_name && (
-                        <button onClick={(e) => { e.stopPropagation(); filterByBot(c.bot_name!); }} className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-violet/20 text-sol-violet cursor-pointer" title={`Filter by bot ${c.bot_name}`}>
+                        <button onClick={(e) => { e.stopPropagation(); filterByBot(c.bot_name!); }} className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-violet/20 text-sol-violet cursor-pointer" title={t("chat.filterByBot", { bot: c.bot_name })}>
                           {c.bot_name}
                         </button>
                       )}
@@ -433,9 +435,9 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                         <button
                           onClick={(e) => { e.stopPropagation(); filterByRoutine(c.routine_name || ""); }}
                           className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-cyan/20 text-sol-cyan cursor-pointer"
-                          title={`Filter by routine ${c.routine_name || c.routine_id}`}
+                          title={t("chat.filterByRoutine", { name: c.routine_name || c.routine_id })}
                         >
-                          {c.routine_name || "routine"}
+                          {c.routine_name || t("chat.filter.routineOnly")}
                         </button>
                       )}
                     </div>
@@ -456,7 +458,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             })}
             {!isReachingEnd && (
               <div ref={sentinelRef} className="py-2 text-center text-sol-base01 italic">
-                {isLoadingMore ? "Loading..." : ""}
+                {isLoadingMore ? t("list.loading") : ""}
               </div>
             )}
           </>

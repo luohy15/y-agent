@@ -3,6 +3,7 @@ import { GoogleIntentButton, MAIN_DOMAIN, useAuth, type AccessState } from "../h
 import { useTheme } from "../hooks/useTheme";
 import { prefersDark, resolveTheme } from "../utils/theme";
 import YovyMark from "./YovyMark";
+import { useI18n } from "../i18n";
 
 const GITHUB_URL = "https://github.com/luohy15/y-agent";
 const CHANGELOG_URL = "https://github.com/luohy15/y-agent/blob/main/CHANGELOG.md";
@@ -35,15 +36,16 @@ const LEGEND = [
   { cls: "bg-sol-green", label: "voice" },
 ];
 
-const ACCESS_COPY: Record<Exclude<AccessState, null>, string> = {
-  pending: "Your access request is pending approval.",
-  required: "This is a private deployment. Request access with your Google account.",
-  requested: "Request received. An approver has been notified.",
-  already: "Your request is already pending.",
-  error: "Sign-in could not be verified. Try again.",
+const ACCESS_COPY_KEY: Record<Exclude<AccessState, null>, string> = {
+  pending: "landing.access.pending",
+  required: "landing.access.required",
+  requested: "landing.access.requested",
+  already: "landing.access.already",
+  error: "landing.access.error",
 };
 
 function AccessActions({ compact = false }: { compact?: boolean }) {
+  const { t } = useI18n();
   const { isPreview, hasCredential, accessState, beginSignIn, beginRequestAccess, recheck } = useAuth();
   const previewBack = encodeURIComponent(window.location.origin + window.location.pathname + window.location.search);
   const signInHref = `https://${MAIN_DOMAIN}?auth_redirect=${previewBack}`;
@@ -56,13 +58,13 @@ function AccessActions({ compact = false }: { compact?: boolean }) {
     : "rounded border border-sol-base01 bg-sol-base02 px-4 py-[9px] text-[13px] font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue disabled:opacity-50";
   const showRecheck = accessState === "pending" || accessState === "requested" || accessState === "already";
   const replayCredential = hasCredential && accessState !== "required" && accessState !== "error";
-  const signLabel = showRecheck ? "Check again" : "Sign in";
+  const signLabel = showRecheck ? t("login.checkAgain") : t("login.signIn");
 
   if (isPreview) {
     return (
       <>
-        <a href={signInHref} className={primary}>Sign in</a>
-        <a href={requestHref} className={secondary}>Request access</a>
+        <a href={signInHref} className={primary}>{t("login.signIn")}</a>
+        <a href={requestHref} className={secondary}>{t("login.requestAccess")}</a>
       </>
     );
   }
@@ -74,7 +76,7 @@ function AccessActions({ compact = false }: { compact?: boolean }) {
           {signLabel}
         </button>
         <button type="button" className={secondary} onClick={beginRequestAccess}>
-          Request access
+          {t("login.requestAccess")}
         </button>
       </>
     );
@@ -83,7 +85,7 @@ function AccessActions({ compact = false }: { compact?: boolean }) {
   return (
     <>
       <GoogleIntentButton intent="sign-in" label={signLabel} compact={compact} className={primary} />
-      <GoogleIntentButton intent="request" label="Request access" compact={compact} className={secondary} />
+      <GoogleIntentButton intent="request" label={t("login.requestAccess")} compact={compact} className={secondary} />
     </>
   );
 }
@@ -100,6 +102,7 @@ function useOsPrefersDark(): boolean {
 }
 
 export default function Landing() {
+  const { t } = useI18n();
   const { prefs, setMode } = useTheme(false);
   const osDark = useOsPrefersDark();
   const dark = resolveTheme(prefs, osDark) === "solarized-dark";
@@ -156,7 +159,7 @@ export default function Landing() {
               </a>
             </div>
             <p className="mt-3.5 text-[11px] text-sol-base00">
-              {accessState ? ACCESS_COPY[accessState] : "Private deployment. Access is by approval."}
+              {accessState ? t(ACCESS_COPY_KEY[accessState]) : t("landing.private")}
             </p>
           </div>
 

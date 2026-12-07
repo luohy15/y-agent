@@ -18,6 +18,7 @@ import {
 import { DetailContextProvider } from "./detailContext";
 import { PanelLocationProvider } from "./panelLocation";
 import { TAB_REFRESH_SWR_CONFIG, TabRefreshRegistryProvider, type TabRefreshRegistry } from "./tabRefresh";
+import { useI18n } from "../i18n";
 
 type FailureKind = ArtifactLoadErrorKind | "render";
 
@@ -235,6 +236,7 @@ export default function ArtifactMount({
   refreshRegistry,
   refreshNonce,
 }: ArtifactMountProps) {
+  const { t } = useI18n();
   const [state, setState] = useState<MountState>({ status: "loading" });
   // Bumped only to recover a crashed render (below); the version triple is the
   // ordinary reason to reload.
@@ -306,7 +308,7 @@ export default function ArtifactMount({
   }, []);
 
   if (state.status === "loading") {
-    return <div className="p-4 text-xs text-sol-base01">Loading {label ?? slug}…</div>;
+    return <div className="p-4 text-xs text-sol-base01">{t("shell.loadingModule", { label: label ?? slug })}</div>;
   }
 
   if (state.status === "error") {

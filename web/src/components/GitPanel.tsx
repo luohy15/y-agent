@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { API, authFetch } from "../api";
+import { useI18n } from "../i18n";
 
 interface GitFile {
   status: string;
@@ -39,6 +40,7 @@ function getDirName(path: string): string {
 }
 
 export default function GitPanel({ isLoggedIn, vmName, workDir, onSelectFile, refreshKey }: GitPanelProps) {
+  const { t } = useI18n();
   const [files, setFiles] = useState<GitFile[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,11 +93,11 @@ export default function GitPanel({ isLoggedIn, vmName, workDir, onSelectFile, re
     <div className="flex flex-col h-full">
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-sol-base02 shrink-0">
-        <span className="text-xs font-semibold text-sol-base1 uppercase tracking-wider">Source Control</span>
+        <span className="text-xs font-semibold text-sol-base1 uppercase tracking-wider">{t("git.sourceControl")}</span>
         <button
           onClick={refresh}
           className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5"
-          title="Refresh"
+          title={t("shell.refresh")}
         >
           <svg className="w-3.5 h-3.5" viewBox="0 0 16 16" fill="currentColor">
             <path d="M8 1a7 7 0 0 1 7 7h-1.5A5.5 5.5 0 0 0 8 2.5V5L4.5 2 8 -1v2zm0 14a7 7 0 0 1-7-7h1.5A5.5 5.5 0 0 0 8 13.5V11l3.5 3L8 17v-2z" />
@@ -106,13 +108,13 @@ export default function GitPanel({ isLoggedIn, vmName, workDir, onSelectFile, re
       {/* File list */}
       <div className="flex-1 overflow-y-auto">
         {loading && files.length === 0 && (
-          <p className="text-sol-base01 italic text-xs p-3">Loading...</p>
+          <p className="text-sol-base01 italic text-xs p-3">{t("list.loading")}</p>
         )}
         {error && (
           <p className="text-sol-red text-xs p-3">{error}</p>
         )}
         {!loading && !error && files.length === 0 && (
-          <p className="text-sol-base01 text-xs p-3">No changes</p>
+          <p className="text-sol-base01 text-xs p-3">{t("git.noChanges")}</p>
         )}
         {files.map((file) => {
           const info = getStatusInfo(file.status);

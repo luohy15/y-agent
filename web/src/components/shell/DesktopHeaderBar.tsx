@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useI18n } from "../../i18n";
 
 export interface DesktopHeaderBarProps {
   /** Centred meta slot (trace id, VM, bot, work dir, etc.). */
@@ -32,6 +33,7 @@ export default function DesktopHeaderBar({
   onToggleMaximize,
   className = "",
 }: DesktopHeaderBarProps) {
+  const { t } = useI18n();
   return (
     <div className={`hidden md:flex items-center px-2 py-1 bg-sol-base03 border-b border-sol-base02 shrink-0 ${className}`.trim()}>
       <div className="flex-1 flex justify-center items-center gap-2 text-sol-base01 font-mono text-xs">
@@ -42,7 +44,7 @@ export default function DesktopHeaderBar({
           <button
             onClick={onOpenFileSearch}
             className="hidden pointer-coarse:flex p-2 rounded cursor-pointer text-sol-base01 hover:text-sol-base1"
-            title="Search files (Ctrl+P)"
+            title={t("shell.searchFiles")}
           >
             <svg className="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -53,7 +55,7 @@ export default function DesktopHeaderBar({
           <button
             onClick={onToggleLeft}
             className={`p-1 rounded cursor-pointer ${leftOpen ? "text-sol-base1" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={leftOpen ? "Hide left sidebar" : "Show left sidebar"}
+            title={t(leftOpen ? "header.hideLeftSidebar" : "header.showLeftSidebar")}
           >
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
               <rect x="1" y="1" width="14" height="14" rx="1" />
@@ -66,7 +68,7 @@ export default function DesktopHeaderBar({
           <button
             onClick={onToggleBottom}
             className={`p-1 rounded cursor-pointer ${bottomOpen ? "text-sol-base1" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={bottomOpen ? "Hide bottom panel" : "Show bottom panel"}
+            title={t(bottomOpen ? "header.hideBottomPanel" : "header.showBottomPanel")}
           >
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
               <rect x="1" y="1" width="14" height="14" rx="1" />
@@ -79,7 +81,7 @@ export default function DesktopHeaderBar({
           <button
             onClick={onToggleRight}
             className={`p-1 rounded cursor-pointer ${rightOpen ? "text-sol-base1" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={rightOpen ? "Hide right panel" : "Show right panel"}
+            title={t(rightOpen ? "header.hideRightPanel" : "header.showRightPanel")}
           >
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
               <rect x="1" y="1" width="14" height="14" rx="1" />
@@ -92,7 +94,7 @@ export default function DesktopHeaderBar({
           <button
             onClick={onToggleMaximize}
             className={`p-1 rounded cursor-pointer ${maximized ? "text-sol-base1" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={maximized ? "Restore panels" : "Maximize center"}
+            title={t(maximized ? "header.restorePanels" : "header.maximizeCenter")}
           >
             {maximized ? (
               <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">

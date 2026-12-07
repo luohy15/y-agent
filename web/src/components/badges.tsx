@@ -1,5 +1,6 @@
 // Shared badge styles for trace_id, chat_id, and topic across the app
 import { parseChatPrefix } from "../utils/chatPrefix";
+import { DEFAULT_LANGUAGE, translate, type Language } from "../i18n";
 
 // --- Topic → solarized color token ---
 const TOPIC_SOL_COLOR: Record<string, string> = {
@@ -75,9 +76,11 @@ export function chatDisplayTitle(title?: string): string {
   return (title || "").replace(/^\[.*?\]\s*/, "");
 }
 
-/** Display only closed system roles. */
-export function roleLabel(role: string): string {
-  return role === "manager" || role === "leader" ? role : "";
+/** Display only closed system roles, localized (contract v36). */
+export function roleLabel(role: string, language: Language = DEFAULT_LANGUAGE): string {
+  return role === "manager" || role === "leader"
+    ? translate(language, `role.${role}`, undefined, role)
+    : "";
 }
 
 // --- Status badge (todo status) ---
@@ -92,6 +95,11 @@ export function statusBadgeClass(status: string): string {
   return STATUS_COLOR[status] || "bg-sol-base02 text-sol-base01";
 }
 
+/** Localized todo status label; an unknown token stays as-is (data, not copy). */
+export function statusLabel(status: string, language: Language = DEFAULT_LANGUAGE): string {
+  return translate(language, `status.${status}`, undefined, status);
+}
+
 // --- Priority color ---
 const PRIORITY_COLOR: Record<string, string> = {
   high: "text-sol-red",
@@ -101,6 +109,11 @@ const PRIORITY_COLOR: Record<string, string> = {
 
 export function priorityColorClass(priority: string): string {
   return PRIORITY_COLOR[priority] || "text-sol-base0";
+}
+
+/** Localized todo priority label; an unknown token stays as-is. */
+export function priorityLabel(priority: string, language: Language = DEFAULT_LANGUAGE): string {
+  return translate(language, `priority.${priority}`, undefined, priority);
 }
 
 // --- History action badge ---
@@ -116,6 +129,11 @@ const ACTION_COLOR: Record<string, string> = {
 
 export function actionBadgeClass(action: string): string {
   return ACTION_COLOR[action] || "bg-sol-base02 text-sol-base0";
+}
+
+/** Localized history action label; an unknown token stays as-is. */
+export function actionLabel(action: string, language: Language = DEFAULT_LANGUAGE): string {
+  return translate(language, `action.${action}`, undefined, action);
 }
 
 // Strip a leading dispatch / trace / routine prefix from message content.
