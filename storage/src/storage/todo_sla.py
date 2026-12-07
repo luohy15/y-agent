@@ -50,11 +50,20 @@ def bucket_for(sla_due_at: str | None, pinned: bool, status: str, today: date) -
     return "later"
 
 
-def format_digest(audit: dict) -> str | None:
+def format_digest(audit: dict, language: str | None = None) -> str | None:
     if not audit["overdue"] and not audit["due_today"]:
         return None
-    lines = ["Todo SLA"]
-    for key, title in (("overdue", "Overdue: renew or archive"), ("due_today", "Due today")):
+    # Local import: `storage.dto.todo` imports this pure module, so importing the
+    # notice service at module load would close a cycle through the DTO package.
+    from storage.service import notice_text
+    from storage.service.user_preference import DEFAULT_LANGUAGE
+
+    language = language or DEFAULT_LANGUAGE
+    lines = [notice_text.notice("sla_title", language)]
+    for key, title in (
+        ("overdue", notice_text.notice("sla_overdue", language)),
+        ("due_today", notice_text.notice("sla_today", language)),
+    ):
         if audit[key]:
             lines.append(f"\n{title} ({len(audit[key])})")
             lines.extend(f"{t['todo_id']} {t['name']} ({t['sla_due_at']})" for t in audit[key])

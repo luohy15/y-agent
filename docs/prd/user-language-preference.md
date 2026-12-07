@@ -17,23 +17,39 @@ cross-session dispatch callbacks were required to stay English. Both were
 always-on rules in the always-loaded instructions, so every session paid for
 them and every user got the same output regardless of who owned the work.
 
-Those defaults fit one user. A preference makes the language an explicit,
-per-user setting that other sessions and worker processes can read, while
-leaving existing rows and existing behavior unchanged until someone opts in.
+A preference made the language an explicit, per-user setting that other sessions
+and worker processes can read, while leaving existing rows and existing
+behavior unchanged until someone opts in. Two gaps remained. The value was the
+ambiguous `zh` rather than a specific Simplified Chinese code, and the setting
+only reached stored todo text plus the awaiting/fault path: the web app kept its
+English chrome and the other user-facing notices (handoff, share, reminder,
+routine failure, inbound route and media placeholders) stayed hardcoded per
+path, so a Chinese reader saw a half-localized product.
 
 ## Solution
 
 Store one preference, `user_preference.language`, as a plain string
-(`en` or `zh`; missing or invalid reads `en`). The generic authenticated
-`/api/user-preference` route already reads and writes any key, so there is no
-new table and no schema change. `y preference get|set language` is the set
-surface: `get` prints the effective value, `set language en|zh` stores it, and
-`set language default` clears the row back to `en`.
+(`en` or `zhs`; missing or invalid reads `en`). `zhs` is the ISO 639-3 code for
+Simplified Chinese. `zh` is the legacy alias written by the first release: it is
+normalized to `zhs` on read and write, so an existing row keeps working without a
+row rewrite. The generic authenticated `/api/user-preference` route already
+reads and writes any key, so there is no new table and no schema change.
+`y preference get|set language` is the CLI set surface: `get` prints the
+effective value, `set language en|zhs` stores it, and `set language default`
+clears the row back to `en`.
 
 The preference is a closed set on purpose. Every localized sentence is a
 maintained catalog entry, so a free-form value could not be rendered. The
 renderers fall back to `en` on read instead of failing, so a row written by a
-newer release never breaks a notice.
+newer release never breaks a notice or a page.
+
+One host-owned i18n runtime renders the web app. Flat `en` / `zhs` catalogs and
+the `LanguageProvider` / `useI18n` hook are exported from `@y/host`, so modules
+consume the host language instead of shipping their own catalogs. The lookup
+chain is `zhs -> en -> key`: a missing translation renders the English sentence,
+and any key missing from both catalogs renders the key itself, is collected once
+in `window.__y_i18n_missing`, and warns in the console. The signed-in user's
+`user_preference.language` is the only language source.
 
 Stored todo `name` / `desc` / `progress` follow the owner's language at write
 time. A preference change never rewrites existing rows, so historical todos stay
@@ -51,8 +67,9 @@ not user-facing text.
 
 1. As a user, I want my stored todo fields written in the language I read, so
    that `y todo get` and cross-session handoff are not needlessly English.
-2. As a user, I want to opt into Chinese or stay on the English default with
-   one CLI command, so that the choice does not require editing configuration.
+2. As a user, I want to opt into Simplified Chinese or stay on the English
+   default with one command, so that the choice does not require editing
+   configuration.
 3. As a user, I want my awaiting DMs, watchdog and death fault sentences in my
    language, so that the one message that asks me to act is readable at a
    glance.
@@ -71,31 +88,74 @@ not user-facing text.
    so that the repository convention does not depend on who ran the session.
 10. As a parent session, I want a child death dispatched to me in English, so
     that agent-to-agent evidence stays in one language.
+11. As a user, I want the app's navigation, tabs, settings, and the todo and
+    chat surfaces rendered in my language, so that the signed-in product matches
+    the language of my work.
+12. As a user, I want to switch language in Settings and see the open page
+    change without a reload, so that the choice is a single in-app action.
+13. As a user, I want any untranslated string to fall back to readable English
+    instead of breaking or showing a key, so that a partial catalog degrades
+    safely.
+14. As a user, I want reminders, routine failures, share notices, handoff,
+    inbound route and media placeholder messages in my language too, so that
+    every message addressed to me follows one preference.
+15. As a maintainer, I want module UI to consume one host i18n hook, so that
+    catalogs are not duplicated per module and the fallback stays consistent.
 
 ## Implementation Decisions
 
-- **Storage**: `user_preference` key `language`, values `en|zh`, same shape as
+- **Storage**: `user_preference` key `language`, values `en|zhs`, same shape as
   `notify_channel`. No schema change. `get_language` treats a missing row, a
-  non-string value, or an unknown value as `en`; `set_language(None|'default')`
-  deletes the row.
+  non-string value, or an unknown value as `en`; the legacy `zh` normalizes to
+  `zhs`; `set_language(None|'default')` deletes the row. `normalize_language` is
+  the one closed-set mapping used by both read and write (`zh -> zhs`, anything
+  else unknown -> `en`), and it is deliberately case-sensitive: `ZH` is not an
+  alias.
 - **Read/write surfaces**: `storage.service.user_preference` owns
-  `LANGUAGE_KEY`, `LANGUAGES`, `DEFAULT_LANGUAGE`, `get_language`,
-  `set_language`. The CLI imports those constants and uses the existing
-  authenticated `/api/user-preference` route. No dedicated API route and no
-  server-side rejection are added: the CLI enforces `en|zh|default`, and the
-  read path already falls back, so a direct free-form write is inert.
+  `LANGUAGE_KEY`, `LANGUAGES`, `DEFAULT_LANGUAGE`, `normalize_language`,
+  `get_language`, `set_language`. The CLI imports those constants and uses the
+  existing authenticated `/api/user-preference` route. No dedicated API route
+  and no server-side rejection are added: the CLI enforces `en|zhs|default`, and
+  the read path already normalizes, so a direct free-form write is inert.
 - **Resolution actor**: the authenticated user the session runs as. Owner work
   resolves the todo owner; a share recipient writing a summary resolves the
   recipient. Worker fault notices resolve the owner's internal user id because
   that is who receives the DM.
-- **Notices**: `storage.service.todo_notice` holds the heading and fault
-  catalogs plus the moved `validate_notice` / `notice_excerpt` helpers. Heading
-  is `[Progress] <id>` for `en` and `【进度】<id>` for `zh`, with no name and no
-  reply instruction. Fault sentences are `idle`, `backstop`, `session_end`,
-  `attention`, lapsed `machine_wait`, and the death prefix. The newest-chat
-  suffix exists only when a chat id is known.
+- **Web i18n runtime**: one host-owned runtime in `web/src/i18n/` with flat
+  `en.json` / `zhs.json` catalogs and a `LanguageProvider` wrapping the
+  authenticated app. `<LanguageProvider>` reads the signed-in user's
+  `useUserPreference` language and re-renders the tree on change, so an in-app
+  switch is instant. A CLI-set language is read on the next page load; the
+  Settings control states that. No new npm dependency is added for i18n. The
+  fallback chain is `zhs -> en -> key`, and a key/placeholder parity diff
+  between the two catalogs is a required check. Public and logged-out chrome
+  stays English.
+- **Browser contract v36**: `@y/host` exports `LanguageProvider` and `useI18n`
+  (`t(key, params)` plus the active language). Modules must consume the host
+  hook and never ship their own catalogs. The loader keeps the English fallback
+  for a module built against an older host, so a version skew degrades to
+  English rather than failing to mount.
+- **Coverage boundary**: fully localized in this pass are the host shell (nav,
+  centre tabs, menus, settings, login, list states, status/priority/action
+  labels) plus the `todo` and `chat` modules. The remaining module panels
+  (finance, rss, note, dev, english, and the others) keep their English strings
+  until a later pass and are reported as remaining coverage, not silently
+  half-translated.
+- **Notices**: `storage.service.todo_notice` holds the awaiting heading and
+  fault catalogs plus the moved `validate_notice` / `notice_excerpt` helpers.
+  Heading is `[Progress] <id>` for `en` and `【进度】<id>` for `zhs`, with no name
+  and no reply instruction. Fault sentences are `idle`, `backstop`,
+  `session_end`, `attention`, lapsed `machine_wait`, and the death prefix. The
+  newest-chat suffix exists only when a chat id is known.
+  `storage.service.notice_text` is the second catalog for the handoff crossing,
+  todo-share notice, reminder, routine failure, inbound `chat` route-not-found,
+  captionless media placeholders, and the todo SLA digest. Both catalogs fall
+  back to English per sentence when a language or key is unknown.
 - **Untranslated evidence**: raw error excerpts, exit outcome tokens
-  (`completed|error|timeout|unknown`), chat and todo ids are printed as-is.
+  (`completed|error|timeout|unknown`), chat and todo ids, and command text are
+  printed as-is.
+- **Notice length**: `validate_notice` stays 200 Unicode codepoints; a CJK
+  character counts as one, and no byte slicing exists on the notice path.
 - **Worker paths**: the trace-liveness watchdog and session-end reconcile
   resolve the owner's language once per claim and pass it into the fault
   builder; the death delivery resolves it once and uses the localized prefix
@@ -106,33 +166,54 @@ not user-facing text.
   folded into the same history entry.
 - **Config text is not part of the host repository**: the always-loaded
   instruction wording that tells sessions to read the preference belongs to the
-  deployment configuration repository and is updated there, uncommitted,
-  after the host deploy is verified. The host code only names `y preference`
-  and keeps an English fallback for an older installed CLI.
+  deployment configuration repository and is updated there, uncommitted, after
+  the host deploy is verified. The host code only names `y preference` and keeps
+  an English fallback for an older installed CLI.
+- **Rollout order**: ship the host web first so browser contract v36 is live
+  (`deploy-web`), then publish the `todo` and `chat` modules with
+  `min_host_version 36`. The reverse order shows a version skew between module
+  UI and host, which is why the module publish is gated on the deployed host.
 
 ## Testing Decisions
 
 - Pure renderer checks: heading and fault catalogs return the expected literal
-  per language and never raise for a known key.
-- Preference resolution checks monkeypatch the repository read: missing row,
-  `zh`, and an invalid value resolve to `en`, `zh`, and `en` respectively.
-- Worker fault-detail checks cover `idle`, `backstop`, and `session_end` in both
-  languages, assert a non-empty sentence, and assert the chat suffix appears
-  only when a chat id is supplied.
-- CLI help exposes `language` with the choices `en|zh|default`.
-- Deployed checks: `y preference get language` returns `en`; setting `zh` makes
-  a new awaiting DM use `【进度】` and new stored fields follow the chosen
-  language; clearing back to `default` restores `[Progress]`.
-- A shared read by a differently-preferring reader leaves the stored `name` /
-  `desc` / `progress` bytes unchanged.
+  per language and never raise for a known key; an unknown language returns the
+  English sentence.
+- Preference resolution checks exercise `normalize_language` with `None`, `en`,
+  `zhs`, the legacy `zh`, `ZH` and an unknown value: `en`, `en`, `zhs`, `zhs`,
+  `en`, `en`. `set_language('zh')` stores `zhs`; `set_language('fr')` raises.
+- Notice checks: `validate_notice('中' * 200)` accepts 200 characters and
+  `'中' * 201` raises, so the limit is codepoints, not bytes. The notice catalog
+  has identical key and placeholder sets in both languages.
+- CLI help exposes `language` with the choices `en|zhs|default`.
+- Web checks: `tsc --noEmit`, the existing test suite, and `npm run build` pass;
+  a parity script asserts that `en.json` and `zhs.json` have identical key sets
+  and identical `{param}` sets, and that every referenced key exists in
+  `en.json`.
+- Deployed checks: `y preference get language` returns `en`; setting `zh`
+  (legacy) or `zhs` yields `zhs`, and setting `en`/`default` returns `en`;
+  a new awaiting DM uses `【进度】`; a 200-CJK-character `--note` arrives whole.
+- Module checks: `y module publish todo` and `y module publish chat` succeed
+  against the live v36 host and report `min_host_version 36`.
+
+## Manual Acceptance
+
+1. `y preference set language zhs`, reload the web app: nav labels, centre tabs,
+   todo status/priority labels, todo list/detail buttons, empty/error/loading
+   text, the settings dialog and chat system notices are Chinese, with no
+   half-Chinese half-English page on those surfaces.
+2. Switch back to `en` in Settings: the same surfaces return to English without
+   a reload.
+3. Set the language from the CLI while the page is open: the page keeps the old
+   language until reload.
+4. Report covered versus uncovered surfaces and confirm the English fallback
+   renders for any missing key.
 
 ## Out of Scope
 
-- Localizing skills that hardcode a non-English default elsewhere
-  (`learning`, `check-in`, weekly journal).
-- Note heading and file-name language.
-- WeChat / Telegram media placeholders and the parent-chat death dispatch.
+- Localizing the remaining module panels (finance, rss, note, dev, english and
+  the others), skills' own hardcoded text, and public or logged-out chrome.
+- Translating stored todo text, other users' rows, or shared content.
+- A schema or migration change, a second record/notice language key, free-form
+  language values, or an i18n npm dependency with its own runtime.
 - Rewriting or translating historical todos.
-- A web settings control, separate record/notice language keys, or free-form
-  languages. The CLI is the set surface until a second language gains enough
-  audience to justify a control.

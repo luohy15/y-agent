@@ -617,7 +617,7 @@ Agent notice is compact: one fixed heading line plus optional bounded context
 from the triggering event. Its language follows the recipient's
 `user_preference.language` (see
 [user-language-preference](user-language-preference.md)): `[Progress] <id>` for
-`en` (the default) and `【进度】<id>` for `zh`, with no name and no space after
+`en` (the default) and `【进度】<id>` for `zhs`, with no name and no space after
 the id. Stored `name` / `desc` / `--progress` follow the same preference at
 write time, so `y todo get` / `y todo list` and cross-session handoff reads
 match what the writer stored; a preference change never rewrites existing rows.
@@ -627,7 +627,7 @@ just the heading line.
 
 ```text
 [Progress] <id>        (en)
-【进度】<id>            (zh)
+【进度】<id>            (zhs)
 [<summary>]
 ```
 

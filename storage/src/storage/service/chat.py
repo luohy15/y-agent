@@ -897,26 +897,16 @@ async def accept_user_message(
 
 def _handoff_notice_text(user_id: int, chat: Chat, tokens: int, limit: int) -> str:
     """Owner DM for the first accepted message at 85% of the resume gate."""
+    from storage.service import notice_text
     from storage.service import user_preference as user_pref_service
 
     handoff = resume_gate.build_handoff(user_id, chat)
     trace = f" (trace {chat.trace_id})" if chat.trace_id else ""
-    en = (
-        f"Chat {chat.id}{trace} is at {tokens / limit:.0%} of its {limit:,}-token "
-        f"resume limit ({tokens:,} prompt tokens used). Hand off before the chat "
-        f"reaches the limit; from that point every message is refused as "
-        f"read-only. Continue in a new chat:\n"
-        f"{handoff['command']}"
+    return notice_text.notice(
+        "handoff", user_pref_service.get_language(user_id),
+        chat_id=chat.id, trace=trace, percent=f"{tokens / limit:.0%}",
+        limit=f"{limit:,}", tokens=f"{tokens:,}", command=handoff["command"],
     )
-    if user_pref_service.get_language(user_id) != "zh":
-        return en
-    zh = (
-        f"会话 {chat.id}{trace} 已用到恢复上限（{limit:,} tokens）的 "
-        f"{tokens / limit:.0%}（已用 {tokens:,} prompt tokens）。请在到达上限前"
-        f"交接；到上限后每条消息都会被拒绝为只读。请换一个新会话继续：\n"
-        f"{handoff['command']}"
-    )
-    return zh
 
 
 def maybe_notice_handoff_crossing(

@@ -16,6 +16,8 @@ from storage.entity.wechat import (
     WechatInboundEntity as Inbound, WechatOutboxEntity as Outbox, WechatPeerEntity as Peer,
 )
 from storage.repository.wechat import digest
+from storage.service import notice_text
+from storage.service import user_preference as user_pref_service
 from storage.service import wechat_provider as provider
 from storage.service.user_access import request_admitted
 
@@ -491,14 +493,14 @@ def _quote_context(db, account, owner, peer, quote):
     return QuoteContext(text=full, sender=sender, media_kind=media_kind, media_name=media_name)
 
 
-def _media_caption(text, images, files):
-    """The typed text, or a default caption for a captionless media message."""
+def _media_caption(text, images, files, language):
+    """The typed text, or a localized default caption for a captionless media message."""
     if (text or "").strip():
         return text
     if images:
-        return "请看这张图片"
+        return notice_text.notice("media_image", language)
     if files:
-        return "请看这个文件"
+        return notice_text.notice("media_file", language)
     return ""
 
 
@@ -599,7 +601,9 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             target, notice = None, usage_notice(route.ref)
         elif route.kind == "chat":
             target = await chat_repo.get_chat(active.user_id, route.ref)
-            notice = None if target else f"chat /{route.ref} not found"
+            notice = None if target else notice_text.notice(
+                "route_chat_not_found", user_pref_service.get_language(active.user_id),
+                chat_id=route.ref)
         else:
             target, notice = await resolve_todo_route(active.user_id, route.ref)
         if target is not None:
@@ -646,7 +650,8 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     if transcript:
         body = f"{text_value}\n\n{transcript}" if text_value.strip() else transcript
     elif media_items:
-        body = _media_caption(text_value, images, files)
+        body = _media_caption(
+            text_value, images, files, user_pref_service.get_language(active.user_id))
     else:
         body = text_value
     if media_items and not (body or "").strip() and not images and not files:

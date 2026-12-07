@@ -60,7 +60,9 @@ def lambda_handler(event, context):
 def _check_reminders():
     """Query pending reminders that are due and send them through the gateway."""
     from storage.service import gateway as gateway_service
+    from storage.service import notice_text
     from storage.service import reminder as reminder_svc
+    from storage.service import user_preference as user_pref_service
 
     pending = reminder_svc.get_pending_reminders()
     logger.info("[check_reminders] found {} due reminders", len(pending))
@@ -71,7 +73,8 @@ def _check_reminders():
         user_id = item["user_id"]
         reminder = item["reminder"]
 
-        text = f"\U0001f514 提醒: {reminder.title}"
+        language = user_pref_service.get_language(user_id)
+        text = notice_text.notice("reminder", language, title=reminder.title)
         if reminder.description:
             text += f"\n{reminder.description}"
 
@@ -123,7 +126,9 @@ def _todo_sla_digest():
 def _tick_routines():
     """Fire enabled routines whose cron schedule is due."""
     from storage.service import gateway as gateway_service
+    from storage.service import notice_text
     from storage.service import routine as routine_svc
+    from storage.service import user_preference as user_pref_service
 
     due = routine_svc.list_due_routines()
     logger.info("[tick_routines] found {} due routines", len(due))
@@ -170,7 +175,9 @@ def _tick_routines():
                 e,
             )
             try:
-                if not gateway_service.send(user_id, f"⚠️ routine '{routine.name}' failed: {e}"):
+                language = user_pref_service.get_language(user_id)
+                text = notice_text.notice("routine_failure", language, name=routine.name, error=str(e))
+                if not gateway_service.send(user_id, text):
                     logger.warning(
                         "[tick_routines] gateway skipped routine={}: no channel",
                         routine.routine_id,

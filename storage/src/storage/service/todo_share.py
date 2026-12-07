@@ -17,6 +17,8 @@ from storage.repository import todo_share as share_repo
 from storage.repository import todo_visit as visit_repo
 from storage.repository import user as user_repo
 from storage.service import gateway as gateway_service
+from storage.service import notice_text
+from storage.service import user_preference as user_pref_service
 from storage.service.user_access import admission_state, normalize_email
 from storage.util import generate_id
 
@@ -243,10 +245,12 @@ def save_share(owner_id: int, recipient_id: int, todo_id: str, share_id: str, it
 
 
 def notify_share(recipient_id: int, owner_label: str, todo_name: str) -> bool:
-    who = owner_label or "Someone"
-    name = todo_name or "a todo"
+    language = user_pref_service.get_language(recipient_id)
+    who = owner_label or notice_text.notice("share_unknown_owner", language)
+    name = todo_name or notice_text.notice("share_unknown_todo", language)
     try:
-        return bool(gateway_service.send(recipient_id, f"{who} shared a todo with you: {name}"))
+        return bool(gateway_service.send(
+            recipient_id, notice_text.notice("share", language, who=who, name=name)))
     except Exception:
         logger.exception("todo share notice failed user_id={}", recipient_id)
         return False

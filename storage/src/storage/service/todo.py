@@ -525,7 +525,7 @@ def audit_todos(user_id: int) -> dict:
 
 
 def notify_sla_digest(user_id: int) -> bool:
-    text = format_digest(audit_todos(user_id))
+    text = format_digest(audit_todos(user_id), user_pref_service.get_language(user_id))
     return bool(gateway_service.send(user_id, text)) if text else False
 
 

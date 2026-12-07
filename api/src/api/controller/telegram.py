@@ -10,6 +10,8 @@ from pydantic import BaseModel
 
 from storage.repository.user import get_user_by_telegram_id, bind_telegram_id, unbind_telegram_id
 from storage.repository.chat import find_latest_chat_by_role
+from storage.service import notice_text
+from storage.service import user_preference as user_pref_service
 from storage.service.inbound_quote import QuoteContext, format_quoted_message
 from storage.service.inbound_route import resolve_todo_route, usage_notice
 from storage.service.reply_route import split_inbound_route
@@ -242,7 +244,8 @@ async def telegram_webhook(request: Request):
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
-        text = message.get("caption", "").strip() or "请看这张图片"
+        text = message.get("caption", "").strip() or notice_text.notice(
+            "media_image", user_pref_service.get_language(user.id))
         from agent.config import resolve_vm_config
         vm_config = resolve_vm_config(user.id)
         images = await _download_telegram_photos(message["photo"], vm_config=vm_config)
@@ -257,7 +260,8 @@ async def telegram_webhook(request: Request):
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
-        text = (message.get("caption") or "").strip() or "请看这个文件"
+        text = (message.get("caption") or "").strip() or notice_text.notice(
+            "media_file", user_pref_service.get_language(user.id))
         kind = classify_document(document)
         if kind:
             await _send_message(telegram_chat_id, _document_reply(kind))
@@ -306,7 +310,9 @@ async def telegram_webhook(request: Request):
             from storage.repository import chat as chat_repo
             target_chat = await chat_repo.get_chat(user.id, route.ref)
             if not target_chat:
-                await _send_message(telegram_chat_id, f"chat /{route.ref} not found")
+                await _send_message(telegram_chat_id, notice_text.notice(
+                    "route_chat_not_found", user_pref_service.get_language(user.id),
+                    chat_id=route.ref))
                 return {"ok": True}
         elif route.kind == "todo":
             target_chat, notice = await resolve_todo_route(user.id, route.ref)
@@ -663,7 +669,9 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
     from storage.repository import chat as chat_repo
     target_chat = await chat_repo.get_chat(user.id, target_chat_id)
     if not target_chat:
-        await _send_message(telegram_chat_id, f"chat /{target_chat_id} not found")
+        await _send_message(telegram_chat_id, notice_text.notice(
+            "route_chat_not_found", user_pref_service.get_language(user.id),
+            chat_id=target_chat_id))
         return {"ok": True}
 
     if files:

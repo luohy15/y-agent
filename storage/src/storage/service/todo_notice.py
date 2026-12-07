@@ -18,7 +18,7 @@ RESULT_LIMIT = 1000
 
 _HEADINGS = {
     "en": "[Progress] {todo_id}",
-    "zh": "【进度】{todo_id}",
+    "zhs": "【进度】{todo_id}",
 }
 
 _FAULTS = {
@@ -32,7 +32,7 @@ _FAULTS = {
         "death_manager": "Todo {todo_id}, chat {chat_id}: observed {outcome}.",
         "chat_suffix": " Recent session {chat_id}: exit status {outcome}.",
     },
-    "zh": {
+    "zhs": {
         "idle": "没有正在运行的会话。",
         "backstop": "已活跃超过 {hours} 小时，但该 todo 没有任何会话。",
         "session_end": "会话已结束，该 todo 上没有其他任务在运行。",
