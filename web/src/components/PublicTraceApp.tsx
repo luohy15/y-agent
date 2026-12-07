@@ -61,7 +61,7 @@ export default function PublicTraceApp() {
   const [activeFile, setActiveFile] = useState<string>(TRACE_TAB);
   const [rightPanel, setRightPanel] = useState<RightPanel>("chats");
   const [rightPanelOpen, setRightPanelOpen] = useState(false); // mobile drawer
-  const [shareLabel, setShareLabel] = useState(() => t("share.share"));
+  const [linkCopied, setLinkCopied] = useState(false);
   const [idCopied, setIdCopied] = useState(false); // left-rail trace-id chip feedback
   // Tracks which shareId the current view state was hydrated for. Gates the
   // persistence write effect (never write before hydration / under a new share)
@@ -410,10 +410,10 @@ export default function PublicTraceApp() {
       {/* Footer */}
       <div className="shrink-0 px-6 py-2 flex items-center justify-center gap-3 border-t border-sol-base02">
         <button
-          onClick={() => { navigator.clipboard.writeText(window.location.href); setShareLabel(t("share.copiedBang")); setTimeout(() => setShareLabel(t("share.share")), 1500); }}
-          className={`font-mono cursor-pointer px-2 py-0.5 rounded text-[0.7rem] font-semibold ${shareLabel === t("share.copiedBang") ? "bg-sol-green text-sol-base03" : "bg-sol-base02 text-sol-base01"}`}
+          onClick={() => { navigator.clipboard.writeText(window.location.href); setLinkCopied(true); setTimeout(() => setLinkCopied(false), 1500); }}
+          className={`font-mono cursor-pointer px-2 py-0.5 rounded text-[0.7rem] font-semibold ${linkCopied ? "bg-sol-green text-sol-base03" : "bg-sol-base02 text-sol-base01"}`}
         >
-          {shareLabel}
+          {linkCopied ? t("share.copiedBang") : t("share.share")}
         </button>
         <a href="https://github.com/luohy15/y-agent" target="_blank" rel="noopener noreferrer" className="flex items-center text-sol-base01 hover:text-sol-base1">
           <GithubIcon />
