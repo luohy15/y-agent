@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { API, authFetch } from "../api";
+import { formatDate, useI18n, type Language } from "../i18n";
 import type { ExistingShare } from "./SharePopover";
 
 const kinds = ["chat", "note", "link"] as const;
@@ -40,11 +41,11 @@ function counts(selection: Selection) {
   return parts.length ? parts.join(" · ") : "No items";
 }
 
-function sharedWhen(value?: string) {
+function sharedWhen(value: string | undefined, language: Language) {
   if (!value) return "";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
-  return ` · shared ${date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}`;
+  return ` · shared ${formatDate(date, language, { timeZone: "UTC" })}`;
 }
 
 async function request(path: string, method: "POST" | "DELETE", data?: object) {
@@ -65,6 +66,7 @@ function LinkIcon() {
 }
 
 export default function TodoSharePanel({ todoId, publicShare, grants, options, refresh }: Props) {
+  const { language } = useI18n();
   const [audience, setAudience] = useState<Audience>("public");
   const [form, setForm] = useState(!publicShare && !grants.length);
   const [recipient, setRecipient] = useState("");
@@ -153,7 +155,7 @@ export default function TodoSharePanel({ todoId, publicShare, grants, options, r
     {!form ? <>
       <div data-share-scroll className="min-h-0 overflow-auto px-2.5 pt-1 pb-1">
         {grants.length > 0 && <div className="mt-2 mb-1 text-[9.5px] tracking-[0.1em] text-sol-base01 uppercase">Private</div>}
-        {grants.map(grant => row(grant.share_id, grant.recipient, `${counts(currentPicks(options, "private", null, grant))}${sharedWhen(grant.shared_at)}`, grant))}
+        {grants.map(grant => row(grant.share_id, grant.recipient, `${counts(currentPicks(options, "private", null, grant))}${sharedWhen(grant.shared_at, language)}`, grant))}
         {publicShare && <>
           <div className="mt-2 mb-1 text-[9.5px] tracking-[0.1em] text-sol-base01 uppercase">Public link</div>
           {row(publicShare.share_id, "Anyone with the link", `${counts(currentPicks(options, "public", publicShare))} · password: ${publicShare.has_password ? "set" : "none"}`)}

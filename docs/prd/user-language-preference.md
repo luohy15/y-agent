@@ -150,6 +150,19 @@ not user-facing text.
   publish request omits `label_zhs` when the metadata has none, and a published
   English label is never replaced for `en`. The restored-tab label cache stores
   `{label, label_zhs}` per slug and still reads the earlier bare-string entries.
+- **Date/time formatter (contract v37)**: the host i18n layer owns the only
+  date/time formatter, exported on `@y/host` as `formatDate`, `formatTime` and
+  `formatDateTime` (optionally `style: "short"`, `seconds`, `timeZone`). `en`
+  keeps the compact numeric form the shell has always rendered
+  (`12/07/2026 21:07:56`); `zhs` formats through the `zh-CN` Intl locale
+  (`2026年12月7日 21:07:56`) and both use a 24-hour clock. The active language
+  from `useI18n()` is the only input, so a browser locale can no longer leak
+  into the chrome. Host shell surfaces (chat list and message timestamps, trace
+  list and waterfall, todo detail dates and history, calendar-event ranges,
+  share grant dates, and the host range label modules use) call these instead
+  of formatting inline. A missing or invalid value renders as an empty string.
+  Vanilla option-shape differences stay documented as remaining coverage, not
+  silent mixed language.
 - **Coverage boundary**: fully localized in this pass are the host shell (nav,
   centre tabs, menus, settings, login, list states, status/priority/action
   labels) plus the `todo` and `chat` modules. The remaining module panels

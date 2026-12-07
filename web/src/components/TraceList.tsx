@@ -3,6 +3,7 @@ import useSWRInfinite from "swr/infinite";
 import { API, jsonFetcher as fetcher } from "../api";
 import { statusBadgeClass } from "./badges";
 import { ListEmpty, ListError, ListLoading } from "./ListStates";
+import { formatDate, formatTime, useI18n } from "../i18n";
 
 export interface TraceListItem {
   trace_id: string;
@@ -20,6 +21,7 @@ interface TraceListProps {
 }
 
 export default function TraceList({ isLoggedIn, selectedTraceId, onSelectTrace }: TraceListProps) {
+  const { language } = useI18n();
   const [search, setSearch] = useState("");
   const traceIdParam = search.trim() ? `&trace_id=${encodeURIComponent(search.trim())}` : "";
 
@@ -90,8 +92,8 @@ export default function TraceList({ isLoggedIn, selectedTraceId, onSelectTrace }
             {traces.map((t) => {
               const sel = t.trace_id === selectedTraceId;
               const dt = t.updated_at ? new Date(t.updated_at) : null;
-              const date = dt ? dt.toLocaleDateString([], { month: "2-digit", day: "2-digit" }) : "";
-              const time = dt ? dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+              const date = dt ? formatDate(dt, language, { style: "short" }) : "";
+              const time = dt ? formatTime(dt, language) : "";
               return (
                 <div
                   key={t.trace_id}

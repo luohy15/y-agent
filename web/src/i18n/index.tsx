@@ -175,3 +175,14 @@ export function LanguageProvider({ children }: { children?: ReactNode }) {
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext) ?? FALLBACK_I18N;
 }
+
+// The one language-aware date/time surface (contract v37). Every host date
+// render goes through these so no page formats dates inline again.
+export {
+  dateLocale,
+  formatDate,
+  formatDateTime,
+  formatTime,
+  type DateFormatOptions,
+  type DateValue,
+} from "./datetime";

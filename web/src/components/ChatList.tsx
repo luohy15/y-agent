@@ -3,9 +3,8 @@ import useSWR from "swr";
 import useSWRInfinite from "swr/infinite";
 import { API, jsonFetcher as fetcher } from "../api";
 import { TRACE_BADGE, CHAT_BADGE, topicBadgeClass, roleLabel, chatDisplayTitle } from "./badges";
-import { formatDateTime } from "../utils/formatTime";
 import { ListEmpty, ListError, ListLoading } from "./ListStates";
-import { useI18n } from "../i18n";
+import { formatDate, formatTime, useI18n } from "../i18n";
 
 interface Chat {
   chat_id: string;
@@ -146,7 +145,8 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             items.map((c) => {
               const sel = c.chat_id === selectedChatId;
               const dt = c.updated_at || c.created_at ? new Date(c.updated_at || c.created_at!) : null;
-              const { date, time } = dt ? formatDateTime(dt) : { date: "", time: "" };
+              const date = dt ? formatDate(dt, language) : "";
+              const time = dt ? formatTime(dt, language, { seconds: true }) : "";
               const displayTitle = chatDisplayTitle(c.title);
               const firstTraceId = c.trace_id;
               return (
@@ -357,7 +357,8 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
               {(() => {
                 const dt = pinnedManager.updated_at || pinnedManager.created_at ? new Date(pinnedManager.updated_at || pinnedManager.created_at!) : null;
                 if (!dt) return null;
-                const { date, time } = formatDateTime(dt);
+                const date = formatDate(dt, language);
+                const time = formatTime(dt, language, { seconds: true });
                 return <span className="text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right">{date}<br/>{time}</span>;
               })()}
             </div>
@@ -378,7 +379,8 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
             {chats.map((c) => {
               const sel = c.chat_id === selectedChatId;
               const dt = c.updated_at || c.created_at ? new Date(c.updated_at || c.created_at!) : null;
-              const { date, time } = dt ? formatDateTime(dt) : { date: "", time: "" };
+              const date = dt ? formatDate(dt, language) : "";
+              const time = dt ? formatTime(dt, language, { seconds: true }) : "";
               const displayTitle = chatDisplayTitle(c.title);
               const firstTraceId = c.trace_id;
               return (

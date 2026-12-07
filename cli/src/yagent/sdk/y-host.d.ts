@@ -302,6 +302,23 @@ declare module "@y/host" {
   /** Missing / invalid / legacy (`zh`) values resolve to the closed set. */
   export function normalizeLanguage(value: unknown): Language;
 
+  // i18n date/time (contract v37, todo 4653) — the only host date formatter.
+  export type DateValue = Date | number | string;
+  export interface DateFormatOptions {
+    /** `full` keeps the year; `short` is month/day only. Default `full`. */
+    style?: "full" | "short";
+    /** Include seconds in a time value. Default `false`. */
+    seconds?: boolean;
+    /** IANA zone; omit to use the viewer's local time. */
+    timeZone?: string;
+  }
+  /** `en`: 12/07/2026; `zhs`: 2026年12月7日. Returns "" for an absent/invalid value. */
+  export function formatDate(value: DateValue | null | undefined, language: Language, options?: DateFormatOptions): string;
+  /** 24-hour clock time; pass `{ seconds: true }` for HH:MM:SS. */
+  export function formatTime(value: DateValue | null | undefined, language: Language, options?: DateFormatOptions): string;
+  /** Date and time separated by a space, localized in the same call. */
+  export function formatDateTime(value: DateValue | null | undefined, language: Language, options?: DateFormatOptions): string;
+
   // badges.tsx
   export const TRACE_BADGE: string;
   export const CHAT_BADGE: string;

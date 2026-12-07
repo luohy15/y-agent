@@ -1,4 +1,5 @@
 import { useMemo, useRef } from "react";
+import { formatDate, formatTime, useI18n } from "../i18n";
 import { getTopicChartColors } from "./badges";
 
 export interface Segment {
@@ -26,17 +27,6 @@ export function lastSegmentEnd(segments: Segment[]): number | null {
 
 export function getTopicColors(topic: string) {
   return getTopicChartColors(topic);
-}
-
-// Format time for axis labels
-function formatTime(ts: number, showDate = false): string {
-  const d = new Date(ts);
-  const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  if (showDate) {
-    const date = d.toLocaleDateString([], { month: "short", day: "numeric" });
-    return `${date} ${time}`;
-  }
-  return time;
 }
 
 // Check if two timestamps fall on different calendar days
@@ -79,6 +69,7 @@ interface SkillGroup {
 }
 
 export default function WaterfallChart({ chats, onClickChat }: { chats: TraceChat[]; onClickChat?: (chatId: string) => void }) {
+  const { language } = useI18n();
   const timelineRef = useRef<HTMLDivElement>(null);
 
   // Compute timeline bounds from all segments
@@ -120,6 +111,9 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
   const ticks = useMemo(() => generateTicks(minTs, maxTs), [minTs, maxTs]);
   const range = maxTs - minTs || 1;
   const multiDay = useMemo(() => spansMultipleDays(minTs, maxTs), [minTs, maxTs]);
+  // Axis labels: time only, plus the short date when the window spans days.
+  const axisLabel = (ts: number, showDate: boolean) =>
+    showDate ? `${formatDate(ts, language, { style: "short" })} ${formatTime(ts, language)}` : formatTime(ts, language);
 
   const LABEL_W = 96; // px for skill label column
   const ROW_H = "2.25rem";
@@ -132,7 +126,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
         {!multiDay && (
           <div className="flex-1 relative h-4">
             <span className="text-[0.55rem] text-sol-base01 font-mono">
-              {new Date(minTs).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" })}
+              {formatDate(minTs, language)}
             </span>
           </div>
         )}
@@ -150,16 +144,16 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
                 className="absolute text-[0.55rem] text-sol-base01 font-mono -translate-x-1/2 hidden sm:block"
                 style={{ left: `${pct}%` }}
               >
-                {formatTime(t, multiDay)}
+                {axisLabel(t, multiDay)}
               </div>
             );
           })}
           {/* Mobile: start & end only */}
           <div className="sm:hidden absolute left-0 text-[0.55rem] text-sol-base01 font-mono">
-            {formatTime(minTs, multiDay)}
+            {axisLabel(minTs, multiDay)}
           </div>
           <div className="sm:hidden absolute right-0 text-[0.55rem] text-sol-base01 font-mono">
-            {formatTime(maxTs, multiDay)}
+            {axisLabel(maxTs, multiDay)}
           </div>
         </div>
       </div>
@@ -227,7 +221,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
                         key={`${c.chat_id}-${i}`}
                         className={`absolute top-1/2 -translate-y-1/2 h-4 rounded cursor-pointer ${colors.bar}`}
                         style={{ left: `${left}%`, width: `${width}%` }}
-                        title={`${c.title || c.chat_id} (#${c.chat_id.slice(-6)})\n${formatTime(seg.start_unix, multiDay)} → ${formatTime(seg.end_unix, multiDay)}`}
+                        title={`${c.title || c.chat_id} (#${c.chat_id.slice(-6)})\n${axisLabel(seg.start_unix, multiDay)} → ${axisLabel(seg.end_unix, multiDay)}`}
                         onClick={() => onClickChat?.(c.chat_id)}
                       />
                     );

@@ -5,6 +5,7 @@ import {
   type ResolvedDateRange,
   type ResolvedInstantRange,
 } from "../utils/resolvedRange";
+import { dateLocale, useI18n } from "../i18n";
 
 export type ResolvedRangeLabelProps = FormatResolvedRangeOptions & {
   range?: ResolvedDateRange | null;
@@ -20,9 +21,13 @@ export default function ResolvedRangeLabel({
   zoneTitle,
   locale,
 }: ResolvedRangeLabelProps) {
+  const { language } = useI18n();
+  // The account language is the default range locale (contract v37); an
+  // explicit `locale` prop still wins for callers that need a fixed one.
+  const resolvedLocale = locale ?? dateLocale(language);
   const formatted = instantRange
-    ? formatResolvedInstantRange(instantRange, { zone, zoneTitle, locale })
-    : formatResolvedDateRange(range, { zone, zoneTitle, locale });
+    ? formatResolvedInstantRange(instantRange, { zone, zoneTitle, locale: resolvedLocale })
+    : formatResolvedDateRange(range, { zone, zoneTitle, locale: resolvedLocale });
   if (!formatted) return null;
   return (
     <span

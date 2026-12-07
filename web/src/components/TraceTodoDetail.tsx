@@ -4,7 +4,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API, jsonFetcher } from "../api";
 import { actionBadgeClass, actionLabel, priorityColorClass, priorityLabel, statusLabel } from "./badges";
-import { DEFAULT_LANGUAGE, translate, useI18n, type Language } from "../i18n";
+import { DEFAULT_LANGUAGE, formatDateTime, translate, useI18n, type Language } from "../i18n";
 import TagsEditor from "./TagsEditor";
 import { tagVocabularyKey, toTagSuggestions } from "./tagVocabulary";
 
@@ -76,10 +76,6 @@ interface TraceTodoDetailProps {
   onSelectChat?: (chatId: string) => void;
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, "0");
-}
-
 /** Same wording as the todo module: overdue only once the receipt is past due. */
 export function wakeupLabel(
   todo: TodoInfo,
@@ -89,8 +85,7 @@ export function wakeupLabel(
   if (todo.status !== "active") return null;
   const ms = todo.next_wakeup_at_unix;
   if (typeof ms !== "number" || !Number.isFinite(ms)) return null;
-  const when = new Date(ms);
-  const stamp = `${when.getFullYear()}-${pad2(when.getMonth() + 1)}-${pad2(when.getDate())} ${pad2(when.getHours())}:${pad2(when.getMinutes())}`;
+  const stamp = formatDateTime(ms, language);
   return translate(
     language,
     ms < nowMs ? "todoDetail.wakeupOverdue" : "todoDetail.wakeupScheduled",
@@ -470,19 +465,19 @@ export default function TraceTodoDetail({
             {todoInfo.created_at && (
               <>
                 <span className="text-sol-base01">{t("todoDetail.created")}</span>
-                <span className="text-sol-base0 font-mono text-[0.65rem]">{new Date(todoInfo.created_at).toLocaleString()}</span>
+                <span className="text-sol-base0 font-mono text-[0.65rem]">{formatDateTime(todoInfo.created_at, language, { seconds: true })}</span>
               </>
             )}
             {todoInfo.updated_at && (
               <>
                 <span className="text-sol-base01">{t("todoDetail.updated")}</span>
-                <span className="text-sol-base0 font-mono text-[0.65rem]">{new Date(todoInfo.updated_at).toLocaleString()}</span>
+                <span className="text-sol-base0 font-mono text-[0.65rem]">{formatDateTime(todoInfo.updated_at, language, { seconds: true })}</span>
               </>
             )}
             {todoInfo.completed_at && (
               <>
                 <span className="text-sol-base01">{t("todoDetail.completed")}</span>
-                <span className="text-sol-green font-mono text-[0.65rem]">{new Date(todoInfo.completed_at).toLocaleString()}</span>
+                <span className="text-sol-green font-mono text-[0.65rem]">{formatDateTime(todoInfo.completed_at, language, { seconds: true })}</span>
               </>
             )}
           </div>
@@ -519,7 +514,7 @@ export default function TraceTodoDetail({
                     <div key={i} className="flex items-start gap-1.5 relative">
                       <div className="absolute -left-[calc(0.5rem+1px)] top-1 w-1.5 h-1.5 rounded-full bg-sol-base01 border border-sol-base02" />
                       <span className="text-[0.6rem] text-sol-base01 font-mono shrink-0">
-                        {new Date(h.timestamp).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                        {formatDateTime(h.timestamp, language, { style: "short" })}
                       </span>
                       <span className={`text-[0.55rem] px-1 rounded shrink-0 ${actionBadgeClass(h.action)}`}>{actionLabel(h.action, language)}</span>
                       {h.note && <span className="text-[0.6rem] text-sol-base0 break-all">{h.note}</span>}

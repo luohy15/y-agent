@@ -1,18 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useI18n } from "../../i18n";
+import { formatDateTime, useI18n } from "../../i18n";
 import { CHAT_BADGE, ROUTINE_BADGE, TRACE_BADGE, roleLabel, topicBadgeClass } from "../badges";
-
-function formatDateTime(timestamp?: string): string {
-  if (!timestamp) return "";
-  try {
-    const dt = new Date(timestamp);
-    const date = dt.toLocaleDateString([], { year: "numeric", month: "2-digit", day: "2-digit" });
-    const time = dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    return `${date} ${time}`;
-  } catch {
-    return "";
-  }
-}
 
 async function writeClipboard(text: string): Promise<void> {
   try {
@@ -86,7 +74,7 @@ export function TimestampLine({
   onSelectTrace?: (traceId: string) => void;
 }) {
   const { language } = useI18n();
-  const formatted = formatDateTime(timestamp);
+  const formatted = formatDateTime(timestamp, language, { seconds: true });
   const hasAny = formatted || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
   if (!hasAny) return null;
   const hasFrom = fromSkill || fromChatId;

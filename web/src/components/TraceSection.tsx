@@ -1,8 +1,7 @@
 import { useState } from "react";
 import WaterfallChart, { lastSegmentEnd, type TraceChat } from "./WaterfallChart";
 import { CHAT_BADGE, chatDisplayTitle, roleLabel, topicBadgeClass } from "./badges";
-import { formatDateTime } from "../utils/formatTime";
-import { useI18n } from "../i18n";
+import { formatDate, formatTime, useI18n } from "../i18n";
 
 interface TraceSectionProps {
   chats: TraceChat[];
@@ -42,7 +41,7 @@ export default function TraceSection({ chats, onSelectChat, onOpenContext, showC
                 <div className="mt-2 pt-2 border-t border-sol-base02/60 space-y-0.5" data-testid="trace-context-links">
                   {orderedChats.map(({ chat, end }) => {
                     const title = chatDisplayTitle(chat.title) || chat.chat_id;
-                    const timestamp = end === null ? null : formatDateTime(new Date(end));
+                    const timestamp = end === null ? null : { date: formatDate(new Date(end), language), time: formatTime(new Date(end), language, { seconds: true }) };
                     return (
                       <div
                         key={chat.chat_id}

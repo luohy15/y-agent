@@ -8,7 +8,7 @@ import TraceSection from "./TraceSection";
 import SharePopover, { type ExistingShare } from "./SharePopover";
 import TodoSharePanel, { type OutgoingGrant } from "./TodoSharePanel";
 import TraceTodoDetail, { type TodoInfo, type TodoPatch } from "./TraceTodoDetail";
-import { useI18n } from "../i18n";
+import { formatDate, formatDateTime, formatTime, useI18n, type Language } from "../i18n";
 
 export type { TraceChat } from "./WaterfallChart";
 export type { TodoInfo, TodoPatch } from "./TraceTodoDetail";
@@ -159,17 +159,14 @@ export function openLinkCommand(
   return contentKey ? { activityId, contentKey } : { activityId };
 }
 
-function formatEventTime(ev: TraceCalendarEvent): string {
-  const start = new Date(ev.start_time);
-  if (ev.all_day) return start.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  const opts: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false };
-  const startStr = start.toLocaleString(undefined, opts);
+function formatEventTime(ev: TraceCalendarEvent, language: Language): string {
+  if (ev.all_day) return formatDate(ev.start_time, language);
+  const startStr = formatDateTime(ev.start_time, language, { style: "short" });
   if (!ev.end_time) return startStr;
-  const end = new Date(ev.end_time);
-  const sameDay = start.toDateString() === end.toDateString();
+  const sameDay = new Date(ev.start_time).toDateString() === new Date(ev.end_time).toDateString();
   const endStr = sameDay
-    ? end.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hour12: false })
-    : end.toLocaleString(undefined, opts);
+    ? formatTime(ev.end_time, language)
+    : formatDateTime(ev.end_time, language, { style: "short" });
   return `${startStr} – ${endStr}`;
 }
 
@@ -642,7 +639,7 @@ export default function TraceView({
                           )}
                         </div>
                         <div className="text-[0.65rem] text-sol-base01 mt-0.5">
-                          {formatEventTime(ev)}{ev.all_day ? ` · ${t("trace.allDay")}` : ""}
+                          {formatEventTime(ev, language)}{ev.all_day ? ` · ${t("trace.allDay")}` : ""}
                         </div>
                         {ev.description && (
                           <p className="text-[0.65rem] text-sol-base0 whitespace-pre-wrap mt-0.5">{ev.description}</p>

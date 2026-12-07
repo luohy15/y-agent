@@ -32,6 +32,9 @@ import { readThemeColors, useThemeColors } from "./theme";
 import { useUserPreference } from "../hooks/useUserPreference";
 import {
   DEFAULT_LANGUAGE,
+  formatDate,
+  formatDateTime,
+  formatTime,
   LANGUAGES,
   LanguageProvider,
   normalizeLanguage,
@@ -108,6 +111,13 @@ export const hostSdk = {
   normalizeLanguage,
   LANGUAGES,
   DEFAULT_LANGUAGE,
+  // i18n date/time (contract v37, todo 4653) — the only host date formatter.
+  // `en` keeps the compact numeric form (12/07/2026 21:07:56); `zhs` uses the
+  // Chinese Intl form (2026年12月7日 21:07:56). Pass the active language from
+  // `useI18n()`, never the browser locale.
+  formatDate,
+  formatTime,
+  formatDateTime,
 
   // badges.tsx
   TRACE_BADGE,
