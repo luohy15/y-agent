@@ -119,7 +119,7 @@ mode (`-i`) serves a human at a terminal.
    | `bot:<name>` | bot |
    | `routine:<name>` / `routine:"Name With Spaces"` | routine name |
    | `tier:<tier>` | bot tier |
-   | `tag:<tag>` | tag |
+   | `tag:<tag>` | exact tag on the todo of the chat's trace |
    | `is:running` | running status |
    | `is:routine` | routine-originated chats only |
    | bare word(s) | free-text search |
@@ -357,7 +357,9 @@ mode (`-i`) serves a human at a terminal.
     available.
 39. As a user, I want `y chat list / get / search` with the standard time and
     identity filters, so that chat history is queryable from scripts and other
-    sessions.
+    sessions. `--tag` is one filter shared by `list` and `search`: an exact tag
+    on the todo of the chat's trace (chats have no tag of their own), matched
+    through the host's single trace-tag predicate.
 40. As a user, I want `y chat stop <id>` as an explicit interrupt path, so
     that any surface can stop a runaway turn.
 

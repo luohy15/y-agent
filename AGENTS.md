@@ -347,7 +347,9 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v45** (v45 adds the optional
+  Backend host contract (`agent.module_host`) is **v46** (v46 makes `chat_list`
+  `tag` mean the same exact tag on the todo of the chat's trace as the v45
+  `trace_tag` alias, one storage predicate, todo 4651; v45 adds the optional
   `trace_tag` filter to `chat_list`, an exact tag on the todo of the chat's
   trace, todo 4651; v44 adds the optional
   `image_input` launch parameter to the dsh patch renderer, todo 4590; v43 adds

@@ -243,7 +243,12 @@ deploying this host. Todo 4651 bumps 44 to 45: `chat_list` accepts optional
 entity_tag's `todo` rows through `chat.trace_id`), so `y chat search` can
 filter by tag without changing `tag` (the chat entity tag) or the list
 semantics. The chat module raises its floor to 45 when it forwards the filter;
-deploy this host before publishing that module.
+deploy this host before publishing that module. Todo 4651 round 3 bumps 45 to
+46: `tag` now has the same meaning as `trace_tag` (an exact tag on the todo of
+the chat's trace), resolved by one storage predicate, so `y chat list --tag`
+and `y chat search --tag` agree. `trace_tag` stays accepted for module builds
+that are still rollback-reachable. The chat module raises its floor to 46 when
+it sends `tag` from both commands; deploy this host before publishing it.
 """
 
 from __future__ import annotations
@@ -262,7 +267,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 45
+BACKEND_CONTRACT_VERSION = 46
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -677,8 +682,9 @@ async def chat_list(
     Optional `sort_by` / `sort_order` (v7) select the closed server-side order:
     sort_by is `updated_at` or `created_at`, sort_order is `asc` or `desc`,
     defaulting to updated_at + desc. Unknown values raise ValueError.
-    `tag` matches a tag on the chat itself; `trace_tag` (v45) matches an exact
-    tag on the todo of the chat's trace.
+    `tag` (v46) and `trace_tag` (v45, retained alias) both match an exact tag on
+    the todo of the chat's trace; one storage predicate backs both, so they are
+    not separate filters.
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service

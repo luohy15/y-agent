@@ -109,6 +109,18 @@ def effective_role_expr(role):
     )
 
 
+def _trace_todo_tag_clause(session, user_id: int, tag: str):
+    """Exact tag on the todo of the chat's trace (chat.trace_id == todo_id)."""
+    from storage.crypto.query import match_bidx
+    from storage.entity.entity_tag import EntityTagEntity
+    tagged_trace_ids = session.query(EntityTagEntity.entity_id).filter(
+        EntityTagEntity.user_id == user_id,
+        EntityTagEntity.entity_type == "todo",
+        match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+    )
+    return ChatEntity.trace_id.in_(tagged_trace_ids)
+
+
 def _entity_to_chat(entity: ChatEntity) -> Chat:
     """Hydrate the Chat DTO from `json_content`, then apply the promoted columns.
 
@@ -220,29 +232,14 @@ async def list_chats(
                     ChatEntity.search_text.ilike(f"%{query}%"),
                     ChatEntity.chat_id == query,
                 ))
-        if tag:
-            from storage.crypto.query import match_bidx
-            from storage.entity.entity_tag import EntityTagEntity
-            q = q.filter(ChatEntity.chat_id.in_(
-                session.query(EntityTagEntity.entity_id).filter(
-                    EntityTagEntity.user_id == user_id,
-                    EntityTagEntity.entity_type == "chat",
-                    match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
-                )
-            ))
-        # The tag lives on the todo of the chat's trace: chats carry no tag
-        # authoring surface of their own, so an exact tag match resolves through
-        # entity_tag's `todo` rows and chat.trace_id.
-        if trace_tag:
-            from storage.crypto.query import match_bidx
-            from storage.entity.entity_tag import EntityTagEntity
-            q = q.filter(ChatEntity.trace_id.in_(
-                session.query(EntityTagEntity.entity_id).filter(
-                    EntityTagEntity.user_id == user_id,
-                    EntityTagEntity.entity_type == "todo",
-                    match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", trace_tag),
-                )
-            ))
+        # One tag predicate for both `y chat list` and `y chat search` (todo
+        # 4651 round 3): an exact tag on the todo of the chat's trace. Chats
+        # have no tag authoring surface, and entity_tag holds no `chat` rows in
+        # practice. `trace_tag` is the v45 name, retained for module builds that
+        # are still rollback-reachable.
+        for tag_value in (tag, trace_tag):
+            if tag_value:
+                q = q.filter(_trace_todo_tag_clause(session, user_id, tag_value))
         if trace_id:
             q = q.filter(ChatEntity.trace_id == trace_id)
         if role:
