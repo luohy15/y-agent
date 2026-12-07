@@ -3,11 +3,9 @@
 Routes to per-source handlers based on URL host:
 - mp.weixin.qq.com → Oxylabs + WeChat HTML parser
 - bilibili.com    → Oxylabs + Bilibili API (Chrome cookies)
+- youtube.com / youtu.be → Oxylabs youtube_subtitles captions
 - x.com / twitter.com → Jina AI reader
 - everything else → Oxylabs + generic HTML extractor
-
-YouTube URLs are rejected here: use the `site` skill's Oxylabs `youtube_subtitles`
-route instead.
 
 Content is uploaded through the API, which stores it at
 `s3://<bucket>/lifelog/link/<link_id>/content.md`. No local content file is written.
@@ -28,6 +26,7 @@ from yagent.api_client import api_request
 from ._bilibili import bv2av
 from ._oxylabs import fetch_json, fetch_raw, load_cookies_from_chrome
 from ._resolve import normalize_url
+from ._youtube import CaptionError, extract_video_id, fetch_captions, parse_short_description
 
 
 CURRENT_LINK_ID: str | None = None
@@ -218,6 +217,66 @@ async def _fetch_bilibili(client: httpx.AsyncClient, bvid: str, page: int = 1) -
     return '\n'.join(lines)
 
 
+# --- YouTube ---
+
+def _youtube_metadata(video_url: str) -> tuple[str, str, str]:
+    """Free metadata: oEmbed title/channel, best-effort watch-page description."""
+    title = ''
+    channel = ''
+    try:
+        with httpx.Client(timeout=15, follow_redirects=True) as client:
+            resp = client.get(
+                "https://www.youtube.com/oembed",
+                params={"url": video_url, "format": "json"},
+            )
+        if resp.status_code == 200:
+            data = resp.json()
+            title = (data.get("title") or "").strip()
+            channel = (data.get("author_name") or "").strip()
+    except (httpx.HTTPError, ValueError, OSError):
+        pass
+
+    description = ''
+    try:
+        with httpx.Client(timeout=30, follow_redirects=True) as client:
+            resp = client.get(video_url)
+        if resp.status_code == 200:
+            description = parse_short_description(resp.text)
+    except (httpx.HTTPError, OSError):
+        pass
+    return title, channel, description
+
+
+def _fetch_youtube(url: str, lang: str = 'en', captions: bool = True) -> str:
+    video_id = extract_video_id(url)
+    video_url = f"https://www.youtube.com/watch?v={video_id}"
+    title, channel, description = _youtube_metadata(video_url)
+
+    lines = [f"# {title or video_id}", "", f"- **Video ID**: {video_id}"]
+    if channel:
+        lines.append(f"- **Channel**: {channel}")
+    lines.append(f"- **Link**: {video_url}")
+    lines.append("")
+
+    if description:
+        lines.extend(["## Description", "", description, ""])
+
+    # One Oxylabs discovery POST at most. A caption failure or an empty
+    # discovery is recorded in content: the link is still a successful fetch.
+    if not captions:
+        lines.extend(["## Subtitles", "", "*Captions disabled for this fetch*"])
+    else:
+        try:
+            origin, track_lang, cues = fetch_captions(video_id, lang)
+        except CaptionError as exc:
+            lines.extend(["## Subtitles", "", f"*{exc}*"])
+        else:
+            lines.extend([f"## Subtitles ({origin}:{track_lang})", ""])
+            lines.extend(cues or ["*Caption track has no text*"])
+
+    return '\n'.join(lines)
+
+
 # --- Generic page ---
 
 def _extract_text_with_structure(elem) -> str:
@@ -326,9 +385,11 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
 
 # --- Dispatch ---
 
-async def _run(url: str, page: int) -> str:
+async def _run(url: str, page: int, lang: str, captions: bool = True) -> str:
     source = _detect_source(url)
 
+    if source == 'youtube':
+        return _fetch_youtube(url, lang, captions=captions)
     if source == 'zhihu':
         raise Exception("Zhihu blocks scraping (403 Forbidden). Please copy-paste the content manually.")
 
@@ -356,6 +417,10 @@ def _extract_title(md: str) -> str:
 @click.argument('url')
 @click.option('--page', '-p', type=int, default=1,
               help='Page number (for Bilibili multi-part videos).')
+@click.option('--lang', '-l', default='en',
+              help='Preferred subtitle language for YouTube (default: en).')
+@click.option('--no-captions', is_flag=True,
+              help='Skip the Oxylabs YouTube caption request; metadata only.')
 @click.option('--json', 'json_output', is_flag=True,
               help='Emit one-line JSON {status,title,content_key,s3_uri,path,error} '
                    'on stdout instead of the human "Saved: ..." line. path is the s3:// URI.')
@@ -363,7 +428,7 @@ def _extract_title(md: str) -> str:
 @click.option('--activity-id', default=None, help='Existing activity_id for per-activity content.')
 @click.option('--markdown-stdin', is_flag=True,
               help='Write markdown from stdin verbatim (requires --link-id). Skips source fetch.')
-def link_fetch(url: str, page: int, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool):
+def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool):
     """Fetch URL content and save it as markdown in S3.
 
     The API stores `lifelog/link/<link_id>/content.md`. Nothing is written locally.
@@ -373,14 +438,16 @@ def link_fetch(url: str, page: int, json_output: bool, link_id: str | None, acti
     \b
     - mp.weixin.qq.com → Oxylabs + WeChat parser
     - bilibili.com    → Bilibili API (Chrome cookies)
+    - youtube.com / youtu.be → Oxylabs captions (+ oEmbed metadata)
     - x.com / twitter.com → Jina AI reader
     - other           → Oxylabs + generic HTML extractor
 
-    YouTube URLs are rejected: use the `site` skill's Oxylabs `youtube_subtitles`
-    route instead.
-
     Requires OXYLABS_USERNAME / OXYLABS_PASSWORD in env (or ~/.y-agent/config.toml)
-    for everything except Twitter.
+    for every source except Twitter. YouTube needs them only for captions;
+    without them the fetch records a no-captions note.
+
+    YouTube sends at most one Oxylabs `youtube_subtitles` discovery request per
+    fetch. `--no-captions` skips it (there is no second attempt either way).
     """
     global CURRENT_LINK_ID, CURRENT_ACTIVITY_ID
     load_dotenv()
@@ -421,24 +488,7 @@ def link_fetch(url: str, page: int, json_output: bool, link_id: str | None, acti
         click.echo(f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")
         return
 
-    source = _detect_source(url)
-    if source == 'youtube':
-        # One clear error instead of a silent paid generic-page scrape.
-        error = (
-            "YouTube URLs are not supported by y link fetch; "
-            "use the site skill's Oxylabs youtube_subtitles route instead"
-        )
-        if json_output:
-            click.echo(json.dumps({
-                "status": "failed",
-                "title": None,
-                "path": None,
-                "error": error,
-            }))
-            return
-        raise click.ClickException(error)
-
-    if source != 'twitter':
+    if _detect_source(url) not in ('youtube', 'twitter'):
         if not os.environ.get('OXYLABS_USERNAME') or not os.environ.get('OXYLABS_PASSWORD'):
             if json_output:
                 click.echo(json.dumps({
@@ -463,7 +513,7 @@ def link_fetch(url: str, page: int, json_output: bool, link_id: str | None, acti
             visit = api_request("POST", "/api/link/visit", json={"url": url}).json()
             CURRENT_LINK_ID = visit["link_id"]
             CURRENT_ACTIVITY_ID = visit["activity_id"] if url != visit.get("base_url") else None
-        content = asyncio.run(_run(url, page))
+        content = asyncio.run(_run(url, page, lang, captions=not no_captions))
         title = _extract_title(content) or None
         meta = _upload_content(url, title, content)
     except Exception as e:

@@ -1,11 +1,22 @@
 """SSH downloader: run `y link fetch --json <url>` on the user's VM and return markdown."""
 
 import json
+import os
 
 from loguru import logger
 
 from agent.config import resolve_vm_config
 from agent.vm_command import execute_vm_command
+
+
+def _pipeline_captions_enabled() -> bool:
+    """Batch YouTube caption grant: off unless `RSS_YOUTUBE_CAPTIONS` is truthy.
+
+    The RSS pipeline fetches every new YouTube item automatically, so captions
+    stay off (one paid Oxylabs POST per video) until the explicit batch grant
+    sets the flag for the deployment.
+    """
+    return (os.environ.get("RSS_YOUTUBE_CAPTIONS") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _parse_fetch_output(output: str, method_used: str) -> dict:
@@ -45,6 +56,8 @@ async def download(user_id: int, url: str, timeout: int = 300, link_id: str | No
     try:
         vm_config = resolve_vm_config(user_id)
         cmd = ["y", "link", "fetch", "--json"]
+        if not _pipeline_captions_enabled():
+            cmd.append("--no-captions")
         if link_id:
             cmd.extend(["--link-id", link_id])
         if activity_id:

@@ -11,9 +11,10 @@ silently skipped — fetch failures are owned by stage 1 (`fetch_rss_xml`).
 import asyncio
 import calendar
 import os
+import re
 import time
 from typing import Optional
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import feedparser
 import httpx
@@ -28,6 +29,49 @@ from worker.link_downloader import s3_get
 
 
 LOCK_NAME = "fetch_rss_links"
+
+_VIDEO_HOSTS = ('youtube.com', 'youtu.be')
+_VIDEO_ID_RE = re.compile(r'^/(?:shorts|live|embed|v)/([^/?]+)')
+_SHORTS_PATH_RE = re.compile(r'^/shorts/')
+
+
+def _is_video_host(host: str) -> bool:
+    host = (host or '').lower()
+    return any(host == suffix or host.endswith('.' + suffix) for suffix in _VIDEO_HOSTS)
+
+
+def _canonical_video_url(url: str, yt_videoid: Optional[str] = None) -> str:
+    """Canonical `https://youtu.be/<id>` for YouTube video URLs, else unchanged.
+
+    Feed items are keyed by query-stripped URL, so every `watch?v=<id>` shares
+    one base_url. The short form is unique per video: one link per feed item.
+    """
+    parsed = urlsplit(url)
+    if not _is_video_host(parsed.hostname or ''):
+        return url
+    video_id = (yt_videoid or '').strip()
+    if not video_id:
+        match = _VIDEO_ID_RE.match(parsed.path)
+        if match:
+            video_id = match.group(1)
+        elif parsed.path == '/watch':
+            video_id = (parse_qs(parsed.query).get('v') or [''])[0].strip()
+        elif (parsed.hostname or '').lower().endswith('youtu.be'):
+            video_id = parsed.path.lstrip('/').split('/')[0].strip()
+    if not video_id:
+        return url
+    return f'https://youtu.be/{video_id}'
+
+
+def _canonical_entry_url(url: str, yt_videoid: Optional[str] = None) -> str:
+    """Ingest URL: canonicalize YouTube videos, but keep `/shorts/<id>` as-is.
+
+    A shorts URL is already a unique base_url; canonicalizing it would split a
+    repaired shorts row into a second youtu.be row for the same video.
+    """
+    if _SHORTS_PATH_RE.match(urlsplit(url).path):
+        return url
+    return _canonical_video_url(url, yt_videoid)
 
 
 def _parse_feed_timestamp(entry) -> Optional[int]:
@@ -125,6 +169,7 @@ def _ingest_entries(user_id: int, feed, parsed, client=None) -> tuple[int, int]:
         url = entry.get("link")
         if not url:
             continue
+        url = _canonical_entry_url(url, entry.get("yt_videoid"))
         ts_ms = _parse_feed_timestamp(entry)
         dated = ts_ms is not None
         timestamp = ts_ms if dated else fallback_ts

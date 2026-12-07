@@ -10,6 +10,7 @@ import asyncio
 import json
 import os
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -30,9 +31,18 @@ DEFAULT_MAX_FAILS = 5
 DEFAULT_DOWNLOAD_TIMEOUT = 120
 DOWNLOAD_ATTEMPTS = 2
 
+_VIDEO_HOSTS = ('youtube.com', 'youtu.be')
+
+
+def _is_video_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or '').lower()
+    return any(host == suffix or host.endswith('.' + suffix) for suffix in _VIDEO_HOSTS)
+
 
 def _markdown_from_feed(item: dict, feed_indexes: dict | None) -> str | None:
     """Return feed markdown for a link-level RSS item, or None to page-fetch."""
+    if _is_video_url(item.get("url") or ""):
+        return None
     if item.get("activity_id") or not feed_indexes:
         return None
     feed_id = item.get("source_feed_id")

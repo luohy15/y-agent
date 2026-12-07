@@ -224,7 +224,11 @@ entity + controller + service + CLI slices, and most have a web panel.
   lives in the English module Vocabulary sub-tab and `y english vocab`
   (`seed` / `list` / `mark` / `stats`). Tiers 3k/5k/10k are derived from rank.
 - **RSS** — two-stage pipeline: admin schedules feed jobs → worker scrapes feed XML →
-  downloader prefers the feed-embedded body, page fetch fallback (todo 3900) → storage on S3 (per-activity key). `y rss` CLI
+  downloader prefers the feed-embedded body, page fetch fallback (todo 3900) → storage on S3 (per-activity key). YouTube entry URLs are
+  canonicalized to `https://youtu.be/<id>` at ingest and never take the feed-body shortcut, so each video is its own link. A YouTube
+  fetch writes title/channel plus Oxylabs `youtube_subtitles` caption cues (`## Subtitles`), at most one discovery POST, no yt-dlp and
+  no cookies; a caption error or empty discovery is recorded in content and still finishes `done`. The pipeline passes `--no-captions`
+  unless `RSS_YOUTUBE_CAPTIONS` is truthy (the batch grant); interactive `y link fetch` keeps captions on. `y rss` CLI
   for feeds + items. X feeds (`feed_type='x'`) carry `conversation_id` through stage 1's
   `<y:threadId>`/`<y:postId>` into `link.thread_id`/`link.post_order`, and the feed
   listing keeps one thread contiguous (root first, replies by post id; threads by

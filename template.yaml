@@ -109,6 +109,15 @@ Parameters:
     NoEcho: true
     Default: ""
 
+  RssYoutubeCaptions:
+    Type: String
+    AllowedValues: ["", "1"]
+    Default: ""
+    Description: >
+      Batch grant for YouTube captions in the RSS pipeline. Empty (default)
+      makes every pipeline fetch pass `--no-captions`; "1" allows one Oxylabs
+      youtube_subtitles discovery POST per newly ingested video.
+
   AlphaVantageApiKey:
     Type: String
     Description: Alpha Vantage API key for finance realtime quotes
@@ -531,6 +540,7 @@ Resources:
           Y_AGENT_TIMEZONE: Asia/Shanghai
           OXYLABS_USERNAME: !Ref OxylabsUsername
           OXYLABS_PASSWORD: !Ref OxylabsPassword
+          RSS_YOUTUBE_CAPTIONS: !Ref RssYoutubeCaptions
           X_API_BEARER_TOKEN: !Ref XApiBearerToken
           CRAWLER_RATE_LIMIT: "10"
           Y_AGENT_MCP_GATEWAY_URL: !Ref McpGatewayUrl
