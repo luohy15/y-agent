@@ -39,7 +39,14 @@ def todo_claim(todo_id, chat_id, takeover_from):
 @click.command("release")
 @click.argument("todo_id")
 @click.option("--chat-id", "chat_id", default=None, help="Coordinator chat id (default: $Y_CHAT_ID)")
-@click.option("--handoff", default=None, help="Short handoff written to progress (max 1000 characters)")
+@click.option(
+    "--handoff",
+    default=None,
+    help=(
+        "Handoff for the successor: done= next= children= facts= changed= "
+        "(max 1500 characters; over 1000 must include facts= and changed=)"
+    ),
+)
 def todo_release(todo_id, chat_id, handoff):
     """Release coordinator ownership of a todo."""
     body = {"todo_id": todo_id, "chat_id": _chat_id(chat_id)}

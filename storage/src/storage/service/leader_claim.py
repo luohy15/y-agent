@@ -14,7 +14,12 @@ from storage.util import get_utc_iso8601_timestamp
 
 from storage.role import COORDINATOR_ROLE
 from storage.repository.chat import effective_role_expr
-MAX_HANDOFF = 1000
+MAX_HANDOFF = 1500
+# The extra band above the free-form limit is reserved for structured state: a
+# handoff that uses it must say which facts a successor cannot re-derive and
+# which old values this phase invalidated.
+HANDOFF_LABELED_BAND = 1000
+HANDOFF_REQUIRED_LABELS = ("facts=", "changed=")
 _CLAIM_RE = re.compile(r"\[dev-claim\] (CLAIM|RELEASE|TAKEOVER) chat=(\S+)")
 
 
@@ -154,6 +159,13 @@ def _check_handoff(handoff: Optional[str]) -> Optional[str]:
         return None
     if len(handoff) > MAX_HANDOFF:
         raise LeaderClaimInvalid(f"handoff is longer than {MAX_HANDOFF} characters")
+    if len(handoff) > HANDOFF_LABELED_BAND:
+        missing = [label for label in HANDOFF_REQUIRED_LABELS if label not in handoff]
+        if missing:
+            raise LeaderClaimInvalid(
+                f"handoff over {HANDOFF_LABELED_BAND} characters must contain facts="
+                " and changed="
+            )
     return handoff
 
 
