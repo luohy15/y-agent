@@ -1034,6 +1034,29 @@ mode (`-i`) serves a human at a terminal.
   after the commit (`wechat.notice_handoff_crossing`). Leaf worker chats
   that only receive callbacks are excluded, since their parent agent resolves
   the handoff. The notice text follows the owner's language preference.
+- **One machine handoff turn inside the gate headroom** (todo 4648 P3): a
+  normally completed turn that settles inside `gate - headroom` (the same
+  headroom as the reminder clamp, `min(20k, 20% of the gate)`, not the earlier
+  advisory reminder threshold) enqueues exactly one machine dispatch back into
+  that chat. The dispatch is marked `[context-handoff-turn]` and instructs the
+  session to start no new work, record durable state, and hand off: a
+  `leader` chat releases its claim (when it holds it) and spawns one successor
+  on the trace, any other chat ends with its normal terminal callback. It is
+  accepted through the ordinary message path, so the reminder and the 85%
+  notice ride along once, and it carries the chat's `work_dir` so the backend
+  resumes the same session instead of starting a fresh one in the node's
+  default directory. `chat.handoff_dispatch_at` (JSON only) is claimed
+  under the chat row lock before the append, so a retried closeout or a later
+  turn cannot duplicate the dispatch; a dispatch that cannot be appended
+  releases the claim. A `leader` dispatch also requires that chat to hold the
+  todo claim, so a superseded leader chat never spawns a second successor. The
+  trigger has no upper bound: a chat that overshot the gate in one turn is
+  still inside the acceptance warm window right after its closeout, so the
+  appended dispatch launches; if the gate does refuse it, the accept raises
+  `ChatReadOnly` and the marker is released. It never fires for a `manager` or
+  untraced chat, for an interrupted or errored turn, or while another chat on
+  the same trace is still running: that chat's callback is pending and the
+  handoff must follow it.
 - The worker passes stored `chat.context_window` as `Y_CONTEXT_WINDOW` to the
   launch. The standalone advisory PreToolUse hook in y-history prefers that
   value, then `CLAUDE_CODE_MAX_CONTEXT_TOKENS`, otherwise stays silent. Fresh
@@ -1169,7 +1192,10 @@ mode (`-i`) serves a human at a terminal.
   an earlier, softer nag appended to in-band message content once usage
   exceeds `min(50% of context window, 200k tokens, gate - headroom)`; it does
   not restart or roll over a chat by itself, and there is no automatic
-  summary/rollover today. A settled chat over its resume limit turns
+  summary/rollover today. The P3 handoff turn is likewise not a rollover: it
+  is one normal agent turn in the same chat, and acting on it (recording
+  state, releasing a claim, dispatching a successor) stays the session's
+  decision. A settled chat over its resume limit turns
   read-only; a session or its manager continues in a new chat from durable
   state.
 - **Handoff reminder wording and per-role handoff mechanics**: the handoff

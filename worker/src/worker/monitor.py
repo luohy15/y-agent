@@ -664,6 +664,13 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                     except Exception as e:
                         logger.exception("session-end reconcile failed: chat_id={} error={}", chat_id, e)
 
+                # A settled chat inside the gate headroom gets one machine turn
+                # to hand off before the gate turns it read-only (todo 4648 P3).
+                try:
+                    await chat_service.maybe_dispatch_handoff(user_id, fresh)
+                except Exception as e:
+                    logger.exception("handoff turn failed: chat_id={} error={}", chat_id, e)
+
             await _trigger_context_ingest(
                 node, backend_type,
                 (result.get("result_data") or {}).get("session_id") or updated_session_id,

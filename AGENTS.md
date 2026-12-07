@@ -822,6 +822,13 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   rollover, the session or its manager hands off to a new chat from durable
   state. The user also gets one gateway notice per user-facing chat on the
   first accepted message at 85% of the gate, naming the handoff command.
+  A normally completed turn that settles at or above
+  `gate - min(20k, 20% of the gate)` also gets exactly one machine
+  `[context-handoff-turn]` dispatch back into its chat, instructing it to
+  record durable state and hand off (a leader that holds the claim releases it
+  and spawns one successor; any other chat ends with its terminal callback). It
+  never fires while another chat on the same trace is running, and
+  `chat.handoff_dispatch_at` keeps it to one per chat.
 - **Tools** — `agent/tools/` holds shims for `bash`, `file_read/write/edit`, `local_exec`,
   `ssh_exec`. These are surfaced to Claude Code as JSON tool descriptors.
 - **Skills** — discovered from `~/.agents/skills/`; each skill is a directory with

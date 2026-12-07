@@ -46,6 +46,10 @@ CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS = 20_000
 CONTEXT_HANDOFF_NOTICE_RATIO = 0.85
 HANDOFF_NOTICE_ROLES = ("leader", "manager")
 HANDOFF_REMINDER_MARKER = "[context-handoff-reminder]"
+# Marker of the one machine turn a settled chat gets inside the gate headroom,
+# so the session can record durable state and hand off instead of becoming
+# read-only without notice (plan-4648 P3).
+HANDOFF_DISPATCH_MARKER = "[context-handoff-turn]"
 
 
 def handoff_threshold(window, limit=None):
@@ -61,6 +65,20 @@ def handoff_threshold(window, limit=None):
         headroom = min(CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS, int(limit * 0.2))
         threshold = min(threshold, limit - headroom)
     return threshold
+
+
+def handoff_dispatch_threshold(limit):
+    """Prompt occupancy at which a settled chat earns one machine handoff turn.
+
+    This is the gate-adjacent band, not the earlier advisory reminder: the chat
+    must still be able to accept the machine turn itself, so the band stops
+    short of the gate by the same headroom `handoff_threshold` uses
+    (plan-4648 P3).
+    """
+    if limit is None or limit <= 0:
+        return None
+    headroom = min(CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS, int(limit * 0.2))
+    return limit - headroom
 
 
 def chat_message_bounds(user_id: int, chat_ids: list[str]) -> dict:
@@ -294,6 +312,164 @@ def maybe_append_handoff_reminder(chat: Chat, content: str, limit: Optional[int]
     if first.startswith("[trace:") and first.endswith("]") and separator:
         return f"{first}\n{reminder}\n\n{rest}"
     return f"{reminder}\n\n{content}"
+
+
+def build_handoff_dispatch(chat: Chat, tokens: int, limit: int) -> str:
+    """The one machine turn a settled chat gets to hand off before the gate.
+
+    Wording defers parent-vs-self classification to the session's own tree
+    position, like `build_handoff_reminder`; only the leader restart command is
+    spelled out because the coordinator owns that release-plus-successor step.
+    """
+    pct = round(tokens / limit * 100)
+    trace = (chat.trace_id or "").strip()
+    state = (
+        f"is at {tokens:,} prompt tokens ({pct}% of its {limit:,}-token resume "
+        "gate) and turns read-only at that gate"
+        if tokens < limit else
+        f"is at {tokens:,} prompt tokens, past its {limit:,}-token resume gate"
+    )
+    return (
+        f"{HANDOFF_DISPATCH_MARKER} Handoff turn: this chat {state}. Start no "
+        "new work.\n"
+        "Record durable state now (todo progress and the linked note: done, "
+        "remaining, exact next step), then hand off per AGENTS.md 'Context "
+        "handoff':\n"
+        f"- role `leader`: if you hold the todo claim, `y todo release {trace} "
+        "--handoff \"<done/next>\"`, then spawn one successor on this trace (`y "
+        "chat --role leader --skill leader --new`, with the same `--trace-id` and "
+        "`--work-dir`; resolve its bot first with `y bot resolve --role leader "
+        f"--trace-id {trace}`) and stop.\n"
+        "- any other chat: finish with your normal terminal callback to "
+        "`from_chat` (or a local report when the dispatch carried `from:manager`), "
+        "then stop; never restart yourself.\n"
+        "This instruction arrives once; do not repeat it."
+    )
+
+
+def handoff_dispatch_skip_reason(chat: Chat, tokens, limit, *, trace_running: bool) -> Optional[str]:
+    """Why this settled chat gets no machine handoff turn, or None.
+
+    Pure guards, so the closeout path and its checks agree on the ordering: one
+    per chat, a real traced non-root target, measured occupancy at or above the
+    gate-headroom band, and never while another chat on the trace is running (a
+    child whose callback is still pending). There is no upper bound: a chat that
+    overshot the gate in one turn is still inside the acceptance warm window
+    right after its closeout, and the accept path refuses (and the caller
+    releases) only when the gate really does.
+    """
+    if chat.handoff_dispatch_at:
+        return "dispatched"
+    if chat.interrupted:
+        return "interrupted"
+    if chat.role == "manager" or not (chat.trace_id or "").strip():
+        return "no-target"
+    if tokens is None or limit is None:
+        return "unknown"
+    threshold = handoff_dispatch_threshold(limit)
+    if threshold is None or tokens < threshold:
+        return "under"
+    if trace_running:
+        return "child"
+    return None
+
+
+def _trace_has_running_chat(user_id: int, trace_id: str, *, exclude_chat_id: str) -> bool:
+    """Any other chat on the trace is still running: its callback is pending."""
+    from storage.database.base import get_db
+    from storage.entity.chat import ChatEntity
+
+    with get_db() as db:
+        return db.query(ChatEntity.id).filter(
+            ChatEntity.user_id == user_id,
+            ChatEntity.trace_id == trace_id,
+            ChatEntity.chat_id != exclude_chat_id,
+            ChatEntity.status == "running",
+        ).first() is not None
+
+
+def _leader_holds_claim(user_id: int, chat: Chat) -> bool:
+    """Only the trace's current coordinator may hand off as a leader.
+
+    A retired or superseded leader chat on the same trace must not spawn a
+    second successor, so a leader dispatch requires the todo claim to name it.
+    """
+    from storage.service import leader_claim, todo as todo_service
+
+    task = todo_service.get_todo(user_id, chat.trace_id)
+    if task is None:
+        return False
+    return leader_claim.get_view(task).get("chat_id") == chat.id
+
+
+async def maybe_dispatch_handoff(user_id: int, chat: Chat, *, current_limit=None,
+                                 pending_limit=None) -> bool:
+    """Enqueue one machine handoff turn when a settled chat nears its gate.
+
+    A chat can grow past its resume gate between accepted messages and then
+    become read-only with no chance to act. This gives it one real turn, from
+    the gate-headroom band up to (and past) the gate, in which to record
+    durable state and hand off (plan-4648 P3). Exactly once per chat:
+    `handoff_dispatch_at` is claimed under the chat row lock before the append,
+    and a dispatch that cannot be appended releases the claim. It never fires
+    while another chat on the trace is running, because that chat's callback is
+    still pending and the handoff must follow it, and a leader dispatch
+    requires that chat to hold the todo claim. The dispatch carries the chat's
+    `work_dir` so the backend resumes the same session instead of starting a
+    fresh one in the node's default directory.
+    """
+    if current_limit is None and pending_limit is None:
+        current_limit, pending_limit = resume_gate.limit_bounds(user_id, chat)
+    tokens = context_prompt_tokens(chat)
+    limit = resume_gate.pick_limit(current_limit, pending_limit, chat.prompt_tokens())
+    trace_id = (chat.trace_id or "").strip()
+    trace_running = (
+        _trace_has_running_chat(user_id, trace_id, exclude_chat_id=chat.id)
+        if trace_id and not chat.handoff_dispatch_at else False
+    )
+    reason = handoff_dispatch_skip_reason(
+        chat, tokens=tokens, limit=limit, trace_running=trace_running,
+    )
+    if reason:
+        logger.debug("handoff turn skipped chat {}: {}", chat.id, reason)
+        return False
+    if chat.role == "leader" and not _leader_holds_claim(user_id, chat):
+        logger.debug("handoff turn skipped chat {}: not-claimant", chat.id)
+        return False
+
+    def claim(target: Chat):
+        if target.handoff_dispatch_at:
+            return None
+        target.handoff_dispatch_at = get_utc_iso8601_timestamp()
+        return target.handoff_dispatch_at
+
+    try:
+        locked, stamp = chat_repo.mutate_chat_locked(chat.id, claim, user_id=user_id)
+    except Exception:
+        logger.exception("handoff turn claim failed chat {}", chat.id)
+        return False
+    if not stamp or locked is None:
+        return False
+
+    def release(target: Chat):
+        if target.handoff_dispatch_at == stamp:
+            target.handoff_dispatch_at = None
+        return None
+
+    try:
+        await deliver_dispatch(
+            user_id, locked, build_handoff_dispatch(locked, tokens, limit),
+            trace_id=locked.trace_id, work_dir=locked.work_dir,
+        )
+    except Exception:
+        logger.exception("handoff turn enqueue failed chat {}", chat.id)
+        try:
+            chat_repo.mutate_chat_locked(chat.id, release, user_id=user_id)
+        except Exception:
+            logger.exception("handoff turn claim release failed chat {}", chat.id)
+        return False
+    logger.info("handoff turn enqueued chat {} at {:,}/{:,} tokens", chat.id, tokens, limit)
+    return True
 
 
 async def list_chats(
