@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { API, authFetch } from "../api";
+import { useI18n } from "../i18n";
 
 interface TerminalViewProps {
   isLoggedIn: boolean;
@@ -8,6 +9,7 @@ interface TerminalViewProps {
 }
 
 export default function TerminalView({ isLoggedIn, vmName, workDir }: TerminalViewProps) {
+  const { t } = useI18n();
   const [output, setOutput] = useState("");
   const [input, setInput] = useState("");
   const [running, setRunning] = useState(false);
@@ -100,7 +102,7 @@ export default function TerminalView({ isLoggedIn, vmName, workDir }: TerminalVi
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
           className="flex-1 bg-transparent text-sol-base0 font-mono text-sm outline-none placeholder:text-sol-base01"
-          placeholder={running ? "running..." : "type command..."}
+          placeholder={running ? t("terminal.running") : t("terminal.placeholder")}
           disabled={!isLoggedIn || running}
           autoFocus
         />

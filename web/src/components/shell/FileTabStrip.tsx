@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { useI18n } from "../../i18n";
 import { reorderKeys, useTabTouchReorder } from "./useTabTouchReorder";
 
 export interface FileTabItem {
@@ -73,6 +74,7 @@ export default function FileTabStrip({
   closeHint,
   className = "",
 }: FileTabStripProps) {
+  const { t } = useI18n();
   const dragIdx = useRef<number | null>(null);
   const [dropIdx, setDropIdx] = useState<number | null>(null);
   const keys = tabs.map((t) => t.key);
@@ -140,8 +142,8 @@ export default function FileTabStrip({
                 {closable && onClose && (
                   <button
                     type="button"
-                    aria-label={`Close ${tab.label}`}
-                    title={closeHint ? `Close (${closeHint})` : `Close ${tab.label}`}
+                    aria-label={t("tab.close", { label: tab.label })}
+                    title={closeHint ? t("tab.closeWithKey", { key: closeHint }) : t("tab.close", { label: tab.label })}
                     onClick={(e) => {
                       e.stopPropagation();
                       onClose(tab.key);

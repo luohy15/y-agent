@@ -1,4 +1,5 @@
 import { createElement, useEffect, useRef, useState, type ReactNode } from "react";
+import { useI18n } from "../../i18n";
 import type { ArtifactType } from "../ArtifactView";
 import { ChatImageScope } from "../ChatImage";
 import ChatMessagePresentation, {
@@ -93,6 +94,7 @@ function FileToolGroup({ kind, messages, startIndex, caps }: { kind: string; mes
 }
 
 function ProcessSummary({ toolCounts, roundMessages, roundStartIndex, defaultExpanded, caps, onShowSources }: { toolCounts: Record<string, number>; roundMessages: ChatTurnMessage[]; roundStartIndex: number; defaultExpanded?: boolean; caps: Capabilities; onShowSources?: ChatTurnListProps["onShowSources"] }) {
+  const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded ?? false);
   useEffect(() => { setExpanded(defaultExpanded ?? false); }, [defaultExpanded]);
   const totalTools = Object.values(toolCounts).reduce((a, b) => a + b, 0);
@@ -107,7 +109,7 @@ function ProcessSummary({ toolCounts, roundMessages, roundStartIndex, defaultExp
         onClick={() => setExpanded((v) => !v)}
       >
         <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[0.65rem] bg-sol-base02 text-sol-base01">
-          {totalTools} tool{totalTools > 1 ? "s" : ""}
+          {t(totalTools > 1 ? "chat.process.toolMany" : "chat.process.toolOne", { count: totalTools })}
         </span>
         <span className="flex items-center gap-1.5 flex-wrap">
           {entries.map(([label, count]) => {

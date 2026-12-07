@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { CHAT_BADGE, ROUTINE_BADGE, TRACE_BADGE, topicBadgeClass } from "../badges";
+import { useI18n } from "../../i18n";
+import { CHAT_BADGE, ROUTINE_BADGE, TRACE_BADGE, roleLabel, topicBadgeClass } from "../badges";
 
 function formatDateTime(timestamp?: string): string {
   if (!timestamp) return "";
@@ -32,7 +33,8 @@ async function writeClipboard(text: string): Promise<void> {
   }
 }
 
-export function CopyButton({ text, className, label = "Copy message" }: { text: string; className?: string; label?: string }) {
+export function CopyButton({ text, className, label }: { text: string; className?: string; label?: string }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
   useEffect(() => () => {
@@ -49,8 +51,8 @@ export function CopyButton({ text, className, label = "Copy message" }: { text: 
           timerRef.current = window.setTimeout(() => setCopied(false), 1200);
         });
       }}
-      title={copied ? "Copied" : "Copy"}
-      aria-label={copied ? "Copied" : label}
+      title={copied ? t("chat.copy.copied") : t("chat.copy.copy")}
+      aria-label={copied ? t("chat.copy.copied") : (label ?? t("chat.copy.message"))}
       className={`inline-flex items-center justify-center rounded border border-sol-base02 bg-sol-base03/80 p-1 text-sol-base01 transition-colors hover:border-sol-blue hover:text-sol-blue focus:opacity-100 ${copied ? "text-sol-green border-sol-green/60" : ""} ${className ?? ""}`}
     >
       {copied ? (
@@ -83,11 +85,15 @@ export function TimestampLine({
   onSelectChat?: (chatId: string) => void;
   onSelectTrace?: (traceId: string) => void;
 }) {
+  const { language } = useI18n();
   const formatted = formatDateTime(timestamp);
   const hasAny = formatted || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
   if (!hasAny) return null;
   const hasFrom = fromSkill || fromChatId;
   const hasTo = toSkill || toChatId;
+  // `from:` / `to:` carry a closed role or a free-form skill name. Roles are
+  // system copy and localize; a skill name is data and stays verbatim.
+  const topicText = (topic: string) => roleLabel(topic, language) || topic;
   const chatClass = (chatId: string, handler?: (chatId: string) => void) => (
     <span
       className={`ml-1 text-[0.6rem] ${CHAT_BADGE}${handler ? " hover:bg-sol-blue/30 cursor-pointer" : ""}`}
@@ -108,10 +114,10 @@ export function TimestampLine({
         </span>
       )}
       {routine && <span className={`ml-1.5 text-[0.6rem] ${ROUTINE_BADGE}`}>{routine}</span>}
-      {fromSkill && <span className={`ml-1.5 text-[0.6rem] ${topicBadgeClass(fromSkill)}`}>{fromSkill}</span>}
+      {fromSkill && <span className={`ml-1.5 text-[0.6rem] ${topicBadgeClass(fromSkill)}`}>{topicText(fromSkill)}</span>}
       {fromChatId && chatClass(fromChatId, onSelectChat)}
       {hasFrom && hasTo && <span className="ml-1 text-sol-base01">→</span>}
-      {toSkill && <span className={`ml-1 text-[0.6rem] ${topicBadgeClass(toSkill)}`}>{toSkill}</span>}
+      {toSkill && <span className={`ml-1 text-[0.6rem] ${topicBadgeClass(toSkill)}`}>{topicText(toSkill)}</span>}
       {toChatId && chatClass(toChatId, onSelectChat)}
     </div>
   );

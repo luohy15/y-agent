@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useI18n } from "../../i18n";
 import ArtifactView, { type ArtifactMode, type ArtifactType } from "../ArtifactView";
 import { ChatImage, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
 import { citationDomain, citationHostname } from "../citationDomain";
@@ -182,6 +183,7 @@ function artifactKey(type: ArtifactType, spec: string): string {
 const USER_MSG_MAX_LINES = 3;
 
 function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace">) {
+  const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [clamped, setClamped] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -202,7 +204,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
           <span className="text-sol-base01 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
           <div className="min-w-0 flex-1">
             <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{displayContent}</div>
-            {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? "Show less" : "Show more"}</button>}
+            {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
             {voice && voiceControl ? voiceControl(voice) : null}
             <ChatMessageImages images={images} />
             <ChatMessageFiles files={files} />
@@ -214,17 +216,19 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
 }
 
 function SourceDisclosure({ links, onShowSources, rawLinks }: { links: NormalizedCitationLink[]; onShowSources?: (links: PresentedCitationLink[]) => void; rawLinks?: PresentedCitationLink[] }) {
+  const { t } = useI18n();
   if (!links.length) return null;
+  const sourceLabel = t(links.length === 1 ? "chat.message.sourceOne" : "chat.message.sourceMany", { count: links.length });
   if (onShowSources) {
     return (
       <button type="button" data-testid="sources-button" onClick={() => onShowSources(rawLinks || links)} className="mt-2 inline-flex items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base01 hover:border-sol-blue hover:text-sol-blue">
-        {links.length} source{links.length === 1 ? "" : "s"}
+        {sourceLabel}
       </button>
     );
   }
   return (
     <details className="mt-2" data-testid="source-disclosure">
-      <summary className="inline-flex cursor-pointer items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base01">{links.length} source{links.length === 1 ? "" : "s"}</summary>
+      <summary className="inline-flex cursor-pointer items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base01">{sourceLabel}</summary>
       <ul className="mt-1 flex flex-col gap-0.5">
         {links.map((link) => (
           <li key={link.url}><a href={link.url} target="_blank" rel="noopener noreferrer" className="text-xs text-sol-blue hover:underline">{link.title || citationHostname(link.url)}</a></li>
@@ -241,6 +245,7 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
     onSelectChat, onSelectTrace, onOpenArtifact, resolveFileReference, voiceControl,
   } = props;
   const [artifactMode, setArtifactMode] = useState<Record<string, ArtifactMode>>({});
+  const { t } = useI18n();
   if (role === "system") return <div data-testid="message-system" className="self-center text-sol-base01 y-chat-system-text py-1">{content}</div>;
   if (role === "tool_pending" || role === "tool_result" || role === "tool_denied") {
     const status = role === "tool_pending" ? "pending" : role === "tool_denied" ? "denied" : "done";
@@ -280,7 +285,7 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
                 if (!code) return <pre>{children}</pre>;
                 return (
                   <div className="group/code relative">
-                    <CopyButton text={code} label="Copy code" className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/code:opacity-100 pointer-coarse:opacity-100" />
+                    <CopyButton text={code} label={t("chat.copy.code")} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/code:opacity-100 pointer-coarse:opacity-100" />
                     <pre>{children}</pre>
                   </div>
                 );

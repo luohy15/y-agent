@@ -1,4 +1,5 @@
 import { useMemo, useState, type KeyboardEvent } from "react";
+import { useI18n } from "../i18n";
 
 export interface TagsEditorProps {
   value: string[];
@@ -133,6 +134,7 @@ export default function TagsEditor({
   suggestions,
   allowNew = true,
 }: TagsEditorProps) {
+  const { t } = useI18n();
   const [tagInput, setTagInput] = useState("");
   const [hint, setHint] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -226,7 +228,7 @@ export default function TagsEditor({
             <button
               onClick={() => removeTag(tag)}
               className="text-sol-base01 hover:text-sol-red cursor-pointer leading-none"
-              title="Remove tag"
+              title={t("tags.remove")}
             >
               ×
             </button>
@@ -247,7 +249,7 @@ export default function TagsEditor({
             if (tagInput.trim()) addTag();
             setOpen(false);
           }}
-          placeholder={value.length === 0 ? "Add tags..." : ""}
+          placeholder={value.length === 0 ? t("tags.addPlaceholder") : ""}
           className="flex-1 min-w-[4rem] bg-transparent text-sol-base1 text-xs outline-none disabled:opacity-50"
           autoComplete="off"
           disabled={vocabMissing}

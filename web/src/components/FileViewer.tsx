@@ -13,7 +13,7 @@ import {
   type MountableModule,
 } from "../host/artifacts";
 import TabRefreshButton from "./shell/TabRefreshButton";
-import { tabRefreshTitle, tabRefreshVisible } from "./shell/tabRefreshState";
+import { tabRefreshVisible } from "./shell/tabRefreshState";
 import { useTabRefreshChrome } from "./shell/useTabRefreshChrome";
 import { fileDetailContext, type FocusRequest, type OrdinaryFileTab, type TabHistoryMap } from "../utils/fileWorkspace";
 import { closeTabShortcutLabel, isApplePlatform } from "../utils/platform";
@@ -234,7 +234,11 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   }
 
   const moduleLabelCache = readUiModuleLabelCache();
-  const uiTabLabel = (filePath: string) => resolveArtifactTabLabel(filePath, uiArtifacts ?? [], moduleLabelCache);
+  const uiTabLabel = (filePath: string) => {
+    const label = resolveArtifactTabLabel(filePath, uiArtifacts ?? [], moduleLabelCache);
+    const slug = artifactSlugFromTab(filePath);
+    return slug ? t(`module.${slug}`, undefined, label) : label;
+  };
   const sharedTabLabel = (filePath: string) => {
     const parsed = parseSharedItemTab(filePath);
     if (!parsed) return null;
@@ -319,7 +323,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
               <>
                 {showRefresh && (
                   <TabRefreshButton
-                    title={tabRefreshTitle(hostRefreshable)}
+                    title={hostRefreshable ? t("tab.refreshFile") : t("tab.refresh")}
                     spinning={refreshing}
                     onClick={onRefreshClick}
                   />

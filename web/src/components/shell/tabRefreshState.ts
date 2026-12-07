@@ -8,11 +8,8 @@ export function tabRefreshVisible(hostRefreshable: boolean, isModuleTab: boolean
   return hostRefreshable || isModuleTab;
 }
 
-/** Hover text. Legacy special tabs keep "Refresh file". */
-export function tabRefreshTitle(hostRefreshable: boolean): string {
-  return hostRefreshable ? "Refresh file" : "Refresh";
-}
-
+/** Hover text lives with the caller: `tab.refreshFile` / `tab.refresh` in the
+ * host catalog, so it follows the account language. */
 export const TAB_REFRESH_DIRTY_CONFIRM =
   "This tab has unsaved changes. Refreshing discards them. Refresh anyway?";
 
