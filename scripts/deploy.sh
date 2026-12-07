@@ -71,7 +71,10 @@ add_param "TelegramBotToken" "TELEGRAM_BOT_TOKEN"
 add_param "TelegramWebhookSecret" "TELEGRAM_WEBHOOK_SECRET"
 add_param "OxylabsUsername" "OXYLABS_USERNAME"
 add_param "OxylabsPassword" "OXYLABS_PASSWORD"
-add_param "RssYoutubeCaptions" "RSS_YOUTUBE_CAPTIONS"
+# Always pass the caption grant, even when unset: an omitted key makes SAM send
+# UsePreviousValue, so a previous "1" would survive. SAM's parser rejects a bare
+# "Key=", so an empty value is passed quoted.
+PARAM_OVERRIDES+=("RssYoutubeCaptions=${RSS_YOUTUBE_CAPTIONS:-''}")
 add_param "AlphaVantageApiKey" "ALPHAVANTAGE_API_KEY"
 add_param "OpenRouterApiKey" "OPENROUTER_API_KEY"
 add_param "OpenRouterManagementKey" "OPENROUTER_MANAGEMENT_KEY"
