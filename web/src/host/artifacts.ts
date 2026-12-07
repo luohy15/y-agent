@@ -1,4 +1,5 @@
 import type { ArtifactVersionRef } from "./loader";
+import type { Language, TFunction } from "../i18n";
 import { isSharedItemTabKey } from "../utils/sharedItemTabs";
 
 export interface Module extends Record<string, unknown> {
@@ -8,6 +9,8 @@ export interface Module extends Record<string, unknown> {
   enabled: boolean;
   active_version: (ArtifactVersionRef & {
     label?: string | null;
+    /** Optional module.json `label_zhs` (todo 4653); absent on older versions. */
+    label_zhs?: string | null;
     icon?: string | null;
     tag_carriers?: string[] | null;
   }) | null;
@@ -61,6 +64,18 @@ export function artifactLabel(artifact: MountableModule): string {
   return artifact.active_version.label?.trim() || artifact.slug;
 }
 
+/** The published `label_zhs`, if the active version carries one (todo 4653). */
+export function artifactLabelZhs(artifact: MountableModule): string | undefined {
+  return artifact.active_version.label_zhs?.trim() || undefined;
+}
+
+// One label record per module: the English `label` plus the optional `label_zhs`
+// published with that version. Older cache entries hold the bare English string.
+export interface UiModuleLabelEntry {
+  label: string;
+  label_zhs?: string;
+}
+
 // Last successful enabled-module list. A restored `ui:` tab can render before
 // that list resolves (logged out, cold load, or a failed fetch). Live label
 // still wins; the slug remains the last resort when nothing was ever cached.
@@ -72,19 +87,28 @@ function labelRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-export function readUiModuleLabelCache(): Record<string, string> {
+export function readUiModuleLabelCache(): Record<string, UiModuleLabelEntry> {
   try {
     const raw = localStorage.getItem(UI_MODULE_LABELS_KEY);
     if (!raw) return {};
     const parsed = labelRecord(JSON.parse(raw));
     if (!parsed) return {};
-    const out: Record<string, string> = {};
-    for (const [slug, label] of Object.entries(parsed)) {
+    const out: Record<string, UiModuleLabelEntry> = {};
+    for (const [slug, value] of Object.entries(parsed)) {
       if (Object.keys(out).length >= UI_MODULE_LABEL_CACHE_CAP) break;
-      if (!slug.trim() || typeof label !== "string") continue;
-      const trimmed = label.trim();
-      if (!trimmed) continue;
-      out[slug] = trimmed;
+      if (!slug.trim()) continue;
+      // Legacy entries stored the English label as a bare string.
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed) out[slug] = { label: trimmed };
+        continue;
+      }
+      const record = labelRecord(value);
+      if (!record) continue;
+      const label = typeof record.label === "string" ? record.label.trim() : "";
+      if (!label) continue;
+      const labelZhs = typeof record.label_zhs === "string" ? record.label_zhs.trim() : "";
+      out[slug] = labelZhs ? { label, label_zhs: labelZhs } : { label };
     }
     return out;
   } catch {
@@ -93,13 +117,14 @@ export function readUiModuleLabelCache(): Record<string, string> {
 }
 
 export function rememberUiModuleLabels(artifacts: unknown): void {
-  const labels: Record<string, string> = {};
+  const labels: Record<string, UiModuleLabelEntry> = {};
   for (const artifact of mountableUiArtifacts(artifacts)) {
     if (Object.keys(labels).length >= UI_MODULE_LABEL_CACHE_CAP) break;
     const slug = artifact.slug.trim();
     const label = artifact.active_version.label?.trim() ?? "";
     if (!slug || !label) continue;
-    labels[slug] = label;
+    const labelZhs = artifactLabelZhs(artifact);
+    labels[slug] = labelZhs ? { label, label_zhs: labelZhs } : { label };
   }
   if (modulesFromPayload(artifacts).some((artifact) => artifact.slug === "food" && artifact.enabled)) {
     delete labels.eat;
@@ -111,18 +136,38 @@ export function rememberUiModuleLabels(artifacts: unknown): void {
   }
 }
 
+/** Module label for the account language: `label_zhs` under zhs, then the host
+ * catalog's `module.<slug>` translation (contract v36), then the published
+ * English label, then the slug. */
+export function moduleLabel(
+  slug: string,
+  version: { label?: string | null; label_zhs?: string | null } | null | undefined,
+  language: Language,
+  t: TFunction,
+): string {
+  if (language === "zhs") {
+    const zhs = version?.label_zhs?.trim();
+    if (zhs) return zhs;
+  }
+  return t(`module.${slug}`, undefined, version?.label?.trim() || slug);
+}
+
 export function resolveArtifactTabLabel(
   path: string,
   artifacts: readonly MountableModule[],
-  cached: Record<string, string>,
+  cached: Record<string, UiModuleLabelEntry>,
+  language: Language,
+  t: TFunction,
 ): string {
   const slug = artifactSlugFromTab(path);
   if (!slug) return "ui";
-  const live = artifacts.find((item) => item.slug === slug)?.active_version.label?.trim();
-  if (live) return live;
-  const cachedLabel = cached[slug]?.trim();
-  if (cachedLabel) return cachedLabel;
-  return slug;
+  const live = artifacts.find((item) => item.slug === slug)?.active_version;
+  if (language === "zhs" && live?.label_zhs?.trim()) return live.label_zhs.trim();
+  const cachedEntry = cached[slug];
+  if (live?.label?.trim()) return t(`module.${slug}`, undefined, live.label.trim());
+  if (language === "zhs" && cachedEntry?.label_zhs) return cachedEntry.label_zhs;
+  if (cachedEntry?.label) return t(`module.${slug}`, undefined, cachedEntry.label);
+  return t(`module.${slug}`, undefined, slug);
 }
 
 // `ui_surfaces` is a comma list; absent (older host response, or a version

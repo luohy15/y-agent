@@ -187,7 +187,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
 }
 
 export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffFiles, artifactTabs, sharedItemTabs = {}, fileTabs = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [mdPreview, setMdPreview] = useState<Record<string, boolean>>({});
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
@@ -234,11 +234,8 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   }
 
   const moduleLabelCache = readUiModuleLabelCache();
-  const uiTabLabel = (filePath: string) => {
-    const label = resolveArtifactTabLabel(filePath, uiArtifacts ?? [], moduleLabelCache);
-    const slug = artifactSlugFromTab(filePath);
-    return slug ? t(`module.${slug}`, undefined, label) : label;
-  };
+  const uiTabLabel = (filePath: string) =>
+    resolveArtifactTabLabel(filePath, uiArtifacts ?? [], moduleLabelCache, language, t);
   const sharedTabLabel = (filePath: string) => {
     const parsed = parseSharedItemTab(filePath);
     if (!parsed) return null;

@@ -119,6 +119,11 @@ def _validate_surfaces(surfaces) -> str:
     help="Stage a version without making it active (PRD story 7)",
 )
 @click.option("--label", default=None, help="Override sidebar label from module.json")
+@click.option(
+    "--label-zhs",
+    default=None,
+    help="Override the Simplified Chinese sidebar label from module.json label_zhs",
+)
 @click.option("--icon", default=None, help="Override sidebar icon from module.json")
 @click.option(
     "-d",
@@ -138,7 +143,7 @@ def _validate_surfaces(surfaces) -> str:
     help="Full 40-hex SHA of the approved origin/main tip. Defaults to the module "
     "source checkout HEAD. Refused if it is not the live tip.",
 )
-def module_publish(slug, no_activate, label, icon, desc, trace_id, source_sha):
+def module_publish(slug, no_activate, label, label_zhs, icon, desc, trace_id, source_sha):
     """Build the module and publish it. A build error leaves the active version untouched.
 
     Slug defaults to the first directory under the module source root that contains
@@ -165,6 +170,13 @@ def module_publish(slug, no_activate, label, icon, desc, trace_id, source_sha):
 
     meta = _load_meta(slug)
     label = label if label is not None else meta.get("label")
+    label_zhs = label_zhs if label_zhs is not None else meta.get("label_zhs")
+    if label_zhs is not None:
+        if not isinstance(label_zhs, str) or not label_zhs.strip():
+            raise click.ClickException(
+                "module.json label_zhs must be a non-empty string"
+            )
+        label_zhs = label_zhs.strip()
     icon = checked_icon(slug, icon if icon is not None else meta.get("icon"))
     min_backend_version = meta.get("min_backend_version")
     if min_backend_version is not None:
@@ -252,6 +264,7 @@ def module_publish(slug, no_activate, label, icon, desc, trace_id, source_sha):
             api_bundle_bytes=api_bytes,
             api_sha256=api_sha,
             label=label,
+            label_zhs=label_zhs,
             icon=icon,
             min_host_version=min_host_version,
             source_digest=source_digest,

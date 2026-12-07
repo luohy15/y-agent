@@ -25,6 +25,7 @@ class ModuleVersion:
     api_sha256: Optional[str] = None
     api_storage_key: Optional[str] = None
     label: Optional[str] = None
+    label_zhs: Optional[str] = None
     icon: Optional[str] = None
     min_host_version: int = 1
     min_backend_version: Optional[int] = None
@@ -53,6 +54,7 @@ class ModuleVersion:
             api_sha256=data.get('api_sha256'),
             api_storage_key=data.get('api_storage_key'),
             label=data.get('label'),
+            label_zhs=data.get('label_zhs'),
             icon=data.get('icon'),
             min_host_version=data.get('min_host_version', 1),
             min_backend_version=data.get('min_backend_version'),
@@ -81,6 +83,7 @@ class ModuleVersion:
             'api_sha256': self.api_sha256,
             'api_storage_key': self.api_storage_key,
             'label': self.label,
+            'label_zhs': self.label_zhs,
             'icon': self.icon,
             'min_host_version': self.min_host_version,
             'min_backend_version': self.min_backend_version,

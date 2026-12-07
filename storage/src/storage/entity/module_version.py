@@ -18,6 +18,9 @@ class ModuleVersionEntity(Base, BaseEntity):
     api_sha256 = Column(String, nullable=True)
     api_storage_key = Column(String, nullable=True)
     label = Column(String, nullable=True)
+    # Optional Simplified Chinese label from module.json `label_zhs` (todo 4653).
+    # NULL on rows published before the field existed; the web shell falls back.
+    label_zhs = Column(String, nullable=True)
     icon = Column(String, nullable=True)
     min_host_version = Column(Integer, nullable=False, default=1)
     min_backend_version = Column(Integer, nullable=True)

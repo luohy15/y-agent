@@ -48,6 +48,7 @@ def publish_bundle(
     api_sha256: Optional[str] = None,
     label: Optional[str],
     icon: Optional[str],
+    label_zhs: Optional[str] = None,
     min_host_version: int = 1,
     source_digest: Optional[str] = None,
     activate: bool = True,
@@ -82,6 +83,8 @@ def publish_bundle(
         data["api_sha256"] = api_sha256
     if label is not None:
         data["label"] = label
+    if label_zhs is not None:
+        data["label_zhs"] = label_zhs
     if icon is not None:
         data["icon"] = icon
     if source_digest is not None:

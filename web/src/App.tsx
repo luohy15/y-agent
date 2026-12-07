@@ -9,7 +9,7 @@ import GoogleSignInButton from "./components/GoogleSignInButton";
 import FileViewer from "./components/FileViewer";
 import ActivityBar, { BUILT_IN_PANEL_ITEMS, migrateActivityPanelKey, type SidebarPanel } from "./components/ActivityBar";
 import RightActivityBar from "./components/RightActivityBar";
-import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
+import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
 import TabRefreshButton from "./components/shell/TabRefreshButton";
@@ -97,6 +97,7 @@ import {
   artifactTabKey,
   isDetailOnlyArtifact,
   isPersistableTab,
+  moduleLabel as resolveModuleLabel,
   modulesFromPayload,
   mountableUiArtifacts,
   rememberUiModuleLabels,
@@ -166,14 +167,15 @@ const RIGHT_DIFF_ITEM: PanelItem<"diff"> = { key: "diff", label: "Diff", icon: <
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
   const auth = useAuth();
-  const { t } = useI18n();
-  // Nav labels are slug-keyed with a fallback to the module's published label
-  // (contract v36), so module chrome speaks the account's language without the
-  // module shipping its own catalog.
+  const { t, language } = useI18n();
+  // The module's own `label_zhs` under zhs, then the host `module.<slug>`
+  // dictionary, then the published English label (contract v36, todo 4653), so
+  // module chrome speaks the account's language without the module shipping its
+  // own catalog.
   const moduleLabel = useCallback(
-    (artifact: { slug: string; active_version?: { label?: string | null } | null }) =>
-      t(`module.${artifact.slug}`, undefined, artifact.active_version?.label?.trim() || artifact.slug),
-    [t],
+    (artifact: { slug: string; active_version?: { label?: string | null; label_zhs?: string | null } | null }) =>
+      resolveModuleLabel(artifact.slug, artifact.active_version, language, t),
+    [t, language],
   );
   // Todo 4468: the persisted host selection. A signed-in account paints only
   // its own cache; a cold device waits for the preference GET.
@@ -274,11 +276,9 @@ export default function App() {
       RIGHT_DIFF_ITEM,
     ].map((item) => ({
       ...item,
-      label: item.key === "diff"
-        ? t("shell.diff")
-        : t(`module.${item.key.slice("artifact:".length)}`, undefined, item.label),
+      label: item.key === "diff" ? t("shell.diff") : panelItemLabel(item, language, t),
     })),
-    [uiArtifacts, t],
+    [uiArtifacts, language, t],
   );
   // D1a (plan-3042-chatview.md V1): the lowest-slug enabled module claiming
   // the `shell` surface. Mounted once below, keyed only on its version_id, so

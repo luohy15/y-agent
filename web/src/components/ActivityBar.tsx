@@ -3,7 +3,7 @@ import { isPreview } from "../hooks/useAuth";
 import { useUserPreference, type SyncStatus } from "../hooks/useUserPreference";
 import type { Module } from "../host/artifacts";
 import { projectActivityBarOrder } from "../utils/activityBarVisibility";
-import { buildModulePanelItems, type PanelItem } from "./panelCatalog";
+import { buildModulePanelItems, panelItemLabel, type PanelItem } from "./panelCatalog";
 import { useI18n } from "../i18n";
 import UserMenu from "./UserMenu";
 
@@ -228,12 +228,10 @@ interface DragState { key: SidebarPanel }
 interface DropTargetState { key: SidebarPanel; pos: "before" | "after" }
 
 export default function ActivityBar({ isLoggedIn, sidebarOpen, onToggleSidebar, activePanel, onSelectPanel, onOpenDetail, mobile, email, gsiReady, onLogout, artifacts = [], artifactsLoaded = true, pinnedSlugs = [], onOpenModules, modulesAvailable = false }: ActivityBarProps) {
-  const { t } = useI18n();
-  // Nav labels come from a slug-keyed dictionary and fall back to the module's
-  // own published label (contract v36): a module the host has no name for still
-  // reads as its author wrote it.
-  const panelLabel = (item: PanelItem<SidebarPanel>) =>
-    t(`module.${item.key.slice("artifact:".length)}`, undefined, item.label);
+  const { t, language } = useI18n();
+  // Nav labels prefer the module's own published `label_zhs` under zhs, then the
+  // slug-keyed host dictionary, then the published English label (contract v36).
+  const panelLabel = (item: PanelItem<SidebarPanel>) => panelItemLabel(item, language, t);
   const signinRef: RefCallback<HTMLDivElement> = useCallback((node) => {
     if (!node || isLoggedIn || !gsiReady) return;
     if (!isPreview && (window as any).google?.accounts?.id) {

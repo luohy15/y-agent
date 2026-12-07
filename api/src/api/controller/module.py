@@ -254,6 +254,7 @@ def _public_active_version(active: ModuleVersion) -> dict:
         "ui_surfaces": active.ui_surfaces,
         "tag_carriers": active.to_dict()["tag_carriers"],
         "label": active.label,
+        "label_zhs": active.label_zhs,
         "icon": active.icon,
     }
 
@@ -313,6 +314,7 @@ async def publish(
     api_file: Annotated[Optional[UploadFile], File()] = None,
     api_sha256: Optional[str] = Form(None),
     label: Optional[str] = Form(None),
+    label_zhs: Optional[str] = Form(None),
     icon: Optional[str] = Form(None),
     min_host_version: int = Form(1),
     min_backend_version: Optional[int] = Form(None),
@@ -496,6 +498,7 @@ async def publish(
             api_sha256=api_actual,
             api_storage_key=api_storage_key,
             label=label,
+            label_zhs=label_zhs,
             icon=icon,
             min_host_version=min_host_version,
             min_backend_version=min_backend_version,

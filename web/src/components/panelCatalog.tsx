@@ -1,12 +1,24 @@
 import type { ReactNode } from "react";
+import type { Language, TFunction } from "../i18n";
 import DOMPurify from "dompurify";
-import { artifactLabel, artifactPanelKey, isDetailOnlyArtifact, mountableUiArtifacts, type Module } from "../host/artifacts";
+import { artifactLabel, artifactLabelZhs, artifactPanelKey, isDetailOnlyArtifact, mountableUiArtifacts, type Module } from "../host/artifacts";
 
 export interface PanelItem<Key extends string = string> {
   key: Key;
   label: string;
+  /** Optional module.json `label_zhs` (todo 4653); absent for older modules. */
+  labelZhs?: string;
   icon: ReactNode;
   opensDetail?: boolean;
+}
+
+/** Panel label for the account language: the module's own `label_zhs` under
+ * zhs, then the host catalog's `module.<slug>` translation, then the published
+ * English label. */
+export function panelItemLabel(item: PanelItem, language: Language, t: TFunction): string {
+  if (language === "zhs" && item.labelZhs) return item.labelZhs;
+  const slug = item.key.startsWith("artifact:") ? item.key.slice("artifact:".length) : item.key;
+  return t(`module.${slug}`, undefined, item.label);
 }
 
 export const DEFAULT_MODULE_ICON = (
@@ -85,6 +97,7 @@ export function buildModulePanelItems(artifacts: Module[]): PanelItem<`artifact:
   return mountableUiArtifacts(artifacts).map((artifact) => ({
     key: artifactPanelKey(artifact.slug),
     label: artifactLabel(artifact),
+    labelZhs: artifactLabelZhs(artifact),
     icon: artifactIcon(artifact.active_version.icon),
     opensDetail: isDetailOnlyArtifact(artifact),
   }));
@@ -98,25 +111,25 @@ export function buildModulePanelItems(artifacts: Module[]): PanelItem<`artifact:
 export function buildChatPanelItem(artifacts: Module[]): PanelItem<"artifact:chat">[] {
   const chat = mountableUiArtifacts(artifacts).find((artifact) => artifact.slug === "chat");
   if (!chat) return [];
-  return [{ key: "artifact:chat", label: artifactLabel(chat), icon: artifactIcon(chat.active_version.icon) }];
+  return [{ key: "artifact:chat", label: artifactLabel(chat), labelZhs: artifactLabelZhs(chat), icon: artifactIcon(chat.active_version.icon) }];
 }
 
 export function buildNotePanelItem(artifacts: Module[]): PanelItem<"artifact:note">[] {
   const note = mountableUiArtifacts(artifacts).find((artifact) => artifact.slug === "note");
   if (!note) return [];
-  return [{ key: "artifact:note", label: artifactLabel(note), icon: artifactIcon(note.active_version.icon) }];
+  return [{ key: "artifact:note", label: artifactLabel(note), labelZhs: artifactLabelZhs(note), icon: artifactIcon(note.active_version.icon) }];
 }
 
 export function buildLinkPanelItem(artifacts: Module[]): PanelItem<"artifact:link">[] {
   const link = mountableUiArtifacts(artifacts).find((artifact) => artifact.slug === "link");
   if (!link) return [];
-  return [{ key: "artifact:link", label: artifactLabel(link), icon: artifactIcon(link.active_version.icon) }];
+  return [{ key: "artifact:link", label: artifactLabel(link), labelZhs: artifactLabelZhs(link), icon: artifactIcon(link.active_version.icon) }];
 }
 
 export function buildFilePanelItem(artifacts: Module[]): PanelItem<"artifact:file">[] {
   const file = mountableUiArtifacts(artifacts).find((artifact) => artifact.slug === "file");
   if (!file) return [];
-  return [{ key: "artifact:file", label: artifactLabel(file), icon: artifactIcon(file.active_version.icon) }];
+  return [{ key: "artifact:file", label: artifactLabel(file), labelZhs: artifactLabelZhs(file), icon: artifactIcon(file.active_version.icon) }];
 }
 
 export function restoreRightPanel(saved: string | null): string {

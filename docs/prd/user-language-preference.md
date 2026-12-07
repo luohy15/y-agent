@@ -135,6 +135,21 @@ not user-facing text.
   hook and never ship their own catalogs. The loader keeps the English fallback
   for a module built against an older host, so a version skew degrades to
   English rather than failing to mount.
+- **Module Chinese names (`label_zhs`)**: a module may declare an optional
+  `module.json` `label_zhs`. `y module publish` carries it (with a
+  `--label-zhs` override) into the immutable `module_version.label_zhs` column,
+  a nullable additive field applied by `migration/4653_module_label_zhs.sql`
+  before deploy, and `/api/module/list` and `/api/module/versions` return it in
+  the version payload (the non-maintainer projection includes it too). The web
+  shell resolves a module label as `label_zhs` under `zhs`, then the host
+  `module.<slug>` catalog entry, then the published English `label`, then the
+  slug. That chain covers the activity-bar nav and tooltips, centre-mode tab
+  titles, right-panel and module pickers, panel/detail titles, and the command
+  palette. Older or unknown metadata keeps working: a missing column value,
+  absent field, blank string, or English-only version all fall through, the
+  publish request omits `label_zhs` when the metadata has none, and a published
+  English label is never replaced for `en`. The restored-tab label cache stores
+  `{label, label_zhs}` per slug and still reads the earlier bare-string entries.
 - **Coverage boundary**: fully localized in this pass are the host shell (nav,
   centre tabs, menus, settings, login, list states, status/priority/action
   labels) plus the `todo` and `chat` modules. The remaining module panels
@@ -173,6 +188,9 @@ not user-facing text.
   (`deploy-web`), then publish the `todo` and `chat` modules with
   `min_host_version 36`. The reverse order shows a version skew between module
   UI and host, which is why the module publish is gated on the deployed host.
+  A module that ships `label_zhs` needs the host build that accepts the field
+  deployed first; against an older host the extra publish field is ignored and
+  the shell falls back to the catalog or the English label.
 
 ## Testing Decisions
 
