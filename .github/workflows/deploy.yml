@@ -21,6 +21,10 @@ on:
 
 env:
   AWS_REGION: us-east-1
+  # Batch caption grant (todo 4634): the owner approved one Oxylabs
+  # youtube_subtitles discovery POST per newly ingested YouTube video.
+  # Unset/empty keeps the pipeline metadata-only.
+  RSS_YOUTUBE_CAPTIONS: "1"
 
 permissions:
   id-token: write
@@ -124,6 +128,7 @@ jobs:
           [ -n "$Y_AGENT_S3_BUCKET" ] && PARAM_OVERRIDES+=("YAgentS3Bucket=$Y_AGENT_S3_BUCKET")
           [ -n "$OXYLABS_USERNAME" ] && PARAM_OVERRIDES+=("OxylabsUsername=$OXYLABS_USERNAME")
           [ -n "$OXYLABS_PASSWORD" ] && PARAM_OVERRIDES+=("OxylabsPassword=$OXYLABS_PASSWORD")
+          [ -n "$RSS_YOUTUBE_CAPTIONS" ] && PARAM_OVERRIDES+=("RssYoutubeCaptions=$RSS_YOUTUBE_CAPTIONS")
           [ -n "$ALPHAVANTAGE_API_KEY" ] && PARAM_OVERRIDES+=("AlphaVantageApiKey=$ALPHAVANTAGE_API_KEY")
           [ -n "$OPENROUTER_API_KEY" ] && PARAM_OVERRIDES+=("OpenRouterApiKey=$OPENROUTER_API_KEY")
           [ -n "$OPENROUTER_MANAGEMENT_KEY" ] && PARAM_OVERRIDES+=("OpenRouterManagementKey=$OPENROUTER_MANAGEMENT_KEY")
