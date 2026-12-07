@@ -36,7 +36,7 @@ export default function DesktopHeaderBar({
   const { t } = useI18n();
   return (
     <div className={`hidden md:flex items-center px-2 py-1 bg-sol-base03 border-b border-sol-base02 shrink-0 ${className}`.trim()}>
-      <div className="flex-1 flex justify-center items-center gap-2 text-sol-base01 font-mono text-xs">
+      <div className="flex-1 min-w-0 flex justify-center items-center gap-2 text-sol-base01 font-mono text-xs">
         {meta}
       </div>
       <div className="flex items-center gap-1 shrink-0">

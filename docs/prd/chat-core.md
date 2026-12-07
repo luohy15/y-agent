@@ -1071,6 +1071,23 @@ mode (`-i`) serves a human at a terminal.
 - Hook source and its additive `PreToolUse` matcher `*` settings patch are
   prepared inert. Registration is a separate post-review step preserving existing
   Bash hooks. Rollback removes only this added hook entry, not other hooks.
+- **Header node/bot default labels are hidden, the pickers are not** (todo
+  4656): the host desktop header meta line renders the execution node and the
+  next-send bot through `web/src/components/shell/headerLabels.ts`, the one
+  place that decides "default". `headerNodeLabel` treats unset, blank, the
+  literal `default` and the legacy `ec2` as the default node; `headerBotLabel`
+  treats unset, blank and `default` as no explicit pick and never compares
+  against the worker default bot (`deepseek`), so an explicit `deepseek` pick
+  stays visible. A non-default name renders exactly as before. A default bot
+  keeps its switch as a caret-only `▾` trigger with the existing title/aria
+  label. A default node keeps the picker as a caret-only trigger only while no
+  chat is selected (the menu opens only there) and is omitted otherwise,
+  because the chat module header already shows the open chat's node; a
+  non-default node still shows in both states. The workdir stays one line,
+  `min-w-0 truncate` with the full path in its tooltip, while the trace id and
+  pickers are `shrink-0`, so a narrow top bar drops the workdir text instead of
+  collapsing the row. Trace id, dropdown contents and layout metrics are
+  unchanged.
 
 ## Testing Decisions
 

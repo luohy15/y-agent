@@ -11,6 +11,7 @@ import ActivityBar, { BUILT_IN_PANEL_ITEMS, migrateActivityPanelKey, type Sideba
 import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
+import { headerBotLabel, headerNodeLabel } from "./components/shell/headerLabels";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
 import TabRefreshButton from "./components/shell/TabRefreshButton";
 import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
@@ -1803,6 +1804,11 @@ export default function App() {
     onClose: closeMobileContent,
   });
 
+  // Header meta: a default node/bot keeps its picker but renders caret-only
+  // (`default` carried no information); a non-default name shows as before.
+  const nodeLabel = headerNodeLabel(selectedVM);
+  const botLabel = headerBotLabel(selectedBot || (selectedChatId ? chatBotName : null));
+
   return (
     <ErrorBoundary className="h-dvh">
     <div className="h-dvh flex flex-col overflow-hidden">
@@ -1864,39 +1870,42 @@ export default function App() {
               {chatListTraceId && (
                 <button
                   onClick={() => applyTodoHeaderChip(chatListTraceId, { handleOpenFile })}
-                  className="text-sol-base01 hover:text-sol-base1 text-xs font-mono cursor-pointer"
+                  className="shrink-0 text-sol-base01 hover:text-sol-base1 text-xs font-mono cursor-pointer"
                 >
                   #{chatListTraceId.slice(0, 8)}
                 </button>
               )}
-              <div className="relative shrink-0" ref={vmDropdownRef}>
-                <button
-                  onClick={() => { if (!selectedChatId) setVmDropdownOpen((v) => !v); }}
-                  className={`p-0 bg-transparent border-0 ${selectedChatId ? "cursor-default" : vmDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
-                  title={t("shell.vmTitle", { name: selectedVM || "default" })}
-                >
-                  {selectedVM || "default"}
-                </button>
-                {vmDropdownOpen && (
-                  <div className="absolute left-0 top-full mt-1 z-50 bg-sol-base02 border border-sol-base01 rounded shadow-float py-1 min-w-[140px]">
-                    <button
-                      onClick={() => { setSelectedVM(null); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
-                      className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${!selectedVM ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
-                    >
-                      default
-                    </button>
-                    {vmList.filter((vm) => vm.name !== "default" && !vm.chat_only && vm.enabled !== false).map((vm) => (
+              {(!selectedChatId || nodeLabel !== null) && (
+                <div className="relative shrink-0" ref={vmDropdownRef}>
+                  <button
+                    onClick={() => { if (!selectedChatId) setVmDropdownOpen((v) => !v); }}
+                    className={`p-0 bg-transparent border-0 ${selectedChatId ? "cursor-default" : vmDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
+                    title={t("shell.vmTitle", { name: selectedVM || "default" })}
+                    aria-label={t("shell.vmTitle", { name: selectedVM || "default" })}
+                  >
+                    {nodeLabel ?? "▾"}
+                  </button>
+                  {vmDropdownOpen && (
+                    <div className="absolute left-0 top-full mt-1 z-50 bg-sol-base02 border border-sol-base01 rounded shadow-float py-1 min-w-[140px]">
                       <button
-                        key={vm.name}
-                        onClick={() => { setSelectedVM(vm.name); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
-                        className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${selectedVM === vm.name ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
+                        onClick={() => { setSelectedVM(null); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
+                        className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${!selectedVM ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
                       >
-                        {vm.name}
+                        default
                       </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      {vmList.filter((vm) => vm.name !== "default" && !vm.chat_only && vm.enabled !== false).map((vm) => (
+                        <button
+                          key={vm.name}
+                          onClick={() => { setSelectedVM(vm.name); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
+                          className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${selectedVM === vm.name ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
+                        >
+                          {vm.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {botListError && <span className="text-sol-red" title={botListError}>{t("shell.botUnavailable")}</span>}
               {botList.length > 1 && (
                 <div className="relative shrink-0" ref={botDropdownRef}>
@@ -1906,8 +1915,11 @@ export default function App() {
                     title={selectedChatId
                       ? t("shell.botSwitchTitle", { name: selectedBot || chatBotName || "default" })
                       : t("shell.botTitle", { name: selectedBot || "default" })}
+                    aria-label={selectedChatId
+                      ? t("shell.botSwitchTitle", { name: selectedBot || chatBotName || "default" })
+                      : t("shell.botTitle", { name: selectedBot || "default" })}
                   >
-                    {selectedBot || (selectedChatId ? chatBotName : null) || "default"}
+                    {botLabel ?? "▾"}
                   </button>
                   {botDropdownOpen && (
                     <div className="absolute left-0 top-full mt-1 z-50 bg-sol-base02 border border-sol-base01 rounded shadow-float py-1 min-w-[140px]">
@@ -1930,7 +1942,7 @@ export default function App() {
                   )}
                 </div>
               )}
-              <span>{effectiveWorkDir}</span>
+              <span className="min-w-0 truncate" title={effectiveWorkDir ?? undefined}>{effectiveWorkDir}</span>
             </>
           }
         />
