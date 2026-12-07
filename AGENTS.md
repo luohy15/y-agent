@@ -41,7 +41,7 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
 - **AWS SAM**: Lambda (API / Worker / Admin), SQS, S3 + CloudFront (web + link/RSS content),
   EventBridge schedules (reminders, RSS), DynamoDB
 - **Integrations**: Telegram Bot API, Google OAuth, SSH/Paramiko, EC2 lifecycle (boto3),
-  oxylabs (WeChat / generic pages), yt-dlp (YouTube), Jina AI reader (Twitter/X)
+  oxylabs (WeChat / generic pages), Jina AI reader (Twitter/X)
 
 ## Notable Subsystems
 
@@ -236,7 +236,6 @@ entity + controller + service + CLI slices, and most have a web panel.
   detail are the UI-only `link` module (todo 3708, `code/y-module/link/README.md`),
   opened through the host `link.open` command; the logged-out public trace keeps
   the host `PublicLinkList`.
-- **Browser cookies** — `y cookies sync` stores local browser cookies in the API/DB so remote `y link fetch` can pass them to `yt-dlp`.
 - **Reminder** — `reminder` table, `/api/reminder`, `y reminder` CLI. Admin Lambda runs
   `check_reminders` on a schedule and pushes matches through the gateway.
 - **Telegram** — private-chat-only webhook (secret verified, non-private chat

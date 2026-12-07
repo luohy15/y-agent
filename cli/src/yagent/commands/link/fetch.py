@@ -3,22 +3,20 @@
 Routes to per-source handlers based on URL host:
 - mp.weixin.qq.com → Oxylabs + WeChat HTML parser
 - bilibili.com    → Oxylabs + Bilibili API (Chrome cookies)
-- youtube.com / youtu.be → yt-dlp local subprocess
 - x.com / twitter.com → Jina AI reader
 - everything else → Oxylabs + generic HTML extractor
+
+YouTube URLs are rejected here: use the `site` skill's Oxylabs `youtube_subtitles`
+route instead.
 
 Content is uploaded through the API, which stores it at
 `s3://<bucket>/lifelog/link/<link_id>/content.md`. No local content file is written.
 """
 
 import asyncio
-import glob
 import json
 import os
 import re
-import subprocess
-import tempfile
-from pathlib import Path
 from urllib.parse import urlparse
 
 import click
@@ -30,7 +28,6 @@ from yagent.api_client import api_request
 from ._bilibili import bv2av
 from ._oxylabs import fetch_json, fetch_raw, load_cookies_from_chrome
 from ._resolve import normalize_url
-from ._youtube import extract_video_id
 
 
 CURRENT_LINK_ID: str | None = None
@@ -221,159 +218,6 @@ async def _fetch_bilibili(client: httpx.AsyncClient, bvid: str, page: int = 1) -
     return '\n'.join(lines)
 
 
-# --- YouTube ---
-
-def _parse_vtt(vtt: str) -> list[str]:
-    lines: list[str] = []
-    prev = None
-    for line in vtt.split('\n'):
-        line = line.strip()
-        if not line or line.startswith('WEBVTT') or '-->' in line or line.isdigit():
-            continue
-        if line.startswith('NOTE'):
-            continue
-        line = re.sub(r'<[^>]+>', '', line)
-        if line and line != prev:
-            lines.append(line)
-            prev = line
-    return lines
-
-
-def _load_cookies_file(domains: list[str], video_id: str) -> Path | None:
-    blobs: list[str] = []
-    for domain in domains:
-        try:
-            resp = api_request("GET", "/api/cookies", params={"domain": domain})
-        except Exception as exc:
-            click.echo(f"Warning: could not load {domain} cookies from API: {exc}", err=True)
-            continue
-        cookies_txt = (resp.json().get("cookies_txt") or "").strip()
-        if cookies_txt:
-            blobs.append(cookies_txt)
-
-    if not blobs:
-        return None
-
-    header = "# Netscape HTTP Cookie File\n"
-    merged_lines: list[str] = []
-    seen: set[tuple[str, str, str]] = set()
-    for blob in blobs:
-        for raw in blob.splitlines():
-            line = raw.rstrip("\r")
-            if not line.strip() or (line.startswith("#") and not line.startswith("#HttpOnly_")):
-                continue
-            parts = line.split("\t")
-            if len(parts) < 7:
-                continue
-            key = (parts[0], parts[2], parts[5])
-            if key in seen:
-                continue
-            seen.add(key)
-            merged_lines.append(line)
-    merged = header + "\n".join(merged_lines) + "\n"
-
-    fd, tmp_path = tempfile.mkstemp(prefix=f"yt_{video_id}_", suffix=".cookies.txt")
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(merged)
-        return Path(tmp_path)
-    except Exception:
-        os.close(fd)
-        Path(tmp_path).unlink(missing_ok=True)
-        raise
-
-
-def _fetch_youtube(url: str, lang: str = 'en') -> str:
-    video_id = extract_video_id(url)
-    video_url = f"https://www.youtube.com/watch?v={video_id}"
-    cookies_path = _load_cookies_file(["youtube.com", "google.com"], video_id)
-
-    cmd = [
-        'yt-dlp',
-        '--skip-download',
-        '--write-subs',
-        '--write-auto-subs',
-        f'--sub-langs={lang},zh,zh-Hans,zh-CN,zh-Hant,zh-TW,ja,ko,-orig',
-        '--sub-format=vtt',
-        '--print-json',
-        '--remote-components', 'ejs:github',
-        '-o', f'/tmp/yt_{video_id}',
-        video_url,
-    ]
-    if cookies_path:
-        cmd[1:1] = ['--cookies', str(cookies_path)]
-
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True)
-        if result.returncode != 0:
-            raise Exception(f"yt-dlp error: {result.stderr}")
-    finally:
-        if cookies_path:
-            cookies_path.unlink(missing_ok=True)
-
-    info = json.loads(result.stdout)
-    title = info.get('title', video_id)
-    author = info.get('uploader', '')
-    description = info.get('description', '')
-    video_lang = info.get('language')
-
-    if not video_lang:
-        sample = f"{title} {description[:200]}"
-        if re.search(r'[一-鿿]', sample):
-            video_lang = 'zh-Hans'
-        elif re.search(r'[぀-ゟ゠-ヿ]', sample):
-            video_lang = 'ja'
-        elif re.search(r'[가-힯]', sample):
-            video_lang = 'ko'
-
-    candidates: list[str] = []
-    if video_lang:
-        candidates.extend([video_lang, f'{video_lang}-orig'])
-        if video_lang == 'zh-Hans':
-            candidates.extend(['zh-CN', 'zh', 'zh-Hant', 'zh-TW'])
-        elif video_lang == 'zh-Hant':
-            candidates.extend(['zh-TW', 'zh', 'zh-Hans', 'zh-CN'])
-    if lang and lang not in candidates:
-        candidates.extend([lang, f'{lang}-orig'])
-    if 'en' not in candidates:
-        candidates.extend(['en', 'en-orig'])
-
-    subtitle_file = None
-    subtitle_lang = None
-    for ext_lang in candidates:
-        path = f'/tmp/yt_{video_id}.{ext_lang}.vtt'
-        if os.path.exists(path):
-            subtitle_file = path
-            subtitle_lang = ext_lang.replace('-orig', ' (auto)')
-            break
-
-    lines = [f"# {title}", "", f"- **Video ID**: {video_id}"]
-    if author:
-        lines.append(f"- **Channel**: {author}")
-    lines.append(f"- **Link**: {video_url}")
-    lines.append("")
-
-    if description and description.strip():
-        lines.extend(["## Description", "", description, ""])
-
-    if subtitle_file:
-        with open(subtitle_file, 'r', encoding='utf-8') as f:
-            vtt = f.read()
-        lines.extend([f"## Subtitles ({subtitle_lang})", ""])
-        lines.extend(_parse_vtt(vtt))
-    else:
-        lines.extend(["## Subtitles", "", "*No subtitles available for this video*"])
-
-    for stale in glob.glob(f'/tmp/yt_{video_id}.*.vtt'):
-        try:
-            os.remove(stale)
-        except OSError:
-            pass
-
-    return '\n'.join(lines)
-
-
 # --- Generic page ---
 
 def _extract_text_with_structure(elem) -> str:
@@ -482,11 +326,9 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
 
 # --- Dispatch ---
 
-async def _run(url: str, page: int, lang: str) -> str:
+async def _run(url: str, page: int) -> str:
     source = _detect_source(url)
 
-    if source == 'youtube':
-        return _fetch_youtube(url, lang)
     if source == 'zhihu':
         raise Exception("Zhihu blocks scraping (403 Forbidden). Please copy-paste the content manually.")
 
@@ -514,8 +356,6 @@ def _extract_title(md: str) -> str:
 @click.argument('url')
 @click.option('--page', '-p', type=int, default=1,
               help='Page number (for Bilibili multi-part videos).')
-@click.option('--lang', '-l', default='en',
-              help='Preferred subtitle language for YouTube (default: en).')
 @click.option('--json', 'json_output', is_flag=True,
               help='Emit one-line JSON {status,title,content_key,s3_uri,path,error} '
                    'on stdout instead of the human "Saved: ..." line. path is the s3:// URI.')
@@ -523,7 +363,7 @@ def _extract_title(md: str) -> str:
 @click.option('--activity-id', default=None, help='Existing activity_id for per-activity content.')
 @click.option('--markdown-stdin', is_flag=True,
               help='Write markdown from stdin verbatim (requires --link-id). Skips source fetch.')
-def link_fetch(url: str, page: int, lang: str, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool):
+def link_fetch(url: str, page: int, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool):
     """Fetch URL content and save it as markdown in S3.
 
     The API stores `lifelog/link/<link_id>/content.md`. Nothing is written locally.
@@ -533,12 +373,14 @@ def link_fetch(url: str, page: int, lang: str, json_output: bool, link_id: str |
     \b
     - mp.weixin.qq.com → Oxylabs + WeChat parser
     - bilibili.com    → Bilibili API (Chrome cookies)
-    - youtube.com / youtu.be → yt-dlp
     - x.com / twitter.com → Jina AI reader
     - other           → Oxylabs + generic HTML extractor
 
+    YouTube URLs are rejected: use the `site` skill's Oxylabs `youtube_subtitles`
+    route instead.
+
     Requires OXYLABS_USERNAME / OXYLABS_PASSWORD in env (or ~/.y-agent/config.toml)
-    for everything except YouTube and Twitter. yt-dlp must be installed for YouTube.
+    for everything except Twitter.
     """
     global CURRENT_LINK_ID, CURRENT_ACTIVITY_ID
     load_dotenv()
@@ -579,7 +421,24 @@ def link_fetch(url: str, page: int, lang: str, json_output: bool, link_id: str |
         click.echo(f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")
         return
 
-    if _detect_source(url) not in ('youtube', 'twitter'):
+    source = _detect_source(url)
+    if source == 'youtube':
+        # One clear error instead of a silent paid generic-page scrape.
+        error = (
+            "YouTube URLs are not supported by y link fetch; "
+            "use the site skill's Oxylabs youtube_subtitles route instead"
+        )
+        if json_output:
+            click.echo(json.dumps({
+                "status": "failed",
+                "title": None,
+                "path": None,
+                "error": error,
+            }))
+            return
+        raise click.ClickException(error)
+
+    if source != 'twitter':
         if not os.environ.get('OXYLABS_USERNAME') or not os.environ.get('OXYLABS_PASSWORD'):
             if json_output:
                 click.echo(json.dumps({
@@ -604,7 +463,7 @@ def link_fetch(url: str, page: int, lang: str, json_output: bool, link_id: str |
             visit = api_request("POST", "/api/link/visit", json={"url": url}).json()
             CURRENT_LINK_ID = visit["link_id"]
             CURRENT_ACTIVITY_ID = visit["activity_id"] if url != visit.get("base_url") else None
-        content = asyncio.run(_run(url, page, lang))
+        content = asyncio.run(_run(url, page))
         title = _extract_title(content) or None
         meta = _upload_content(url, title, content)
     except Exception as e:

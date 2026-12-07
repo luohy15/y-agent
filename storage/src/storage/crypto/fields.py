@@ -87,9 +87,6 @@ SPECS = {
         ("api_key", "backends", "openrouter_config", "prompts", "description", "effort_evidence"),
     ),
     "VmConfigEntity": _spec("vm_config", "name", ("api_token", "vm_name", "work_dir")),
-    "UserCookiesEntity": _spec(
-        "user_cookies", "domain", ("cookies_txt",), bidx=(("domain", "domain_bidx", "domain"),),
-    ),
     "UserPreferenceEntity": _spec("user_preference", "key", ("value",)),
     "UploadJobEntity": _spec("upload_job", "upload_id", ("filename", "dest_dir", "work_dir")),
     "ChatContextSessionEntity": _spec(
