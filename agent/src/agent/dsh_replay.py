@@ -12,8 +12,15 @@ The staged replay plugin (`dsh-replay-repair`, staged as
 thinking blocks the replay cannot sign from the outbound `/messages` body, on
 both the official and OpenRouter routes. It changes the request only: the
 stored session, the route model and a same-model replay pass through unchanged.
-The bytes are host-owned (`agent.dsh_overrides`), so this module only names and
-places them.
+
+The same plugin also repairs the inbound Messages stream (todo 4646): when the
+provider drops the final `input_json_delta` that closes a tool call's arguments,
+it injects that lost `"}` / `}` closure before `content_block_stop` (only for a
+`tool_use` block and a `tool_use` stop reason, and only when the closure makes
+the arguments a JSON object), so dsh runs the call instead of failing the turn
+with `MALFORMED_RESPONSE`. Every other stream passes through unchanged. Nothing
+in this module changes: the bytes are still host-owned
+(`agent.dsh_overrides`), so this module only names and places them.
 """
 
 

@@ -148,6 +148,22 @@ trusted: the repair is launch safety, not prose. The plugin only drops
 assistant thinking blocks whose `signature` is not a string; a same-model
 replay is fully signed and its request bytes are returned unchanged.
 
+The same plugin also repairs the inbound stream (todo 4646). The provider or its
+gateway occasionally drops the final 2-char `input_json_delta` that closes a
+tool call's arguments (`"}`), and dsh's translator JSON-parses every tool call at
+`message_stop` unless the stop reason is `max-tokens`, so that stream ends the
+turn with `MALFORMED_RESPONSE: ... tool input is invalid JSON`. The plugin
+buffers the `content_block_*` frames of each `tool_use` block and reads
+`message_delta.stop_reason`; only when the stop reason is `tool_use` and
+appending exactly `"}` or `}` yields a JSON object does it inject one synthetic
+`input_json_delta` before that block's `content_block_stop`, with a stderr
+diagnostic, and it returns a new `Response` without `content-encoding` /
+`content-length`. Every other stream (a valid tool call, a text answer,
+`max_tokens`, an unterminated or aborted stream) is forwarded byte-identically,
+so a genuinely truncated tool payload keeps the bounded one-turn failure.
+Repair-and-execute is the chosen behavior: a `tool_use` stop asserts normal
+completion, and in the lost-closure case the command text is complete.
+
 An available but **invalid** bundle keeps the renderer's long-standing
 behavior: the invalid template prose is skipped and every plugin that passes
 its own check is kept, so one bad plugin does not discard the others; a
