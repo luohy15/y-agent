@@ -79,6 +79,17 @@ DEFAULT_THINKING_EFFORT = "high"
 # The official `api.deepseek.com` route keeps dsh's native shape, whose effort
 # enum has only low / high / max; the two finer levels collapse to the nearest.
 OFFICIAL_EFFORT_MAP = {"medium": "high", "xhigh": "max"}
+# OpenRouter rejects a request carrying more than 16 file references, and dsh
+# counts one reference per retained `read_image` occurrence in the session
+# history (not per unique file), so the 17th screenshot fails the whole turn
+# with a provider 400. Bounding the request makes dsh's own
+# `compaction-image-offload` swap the oldest occurrences for placeholder text
+# that still names the saved path. The quantum must be stated as well: dsh's
+# `resolveAdapterOptions` refuses `imageOffloadCountQuantum` above
+# `maxImagesPerRequest`, so the bound alone fails the launch. A quantum of 1
+# trims only the excess. Official route untouched: whether the same limit
+# belongs to the gateway or upstream DeepSeek is unverified (todo 4654).
+OPENROUTER_MAX_REQUEST_FILE_REFERENCES = 16
 
 # The tool scope of every launch (todo 4600), aligned with the
 # `CLAUDE_TOOLS_ALLOWLIST` surface. dsh 0.2.2-rc.5 has no config-level
@@ -856,6 +867,8 @@ def _route_rows(model: Optional[str], effort: Optional[str], openrouter: bool,
             "  config:",
             "    thinking: disabled",
             "    reasoningEffort: off",
+            f"    maxImagesPerRequest: {OPENROUTER_MAX_REQUEST_FILE_REFERENCES}",
+            "    imageOffloadCountQuantum: 1",
         ])
         if model:
             # The provider's `/models` listing is followed only on

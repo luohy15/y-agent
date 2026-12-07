@@ -233,6 +233,30 @@ a routing or creation input: there is no capability-aware bot selection and no
 manager special case. A mid-turn steer with images still ends the running turn
 and relaunches it (no plugin image support).
 
+The provider also bounds one request to 16 file references, while dsh counts
+one reference per **retained `read_image` occurrence** in the session history,
+not per unique file: one wire image block per retained result, with the upload
+deduped by attachment id. Past the 16th occurrence the provider rejected the
+whole turn with a 400 (`Too many file references`), so the OpenRouter
+`llm-deepseek` row carries the bound explicitly (todo 4654):
+
+```yaml
+    maxImagesPerRequest: 16
+    imageOffloadCountQuantum: 1
+```
+
+Both keys are required. With only the bound, dsh's `resolveAdapterOptions`
+refuses the launch (`imageOffloadCountQuantum must not exceed
+maxImagesPerRequest`); a quantum of 1 trims only the excess. When dsh's
+`requiredImageOffload` reports an overflow, the `compaction-image-offload`
+plugin (mounted in `@deepseek-ai/dsh-base`, not disabled by the tool scope)
+turns it into one durable `image/offload` decision, replaces the oldest image
+occurrences with placeholder text that still names the saved path, and retries,
+so a dropped screenshot stays re-readable. The official `api.deepseek.com` row
+does not carry the pair: no dsh bot uses that route, and whether its limit lives
+in the gateway or upstream DeepSeek is unverified. The row renders per launch,
+so a running turn keeps the old rows and the next launch picks the fix up.
+
 ## Scope of the launch-time read
 
 The launch-time read follows the active version's `dispatch_scope` (todo 4638),
