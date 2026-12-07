@@ -12,10 +12,10 @@ export interface FileLocationContext {
 }
 
 /** Host -> file artifact retained state, published under the single `"file"`
- * slug. `left` and `right` are always both present — right mirrors
- * `selectedVM` + `effectiveWorkDir`, left mirrors the default VM +
- * `currentVmWorkDir`. A panel mount picks its own half via
- * `usePanelLocation()`. Top-level `nonce` is the shell refresh signal
+ * slug. `left` and `right` are always both present. Both use the default VM
+ * (the host header has no node picker, todo 4656): right mirrors
+ * `effectiveWorkDir`, left the default work dir. A panel mount picks its own
+ * half via `usePanelLocation()`. Top-level `nonce` is the shell refresh signal
  * (modules/note convention): the host republishes with a fresh value when the
  * right activity rail wants a list refresh. Every publish below reads and
  * re-sends the halves it isn't updating. */

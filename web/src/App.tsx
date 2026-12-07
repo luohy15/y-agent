@@ -11,7 +11,6 @@ import ActivityBar, { BUILT_IN_PANEL_ITEMS, migrateActivityPanelKey, type Sideba
 import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
-import { headerBotLabel, headerNodeLabel } from "./components/shell/headerLabels";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
 import TabRefreshButton from "./components/shell/TabRefreshButton";
 import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
@@ -142,12 +141,6 @@ interface VmConfigItem {
   // Non-default vm_config rows are chat-only in v1; file/git/terminal stay on
   // the default node and must not offer them as targets.
   chat_only?: boolean;
-}
-
-interface BotConfigItem {
-  name: string;
-  backend: string | null;
-  model: string;
 }
 
 // Tabs for panels that migrated to a dynamic-load UI artifact and no longer
@@ -296,7 +289,6 @@ export default function App() {
   const [activityBarOpen, setActivityBarOpen] = useState(false); // mobile activity bar drawer
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem("desktopSidebarOpen") !== "false");
   const [vmList, setVmList] = useState<VmConfigItem[]>([]);
-  const [selectedVM, setSelectedVM] = useState<string | null>(() => localStorage.getItem("selectedVM") || null);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = localStorage.getItem("sidebarWidth");
     return saved ? parseInt(saved, 10) : 280;
@@ -388,11 +380,6 @@ export default function App() {
   const sidebarRefreshChrome = useTabRefreshChrome([sidebarRefreshKey]);
   const [diffFiles, setDiffFiles] = useState<Set<string>>(new Set());
   const [chatWorkDir, setChatWorkDir] = useState<string | null>(null);
-  const [chatTopic, setChatTopic] = useState<string | null>(null);
-  const [chatSkill, setChatSkill] = useState<string | null>(null);
-  const [chatTraceId, setChatTraceId] = useState<string | null>(null);
-  const [chatBackend, setChatBackend] = useState<string | null>(null);
-  const [chatBotName, setChatBotName] = useState<string | null>(null);
   const [chatRefreshKey, setChatRefreshKey] = useState(0);
   // Todo row-body re-open of the selected chat (todo 3715); read at lookup
   // resolution time, so the ref tracks the latest selection.
@@ -404,9 +391,8 @@ export default function App() {
   // rightPanelRefreshKey; Files still publishes its own intent refresh.
   const rightPanelRefreshChrome = useTabRefreshChrome(["right-panel"]);
   const [rightPanelSpinning, setRightPanelSpinning] = useState(false);
-  const currentVmWorkDir = vmList.find(v => v.name === (selectedVM || "default"))?.work_dir;
   const defaultWorkDir = vmList.find(v => v.name === "default")?.work_dir;
-  const effectiveWorkDir = (selectedChatId && chatWorkDir) ? chatWorkDir : currentVmWorkDir;
+  const effectiveWorkDir = (selectedChatId && chatWorkDir) ? chatWorkDir : defaultWorkDir;
   const [chatListTraceId, setChatListTraceId] = useState<string | null>(() => initialViewSelection.traceId);
   const [chatListRoutineName, setChatListRoutineName] = useState<string | null>(localStorage.getItem("chatListRoutineName") || null);
   const [chatListRoutineOnly, setChatListRoutineOnly] = useState<boolean>(() => localStorage.getItem("chatListRoutineOnly") === "true");
@@ -423,13 +409,6 @@ export default function App() {
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => localStorage.getItem("chatListCollapsed") === "true");
   const [rightPanel, setRightPanel] = useState<RightPanel>(() => restoreRightPanel(localStorage.getItem("rightPanel")) as RightPanel);
   const rightPanelResizingRef = useRef(false);
-  const [vmDropdownOpen, setVmDropdownOpen] = useState(false);
-  const vmDropdownRef = useRef<HTMLDivElement>(null);
-  const [botList, setBotList] = useState<BotConfigItem[]>([]);
-  const [botListError, setBotListError] = useState<string | null>(null);
-  const [selectedBot, setSelectedBot] = useState<string | null>(null);
-  const [botDropdownOpen, setBotDropdownOpen] = useState(false);
-  const botDropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const persistable = openFiles.filter((key) => isPersistableTab(key) || !!fileTabs[key]);
@@ -665,12 +644,12 @@ export default function App() {
     path: string,
     line?: number,
     preview = false,
-    vmName: string | null = selectedVM,
+    vmName: string | null = null,
     workDir: string | null = effectiveWorkDir ?? null,
   ) => {
     const p = path.replace(/^\.\//, "");
     applyOrdinaryOpen(p, vmName, workDir, preview, line);
-  }, [applyOrdinaryOpen, selectedVM, effectiveWorkDir]);
+  }, [applyOrdinaryOpen, effectiveWorkDir]);
 
   const handleOpenFile = useCallback((path: string, line?: number) => {
     const p = path.replace(/^\.\//, "");
@@ -823,7 +802,7 @@ export default function App() {
   const handlePreviewFile = useCallback((
     path: string,
     line?: number,
-    vmName: string | null = selectedVM,
+    vmName: string | null = null,
     workDir: string | null = effectiveWorkDir ?? null,
   ) => {
     touchWorkspace();
@@ -882,7 +861,7 @@ export default function App() {
     setActiveFile(p);
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("file-preview"));
-  }, [openOrdinaryFile, selectedVM, effectiveWorkDir, touchWorkspace, applySurface]);
+  }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface]);
 
   const handlePinFile = useCallback((path: string) => {
     touchWorkspace();
@@ -1103,9 +1082,10 @@ export default function App() {
   const handleFileForward = useCallback(() => stepFileTabHistory("forward"), [stepFileTabHistory]);
 
   // C1: publish retained per-location VM/work-directory context for the
-  // Files module panel — left uses default VM + currentVmWorkDir, right uses
-  // selectedVM + effectiveWorkDir.
-  usePublishFileContext(null, currentVmWorkDir ?? null, selectedVM, effectiveWorkDir ?? null);
+  // Files module panel — no node picker in the host header (todo 4656), so
+  // both locations use the default node; left follows the default work dir,
+  // right the selected chat's.
+  usePublishFileContext(null, defaultWorkDir ?? null, null, effectiveWorkDir ?? null);
 
   // Plan 3084 H3/H4: ordinary file.open opens a host tab; search opens the host
   // dialog with the caller's VM/work-dir context; remap/remove/dirty are
@@ -1339,16 +1319,24 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [auth.isLoggedIn, viewSelectionReady]);
   // Plan P2: publish selected-chat intent for code/y-module/chat (no visible change).
-  // D-C: also carries botName, since selectedBot is intentionally not persisted
-  // to localStorage the way selectedVM is (no other fallback for the module).
+  // The host header has no bot pick (todo 4656), so no botName is published;
+  // a send is "no explicit pick" and the backend default bot applies.
   // R7 (plan-3046-right-sidebar.md): also carries the host trace filter, so
   // the right chat panel can consume it once it opts in via usePanelLocation.
-  usePublishSelectedChatIntent(selectedChatId, selectedBot, chatListTraceId, chatRefreshKey, todoOpenRefreshKey);
+  usePublishSelectedChatIntent(selectedChatId, null, chatListTraceId, chatRefreshKey, todoOpenRefreshKey);
   // Plan H2 (pages/plan-3071-note-module.md decision 7): publish the note
-  // trace-scope intent and per-location VM/work-directory context.
-  usePublishNoteIntent(chatListTraceId, selectedVM, defaultWorkDir ?? null, selectedVM, defaultWorkDir ?? null);
+  // trace-scope intent and per-location VM/work-directory context. Both
+  // locations use the default node (todo 4656 removed the node picker).
+  usePublishNoteIntent(chatListTraceId, null, defaultWorkDir ?? null, null, defaultWorkDir ?? null);
   // Drop the pre-H3 selectedTraceId key; selection authority is the Todo module.
-  useEffect(() => { localStorage.removeItem("selectedTraceId"); }, []);
+  // Also drop the removed node-picker key (todo 4656): the live chat module
+  // still falls back to the stored node pick for `vm_name`, and a stale
+  // non-default node would make creates/sends fail against the default-only
+  // API with no UI left to reset it.
+  useEffect(() => {
+    localStorage.removeItem("selectedTraceId");
+    localStorage.removeItem("selectedVM");
+  }, []);
   useEffect(() => { if (chatListRoutineName) localStorage.setItem("chatListRoutineName", chatListRoutineName); else localStorage.removeItem("chatListRoutineName"); }, [chatListRoutineName]);
   useEffect(() => { localStorage.setItem("chatListRoutineOnly", String(chatListRoutineOnly)); }, [chatListRoutineOnly]);
   useEffect(() => { localStorage.setItem("chatListOpen", String(chatListOpen)); }, [chatListOpen]);
@@ -1362,53 +1350,10 @@ export default function App() {
   useEffect(() => {
     setRightPanel((current) => resolveRightPanel(current, rightPanelItems, !uiArtifactsLoading) as RightPanel);
   }, [uiArtifactsLoading, rightPanelItems]);
-  useEffect(() => { if (selectedVM) localStorage.setItem("selectedVM", selectedVM); else localStorage.removeItem("selectedVM"); }, [selectedVM]);
-  useEffect(() => { localStorage.removeItem("selectedBot"); }, []);
-  // The picker is a per-chat choice: on an existing chat it re-bots that chat on
-  // its next run, so drop it when the conversation changes rather than carrying
-  // the pick into an unrelated chat.
-  useEffect(() => { setSelectedBot(null); }, [selectedChatId]);
   useEffect(() => {
-    if (!vmDropdownOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (vmDropdownRef.current && !vmDropdownRef.current.contains(e.target as Node)) setVmDropdownOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [vmDropdownOpen]);
-  useEffect(() => {
-    if (!botDropdownOpen) return;
-    const handler = (e: MouseEvent) => {
-      if (botDropdownRef.current && !botDropdownRef.current.contains(e.target as Node)) setBotDropdownOpen(false);
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [botDropdownOpen]);
-  const refreshBotList = useCallback(() => {
-    if (!auth.isLoggedIn) { setBotList([]); setBotListError(null); return; }
-    authFetch(`${API}/api/chat/bot-options`)
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`Failed to load bot options (${r.status})`);
-        return r.json();
-      })
-      .then(data => {
-        const bots = data || [];
-        setBotList(bots);
-        setBotListError(null);
-        if (selectedBot && !bots.some((b: BotConfigItem) => b.name === selectedBot)) {
-          setSelectedBot(null);
-        }
-      })
-      .catch((error: unknown) => {
-        setBotList([]);
-        setBotListError(error instanceof Error ? error.message : "Failed to load bot options");
-      });
-  }, [auth.isLoggedIn, selectedBot]);
-  useEffect(() => {
-    if (!auth.isLoggedIn) { setVmList([]); setBotList([]); return; }
+    if (!auth.isLoggedIn) { setVmList([]); return; }
     authFetch(`${API}/api/vm-config/list`).then(r => r.json()).then(data => setVmList(data || [])).catch(() => setVmList([]));
-    refreshBotList();
-  }, [auth.isLoggedIn, refreshBotList]);
+  }, [auth.isLoggedIn]);
 
   // URL /trace/:traceId → open the Todo module's in-place detail (H2). The URL
   // target wins over a stored preference: mark the centre intent before the
@@ -1435,9 +1380,9 @@ export default function App() {
   chatHideRef.current = chatHide;
 
   const openFileSearch = useCallback(() => {
-    setFileSearchContext({ vmName: selectedVM, workDir: effectiveWorkDir ?? null });
+    setFileSearchContext({ vmName: null, workDir: effectiveWorkDir ?? null });
     setFileSearchOpen(true);
-  }, [selectedVM, effectiveWorkDir]);
+  }, [effectiveWorkDir]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1643,11 +1588,6 @@ export default function App() {
     const unregisterChatCleared = registerHostCommand("chat.cleared", () => {
       markViewSelectionLocal("selection");
       setSelectedChatId(null);
-      setChatTopic(null);
-      setChatSkill(null);
-      setChatBackend(null);
-      setChatBotName(null);
-      setChatTraceId(null);
     });
     const unregisterWorkDirChanged = registerHostCommand("chat.workDirChanged", (payload) => {
       if (!payload || typeof payload !== "object") return;
@@ -1791,7 +1731,7 @@ export default function App() {
         />
       );
     }
-    return <GitPanel isLoggedIn={auth.isLoggedIn} vmName={selectedVM} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
+    return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
   };
 
   const viewportWidth = useViewportWidth();
@@ -1803,11 +1743,6 @@ export default function App() {
     surface: mobileContentSurface(viewportWidth, sidebarOpen, chatListOpen),
     onClose: closeMobileContent,
   });
-
-  // Header meta: a default node/bot keeps its picker but renders caret-only
-  // (`default` carried no information); a non-default name shows as before.
-  const nodeLabel = headerNodeLabel(selectedVM);
-  const botLabel = headerBotLabel(selectedBot || (selectedChatId ? chatBotName : null));
 
   return (
     <ErrorBoundary className="h-dvh">
@@ -1874,73 +1809,6 @@ export default function App() {
                 >
                   #{chatListTraceId.slice(0, 8)}
                 </button>
-              )}
-              {(!selectedChatId || nodeLabel !== null) && (
-                <div className="relative shrink-0" ref={vmDropdownRef}>
-                  <button
-                    onClick={() => { if (!selectedChatId) setVmDropdownOpen((v) => !v); }}
-                    className={`p-0 bg-transparent border-0 ${selectedChatId ? "cursor-default" : vmDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
-                    title={t("shell.vmTitle", { name: selectedVM || "default" })}
-                    aria-label={t("shell.vmTitle", { name: selectedVM || "default" })}
-                  >
-                    {nodeLabel ?? "▾"}
-                  </button>
-                  {vmDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1 z-50 bg-sol-base02 border border-sol-base01 rounded shadow-float py-1 min-w-[140px]">
-                      <button
-                        onClick={() => { setSelectedVM(null); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
-                        className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${!selectedVM ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
-                      >
-                        default
-                      </button>
-                      {vmList.filter((vm) => vm.name !== "default" && !vm.chat_only && vm.enabled !== false).map((vm) => (
-                        <button
-                          key={vm.name}
-                          onClick={() => { setSelectedVM(vm.name); setSelectedChatId(null); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); setVmDropdownOpen(false); }}
-                          className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${selectedVM === vm.name ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
-                        >
-                          {vm.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-              {botListError && <span className="text-sol-red" title={botListError}>{t("shell.botUnavailable")}</span>}
-              {botList.length > 1 && (
-                <div className="relative shrink-0" ref={botDropdownRef}>
-                  <button
-                    onClick={() => setBotDropdownOpen((v) => !v)}
-                    className={`p-0 bg-transparent border-0 ${botDropdownOpen ? "text-sol-blue cursor-pointer" : "hover:text-sol-base0 cursor-pointer"}`}
-                    title={selectedChatId
-                      ? t("shell.botSwitchTitle", { name: selectedBot || chatBotName || "default" })
-                      : t("shell.botTitle", { name: selectedBot || "default" })}
-                    aria-label={selectedChatId
-                      ? t("shell.botSwitchTitle", { name: selectedBot || chatBotName || "default" })
-                      : t("shell.botTitle", { name: selectedBot || "default" })}
-                  >
-                    {botLabel ?? "▾"}
-                  </button>
-                  {botDropdownOpen && (
-                    <div className="absolute left-0 top-full mt-1 z-50 bg-sol-base02 border border-sol-base01 rounded shadow-float py-1 min-w-[140px]">
-                      <button
-                        onClick={() => { setSelectedBot(null); setBotDropdownOpen(false); }}
-                        className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${!selectedBot ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
-                      >
-                        default
-                      </button>
-                      {botList.filter((b) => b.name !== "default").map((b) => (
-                        <button
-                          key={b.name}
-                          onClick={() => { setSelectedBot(b.name); setBotDropdownOpen(false); }}
-                          className={`w-full text-left px-3 py-1.5 text-sm cursor-pointer hover:bg-sol-base03 ${selectedBot === b.name ? "text-sol-blue font-semibold" : "text-sol-base1"}`}
-                        >
-                          {b.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
               )}
               <span className="min-w-0 truncate" title={effectiveWorkDir ?? undefined}>{effectiveWorkDir}</span>
             </>
@@ -2081,7 +1949,7 @@ export default function App() {
             <CentreModeTabs
               mode={chatHide ? "files" : "chat"}
               onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
-              onNew={() => { markViewSelectionLocal("selection"); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); setChatTopic(null); setChatSkill(null); setChatBackend(null); setChatBotName(null); setChatTraceId(null); }}
+              onNew={() => { markViewSelectionLocal("selection"); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
             />
             {/* Center top: FileViewer / ChatView */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
@@ -2093,7 +1961,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} vmName={selectedVM} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffFiles={diffFiles} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffFiles={diffFiles} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
@@ -2119,8 +1987,6 @@ export default function App() {
                     fallback={
                       <ChatFallbackView
                         chatId={selectedChatId}
-                        vmName={selectedVM}
-                        botName={selectedBot}
                         onChatCreated={handleChatCreated}
                       />
                     }
@@ -2132,8 +1998,6 @@ export default function App() {
                 ) : (
                   <ChatFallbackView
                     chatId={selectedChatId}
-                    vmName={selectedVM}
-                    botName={selectedBot}
                     onChatCreated={handleChatCreated}
                   />
                 )}
@@ -2153,7 +2017,7 @@ export default function App() {
                   className="hidden md:flex shrink-0 border-t border-sol-base02 bg-sol-base03 overflow-hidden flex-col"
                   style={{ height: bottomPanelHeight }}
                 >
-                  <TerminalView isLoggedIn={auth.isLoggedIn} vmName={selectedVM} workDir={effectiveWorkDir} />
+                  <TerminalView isLoggedIn={auth.isLoggedIn} vmName={null} workDir={effectiveWorkDir} />
                 </div>
               </>
             )}

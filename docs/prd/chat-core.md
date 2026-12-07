@@ -1071,23 +1071,24 @@ mode (`-i`) serves a human at a terminal.
 - Hook source and its additive `PreToolUse` matcher `*` settings patch are
   prepared inert. Registration is a separate post-review step preserving existing
   Bash hooks. Rollback removes only this added hook entry, not other hooks.
-- **Header node/bot default labels are hidden, the pickers are not** (todo
-  4656): the host desktop header meta line renders the execution node and the
-  next-send bot through `web/src/components/shell/headerLabels.ts`, the one
-  place that decides "default". `headerNodeLabel` treats unset, blank, the
-  literal `default` and the legacy `ec2` as the default node; `headerBotLabel`
-  treats unset, blank and `default` as no explicit pick and never compares
-  against the worker default bot (`deepseek`), so an explicit `deepseek` pick
-  stays visible. A non-default name renders exactly as before. A default bot
-  keeps its switch as a caret-only `▾` trigger with the existing title/aria
-  label. A default node keeps the picker as a caret-only trigger only while no
-  chat is selected (the menu opens only there) and is omitted otherwise,
-  because the chat module header already shows the open chat's node; a
-  non-default node still shows in both states. The workdir stays one line,
-  `min-w-0 truncate` with the full path in its tooltip, while the trace id and
-  pickers are `shrink-0`, so a narrow top bar drops the workdir text instead of
-  collapsing the row. Trace id, dropdown contents and layout metrics are
-  unchanged.
+- **Header node/bot pickers are removed, not hidden** (todo 4656, scope
+  revised after review): the user decided the two selectors are unnecessary, so
+  the host desktop header meta line carries only the trace id and the workdir.
+  There is no execution-node picker and no bot switch on it, and no node/bot
+  selection state behind them: the host always uses the default node (the one
+  `defaultWorkDir` comes from) and sends with no explicit bot, so the backend
+  default bot applies. File, git, terminal, search and note
+  contexts publish both halves on the default node as well. The workdir stays
+  one line, `min-w-0 truncate` with the full path in its tooltip, while the
+  trace id is `shrink-0`, so a narrow top bar drops the workdir text instead of
+  collapsing the row. Node selection and bot switching remain available through
+  the CLI (`y chat --on` / `y chat --bot`), and the chat module header still
+  shows the open chat's stored node/bot. Because the live chat module still
+  falls back to the removed picker's stored key for `vm_name`, the host clears
+  that key once on mount (beside the legacy `selectedTraceId` cleanup), so a
+  browser that once chose another node cannot keep sending it invisibly; no
+  equivalent cleanup is needed for the bot, which the module reads from the
+  published intent only.
 
 ## Testing Decisions
 
