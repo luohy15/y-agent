@@ -107,12 +107,13 @@ with that user's own credentials and work directory.
     printed in logs or command output.
 20. As a user, I want the bridge to restart without losing the poll cursor or
     duplicating messages, so that I see no gaps or double replies.
-21. As a user, I want a bounded per-peer outbound queue, so that a WeChat
-    outage or an expired context token does not lose my reply or grow without
-    limit.
+21. As a user, I want a bounded per-peer outbound queue for my own replies, so
+    that a brief bridge or provider outage does not lose the reply I just
+    triggered and the queue cannot grow without limit.
 22. As a user, I want y-agent-initiated messages such as finished work or
-    reminders to reach me over WeChat on a best-effort basis when they are
-    explicitly sent, queued until my next message refreshes the context.
+    reminders to reach me over WeChat only while its window is fresh, otherwise
+    over my other bound channel, so that a notice is never delivered stale or in
+    a burst at my next message.
 23. As a user, I want one reply in WeChat for a WeChat DM, even when Telegram
     is bound and selected. Other manager replies follow the notify gateway
     for that user's own account.
@@ -422,17 +423,18 @@ Outbound:
 
 1. A manager reply is enqueued only when the turn was triggered by a WeChat
    message carrying the peer's generation and the reply belongs to that peer's
-   owner. Explicit send (`y wechat send`) and a proactive notice selected by the
-   [notify gateway](notify-gateway.md) use that same per-peer queue. The gateway
-   addresses one user's own peer; it does not fan a routine or reminder out to
-   every peer.
+   owner. A successful explicit send (`y wechat send`) and a proactive notice
+   the [notify gateway](notify-gateway.md) routes to WeChat use that same
+   per-peer queue. The gateway addresses one user's own peer; it does not fan a
+   routine or reminder out to every peer.
 2. The bridge claims each active account's rows with the deployment key, sends
    `sendmessage` with that account's bot credential and the peer's latest
    `context_token`, and acks the result, carrying the provider's `ret` code and
    `errmsg` when it rejected the send. A `ret=-2` whose `errmsg` is not
    `invalid arguments` means the recipient's token is missing, stale, or spent:
-   the row returns to `blocked_on_context` with its retry budget reset, and it
-   is delivered after that peer's next inbound message refreshes the token. The
+   a queued row returns to `blocked_on_context` with its retry budget reset, and
+   it is delivered after that peer's next inbound message refreshes the token
+   only while it is younger than 30 minutes. The
    bridge first retries such a rejection once with the token omitted from the
    request body, reusing the outbox id as the provider client id; only a second
    rejection queues the row. The ack's code and `errmsg` always come from the
@@ -456,11 +458,11 @@ Outbound:
    allowance is spent (10) or the token is older than 24 h (measured: a 19.4
    h-old token still sent, a 43.4 h-old one was rejected), so a backlog produces
    no wasted request per parked row. Each row's own deadline is enqueue time
-   plus 24 h: when it passes, `claim` marks the row `expired` with
-   `last_error=window_expired` and a later inbound does not revive it. A row
-   keeps the last rejection in `error_code` / `last_error`
+   plus 30 minutes: when it passes, `claim` marks the row `expired` with
+   `last_error=outbox_stale`, and a later inbound neither revives nor delivers
+   it. A row keeps the last rejection in `error_code` / `last_error`
    (`send_blocked:quota`, `send_blocked:token_expired`, `send_blocked:context`,
-   `send_blocked:no_context`, `send_failed:<code>`, `window_expired`,
+   `send_blocked:no_context`, `send_failed:<code>`, `outbox_stale`,
    `outbox_evicted`), so a backlog's reason is readable instead of inferred, and
    the bridge prints one journald line when an account's allowance is spent and
    one when it recovers.
@@ -471,12 +473,15 @@ Outbound:
    of a bare success, and `y wechat status` reports the window state, the sends
    used on the token, the blocked count, the oldest unsent row's age and the
    last send error (code and reason). `notify_user` returns `queued`,
-   `deferred`, or `unavailable`: a deferred window (spent allowance, aged-out
-   token, no token yet) keeps the row for the peer's next inbound but tells the
-   gateway the text is not sent, so `y gateway send` fails with
-   `deferred:wechat_window(quota|token_expired|no_context)` instead of reporting
-   a silent WeChat success. A deferred window does not fall back to Telegram;
-   that automatic fallback is an open decision and is not implemented.
+   `deferred`, or `unavailable`. Only a fresh window enqueues: a spent
+   allowance, an aged-out token, or no token at all returns
+   `deferred:wechat_window(quota|token_expired|no_context)` and writes no row,
+   so the gateway immediately tries the user's other bound channel and reports
+   that reason when none can deliver. A manual `y wechat send` writes no row
+   either while the window is closed. The inbound-reply path still queues: a
+   reply the current token cannot deliver waits as `blocked_on_context` and is
+   sent after the peer's next inbound only while it is younger than 30 minutes,
+   which is the same bound that stops a stale notice from being delivered late.
 5. Markdown becomes WeChat-readable plain text: code fences and markup removed,
    links reduced to display text, artifact fences reduced to the same
    placeholders Telegram uses. Long messages are split with an explicit
@@ -566,10 +571,12 @@ master key can read plaintext.
   its protocol shapes but every request now carries an account id and uses the
   deployment key. A short bridge outage during the cutover is accepted: outbox
   rows queue and inbound messages replay from each account's unadvanced cursor.
-- Apply `migration/4661_wechat_window.sql` (additive: `wechat_context.sent_count`
-  and `wechat_outbox.error_code` / `last_error`) before deploying the code that
-  reads them. Rows parked before it are readable as before; their send count
-  starts at 0, and their deadline comes from the row's own enqueue time.
+- Apply `migration/4661_wechat_window.sql` (additive: `wechat_context.sent_count` /
+  `token_minted_at_unix` and `wechat_outbox.error_code` / `last_error`) before
+  deploying the code that reads them. Rows parked before it are readable as
+  before; their send count starts at 0, and their deadline comes from the row's
+  own enqueue time. A context whose mint time is unknown reads `token_expired`
+  until its owner's next inbound stamps it.
 - `Y_AGENT_WECHAT_BRIDGE_KEY` must be set on the API (SAM parameter
   `WechatBridgeKey`) and in the relay's systemd `EnvironmentFile` together with
   `Y_AGENT_WECHAT_BRIDGE_API`. An empty key fails every bridge route closed; an
@@ -619,10 +626,12 @@ Verification targets external behavior at the channel boundary.
   and that rebinding the same bot keeps the peer while a new bot replaces only
   the caller's account.
 - Outbound window checks assert that the eleventh send on one token is not
-  attempted, that a row past its deadline becomes `expired` instead of parked,
-  that a `-2` carries `error_code` and a reason onto the row, and that a spent
-  window makes `y gateway send` fail with `deferred:wechat_window(...)` instead
-  of reporting a WeChat success.
+  attempted, that a row older than 30 minutes becomes `expired` instead of being
+  delivered, that a `-2` carries `error_code` and a reason onto the row, and that
+  a closed window makes `notify_user` write no row: `y gateway send` either
+  delivers over the other bound channel or fails with
+  `deferred:wechat_window(...)`, never a silent WeChat success or a burst at the
+  recipient's next inbound.
 - Telegram negative controls assert that a Telegram-triggered turn creates no
   WeChat outbox row and that a second user without a Telegram binding receives
   no Telegram delivery.

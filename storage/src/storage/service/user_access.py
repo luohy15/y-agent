@@ -152,12 +152,11 @@ def _notice_failure(row: dict) -> str | None:
         return "maintainer unresolved"
     text = _notice_text(row["email"], row.get("first_requested_at"))
     result = gateway_service.send(maintainer["internal_id"], text)
-    if result.deferred:
-        # The notice is queued once and flushes on the peer's next inbound.
-        # Retrying would only queue a duplicate per attempt.
-        return None
     if not result:
-        return "gateway send failed"
+        # A deferred WeChat window is a real non-delivery now: no outbox row is
+        # queued, so the bounded retry loop keeps trying and finally records the
+        # reason instead of marking an undelivered notice as sent.
+        return result.error or "gateway send failed"
     return None
 
 

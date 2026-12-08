@@ -38,9 +38,12 @@ LIVE = ("open", "awaiting_code")
 # rejected, and the 10th accepted send is the last one.
 WINDOW_SENDS = 10
 WINDOW_TTL_SECONDS = 24 * 60 * 60
-# One notice stays deliverable for at most a day after enqueue, then it is
-# terminal instead of parked forever.
-OUTBOX_TTL_SECONDS = 24 * 60 * 60
+# A queued row is deliverable only briefly. A notice that has waited half an
+# hour is stale, so the bridge expires it (`outbox_stale`) instead of delivering
+# it late; before this bound, a closed window let a backlog burst out at the
+# recipient's next inbound message. Proactive text is not queued at all when the
+# window is closed, so this bound mainly limits a reply whose token was spent.
+OUTBOX_TTL_SECONDS = 30 * 60
 OUTBOX_ATTEMPTS = 5
 OUTBOX_CAP = 100
 RETRY_BASE_SECONDS = 30
@@ -65,11 +68,11 @@ class ChannelError(Exception):
 class NotifyResult:
     """What one proactive enqueue actually achieved.
 
-    `queued` means the row will be sent at the next drain. `deferred` means the
-    current inbound token cannot deliver it (quota spent, token aged out, or no
-    token yet); the row is still kept for the peer's next inbound, so the caller
-    must not report it as sent. `unavailable` means there is no live bridge or
-    active peer at all.
+    `queued` means a row was written and will be sent at the next drain.
+    `deferred` means the current inbound token cannot deliver a proactive text
+    (quota spent, token aged out, or no token yet); no row is written, so the
+    gateway tries the other bound channel instead. `unavailable` means there is
+    no live bridge, no active peer, or no room in the queue at all.
     """
 
     status: str
@@ -494,7 +497,7 @@ def _remember_context(db, account, peer, owner, context_token):
     for row in db.scalars(select(Outbox).filter_by(account=account.account, peer=peer, status="blocked_on_context")):
         if _deadline_passed(row, now_ms):
             row.status = "expired"
-            row.last_error = "window_expired"
+            row.last_error = "outbox_stale"
         else:
             row.status = "pending"
             row.last_error = None
@@ -1065,9 +1068,13 @@ def send(user_id, body):
         row = peer_for_user(db, user_id)
         if not row or row.status != "active":
             raise ChannelError(409, "No active binding")
-        status = enqueue(db, account, row.peer, body, secrets.token_hex(16), row.user_id)
-        return {"ok": True, "status": "queued" if status == "pending" else "blocked",
-                "window": context_window(context_for(db, account, row.peer), get_unix_timestamp())}
+        state = context_window(context_for(db, account, row.peer), get_unix_timestamp())
+        if state != "fresh":
+            # A manual send is not queued either: the next inbound would deliver
+            # it late, and its own deadline would expire it unused.
+            return {"ok": False, "status": "blocked", "window": state}
+        enqueue(db, account, row.peer, body, secrets.token_hex(16), row.user_id)
+        return {"ok": True, "status": "queued", "window": state}
 
 
 WECHAT_BRIDGE_STALE_SECONDS = 300
@@ -1104,8 +1111,10 @@ def notify_available(user_id):
 def notify_user(user_id, text):
     """Queue a proactive text for this user's peer. No maintainer gate. Never raises.
 
-    The row is kept either way: a deferred window only means the current token
-    cannot deliver it, so the peer's next inbound flushes it.
+    Only a fresh window enqueues. A spent or aged-out token (or none yet) cannot
+    deliver proactively, so no row is written: the gateway reports `deferred`
+    with the reason and tries the other bound channel instead. Queueing for the
+    peer's next inbound is what turned stale notices into a burst later.
     """
     if not isinstance(text, str) or not text.strip():
         return NotifyResult("unavailable", reason="empty_text")
@@ -1118,15 +1127,15 @@ def notify_user(user_id, text):
                 return NotifyResult("unavailable", reason="wechat_unavailable")
             account, row = target
             state = context_window(context_for(db, account, row.peer), now_ms)
+            if state != "fresh":
+                return NotifyResult("deferred", window=state, reason=window_deferred(state))
             enqueue(db, account, row.peer, text, secrets.token_hex(16), row.user_id)
     except ChannelError:
         return NotifyResult("unavailable", reason="wechat_outbox_full")
     except Exception:
         logger.exception("wechat notify failed user_id={}", user_id)
         return NotifyResult("unavailable", reason="wechat_error")
-    if state == "fresh":
-        return NotifyResult("queued", window=state)
-    return NotifyResult("deferred", window=state, reason=window_deferred(state))
+    return NotifyResult("queued", window="fresh")
 
 
 def authenticate(token):
@@ -1180,7 +1189,7 @@ def claim(db, account):
         Outbox.account == account.account, Outbox.status == "blocked_on_context",
         Outbox.created_at_unix.is_not(None),
         Outbox.created_at_unix <= now_ms - OUTBOX_TTL_SECONDS * 1000,
-    ).values(status="expired", last_error="window_expired"))
+    ).values(status="expired", last_error="outbox_stale"))
     rows = db.scalars(select(Outbox).where(
         Outbox.account == account.account, Outbox.status.in_(("pending", "leased"))).order_by(Outbox.seq))
     waiting = set()
@@ -1199,7 +1208,7 @@ def claim(db, account):
         if state in ("deadline_passed", "attempts_exhausted"):
             row.lease = None
             row.status = "expired" if state == "deadline_passed" else "failed"
-            row.last_error = "window_expired" if state == "deadline_passed" else "lease_attempts_exhausted"
+            row.last_error = "outbox_stale" if state == "deadline_passed" else "lease_attempts_exhausted"
             _note(db, account, row.peer, row.last_error, now)
             continue
         if state is not None:

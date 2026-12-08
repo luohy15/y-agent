@@ -35,26 +35,30 @@ Availability:
   `wechat_peer` for that user, and `heartbeat` younger than 300 seconds.
   `notify_user` does not require the maintainer gate used by manual `y wechat
   send`. It returns `queued`, `deferred`, or `unavailable`. A missing, spent, or
-  aged-out `context_token` still enqueues the row, which the bridge delivers
-  after the next inbound message, but it returns `deferred` with
-  `deferred:wechat_window(quota|token_expired|no_context)` instead of counting
-  as accepted; the WeChat PRD's outbound accounting owns those limits.
+  aged-out `context_token` cannot deliver a proactive text and writes no outbox
+  row: `notify_user` returns `deferred` with
+  `deferred:wechat_window(quota|token_expired|no_context)`, so the gateway moves
+  on to the other bound channel immediately instead of queueing a notice that
+  would arrive stale later. The WeChat PRD's outbound accounting owns those
+  limits.
 
 Fallback is automatic but never silent, and it is limited to a channel that was
-unavailable or actually failed. Whenever the channel that delivers is not the
-preferred one, the result carries `fallback_from` naming the preferred channel
-and a warning is logged with the reason (`unavailable` when the preference was
-skipped as unavailable, `failed` when it was attempted and returned failure). A
-`deferred` WeChat window is neither: the provider's own token cannot deliver
-the text right now, so the gateway returns 503 with that reason and does not
-attempt the other channel, because whether a window-limited notice should fall
-back is an open decision. A successful send logs one info line naming the
-delivered channel and the preference. There is no duplicate fan-out: WeChat
-delivery is a single outbox enqueue committed only on success, so a fallback
-cannot leave a copy on both channels. The send fails when neither channel is
-available or both attempts fail. The HTTP send then returns 503. WeChat
-notifications are text-only. `y telegram send` stays the explicit Telegram
-escape hatch for images and diagnostics.
+unavailable, actually failed, or returned a deferred WeChat window. Whenever the
+channel that delivers is not the preferred one, the result carries
+`fallback_from` naming the preferred channel and a warning is logged with the
+reason (`unavailable` when the preference was skipped as unavailable, `failed`
+when it was attempted and returned failure, `deferred` when WeChat could not
+deliver a proactive text). A deferred WeChat window is not a delivery and not a
+duplicate: no WeChat row is written, so the other channel is tried at once. Only
+when no channel delivers does the send fail, and its 503 carries that
+`deferred:wechat_window(...)` reason instead of a bare failure. A successful
+send logs one info line naming the delivered channel and the preference. There
+is no duplicate fan-out: WeChat delivery is a single outbox enqueue committed
+only on success, so a fallback cannot leave a copy on both channels. The send
+fails when neither channel is available (with `error=no_channel`) or both
+attempts fail. The HTTP send then returns 503. WeChat notifications are
+text-only. `y telegram send` stays the explicit Telegram escape hatch for images
+and diagnostics.
 
 `send` accepts an optional `reply_chat`. The chat must already exist for that
 owner; a missing or foreign id returns `chat_not_found` and sends nothing
@@ -92,14 +96,16 @@ No schema migration. The trial is `y gateway config --channel wechat`. Revert is
    channel change does not require another code edit.
 2. As Roy, I want the trial preference to be WeChat, so reminders and routine
    alerts arrive in WeChat while the bridge is healthy.
-3. As Roy, I want Telegram to send the same text when WeChat is unavailable or
-   the WeChat attempt fails, so a stale bridge does not drop the notice.
+3. As Roy, I want Telegram to send the same text when WeChat is unavailable,
+   its proactive window is closed, or the WeChat attempt fails, so a stale
+   bridge or an aged-out token does not drop the notice.
 4. As Roy, I want to revert to Telegram, or back to the default, with one
    config command.
 5. As Roy, I want `y gateway status` to show the preference and which channels
    can deliver, without sending a message.
-6. As Roy, I want a WeChat notification to be readable plain text, including
-   when the bridge has to wait for a fresh context token.
+6. As Roy, I want a WeChat notification to be readable plain text, and one that
+   cannot go out now to arrive over the other channel instead of after my next
+   message.
 7. As Roy, I want manager text on my configured channel without receiving a
    second copy of a reply to my WeChat DM.
 8. As Roy, I want a gateway prompt that asks for a reply to name its chat, so
@@ -128,8 +134,11 @@ No schema migration. The trial is `y gateway config --channel wechat`. Revert is
   failing is a failure and does not claim a fallback.
 - An unavailable preferred channel followed by the other channel succeeding
   reports that other channel and `fallback_from=<preferred>`, and logs a
-  warning naming the reason. Every successful send logs one info line with the
-  delivered channel; no send reaches both channels.
+  warning naming the reason. A closed WeChat window (spent allowance, aged-out
+  token, no token) writes no WeChat row and attempts the other bound channel in
+  that same send, reporting `fallback_from=wechat`; with no other channel the
+  send fails with the `deferred:wechat_window(...)` reason. Every successful send
+  logs one info line with the delivered channel; no send reaches both channels.
 - Host callers for todo awaiting, the SLA digest, access notices, reminders,
   routine failures, and manager death notices use the gateway.
 - A WeChat manager DM gets one outbox reply and no gateway send. A Telegram
