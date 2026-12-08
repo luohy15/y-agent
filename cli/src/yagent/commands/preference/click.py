@@ -1,3 +1,5 @@
+import os
+
 import click
 
 from storage.service.user_preference import (
@@ -23,6 +25,12 @@ def preference_group():
 @click.argument("key", type=click.Choice([LANGUAGE_KEY]), metavar="language")
 def preference_get(key):
     """Print the effective value of a preference."""
+    # A launched session exports the chat owner's snapshot; the node login can
+    # belong to someone else, so the snapshot wins over the authenticated read.
+    snapshot = (os.environ.get("Y_AGENT_LANGUAGE") or "").strip()
+    if snapshot:
+        click.echo(normalize_language(snapshot))
+        return
     payload = api_request("GET", "/api/user-preference", params={"key": key}).json()
     click.echo(normalize_language(payload.get("value")))
 

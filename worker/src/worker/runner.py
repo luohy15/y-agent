@@ -14,6 +14,11 @@ from storage.dto.bot import provider_base_url, provider_pipe_of
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
+from storage.service.user_preference import (
+    DEFAULT_LANGUAGE,
+    get_language,
+    normalize_language,
+)
 
 import agent.config as agent_config
 from agent.codex import CODEX_APP_SERVER_HARNESS
@@ -1162,6 +1167,49 @@ def _workspace_env() -> dict:
     return {"Y_AGENT_WORKSPACE": value}
 
 
+# The owner's language is resolved at the launch boundary (todo 4664) so every
+# backend inherits it and the session's CLI can read the chat-owner snapshot
+# instead of the node login's own preference.
+LANGUAGE_DIRECTIVES = {
+    "en": (
+        "[y-agent] Owner language preference: en (English). Write new todo name / "
+        "desc / --progress, chat replies, awaiting --note, notes and dispatch "
+        "callbacks in English. Never translate existing text, another user's text "
+        "or shared text; commit messages and repository docs stay English."
+    ),
+    "zhs": (
+        "[y-agent] 主人语言偏好：zhs（简体中文）。新写的 todo name / desc / --progress、"
+        "聊天回复、awaiting 的 --note、笔记和 dispatch 回调都用简体中文。"
+        "不得翻译已有文本、他人的文本或共享文本；commit message 和仓库文档保持英文。"
+    ),
+}
+
+
+def language_directive(language: str) -> str:
+    """One-line launch directive naming the owner's effective language."""
+    resolved = normalize_language(language)
+    return LANGUAGE_DIRECTIVES.get(resolved, LANGUAGE_DIRECTIVES[DEFAULT_LANGUAGE])
+
+
+def session_language(user_id: int) -> str:
+    """Owner's effective language for this launch, defaulting on any read fault."""
+    try:
+        return normalize_language(get_language(user_id))
+    except Exception:
+        logger.exception("session_language: preference read failed for user {}", user_id)
+        return DEFAULT_LANGUAGE
+
+
+def apply_session_language(params: dict, language: str) -> None:
+    """Prepend the language directive and export the snapshot for one launch.
+
+    Applied on every launch, fresh or resume: compaction may drop an earlier turn.
+    """
+    resolved = normalize_language(language)
+    params["prompt"] = f"{language_directive(resolved)}\n\n{params['prompt']}"
+    params["env"] = {**params.get("env", {}), "Y_AGENT_LANGUAGE": resolved}
+
+
 def build_codex_env(bot_config, chat_id: str = None, trace_id: str = None,
                     role: str = None, last_message_id: str = None) -> dict:
     """Codex subprocess env. OPENAI_API_KEY is the relay credential, never an argv flag."""
@@ -1769,6 +1817,10 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     if not params["prompt"]:
         logger.error("No user message found in chat {}", chat_id)
         return
+
+    # Every launch carries the chat owner's language so new text from this turn
+    # follows their preference even when the node login belongs to someone else.
+    apply_session_language(params, session_language(user_id))
 
     # Set work_dir early
     cwd = params["cwd"]

@@ -121,6 +121,20 @@ not user-facing text.
   resolves the todo owner; a share recipient writing a summary resolves the
   recipient. Worker fault notices resolve the owner's internal user id because
   that is who receives the DM.
+- **Launch injection**: the preference is resolved once at the kernel launch
+  boundary, not in skill prose. `worker.runner._start_detached` reads
+  `session_language(chat.user_id)` and applies it with
+  `apply_session_language`, so all five backends (`claude_code`, `codex`, `pi`,
+  `agy`, `dsh`) inherit it. Each launch exports the normalized value as
+  `Y_AGENT_LANGUAGE` and prepends one `[y-agent]` directive to the launch prompt
+  naming new todo `name` / `desc` / `--progress`, chat replies, awaiting
+  `--note`, notes and dispatch callbacks, plus the no-translate and
+  English-repository-docs clause. It is applied on every launch, fresh or
+  resume, because compaction may drop an earlier turn. The read is defensive: a
+  preference fault logs and falls back to `DEFAULT_LANGUAGE`, so it never fails
+  a launch. `y preference get language` prefers `$Y_AGENT_LANGUAGE` (normalized)
+  and falls back to the authenticated API read, so the always-loaded rule stays
+  correct on a node whose login is not the chat owner.
 - **Web i18n runtime**: one host-owned runtime in `web/src/i18n/` with flat
   `en.json` / `zhs.json` catalogs and a `LanguageProvider` wrapping the
   authenticated app. `<LanguageProvider>` reads the signed-in user's
@@ -217,6 +231,16 @@ not user-facing text.
   `'中' * 201` raises, so the limit is codepoints, not bytes. The notice catalog
   has identical key and placeholder sets in both languages.
 - CLI help exposes `language` with the choices `en|zhs|default`.
+- Launch injection checks: `language_directive('zhs')` contains `简体中文` plus
+  the todo fields, replies, `--note` and the no-translate clause;
+  `language_directive('en')` is English-only; `apply_session_language({"prompt":
+  "hi", "env": {}}, 'zhs')` prefixes the prompt with the directive and sets
+  `env['Y_AGENT_LANGUAGE'] == 'zhs'`; `session_language(126) == 'zhs'`,
+  `session_language(85) == 'en'` and an unknown user id reads `en` against the
+  deployed database (read-only).
+- CLI env check: `Y_AGENT_LANGUAGE=zh` and `Y_AGENT_LANGUAGE=zhs` both print
+  `zhs` without a network read; with the variable unset the authenticated API
+  value is printed.
 - Web checks: `tsc --noEmit`, the existing test suite, and `npm run build` pass;
   a parity script asserts that `en.json` and `zhs.json` have identical key sets
   and identical `{param}` sets, and that every referenced key exists in
