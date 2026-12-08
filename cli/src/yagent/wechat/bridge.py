@@ -387,7 +387,8 @@ def account_entry(value):
         receipts = {str(key): None for key in receipts or []}
     return {"get_updates_buf": value.get("get_updates_buf") or "",
             "sent_unacked": receipts,
-            "paused_until": value.get("paused_until") or 0}
+            "paused_until": value.get("paused_until") or 0,
+            "window_exhausted": bool(value.get("window_exhausted"))}
 
 
 def load_state(path):
@@ -494,9 +495,24 @@ def _log_retry(where, exc):
           file=sys.stderr, flush=True)
 
 
+def _note_window(account, window, entry, path, state, lock):
+    """One journald line when a token's send allowance is spent, and one on recovery."""
+    exhausted = window == "exhausted"
+    with lock:
+        if bool(entry.get("window_exhausted")) == exhausted:
+            return
+        entry["window_exhausted"] = exhausted
+        save(path, state)
+    print("bridge window", json.dumps({"account": account,
+                                       "window": "exhausted" if exhausted else "fresh"}),
+          file=sys.stderr, flush=True)
+
+
 def drain(client, http, api, key, account, entry, path, state, lock):
     for _ in range(100):
-        row = api_call(http, api, key, "claim", {"account": account}, expect="item")["item"]
+        payload = api_call(http, api, key, "claim", {"account": account}, expect="item")
+        _note_window(account, payload.get("window"), entry, path, state, lock)
+        row = payload["item"]
         if not row:
             return
         receipts = entry["sent_unacked"]

@@ -34,20 +34,27 @@ Availability:
 - WeChat: a `wechat_account` owned by that user, status `active`, an active
   `wechat_peer` for that user, and `heartbeat` younger than 300 seconds.
   `notify_user` does not require the maintainer gate used by manual `y wechat
-  send`. A missing context token still enqueues `blocked_on_context` and counts
-  as accepted; the bridge delivers it after the next inbound message.
+  send`. It returns `queued`, `deferred`, or `unavailable`. A missing, spent, or
+  aged-out `context_token` still enqueues the row, which the bridge delivers
+  after the next inbound message, but it returns `deferred` with
+  `deferred:wechat_window(quota|token_expired|no_context)` instead of counting
+  as accepted; the WeChat PRD's outbound accounting owns those limits.
 
-Fallback is automatic but never silent. Whenever the channel that delivers is
-not the preferred one, the result carries `fallback_from` naming the preferred
-channel and a warning is logged with the reason (`unavailable` when the
-preference was skipped as unavailable, `failed` when it was attempted and
-returned failure). A successful send logs one info line naming the delivered
-channel and the preference. There is no duplicate fan-out: WeChat delivery is a
-single outbox enqueue committed only on success, so a fallback cannot leave a
-copy on both channels. The send fails only when neither channel is available or
-both attempts fail. The HTTP send then returns 503. WeChat notifications are
-text-only. `y telegram send` stays the explicit Telegram escape hatch for images
-and diagnostics.
+Fallback is automatic but never silent, and it is limited to a channel that was
+unavailable or actually failed. Whenever the channel that delivers is not the
+preferred one, the result carries `fallback_from` naming the preferred channel
+and a warning is logged with the reason (`unavailable` when the preference was
+skipped as unavailable, `failed` when it was attempted and returned failure). A
+`deferred` WeChat window is neither: the provider's own token cannot deliver
+the text right now, so the gateway returns 503 with that reason and does not
+attempt the other channel, because whether a window-limited notice should fall
+back is an open decision. A successful send logs one info line naming the
+delivered channel and the preference. There is no duplicate fan-out: WeChat
+delivery is a single outbox enqueue committed only on success, so a fallback
+cannot leave a copy on both channels. The send fails when neither channel is
+available or both attempts fail. The HTTP send then returns 503. WeChat
+notifications are text-only. `y telegram send` stays the explicit Telegram
+escape hatch for images and diagnostics.
 
 `send` accepts an optional `reply_chat`. The chat must already exist for that
 owner; a missing or foreign id returns `chat_not_found` and sends nothing

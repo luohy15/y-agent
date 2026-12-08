@@ -142,5 +142,5 @@ def revoke(peer):
 @wechat_group.command()
 @click.argument("text")
 def send(text):
-    api_request("POST", "/api/wechat/send", json={"text": text})
-    click.echo("Queued")
+    result = api_request("POST", "/api/wechat/send", json={"text": text}).json()
+    click.echo(f"{result.get('status', 'queued')} (window {result.get('window') or 'unknown'})")

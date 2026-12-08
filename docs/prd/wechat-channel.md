@@ -238,8 +238,9 @@ enabled for this account" notice instead of fetching.
   owner id, encrypted bot token and status; `wechat_peer` keyed by account and
   provider peer id with a unique bound user id; `wechat_binding` (durable QR
   session owned by the requesting user); `wechat_context` (account and peer to
-  the latest `context_token`); `wechat_outbox` (pending reply, peer, owner,
-  attempts, outcome); and an inbound dedupe record keyed by account and provider
+  the latest `context_token` and its accepted-send count); `wechat_outbox`
+  (pending reply, peer, owner, attempts, last provider code and reason,
+  outcome); and an inbound dedupe record keyed by account and provider
   message id. A user has at most one account row and one peer. The legacy
   `slot` and `bridge_hash` columns are retained but unused.
 - **Delivery hook**: the worker sends WeChat-origin manager replies through
@@ -430,28 +431,57 @@ Outbound:
    `context_token`, and acks the result, carrying the provider's `ret` code and
    `errmsg` when it rejected the send. A `ret=-2` whose `errmsg` is not
    `invalid arguments` means the recipient's token is missing, stale, or spent:
-   the row returns to `blocked_on_context` with its retry budget reset and
-   `wechat_peer.last_error` naming `send_blocked:context(-2)`, and it is
-   delivered after that peer's next inbound message refreshes the token. The
+   the row returns to `blocked_on_context` with its retry budget reset, and it
+   is delivered after that peer's next inbound message refreshes the token. The
    bridge first retries such a rejection once with the token omitted from the
    request body, reusing the outbox id as the provider client id; only a second
    rejection queues the row. The ack's code and `errmsg` always come from the
    first with-token attempt, so a retry rejected for a different reason cannot
    turn the notice into a terminal failure; the retry's own rejection is only a
    log field. `-14` stops that account's poll, and any other code (including
-   `-2 invalid arguments`) retries with bounded backoff and then becomes a
-   visible per-peer operator error `send_failed:<code>`, never an unbounded
-   loop. Every send attempt, including a `-14` that stops the poll, prints one
-   content-free outcome line (outbox id, ok, provider code, retry code, whether
-   the token-free retry ran). WeChat proactive delivery cannot be made
-   inbound-independent: the provider only accepts a token minted by the
-   recipient's own message, so there is no bypass and a lost notice is never
-   faked.
-3. Markdown becomes WeChat-readable plain text: code fences and markup removed,
+   `-2 invalid arguments`) retries with bounded backoff (30 s doubling with
+   jitter, five attempts, so a transient outage is not terminal within a
+   minute) and then becomes a visible per-peer operator error
+   `send_failed:<code>`, never an unbounded loop. Every send attempt, including
+   a `-14` that stops the poll, prints one content-free outcome line (outbox id,
+   ok, provider code, retry code, whether the token-free retry ran). WeChat
+   proactive delivery cannot be made inbound-independent: the provider only
+   accepts a token minted by the recipient's own message, so there is no bypass
+   and a lost notice is never faked.
+3. The provider accepts a bounded number of sends per token and the token also
+   ages out; both rejections arrive as the same `ret=-2`, so the channel counts
+   its own. `wechat_context.sent_count` is reset by every inbound and
+   incremented by every accepted send. `claim` parks a row as
+   `blocked_on_context` instead of attempting a provider call once that
+   allowance is spent (10) or the token is older than 24 h (measured: a 19.4
+   h-old token still sent, a 43.4 h-old one was rejected), so a backlog produces
+   no wasted request per parked row. Each row's own deadline is enqueue time
+   plus 24 h: when it passes, `claim` marks the row `expired` with
+   `last_error=window_expired` and a later inbound does not revive it. A row
+   keeps the last rejection in `error_code` / `last_error`
+   (`send_blocked:quota`, `send_blocked:token_expired`, `send_blocked:context`,
+   `send_blocked:no_context`, `send_failed:<code>`, `window_expired`,
+   `outbox_evicted`), so a backlog's reason is readable instead of inferred, and
+   the bridge prints one journald line when an account's allowance is spent and
+   one when it recovers.
+4. A per-peer queue is capped at 100 unsent rows. A user's own reply never
+   fails the turn: at the cap, `enqueue_reply` evicts the oldest still-queued
+   row (marked `expired`, `outbox_evicted`) to make room. The explicit
+   `y wechat send` reports `queued` or `blocked` with the current window instead
+   of a bare success, and `y wechat status` reports the window state, the sends
+   used on the token, the blocked count, the oldest unsent row's age and the
+   last send error (code and reason). `notify_user` returns `queued`,
+   `deferred`, or `unavailable`: a deferred window (spent allowance, aged-out
+   token, no token yet) keeps the row for the peer's next inbound but tells the
+   gateway the text is not sent, so `y gateway send` fails with
+   `deferred:wechat_window(quota|token_expired|no_context)` instead of reporting
+   a silent WeChat success. A deferred window does not fall back to Telegram;
+   that automatic fallback is an open decision and is not implemented.
+5. Markdown becomes WeChat-readable plain text: code fences and markup removed,
    links reduced to display text, artifact fences reduced to the same
    placeholders Telegram uses. Long messages are split with an explicit
    continuation marker.
-4. One peer's queue, retries or failures never block or consume another peer's
+6. One peer's queue, retries or failures never block or consume another peer's
    delivery.
 
 WeChat-origin manager turns get no mirror and reply only through that peer's
@@ -536,6 +566,10 @@ master key can read plaintext.
   its protocol shapes but every request now carries an account id and uses the
   deployment key. A short bridge outage during the cutover is accepted: outbox
   rows queue and inbound messages replay from each account's unadvanced cursor.
+- Apply `migration/4661_wechat_window.sql` (additive: `wechat_context.sent_count`
+  and `wechat_outbox.error_code` / `last_error`) before deploying the code that
+  reads them. Rows parked before it are readable as before; their send count
+  starts at 0, and their deadline comes from the row's own enqueue time.
 - `Y_AGENT_WECHAT_BRIDGE_KEY` must be set on the API (SAM parameter
   `WechatBridgeKey`) and in the relay's systemd `EnvironmentFile` together with
   `Y_AGENT_WECHAT_BRIDGE_API`. An empty key fails every bridge route closed; an
@@ -584,6 +618,11 @@ Verification targets external behavior at the channel boundary.
   caller's account and peer, that the last-peer case revokes only that account,
   and that rebinding the same bot keeps the peer while a new bot replaces only
   the caller's account.
+- Outbound window checks assert that the eleventh send on one token is not
+  attempted, that a row past its deadline becomes `expired` instead of parked,
+  that a `-2` carries `error_code` and a reason onto the row, and that a spent
+  window makes `y gateway send` fail with `deferred:wechat_window(...)` instead
+  of reporting a WeChat success.
 - Telegram negative controls assert that a Telegram-triggered turn creates no
   WeChat outbox row and that a second user without a Telegram binding receives
   no Telegram delivery.

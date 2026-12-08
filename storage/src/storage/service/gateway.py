@@ -23,6 +23,9 @@ class GatewayResult:
     fallback_from: Optional[str] = None
     preference: Optional[str] = None
     error: Optional[str] = None
+    # Set when WeChat accepted the row but its current token cannot deliver it
+    # (quota | expired | none); the row flushes on the peer's next inbound.
+    deferred: Optional[str] = None
 
     def __bool__(self):
         return self.ok
@@ -36,6 +39,8 @@ class GatewayResult:
         }
         if self.error:
             payload["error"] = self.error
+        if self.deferred:
+            payload["deferred"] = self.deferred
         return payload
 
 
@@ -85,7 +90,7 @@ def _telegram_available(user_id):
 
 
 def _wechat_send(user_id, text):
-    return bool(wechat_service.notify_user(user_id, text))
+    return wechat_service.notify_user(user_id, text)
 
 
 def _telegram_send(user_id, text):
@@ -104,8 +109,8 @@ def _flag(hook, user_id):
 
 
 def _deliver(hook, user_id, text):
-    outcome = hook(user_id, text) if callable(hook) else hook
-    return bool(outcome)
+    """The hook's own outcome; a WeChat attempt returns a NotifyResult, not a bool."""
+    return hook(user_id, text) if callable(hook) else hook
 
 
 def status(user_id):
@@ -146,11 +151,18 @@ def send(user_id, text, reply_chat=None) -> GatewayResult:
     for index, channel in enumerate(order):
         hook = _wechat_send if channel == "wechat" else _telegram_send
         try:
-            ok = _deliver(hook, user_id, text)
+            outcome = _deliver(hook, user_id, text)
         except Exception:
             logger.exception("gateway send failed user_id={} channel={}", user_id, channel)
-            ok = False
-        if not ok:
+            outcome = None
+        if channel == "wechat" and getattr(outcome, "status", None) == "deferred":
+            # The provider's own window (quota spent, token aged out, no token
+            # yet), not a channel failure. Report the reason instead of falling
+            # through to Telegram: automatic fallback is an open decision.
+            logger.warning("gateway deferred user_id={} channel=wechat reason={}", user_id, outcome.reason)
+            return GatewayResult(False, channel="wechat", preference=pref, error=outcome.reason,
+                                 deferred=outcome.window, fallback_from=pref if pref != "wechat" else None)
+        if not outcome:
             continue
         fallback = pref if channel != pref else None
         if fallback:

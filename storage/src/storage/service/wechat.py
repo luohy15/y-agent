@@ -2,6 +2,7 @@ import hmac
 import os
 import secrets
 import time
+from dataclasses import dataclass
 
 import httpx
 from loguru import logger
@@ -20,6 +21,7 @@ from storage.service import notice_text
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat_provider as provider
 from storage.service.user_access import request_admitted
+from storage.util import get_unix_timestamp
 
 QR_TTL = 480
 CODE_TTL = 600
@@ -28,6 +30,22 @@ REFUSAL = "This WeChat account is not bound."
 NOT_APPROVED = "This account is not approved."
 WECHAT_BRIDGE_KEY = "Y_AGENT_WECHAT_BRIDGE_KEY"
 LIVE = ("open", "awaiting_code")
+
+# Outbound limits. The provider accepts a bounded number of sends per
+# `context_token` and the token itself ages out; both rejections arrive as
+# ret=-2, so these are our own accounting, not provider detection. Measured on
+# the live account: a 19.4 h-old token still sent, a 43.4 h-old one was
+# rejected, and the 10th accepted send is the last one.
+WINDOW_SENDS = 10
+WINDOW_TTL_SECONDS = 24 * 60 * 60
+# One notice stays deliverable for at most a day after enqueue, then it is
+# terminal instead of parked forever.
+OUTBOX_TTL_SECONDS = 24 * 60 * 60
+OUTBOX_ATTEMPTS = 5
+OUTBOX_CAP = 100
+RETRY_BASE_SECONDS = 30
+RETRY_MAX_SECONDS = 600
+UNSENT = ("pending", "leased", "blocked_on_context")
 TERMINAL_QR = {
     "expired": "QR expired. Start again.",
     "verify_code_blocked": "WeChat PIN blocked. Start again.",
@@ -41,6 +59,31 @@ class ChannelError(Exception):
     def __init__(self, status, detail):
         self.status = status
         self.detail = detail
+
+
+@dataclass
+class NotifyResult:
+    """What one proactive enqueue actually achieved.
+
+    `queued` means the row will be sent at the next drain. `deferred` means the
+    current inbound token cannot deliver it (quota spent, token aged out, or no
+    token yet); the row is still kept for the peer's next inbound, so the caller
+    must not report it as sent. `unavailable` means there is no live bridge or
+    active peer at all.
+    """
+
+    status: str
+    window: str | None = None
+    reason: str | None = None
+
+    def __bool__(self):
+        return self.status == "queued"
+
+    def to_dict(self):
+        payload = {"status": self.status, "window": self.window}
+        if self.reason:
+            payload["reason"] = self.reason
+        return payload
 
 
 def lock_channel(db):
@@ -370,7 +413,7 @@ def _note(db, account, peer_id, message, now):
 def _clear_send_error(db, account, peer_id):
     """Drop a stale send error once the channel proves itself again."""
     row = peer_key(db, account.account, peer_id)
-    if row and (row.last_error or "").startswith("send_"):
+    if row and (row.last_error or "").startswith(("send_", "outbox_", "window_")):
         row.last_error = None
         row.last_error_at = None
 
@@ -442,8 +485,19 @@ def _remember_context(db, account, peer, owner, context_token):
         db.add(context)
     context.user_id = owner
     context.context_token = context_token
+    # A new token carries a fresh allowance and restarts its lifetime. The mint
+    # time is stored explicitly because `updated_at_unix` also moves on every
+    # accepted send below, which would keep pushing the 24 h mark forward.
+    context.sent_count = 0
+    now_ms = get_unix_timestamp()
+    context.token_minted_at_unix = now_ms
     for row in db.scalars(select(Outbox).filter_by(account=account.account, peer=peer, status="blocked_on_context")):
-        row.status = "pending"
+        if _deadline_passed(row, now_ms):
+            row.status = "expired"
+            row.last_error = "window_expired"
+        else:
+            row.status = "pending"
+            row.last_error = None
     _clear_send_error(db, account, peer)
 
 
@@ -722,23 +776,139 @@ async def notice_handoff_crossing(account, message_id, chat_id):
         logger.exception("wechat handoff notice failed chat_id={}", chat_id)
 
 
-def enqueue(db, account, peer, body, key, user_id):
+def outbox_deadline(created_at_unix):
+    """When a queued notice stops being worth delivering, or ``None`` if unknown.
+
+    `created_at_unix` is the platform's millisecond column.
+    """
+    if not isinstance(created_at_unix, int):
+        return None
+    return created_at_unix + OUTBOX_TTL_SECONDS * 1000
+
+
+def _deadline_passed(row, now_ms):
+    deadline = outbox_deadline(getattr(row, "created_at_unix", None))
+    return deadline is not None and now_ms >= deadline
+
+
+def window_state(token_minted_at_unix, sent_count, now_ms):
+    """Deliverability of one inbound token: ``fresh``, ``quota``, or ``expired``.
+
+    `token_minted_at_unix` is the millisecond moment the peer's inbound minted
+    the token, never the row's `updated_at_unix` (an accepted send restamps
+    that). Both provider limits surface as the same `ret=-2`, so this is
+    accounting, not detection.
+    """
+    if not isinstance(token_minted_at_unix, int):
+        return "expired"
+    if now_ms - token_minted_at_unix >= WINDOW_TTL_SECONDS * 1000:
+        return "expired"
+    count = sent_count if isinstance(sent_count, int) else 0
+    return "quota" if count >= WINDOW_SENDS else "fresh"
+
+
+def context_window(context, now_ms):
+    """`window_state` for one stored context, or ``none`` when there is none."""
+    if context is None or not context.context_token:
+        return "none"
+    return window_state(context.token_minted_at_unix, context.sent_count, now_ms)
+
+
+_WINDOW_REASONS = {
+    "quota": "send_blocked:quota",
+    "expired": "send_blocked:token_expired",
+    "none": "send_blocked:no_context",
+}
+_WINDOW_DEFERRED = {
+    "quota": "deferred:wechat_window(quota)",
+    "expired": "deferred:wechat_window(token_expired)",
+    "none": "deferred:wechat_window(no_context)",
+}
+
+
+def window_reason(state):
+    """The bounded per-peer/per-row reason for an unusable window."""
+    return _WINDOW_REASONS.get(state, "send_blocked:context")
+
+
+def window_deferred(state):
+    return _WINDOW_DEFERRED.get(state, "deferred:wechat_window(unavailable)")
+
+
+def next_sent_count(sent_count):
+    count = sent_count if isinstance(sent_count, int) and sent_count > 0 else 0
+    return min(WINDOW_SENDS, count + 1)
+
+
+def retry_delay(attempts):
+    """Base 30 s doubling with jitter, so five attempts span minutes, not a minute."""
+    delay = min(RETRY_MAX_SECONDS, RETRY_BASE_SECONDS * 2 ** max(0, (attempts or 1) - 1))
+    return delay + secrets.randbelow(max(1, delay // 4))
+
+
+def outbox_state(row, context, now_ms):
+    """What one pending row does before any provider call; ``None`` means claim it.
+
+    The row mixes clock units by design: `created_at_unix` and the context's
+    `token_minted_at_unix` are milliseconds, while `available` (like the peer
+    heartbeat) is whole seconds.
+    """
+    if _deadline_passed(row, now_ms):
+        return "deadline_passed"
+    if row.available > now_ms // 1000:
+        return "backoff"
+    if row.attempts >= OUTBOX_ATTEMPTS:
+        return "attempts_exhausted"
+    state = context_window(context, now_ms)
+    return None if state == "fresh" else state
+
+
+def _queued_count(db, account, peer):
+    return db.scalar(select(func.count()).select_from(Outbox).where(
+        Outbox.account == account.account, Outbox.peer == peer, Outbox.status.in_(UNSENT)))
+
+
+def _make_room(db, account, peer, parts, evict):
+    """Keep a peer's queue bounded. Only a user's own reply may evict."""
+    queued = _queued_count(db, account, peer)
+    if queued + parts <= OUTBOX_CAP:
+        return
+    if not evict:
+        raise ChannelError(429, "Peer outbox full")
+    now = int(time.time())
+    evicted = 0
+    for row in db.scalars(select(Outbox).where(
+            Outbox.account == account.account, Outbox.peer == peer,
+            Outbox.status.in_(("pending", "blocked_on_context"))).order_by(Outbox.seq)):
+        if queued + parts <= OUTBOX_CAP:
+            break
+        row.status = "expired"
+        row.last_error = "outbox_evicted"
+        row.lease = None
+        queued -= 1
+        evicted += 1
+    if evicted:
+        logger.warning("wechat outbox evicted peer={} rows={}", peer, evicted)
+        _note(db, account, peer, "outbox_evicted", now)
+    if queued + parts > OUTBOX_CAP:
+        raise ChannelError(429, "Peer outbox full")
+
+
+def enqueue(db, account, peer, body, key, user_id, *, evict=False):
+    """Queue one text for a peer; returns the row status (``None`` on a repeat)."""
     from storage.service.wechat_format import chunks
 
     parts = chunks(body)
     ids = outbox_ids(key, len(parts))
     if not ids or db.scalar(select(Outbox.seq).filter_by(outbox_id=ids[0])):
-        return
-    queued = db.scalar(select(func.count()).select_from(Outbox).where(
-        Outbox.account == account.account, Outbox.peer == peer,
-        Outbox.status.not_in(("sent", "failed"))))
-    if queued + len(parts) > 100:
-        raise ChannelError(429, "Peer outbox full")
-    context = context_for(db, account, peer)
-    status = "pending" if context and context.context_token else "blocked_on_context"
+        return None
+    _make_room(db, account, peer, len(parts), evict)
+    status = "pending" if context_window(
+        context_for(db, account, peer), get_unix_timestamp()) == "fresh" else "blocked_on_context"
     for outbox_id, part in zip(ids, parts, strict=True):
         db.add(Outbox(account=account.account, peer=peer, user_id=user_id, outbox_id=outbox_id,
                       text=part, status=status))
+    return status
 
 
 def _own_status(db, user_id, account):
@@ -750,10 +920,25 @@ def _own_status(db, user_id, account):
             payload["peer"] = binding.peer
         return payload
     if peer and peer.status == "active" and account and account.status == "active":
+        now_ms = get_unix_timestamp()
+        context = context_for(db, account, peer.peer)
         payload = {"status": "active", "peer": peer.peer, "last_error": peer.last_error,
                    "last_error_at": peer.last_error_at}
         payload["outbox"] = dict(db.execute(select(Outbox.status, func.count()).where(
             Outbox.account == account.account, Outbox.peer == peer.peer).group_by(Outbox.status)).all())
+        payload["window"] = context_window(context, now_ms)
+        payload["sends_in_window"] = (context.sent_count or 0) if context else 0
+        payload["blocked"] = payload["outbox"].get("blocked_on_context", 0)
+        unsent_at = db.scalar(select(func.min(Outbox.created_at_unix)).where(
+            Outbox.account == account.account, Outbox.peer == peer.peer,
+            Outbox.status.in_(UNSENT)))
+        payload["oldest_unsent_age_seconds"] = (
+            (now_ms - unsent_at) // 1000 if isinstance(unsent_at, int) else None)
+        last = db.scalar(select(Outbox).where(
+            Outbox.account == account.account, Outbox.peer == peer.peer,
+            Outbox.last_error.is_not(None)).order_by(Outbox.seq.desc()))
+        payload["last_send_error"] = (
+            {"code": last.error_code, "reason": last.last_error} if last is not None else None)
         return payload
     if peer:
         return {"status": peer.status, "peer": peer.peer}
@@ -793,6 +978,11 @@ def channel_summary(user_id):
             "last_poll_age_seconds": now - last_poll if isinstance(last_poll, int) else None,
             "last_error": payload.get("last_error"),
             "outbox": payload.get("outbox") or {},
+            "window": payload.get("window"),
+            "sends_in_window": payload.get("sends_in_window"),
+            "blocked": payload.get("blocked", 0),
+            "oldest_unsent_age_seconds": payload.get("oldest_unsent_age_seconds"),
+            "last_send_error": payload.get("last_send_error"),
         }
 
 
@@ -875,8 +1065,9 @@ def send(user_id, body):
         row = peer_for_user(db, user_id)
         if not row or row.status != "active":
             raise ChannelError(409, "No active binding")
-        enqueue(db, account, row.peer, body, secrets.token_hex(16), row.user_id)
-        return {"ok": True}
+        status = enqueue(db, account, row.peer, body, secrets.token_hex(16), row.user_id)
+        return {"ok": True, "status": "queued" if status == "pending" else "blocked",
+                "window": context_window(context_for(db, account, row.peer), get_unix_timestamp())}
 
 
 WECHAT_BRIDGE_STALE_SECONDS = 300
@@ -911,23 +1102,31 @@ def notify_available(user_id):
 
 
 def notify_user(user_id, text):
-    """Queue a proactive text for this user's peer. No maintainer gate. Never raises."""
+    """Queue a proactive text for this user's peer. No maintainer gate. Never raises.
+
+    The row is kept either way: a deferred window only means the current token
+    cannot deliver it, so the peer's next inbound flushes it.
+    """
     if not isinstance(text, str) or not text.strip():
-        return False
+        return NotifyResult("unavailable", reason="empty_text")
     now = int(time.time())
+    now_ms = get_unix_timestamp()
     try:
         with get_db() as db:
             target = _notify_target(db, user_id, now)
             if not target:
-                return False
+                return NotifyResult("unavailable", reason="wechat_unavailable")
             account, row = target
+            state = context_window(context_for(db, account, row.peer), now_ms)
             enqueue(db, account, row.peer, text, secrets.token_hex(16), row.user_id)
-        return True
     except ChannelError:
-        return False
+        return NotifyResult("unavailable", reason="wechat_outbox_full")
     except Exception:
         logger.exception("wechat notify failed user_id={}", user_id)
-        return False
+        return NotifyResult("unavailable", reason="wechat_error")
+    if state == "fresh":
+        return NotifyResult("queued", window=state)
+    return NotifyResult("deferred", window=state, reason=window_deferred(state))
 
 
 def authenticate(token):
@@ -964,12 +1163,24 @@ def enqueue_reply(chat, user_id):
             return
         for row in db.scalars(select(Peer).where(Peer.user_id == user_id, Peer.status == "active")):
             if generation_gate(trigger.id, row.generation):
-                enqueue(db, account, row.peer, reply.content, f"{chat.id}:{reply.id}:{trigger.id}", row.user_id)
+                try:
+                    enqueue(db, account, row.peer, reply.content,
+                            f"{chat.id}:{reply.id}:{trigger.id}", row.user_id, evict=True)
+                except ChannelError:
+                    logger.warning("wechat reply dropped outbox_full chat_id={}", chat.id)
                 return
 
 
 def claim(db, account):
     now = int(time.time())
+    now_ms = get_unix_timestamp()
+    # Parked rows are not scanned below, so one bulk write retires the ones past
+    # their own deadline; a later inbound never revives them.
+    db.execute(update(Outbox).where(
+        Outbox.account == account.account, Outbox.status == "blocked_on_context",
+        Outbox.created_at_unix.is_not(None),
+        Outbox.created_at_unix <= now_ms - OUTBOX_TTL_SECONDS * 1000,
+    ).values(status="expired", last_error="window_expired"))
     rows = db.scalars(select(Outbox).where(
         Outbox.account == account.account, Outbox.status.in_(("pending", "leased"))).order_by(Outbox.seq))
     waiting = set()
@@ -980,24 +1191,38 @@ def claim(db, account):
             row.status = "failed"
             _note(db, account, row.peer, "admission_revoked", now)
             continue
-        if row.available > now:
+        context = context_for(db, account, row.peer)
+        state = outbox_state(row, context, now_ms)
+        if state == "backoff":
             waiting.add(row.peer)
             continue
-        if row.attempts >= 5:
-            row.status = "failed"
-            _note(db, account, row.peer, "lease_attempts_exhausted", now)
+        if state in ("deadline_passed", "attempts_exhausted"):
+            row.lease = None
+            row.status = "expired" if state == "deadline_passed" else "failed"
+            row.last_error = "window_expired" if state == "deadline_passed" else "lease_attempts_exhausted"
+            _note(db, account, row.peer, row.last_error, now)
             continue
-        context = context_for(db, account, row.peer)
-        if not context or not context.context_token:
+        if state is not None:
+            # No token yet, or the token's quota/lifetime is spent: park the row
+            # without spending a provider call. The next inbound revives it.
             row.status = "blocked_on_context"
+            row.last_error = window_reason(state)
             continue
         row.lease = secrets.token_hex(16)
         row.status = "leased"
         row.attempts += 1
         row.available = now + 60
         return {"item": {"outbox_id": row.outbox_id, "lease": row.lease, "text": row.text,
-                         "peer": row.peer, "context_token": context.context_token}}
-    return {"item": None}
+                         "peer": row.peer, "context_token": context.context_token},
+                "window": "fresh"}
+    return {"item": None, "window": "exhausted" if window_exhausted(db, account) else "fresh"}
+
+
+def window_exhausted(db, account):
+    """Whether any parked row of this account waits on an unusable window."""
+    return bool(db.scalar(select(func.count()).select_from(Outbox).where(
+        Outbox.account == account.account, Outbox.status == "blocked_on_context",
+        Outbox.last_error.in_((_WINDOW_REASONS["quota"], _WINDOW_REASONS["expired"])))))
 
 
 def send_outcome(code, errmsg):
@@ -1026,8 +1251,15 @@ def send_outcome(code, errmsg):
 
 def finish(row, ok, now):
     row.lease = None
-    row.status = "sent" if ok else ("failed" if row.attempts >= 5 else "pending")
-    row.available = now + 2 ** row.attempts if row.status == "pending" else 0
+    row.status = "sent" if ok else ("failed" if row.attempts >= OUTBOX_ATTEMPTS else "pending")
+    row.available = now + retry_delay(row.attempts) if row.status == "pending" else 0
+
+
+def _error_code(code):
+    try:
+        return int(code)
+    except (TypeError, ValueError):
+        return None
 
 
 def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
@@ -1041,19 +1273,37 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
     now = int(time.time())
     if ok:
         finish(row, True, now)
+        row.error_code = None
+        row.last_error = None
+        context = context_for(db, account, row.peer)
+        if context is not None:
+            context.sent_count = next_sent_count(context.sent_count)
         _clear_send_error(db, account, row.peer)
         return {"ok": True}
+    code = _error_code(error_code)
+    row.error_code = code
     if send_outcome(error_code, error_msg) == "blocked":
         row.lease = None
         row.status = "blocked_on_context"
         row.attempts = 0
         row.available = 0
-        _note(db, account, row.peer, "send_blocked:context(-2)", now)
+        # The provider says only `ret=-2`; our own accounting says which limit.
+        context = context_for(db, account, row.peer)
+        state = context_window(context, get_unix_timestamp())
+        row.last_error = window_reason(state) if state != "fresh" else "send_blocked:context"
+        if context is not None and state == "fresh":
+            # A rejection we cannot explain from our own count still means the
+            # token is unusable: saturate it so the rest of the backlog parks
+            # without spending one rejected provider call per row.
+            context.sent_count = WINDOW_SENDS
+        _note(db, account, row.peer, row.last_error, now)
         return {"ok": True}
     finish(row, False, now)
-    if error_code is None:
-        reason = "send_attempts_exhausted" if row.status == "failed" else "send_rejected"
+    if row.status == "failed":
+        row.last_error = "send_attempts_exhausted"
+    elif code is not None:
+        row.last_error = f"send_failed:{code}"
     else:
-        reason = f"send_failed:{error_code}"
-    _note(db, account, row.peer, reason, now)
+        row.last_error = "send_rejected"
+    _note(db, account, row.peer, row.last_error, now)
     return {"ok": True}

@@ -40,6 +40,9 @@ def list_channels(user_id):
         else:
             for key in ("account", "heartbeat_age_seconds", "last_poll_age_seconds", "last_error"):
                 row[key] = state.get(key)
+            for key in ("window", "sends_in_window", "blocked", "oldest_unsent_age_seconds",
+                        "last_send_error"):
+                row[key] = state.get(key)
             row["outbox"] = state.get("outbox", {})
         channels.append(row)
     return {"channels": channels, "notify": notify}

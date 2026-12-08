@@ -59,6 +59,11 @@ class WechatContextEntity(Base, BaseEntity):
     peer = Column(String, nullable=False)
     user_id = Column(Integer, ForeignKey("user.id"), nullable=False)
     context_token = Column(Text)
+    # Accepted sends on this token; reset by the peer's next inbound.
+    sent_count = Column(Integer, nullable=False, server_default="0")
+    # When the inbound minted the token. `updated_at_unix` cannot serve: every
+    # accepted send restamps it.
+    token_minted_at_unix = Column(BigInteger)
     enc_version = Column(SmallInteger, nullable=False, server_default="0")
     __table_args__ = (UniqueConstraint("account", "peer"),)
 
@@ -77,6 +82,9 @@ class WechatOutboxEntity(Base, BaseEntity):
     lease = Column(String)
     enc_version = Column(SmallInteger, nullable=False, server_default="0")
     provider_message_id = Column(String)
+    # The provider's last rejection for this row: its ret code and our bounded reason.
+    error_code = Column(Integer)
+    last_error = Column(String)
 
 
 # Defined outside the class body: `text` there resolves to the class's own column.
