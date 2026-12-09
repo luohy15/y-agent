@@ -1,10 +1,8 @@
 from api import env_bootstrap as env_bootstrap
 
-import json
 import os
 import uvicorn
 from contextlib import asynccontextmanager
-from typing import Any
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -50,11 +48,7 @@ from api.controller.upload import router as upload_router
 from api.middleware.auth import AuthMiddleware
 from api.middleware.api_latency import ApiLatencyMiddleware
 from api.middleware.mcp_access_log import install_mcp_access_log_filter
-
-
-class UnicodeJSONResponse(JSONResponse):
-    def render(self, content: Any) -> bytes:
-        return json.dumps(content, ensure_ascii=False).encode("utf-8")
+from api.responses import UnicodeJSONResponse
 
 
 install_mcp_access_log_filter()

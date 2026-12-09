@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
 
 from agent import usage_limits as limits_service
+from api.responses import UnicodeJSONResponse
 from storage.service import chat_context as context_service
 from storage.service import chat_request_usage as request_usage_service
 from storage.service import chat_model_activity as activity_service
@@ -17,10 +18,6 @@ from storage.service.time_range import describe_time_range, parse_time_range
 from storage.util import local_today
 
 router = APIRouter(prefix="/usage")
-
-# Internal-only fields stripped before returning rows to the API layer
-# (per the ID convention: never expose integer id / user_id).
-_INTERNAL_FIELDS = ("id", "user_id")
 
 
 def _local_now():
@@ -61,7 +58,7 @@ async def list_model_daily(
         today = local_today(tz).isoformat()
         from_date = from_date or today
         to_date = to_date or today
-    rows = usage_service.list_for(
+    rows = usage_service.list_payload_for(
         user_id,
         grain="day",
         source=source,
@@ -69,10 +66,7 @@ async def list_model_daily(
         to_date=to_date,
         limit=limit,
     )
-    return [
-        {k: v for k, v in row.to_dict().items() if k not in _INTERNAL_FIELDS}
-        for row in rows
-    ]
+    return UnicodeJSONResponse(content=rows)
 
 
 @router.get("/model-activity")
@@ -140,7 +134,7 @@ async def list_model_hourly(
         today = local_today(tz).isoformat()
         from_date = from_date or today
         to_date = to_date or today
-    rows = usage_service.list_for(
+    rows = usage_service.list_payload_for(
         user_id,
         grain="hour",
         source=source,
@@ -151,14 +145,11 @@ async def list_model_hourly(
     now = _local_now()
     partial_date = now.date().isoformat()
     partial_hour = now.hour
-    out = []
     for row in rows:
-        d = {k: v for k, v in row.to_dict().items() if k not in _INTERNAL_FIELDS}
-        d["partial"] = (
-            d.get("usage_date") == partial_date and int(d.get("usage_hour", -1)) == partial_hour
+        row["partial"] = (
+            row.get("usage_date") == partial_date and int(row.get("usage_hour", -1)) == partial_hour
         )
-        out.append(d)
-    return out
+    return UnicodeJSONResponse(content=rows)
 
 
 @router.get("/rate")

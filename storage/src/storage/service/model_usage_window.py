@@ -18,6 +18,7 @@ same rows as before; the stored nullable `duration_ms` / `throughput_tps`
 (todo 4577) ride along unchanged.
 """
 
+import os
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Optional
 
@@ -72,6 +73,29 @@ def local_bucket(window_start: datetime) -> tuple[date, int]:
     """(local date, local hour) of a stored UTC bucket start."""
     local = window_start.astimezone(_tz())
     return local.date(), local.hour
+
+
+def _window_bounds(from_date: Optional[str] = None,
+                   to_date: Optional[str] = None) -> tuple[datetime, datetime]:
+    """Inclusive local-date bounds as a UTC [start, end) pair."""
+    start = day_start_utc(date.fromisoformat(from_date)) if from_date else datetime(1970, 1, 1, tzinfo=timezone.utc)
+    end = day_start_utc(date.fromisoformat(to_date) + timedelta(days=1)) if to_date else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    return start, end
+
+
+def _sql_tz_name() -> Optional[str]:
+    """Configured IANA zone name, or None when the database cannot resolve one.
+
+    `daily_totals` asks PostgreSQL to bucket rows by local date, so the name
+    has to be one it knows. An unset or unrecognized Y_AGENT_TIMEZONE keeps the
+    in-Python rollup, which matches the timezone resolution above.
+    """
+    from dateutil import tz as dateutil_tz
+
+    name = os.getenv("Y_AGENT_TIMEZONE")
+    if name and dateutil_tz.gettz(name):
+        return name
+    return None
 
 
 def _iso_z(value: datetime | None) -> str | None:
@@ -166,6 +190,43 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
     )
 
 
+def payload_row(row, tz=None) -> dict:
+    """One window row as the API payload dict.
+
+    Keys and key order match `ModelUsageWindow.to_dict()` minus the internal
+    `id` / `user_id`, so the endpoint can encode the rows as-is (todo 4674).
+    `row` is a `repository.list_columns_between` row; `tz` lets a batch resolve
+    the display timezone once.
+    """
+    local = row.window_start.astimezone(tz or _tz())
+    input_tokens = int(row.input_tokens or 0)
+    output_tokens = int(row.output_tokens or 0)
+    cache_create_tokens = int(row.cache_write_tokens or 0)
+    cache_read_tokens = int(row.cache_read_tokens or 0)
+    return {
+        "usage_date": local.date().isoformat(),
+        "usage_hour": local.hour if row.grain == GRAIN_HOUR else None,
+        "source": row.source,
+        "provider": derive_provider(row.model),
+        "model": row.model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_create_tokens": cache_create_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "all_tokens": input_tokens + output_tokens + cache_read_tokens + cache_create_tokens,
+        "requests": int(row.requests or 0),
+        "duration_ms": (
+            float(row.duration_ms) if row.duration_ms is not None else None
+        ),
+        "throughput_tps": (
+            float(row.throughput_tps) if row.throughput_tps is not None else None
+        ),
+        "cost": float(row.cost or 0.0),
+        "cost_basis": row.cost_basis or "unknown",
+        "synced_at": _iso_z(row.updated_at) or get_utc_iso8601_timestamp(),
+    }
+
+
 # --- storage passthroughs ---------------------------------------------------
 
 def upsert_rows(user_id: int, rows: list[dict], synced_at: str | None = None) -> int:
@@ -200,10 +261,22 @@ def list_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str] = None,
     public = _public_user_id(user_id)
     if not public:
         return []
-    start = day_start_utc(date.fromisoformat(from_date)) if from_date else datetime(1970, 1, 1, tzinfo=timezone.utc)
-    end = day_start_utc(date.fromisoformat(to_date) + timedelta(days=1)) if to_date else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    start, end = _window_bounds(from_date, to_date)
     rows = repo.list_between(public, start, end, source=source, grain=grain, limit=limit)
     return [_entity_to_dto(row) for row in rows]
+
+
+def list_payload_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str] = None,
+                     from_date: Optional[str] = None, to_date: Optional[str] = None,
+                     limit: int = 100000) -> list[dict]:
+    """`list_for`'s window as API payload dicts, built without ORM entities."""
+    public = _public_user_id(user_id)
+    if not public:
+        return []
+    start, end = _window_bounds(from_date, to_date)
+    rows = repo.list_columns_between(public, start, end, source=source, grain=grain, limit=limit)
+    tz = _tz()
+    return [payload_row(row, tz) for row in rows]
 
 
 def count_for(user_id: int, grain: str, source: Optional[str] = None,
@@ -211,8 +284,7 @@ def count_for(user_id: int, grain: str, source: Optional[str] = None,
     public = _public_user_id(user_id)
     if not public:
         return 0
-    start = day_start_utc(date.fromisoformat(from_date)) if from_date else datetime(1970, 1, 1, tzinfo=timezone.utc)
-    end = day_start_utc(date.fromisoformat(to_date) + timedelta(days=1)) if to_date else datetime(2100, 1, 1, tzinfo=timezone.utc)
+    start, end = _window_bounds(from_date, to_date)
     return repo.count_between(public, start, end, source=source, grain=grain)
 
 
@@ -283,12 +355,31 @@ def _heatmap_window(year: int | None) -> tuple[str, str]:
 
 
 def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = None) -> list[dict]:
-    """Per-local-day totals over the heatmap window."""
+    """Per-local-day totals over the heatmap window, folded in one SQL query."""
+    public = _public_user_id(user_id)
+    if not public:
+        return []
     from_date, to_date = _heatmap_window(year)
-    rows = list_for(
-        user_id, grain=GRAIN_DAY, source=source,
-        from_date=from_date, to_date=to_date, limit=1000000,
-    )
+    start, end = _window_bounds(from_date, to_date)
+    tz_name = _sql_tz_name()
+    if tz_name is None:
+        rows = repo.list_between(public, start, end, source=source, grain=GRAIN_DAY, limit=1000000)
+        return _rollup_daily([_entity_to_dto(row) for row in rows])
+    return [
+        {
+            "usage_date": usage_date.isoformat(),
+            "all_tokens": int(all_tokens or 0),
+            "cost": float(cost or 0.0),
+            "requests": int(requests or 0),
+            "cost_basis": cost_basis,
+        }
+        for usage_date, all_tokens, cost, requests, cost_basis
+        in repo.daily_totals_between(public, start, end, tz_name, source=source)
+    ]
+
+
+def _rollup_daily(rows: list[ModelUsageWindow]) -> list[dict]:
+    """In-Python daily rollup, kept for a database with no resolvable zone name."""
     by_day: dict[str, dict] = {}
     for row in rows:
         agg = by_day.setdefault(row.usage_date, {"all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set()})

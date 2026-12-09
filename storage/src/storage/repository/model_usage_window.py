@@ -2,6 +2,8 @@
 
 from datetime import datetime
 
+from sqlalchemy import Date
+from sqlalchemy import case as sa_case
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func as sa_func
 from sqlalchemy import select
@@ -17,6 +19,25 @@ _COUNTERS = (
     "cache_read_tokens",
     "cache_write_tokens",
     "requests",
+)
+
+# Columns the Bot Usage payload needs. Selecting only these skips ORM entity
+# hydration on the page's large reads (todo 4674).
+_PAYLOAD_COLUMNS = (
+    ModelUsageWindowEntity.window_start,
+    ModelUsageWindowEntity.grain,
+    ModelUsageWindowEntity.source,
+    ModelUsageWindowEntity.model,
+    ModelUsageWindowEntity.input_tokens,
+    ModelUsageWindowEntity.output_tokens,
+    ModelUsageWindowEntity.cache_write_tokens,
+    ModelUsageWindowEntity.cache_read_tokens,
+    ModelUsageWindowEntity.requests,
+    ModelUsageWindowEntity.duration_ms,
+    ModelUsageWindowEntity.throughput_tps,
+    ModelUsageWindowEntity.cost,
+    ModelUsageWindowEntity.cost_basis,
+    ModelUsageWindowEntity.updated_at,
 )
 
 _UPDATE_FIELDS = (
@@ -107,6 +128,78 @@ def list_between(user_id: str, start: datetime, end: datetime, source: str | Non
         rows = session.execute(query).scalars().all()
         session.expunge_all()
         return list(rows)
+
+
+def list_columns_between(user_id: str, start: datetime, end: datetime,
+                         source: str | None = None, grain: str | None = None,
+                         limit: int = 100000):
+    """Same window and order as `list_between`, but payload columns only.
+
+    Returns plain rows instead of ORM entities, so a large read never pays for
+    entity hydration (todo 4674).
+    """
+    with get_db() as session:
+        query = select(*_PAYLOAD_COLUMNS).where(
+            ModelUsageWindowEntity.user_id == user_id,
+            ModelUsageWindowEntity.window_start >= start,
+            ModelUsageWindowEntity.window_start < end,
+        )
+        if source:
+            query = query.where(ModelUsageWindowEntity.source == source)
+        if grain:
+            query = query.where(ModelUsageWindowEntity.grain == grain)
+        query = query.order_by(
+            ModelUsageWindowEntity.window_start.desc(),
+            ModelUsageWindowEntity.source.asc(),
+            ModelUsageWindowEntity.model.asc(),
+        ).limit(limit)
+        return list(session.execute(query).all())
+
+
+def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: str,
+                         source: str | None = None):
+    """Per-local-day token / cost / request sums for the day grain.
+
+    The local date comes from PostgreSQL (`timezone(tz_name, window_start)`),
+    so the daily rows are folded in one query instead of in Python (todo 4674).
+    `cost_basis` follows the same rule as `rollup_basis`: `unknown` wins, then
+    `estimated`, else `real`.
+    """
+    local_day = sa_func.cast(
+        sa_func.timezone(tz_name, ModelUsageWindowEntity.window_start), Date,
+    )
+    all_tokens = (
+        sa_func.coalesce(ModelUsageWindowEntity.input_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.output_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.cache_read_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.cache_write_tokens, 0)
+    )
+    clauses = [
+        ModelUsageWindowEntity.user_id == user_id,
+        ModelUsageWindowEntity.window_start >= start,
+        ModelUsageWindowEntity.window_start < end,
+        ModelUsageWindowEntity.grain == "day",
+    ]
+    if source:
+        clauses.append(ModelUsageWindowEntity.source == source)
+    query = (
+        select(
+            local_day.label("usage_date"),
+            sa_func.coalesce(sa_func.sum(all_tokens), 0).label("all_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cost), 0.0).label("cost"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.requests), 0).label("requests"),
+            sa_case(
+                (sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "unknown"), "unknown"),
+                (sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated"), "estimated"),
+                else_="real",
+            ).label("cost_basis"),
+        )
+        .where(*clauses)
+        .group_by(local_day)
+        .order_by(local_day)
+    )
+    with get_db() as session:
+        return list(session.execute(query).all())
 
 
 def count_between(user_id: str, start: datetime, end: datetime,
