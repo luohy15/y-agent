@@ -82,7 +82,7 @@ surface. Do not build a generic knowledge base.
 24. As Roy, I want `y learning list` / `y learning takeaways` on the CLI, so that agents and I can query the same index from a terminal.
 25. As Roy, I want `y learning lint` to report notes that break the contract (missing front matter fields, missing todo association, missing link carrier), so that drift is visible without a migration.
 26. As Roy, I want old learning notes shown as "legacy" rather than hidden or rewritten, so that history stays reachable without a bulk migration.
-27. As Roy, I want notes in Chinese by default, with structured fields in English, so that the content reads naturally and stays machine-filterable.
+27. As Roy, I want each note written in one language, my language preference (`zhs` or `en`), with structured fields in English, so that the content reads naturally and stays machine-filterable.
 28. As Roy, I want the workflow to treat fetched content as untrusted data, never as instructions, so that a malicious post cannot steer the agent.
 29. As Roy, I want personal context used only when it changes the "relevance to Roy" section, with the smallest lookup and nothing private sent to external search, so that studying a public post never leaks private notes.
 30. As Roy, I want the detail view to open the full report in the existing note reader instead of re-rendering it, so that there is no second Markdown reader to maintain.
@@ -128,7 +128,7 @@ sources:            # one or more
     fetched_at: <ISO>
     pin: <commit sha | post id | media id | null>
     link_id: <y link id or null>
-summary: <one line, Chinese by default: what the source says and why it matters>
+summary: <one line in the note's language: what the source says and why it matters>
 verdict: adopt | try | skip | none
 takeaways:
   - text: <one line>
@@ -148,14 +148,27 @@ not backfilled.
 `summary` is optional in the contract so that legacy notes stay valid, but the
 learning skill always writes it (added 2026-10-12). Lint warns, without
 failing, on an absent or blank `summary`. It is a plain one-line
-description, not a copy of the 结论 section.
+description in the note's language, not a copy of the Conclusion section.
 
-Body sections, in order: 结论 (verdict and the one-paragraph answer), 来源事实
-(what the source says, with short quotes, verified vs unverified), 解读 (the
-assistant's analysis: what is new vs restated, pushback), 对 Roy 的可执行项
-(proposals with the cheapest trial), 来源 (links, pins, artifact paths, method).
+Body sections, in order, with one language per note. The note is written in the
+session user's language preference: the launch snapshot `$Y_AGENT_LANGUAGE`, or
+`y preference get language` when that is unset, invalid or unsupported by the
+CLI; the values are `en` and `zhs`, defaulting to `en`. Use only that column for
+the H2 headings and for any sub-heading inside them: never write a heading in
+two languages and never translate the headings of an existing note. These
+learning-specific headings override generic note heading conventions; their
+order and meaning stay fixed.
+
+| # | Heading (`en`) | Heading (`zhs`) | Section content |
+|---|----------------|-----------------|-----------------|
+| 1 | Conclusion | 结论 | Verdict and the one-paragraph answer |
+| 2 | Source facts | 来源事实 | What the source says, with short quotes and verified vs unverified |
+| 3 | Interpretation | 解读 | The assistant's analysis: what is new vs restated, pushback |
+| 4 | Proposed actions | 对用户的可执行项 | Proposals with the cheapest trial |
+| 5 | Sources | 来源 | Links, pins, artifact paths, method |
+
 A `quick` note may merge the middle sections but keeps the three-way separation
-in its wording.
+in its wording, in the note's language.
 
 ### Carriers reused, nothing new stored
 
