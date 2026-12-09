@@ -8,6 +8,8 @@ import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
 import remarkStripComments from "../../utils/remarkStripComments";
 import { parseChatPrefix } from "../../utils/chatPrefix";
+import { splitHandoffMarkers } from "../../utils/handoffMarker";
+import HandoffTip from "./HandoffTip";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -188,7 +190,11 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   const [clamped, setClamped] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const prefixInfo = parseChatPrefix(content);
-  const displayContent = prefixInfo ? prefixInfo.cleanContent : content;
+  // The handoff markers render as a tip and are removed from the bubble only
+  // here: the stored message and the model-facing prompt keep them.
+  const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
+  const displayContent = cleanContent;
+  const hasBody = cleanContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || markers.length === 0;
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
@@ -198,19 +204,22 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   return (
     <div data-testid="message-user">
       <TimestampLine timestamp={timestamp} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
-      <div className="group relative bg-sol-base02 rounded px-2 py-1.5 -mx-2">
-        <CopyButton text={displayContent} className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100" />
-        <div className="flex items-baseline">
-          <span className="text-sol-base01 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
-          <div className="min-w-0 flex-1">
-            <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{displayContent}</div>
-            {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
-            {voice && voiceControl ? voiceControl(voice) : null}
-            <ChatMessageImages images={images} />
-            <ChatMessageFiles files={files} />
+      <HandoffTip markers={markers} />
+      {hasBody && (
+        <div className="group relative bg-sol-base02 rounded px-2 py-1.5 -mx-2">
+          <CopyButton text={displayContent} className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100" />
+          <div className="flex items-baseline">
+            <span className="text-sol-base01 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
+            <div className="min-w-0 flex-1">
+              <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{displayContent}</div>
+              {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
+              {voice && voiceControl ? voiceControl(voice) : null}
+              <ChatMessageImages images={images} />
+              <ChatMessageFiles files={files} />
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

@@ -62,6 +62,7 @@ import {
 } from "../utils/resolvedRange";
 import remarkStripComments from "../utils/remarkStripComments";
 import { parseLocalFileReference } from "../utils/localFileLinks";
+import { HANDOFF_MARKER_TOKENS, splitHandoffMarkers } from "../utils/handoffMarker";
 import { citationDomain, citationHostname } from "../components/citationDomain";
 import { artifactIcon } from "../components/panelCatalog";
 import { normalizeLinks } from "../components/citationLinks";
@@ -249,6 +250,13 @@ export const hostSdk = {
   citationDomain,
   citationHostname,
 
+  // utils/handoffMarker.ts (contract v38, todo 4673) — display-only split of
+  // the stored `[context-handoff-reminder]` / `[context-handoff-turn]` head into
+  // a tip plus the user's own text. The chat TOC labels an entry with its
+  // `cleanContent`, so the marker never shows up as a message title.
+  splitHandoffMarkers,
+  HANDOFF_MARKER_TOKENS,
+
   // exportImage.ts / messageExport.ts (contract v5, R2 + V2b) — PNG capture
   // primitive and its pure helpers; the view is supplied by the caller.
   exportElementToPng,
@@ -312,6 +320,7 @@ export type {
   GetPresentedContent,
 } from "../components/chat/ChatMessagePresentation";
 export type { ChatTurnListProps, ChatTurnMessage } from "../components/chat/ChatTurnList";
+export type { HandoffMarker, HandoffMarkerKind, HandoffSplit } from "../utils/handoffMarker";
 export type { ResolvedRangeLabelProps } from "../components/ResolvedRangeLabel";
 export type {
   FormatResolvedRangeOptions,

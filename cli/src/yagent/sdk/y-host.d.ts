@@ -805,6 +805,27 @@ declare module "@y/host" {
   // forbidden-tag list; the module keeps the shadow-root / forced-light wrapper.
   export function sanitizeEmailHtml(html: string): string;
 
+  // handoffMarker.ts (contract v38, todo 4673) — display-only split of a stored
+  // user message's `[context-handoff-reminder]` head (marker line, blank line,
+  // then the body) and its `[context-handoff-turn]` dispatch line. `markers`
+  // render as a tip, `cleanContent` is the user's own text; the stored message
+  // and the model-facing prompt are untouched. A message that does not match
+  // that shape returns no markers and the content unchanged.
+  export interface HandoffMarker {
+    kind: "reminder" | "turn";
+    /** Everything after the marker token on the stored line, verbatim. */
+    detail: string;
+  }
+  export interface HandoffSplit {
+    markers: HandoffMarker[];
+    cleanContent: string;
+  }
+  export const HANDOFF_MARKER_TOKENS: {
+    readonly reminder: "[context-handoff-reminder]";
+    readonly turn: "[context-handoff-turn]";
+  };
+  export function splitHandoffMarkers(content: string): HandoffSplit;
+
   // remarkStripComments.ts / localFileLinks.ts / citationDomain.ts /
   // citationLinks.ts (contract v5, R2) — markdown rendering helpers shared
   // with HostMessageView.

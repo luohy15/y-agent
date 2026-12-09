@@ -995,6 +995,14 @@ mode (`-i`) serves a human at a terminal.
   Plain sends prepend the same reminder without a trace line. Pending-batch
   deduplication remains; English correction strips both new leading reminders
   and historical trailing ones. No sender/reuse notice is persisted in the body.
+- The web transcript shows that shape as a tip, not as user prose (todo 4673).
+  The message presenter splits a leading `[context-handoff-reminder]` block
+  (marker line, blank line, then the body) and a `[context-handoff-turn]` line
+  off the bubble and renders one collapsed "context handed off" tip whose
+  expanded detail is the stored marker line. Detection is display-only and
+  purely string-based, so it also covers historical rows, while the stored
+  message, `y chat get`, the channel mirror and the assembled model request stay
+  byte-identical; a message that does not match that shape renders unchanged.
 - Existing-chat dispatches check the prospective target before accepting the
   message. A non-coordinator target needs `from_chat_id`; a `leader`/`manager`
   target is checked only when the sender is a human or manager dispatch
