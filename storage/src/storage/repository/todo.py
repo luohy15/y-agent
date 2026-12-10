@@ -76,6 +76,7 @@ def _entity_to_dto(entity: TodoEntity, *, include_history: bool = True) -> Todo:
         due_date=entity.due_date,
         sla_due_at=entity.sla_due_at,
         priority=entity.priority,
+        language=entity.language,
         pinned=bool(entity.pinned) if entity.pinned is not None else False,
         status=entity.status,
         handle_chat=entity.handle_chat,
@@ -114,6 +115,23 @@ def find_handle_state(user_id: int, todo_id: str) -> Tuple[Optional[str], Option
             if row is not None:
                 return row[0], row[1]
         return None, None
+
+
+def find_language(user_id: int, todo_id: str) -> Optional[str]:
+    """Return the stored per-task language for one todo without loading the row body.
+
+    Accepts the per-user todo_id (exact match wins) or the global_id. Returns the
+    raw column value so the caller owns the lenient normalization.
+    """
+    with get_db() as session:
+        tokens = [{"todo_id": todo_id}]
+        if todo_id:
+            tokens.append({"global_id": todo_id})
+        for token in tokens:
+            row = session.query(TodoEntity.language).filter_by(user_id=user_id, **token).first()
+            if row is not None:
+                return row[0]
+        return None
 
 
 class TodoList(list):
@@ -349,6 +367,7 @@ def save_todo(user_id: int, todo: Todo) -> Todo:
             due_date=todo.due_date,
             sla_due_at=todo.sla_due_at,
             priority=todo.priority,
+            language=todo.language,
             pinned=todo.pinned,
             status=todo.status,
             progress=todo.progress,

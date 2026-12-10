@@ -903,7 +903,7 @@ def _handoff_notice_text(user_id: int, chat: Chat, tokens: int, limit: int) -> s
     handoff = resume_gate.build_handoff(user_id, chat)
     trace = f" (trace {chat.trace_id})" if chat.trace_id else ""
     return notice_text.notice(
-        "handoff", user_pref_service.get_language(user_id),
+        "handoff", user_pref_service.resolve_trace_language(user_id, chat.trace_id),
         chat_id=chat.id, trace=trace, percent=f"{tokens / limit:.0%}",
         limit=f"{limit:,}", tokens=f"{tokens:,}", command=handoff["command"],
     )

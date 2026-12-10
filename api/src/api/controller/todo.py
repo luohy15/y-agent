@@ -26,6 +26,7 @@ class CreateTodoRequest(BaseModel):
     tags: Optional[List[str]] = None
     due_date: Optional[str] = None
     priority: Optional[str] = None
+    language: Optional[str] = None
 
 
 class UpdateTodoRequest(BaseModel):
@@ -38,6 +39,7 @@ class UpdateTodoRequest(BaseModel):
     due_date: Optional[str] = None
     priority: Optional[str] = None
     progress: Optional[str] = None
+    language: Optional[str] = None
     status: Optional[Literal["pending", "active", "awaiting", "completed", "deleted"]] = None
     awaiting: Optional[str] = None
     awaiting_until: Optional[str] = None
@@ -145,6 +147,7 @@ async def get_todo(request: Request, todo_id: str = Query(...)):
     todo_service.attach_next_wakeup(user_id, [todo])
     todo_service.attach_pending_release_waiter(user_id, [todo])
     todo_service.attach_runtime_evidence(user_id, [todo])
+    todo_service.attach_language(user_id, [todo])
     result = todo.to_dict()
     result["leader_claim"] = leader_claim_service.get_view(todo)
 
@@ -164,6 +167,7 @@ async def create_todo(req: CreateTodoRequest, request: Request):
         todo = todo_service.create_todo(
             user_id, req.name, desc=req.desc, tags=req.tags,
             due_date=req.due_date, priority=req.priority, sla=req.sla, pinned=req.pinned,
+            language=req.language,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -31,6 +31,11 @@ export interface TodoInfo {
   desc?: string;
   tags?: string[];
   priority?: string;
+  /** Optional per-task language: absent/null inherits the account preference. */
+  language?: string | null;
+  /** Read-only. Resolved language and where it came from (todo / account). */
+  effective_language?: string;
+  language_source?: string;
   due_date?: string;
   progress?: string;
   completed_at?: string;
@@ -55,6 +60,7 @@ export interface TodoPatch {
   priority?: string | null;
   due_date?: string | null;
   progress?: string | null;
+  language?: string | null;
 }
 
 interface TraceTodoDetailProps {
@@ -105,6 +111,8 @@ export function releaseSlotLabel(
 
 const STATUS_OPTIONS = ["pending", "active", "awaiting", "completed", "deleted"] as const;
 const PRIORITY_OPTIONS = ["none", "high", "medium", "low"] as const;
+/** Per-task language choices (todo 4687); "" inherits the account preference. */
+const LANGUAGE_OPTIONS = ["", "en", "zhs"] as const;
 
 const inputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-xs";
 
@@ -186,6 +194,14 @@ export default function TraceTodoDetail({
   const statusValue = patch.status ?? todoInfo.status ?? "pending";
   const descValue = patch.desc !== undefined ? (patch.desc ?? "") : (todoInfo.desc ?? "");
   const priorityValue = patch.priority !== undefined ? (patch.priority ?? "") : (todoInfo.priority ?? "");
+  const languageValue = patch.language !== undefined ? (patch.language ?? "") : (todoInfo.language ?? "");
+  // "" inherits the account preference; the account value is only on the payload
+  // when it is the current source, so the hint omits the number otherwise.
+  const languageAccountValue = todoInfo.language_source === "account" ? (todoInfo.effective_language ?? "") : "";
+  const languageLabel = languageValue
+    ? t("todoDetail.languageSourceTodo")
+    : t("todoDetail.languageSourceAccount");
+  const languageEffective = languageValue || languageAccountValue;
   const dueValue = patch.due_date !== undefined ? (patch.due_date ?? "") : (todoInfo.due_date ?? "");
   const tagsValue: string[] = patch.tags !== undefined ? (patch.tags ?? []) : (todoInfo.tags ?? []);
   const progressValue = patch.progress !== undefined ? (patch.progress ?? "") : (todoInfo.progress ?? "");
@@ -234,6 +250,15 @@ export default function TraceTodoDetail({
       const next = { ...p };
       if (v === todoInfo.status) delete next.status;
       else next.status = v;
+      return next;
+    });
+  };
+  const handleLanguage = (v: string) => {
+    setPatch((p) => {
+      const next = { ...p };
+      const orig = todoInfo.language ?? null;
+      if ((v || null) === orig) delete next.language;
+      else next.language = v || null;
       return next;
     });
   };
@@ -335,6 +360,23 @@ export default function TraceTodoDetail({
                     <option key={p} value={p}>{priorityLabel(p, language)}</option>
                   ))}
                 </select>
+
+                <span className="text-sol-base01 pt-1">{t("todoDetail.language")}</span>
+                <div className="flex items-center gap-1 min-w-0">
+                  <select
+                    value={languageValue}
+                    onChange={(e) => handleLanguage(e.target.value)}
+                    className={`${inputClass} shrink-0`}
+                  >
+                    <option value="">{t("todoDetail.languageInherit")}</option>
+                    {LANGUAGE_OPTIONS.filter((v) => v).map((v) => (
+                      <option key={v} value={v}>{v}</option>
+                    ))}
+                  </select>
+                  <span className="text-[0.6rem] text-sol-base01 truncate">
+                    {languageEffective ? `${languageEffective} (${languageLabel})` : `(${languageLabel})`}
+                  </span>
+                </div>
 
                 <span className="text-sol-base01 pt-1">{t("todoDetail.due")}</span>
                 <div className="flex items-center gap-1">

@@ -14,7 +14,9 @@ from yagent.tag_option import resolve_tags
               help='New tags: repeat -t and/or comma-separate; replaces the whole set '
                    '(e.g. -t cli -t "agent-config,tags"); -t "" clears all tags')
 @click.option('--progress', default=None, help='Progress note')
-def todo_update(todo_id, name, desc, due, priority, tags, progress):
+@click.option('--language', default=None, type=click.Choice(['en', 'zhs', 'default']),
+              help='Language for this task; default clears it back to the account preference')
+def todo_update(todo_id, name, desc, due, priority, tags, progress, language):
     """Update a todo. Use `y todo status <id> awaiting|active` for inbox transitions."""
     body = {"todo_id": todo_id}
     if name is not None:
@@ -30,6 +32,8 @@ def todo_update(todo_id, name, desc, due, priority, tags, progress):
         body["tags"] = resolved_tags
     if progress is not None:
         body["progress"] = progress
+    if language is not None:
+        body["language"] = None if language == "default" else language
 
     if len(body) == 1:
         click.echo("No fields to update")

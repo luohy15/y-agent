@@ -182,9 +182,10 @@ def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int) ->
         return _fault_detail(reason, chat_id, outcome, error_text, language), chat_id, False
 
     try:
-        # Resolve the owner's language before the lock; the recheck closure
-        # reads it without another query.
-        language = user_pref_service.get_language(user_id)
+        # Resolve the trace's effective language before the lock; the recheck
+        # closure reads it without another query. The row's own task language
+        # (todo 4687) wins over the owner's account preference.
+        language = user_pref_service.resolve_language(user_id, todo.language)
         _todo, changed = todo_service.claim_fault(
             user_id, todo_id, expected_updated_at_unix=todo.updated_at_unix, recheck=recheck,
             language=language,

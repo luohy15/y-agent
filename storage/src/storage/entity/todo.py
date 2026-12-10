@@ -20,6 +20,10 @@ class TodoEntity(Base, BaseEntity):
     due_date = Column(String, nullable=True)
     sla_due_at = Column(String(10), nullable=True)
     priority = Column(String, nullable=True)
+    # Optional per-task language (todo 4687); NULL inherits the owner's
+    # `user_preference.language`. Plaintext: the worker and notice path read it
+    # without the owner's key, like `status` / `priority`.
+    language = Column(String, nullable=True)
     status = Column(String, nullable=False, default="pending")
     handle_chat = Column(String, nullable=True)
     machine_wait = Column(JSON, nullable=True)

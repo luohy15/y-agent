@@ -64,6 +64,10 @@ def todo_get(todo_id):
         until = utc_to_local(datetime.fromtimestamp(wait['until'] / 1000, tz=timezone.utc).isoformat())
         click.echo(f"Waiting:   {wait['on']} until {until} (chat {wait['chat_id']})")
     click.echo(f"Priority:  {todo.get('priority') or '-'}")
+    effective = todo.get('effective_language')
+    if effective:
+        source = "this todo" if todo.get('language_source') == 'todo' else "account preference"
+        click.echo(f"Language:  {effective} ({source})")
     click.echo(f"Due:       {todo.get('due_date') or '-'}")
     click.echo(f"Pinned:    {bool(todo.get('pinned'))}")
     click.echo(f"SLA:       {sla_label(todo)}")

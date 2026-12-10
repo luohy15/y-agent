@@ -13,9 +13,11 @@ from yagent.tag_option import resolve_tags
               help='Tags: repeat -t and/or comma-separate (e.g. -t cli -t "agent-config,tags")')
 @click.option('--sla', default=None, help='Completion promise: Nd, Nw or YYYY-MM-DD (at most 14 days)')
 @click.option('--pin', is_flag=True, help='Create a long-term goal without an SLA')
+@click.option('--language', default=None, type=click.Choice(['en', 'zhs', 'default']),
+              help='Language for this task (default: inherit the account preference)')
 @click.option('--activate', is_flag=True, help='Create the todo already active')
 @click.option('--quiet', '-q', is_flag=True, help='Print only the new todo ID (for ID=$(y todo add ...))')
-def todo_add(name, desc, due, priority, tags, activate, quiet, sla, pin):
+def todo_add(name, desc, due, priority, tags, activate, quiet, sla, pin, language):
     """Add a new todo."""
     if pin and sla is not None:
         raise click.UsageError("--pin cannot be combined with --sla")
@@ -28,6 +30,8 @@ def todo_add(name, desc, due, priority, tags, activate, quiet, sla, pin):
         body["due_date"] = due
     if priority is not None:
         body["priority"] = priority
+    if language is not None and language != "default":
+        body["language"] = language
     resolved_tags = resolve_tags(tags)
     if resolved_tags is not None:
         body["tags"] = resolved_tags

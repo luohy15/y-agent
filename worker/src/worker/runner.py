@@ -16,8 +16,8 @@ from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
 from storage.service.user_preference import (
     DEFAULT_LANGUAGE,
-    get_language,
     normalize_language,
+    resolve_trace_language,
 )
 
 import agent.config as agent_config
@@ -1191,12 +1191,17 @@ def language_directive(language: str) -> str:
     return LANGUAGE_DIRECTIVES.get(resolved, LANGUAGE_DIRECTIVES[DEFAULT_LANGUAGE])
 
 
-def session_language(user_id: int) -> str:
-    """Owner's effective language for this launch, defaulting on any read fault."""
+def session_language(user_id: int, trace_id: str = None) -> str:
+    """Effective language for this launch, defaulting on any read fault.
+
+    The chat's trace todo may carry its own language (todo 4687); otherwise the
+    owner's account preference applies. Resolution lives in
+    `storage.service.user_preference`, so launch, notices and CLI/UI agree.
+    """
     try:
-        return normalize_language(get_language(user_id))
+        return resolve_trace_language(user_id, trace_id)
     except Exception:
-        logger.exception("session_language: preference read failed for user {}", user_id)
+        logger.exception("session_language: language read failed for user {}", user_id)
         return DEFAULT_LANGUAGE
 
 
@@ -1818,9 +1823,10 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         logger.error("No user message found in chat {}", chat_id)
         return
 
-    # Every launch carries the chat owner's language so new text from this turn
-    # follows their preference even when the node login belongs to someone else.
-    apply_session_language(params, session_language(user_id))
+    # Every launch carries the chat's effective language so new text from this turn
+    # follows the task's own language, else the owner's preference, even when the
+    # node login belongs to someone else.
+    apply_session_language(params, session_language(user_id, trace_id))
 
     # Set work_dir early
     cwd = params["cwd"]

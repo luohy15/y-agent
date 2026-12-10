@@ -158,9 +158,14 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
     todo_map = find_todos_by_ids(user_id, [trace_id])
     todo = todo_map.get(trace_id)
     if todo:
-        from storage.service.todo import attach_next_wakeup, attach_pending_release_waiter
+        from storage.service.todo import (
+            attach_language,
+            attach_next_wakeup,
+            attach_pending_release_waiter,
+        )
         attach_next_wakeup(user_id, [todo])
         attach_pending_release_waiter(user_id, [todo])
+        attach_language(user_id, [todo])
         open_chat = resolve_open_chat(
             find_chats_by_trace_id(user_id, trace_id), todo.handle_chat, todo.status)
         todo_info = {
@@ -170,6 +175,9 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             "desc": todo.desc,
             "tags": todo.tags,
             "priority": todo.priority,
+            "language": todo.language,
+            "effective_language": todo.effective_language,
+            "language_source": todo.language_source,
             "due_date": todo.due_date,
             "progress": todo.progress,
             "handle_chat": todo.handle_chat,

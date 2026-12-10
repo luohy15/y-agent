@@ -140,6 +140,21 @@ def attach_runtime_evidence(user_id: int, todos: List[Todo], now_ms: Optional[in
         )
 
 
+def attach_language(user_id: int, todos: List[Todo]) -> None:
+    """Set `effective_language` / `language_source` for display (todo 4687).
+
+    One account read per request; each row's stored task language is already on
+    the DTO, so no per-todo query is needed. This does not write the todo.
+    """
+    account = user_pref_service.get_language(user_id)
+    for todo in todos:
+        description = user_pref_service.describe_language(
+            user_id, todo.language, account_language=account,
+        )
+        todo.effective_language = description.language
+        todo.language_source = description.source
+
+
 def find_todos_by_ids(user_id: int, todo_ids: List[str]) -> dict:
     """Return {todo_id: Todo} for owner-scoped tag hydration."""
     return todo_repo.find_todos_by_ids(user_id, todo_ids)
@@ -165,9 +180,11 @@ def create_todo(
     priority: Optional[str] = None,
     sla: Optional[str] = None,
     pinned: bool = False,
+    language: Optional[str] = None,
 ) -> Todo:
     if pinned and sla is not None:
         raise ValueError("A pinned long-term goal takes no SLA")
+    task_language = user_pref_service.normalize_task_language(language)
     sla_due_at = None if pinned else resolve_sla(sla, priority, local_today())
     # Find smallest available positive integer ID for this user
     existing_ids = todo_repo.get_all_todo_ids(user_id)
@@ -193,6 +210,7 @@ def create_todo(
             tags=tags,
             due_date=due_date,
             priority=priority,
+            language=task_language,
             status="pending",
             pinned=pinned,
             sla_due_at=sla_due_at,
@@ -358,7 +376,9 @@ def _maybe_notice(user_id: int, todo_id: str, todo: Optional[Todo], entered: boo
                   language: Optional[str] = None) -> Optional[Todo]:
     if todo and entered:
         try:
-            lang = language or user_pref_service.get_language(user_id)
+            # The mutated row's own task language wins, else the owner's account
+            # preference (todo 4687); the notice follows the task it is about.
+            lang = language or user_pref_service.resolve_language(user_id, todo.language)
             result = gateway_service.send(user_id, awaiting_notice_text(todo, extra, lang))
             if not result.ok:
                 logger.warning(
@@ -387,11 +407,14 @@ def _mutate_transition(user_id: int, todo_id: str, mutate, *, lock_tags: bool = 
 
 
 def update_todo(user_id: int, todo_id: str, **fields) -> Optional[Todo]:
-    allowed = {"name", "desc", "tags", "due_date", "priority", "progress", "status"}
+    allowed = {"name", "desc", "tags", "due_date", "priority", "progress", "status", "language"}
     unknown = fields.keys() - allowed - LEGACY_AWAITING_FIELDS
     if unknown:
         raise ValueError("Unknown todo fields")
     _legacy_awaiting_rejected(fields)
+    if "language" in fields:
+        # `default` / empty clears it back to inheriting the account preference.
+        fields["language"] = user_pref_service.normalize_task_language(fields["language"])
 
     def apply(session, row):
         return _transition_locked(session, row, fields)
@@ -600,11 +623,11 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
     never read back from a persisted reason field. Only an `active` row with
     the expected `updated_at_unix` is eligible, so intervening progress/status
     writes invalidate a stale claim attempt before `recheck` even runs.
-    `language` lets the caller resolve the owner's preference once outside the
-    lock (its fault sentences already use that language); omitted, it is read
-    here.
+    `language` lets the caller resolve the trace's effective language once
+    outside the lock (its fault sentences already use that language); omitted,
+    this trace's task language or the owner's preference is read here.
     """
-    language = language or user_pref_service.get_language(user_id)
+    language = language or user_pref_service.resolve_trace_language(user_id, todo_id)
     claimed = {}
 
     def apply(session, row):

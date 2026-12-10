@@ -42,6 +42,12 @@ class Todo:
     due_date: Optional[str] = None
     sla_due_at: Optional[str] = None
     priority: Optional[str] = None
+    # Optional per-task language (todo 4687). NULL inherits the owner preference.
+    language: Optional[str] = None
+    # Read-only display metadata filled by `storage.service.todo.attach_language`:
+    # the resolved value and where it came from (`todo` / `account`).
+    effective_language: Optional[str] = None
+    language_source: Optional[str] = None
     pinned: bool = False
     status: str = "pending"
     handle_chat: Optional[str] = None
@@ -76,6 +82,7 @@ class Todo:
             due_date=data.get('due_date'),
             sla_due_at=data.get('sla_due_at'),
             priority=data.get('priority'),
+            language=data.get('language'),
             pinned=data.get('pinned', False),
             status=data.get('status', 'pending'),
             handle_chat=data.get('handle_chat'),
@@ -120,6 +127,12 @@ class Todo:
             result['due_date'] = self.due_date
         if self.priority is not None:
             result['priority'] = self.priority
+        if self.language is not None:
+            result['language'] = self.language
+        if self.effective_language is not None:
+            result['effective_language'] = self.effective_language
+        if self.language_source is not None:
+            result['language_source'] = self.language_source
         if self.progress is not None:
             result['progress'] = self.progress
         if self.completed_at is not None:

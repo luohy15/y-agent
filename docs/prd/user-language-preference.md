@@ -63,6 +63,18 @@ they follow the repository convention rather than a personal preference. The
 parent-chat death dispatch also stays English: it is agent-to-agent evidence,
 not user-facing text.
 
+A todo may also carry its own language, `todo.language` (`en|zhs`, NULL =
+inherit), so one task can be written in a different language than the account
+without a global switch. The order is stated once, in
+`storage.service.user_preference.resolve_language`: the todo's own language,
+else the owner's `user_preference.language`, else `en`; `resolve_trace_language`
+adds the todo lookup so every launch, notice and CLI/UI surface uses the same
+function. Inheritance is a launch-boundary act: the worker resolves the todo
+behind the chat's trace and exports it as `Y_AGENT_LANGUAGE` with the usual
+directive on every launch, fresh or resume, so a dispatched child inherits
+without a dispatch flag. A change never rewrites stored text and applies only
+to text written after it.
+
 ## User Stories
 
 1. As a user, I want my stored todo fields written in the language I read, so
@@ -101,6 +113,13 @@ not user-facing text.
     every message addressed to me follows one preference.
 15. As a maintainer, I want module UI to consume one host i18n hook, so that
     catalogs are not duplicated per module and the fallback stays consistent.
+16. As a user, I want one task written in a different language than my account,
+    so that I do not have to switch the global preference for a single piece of
+    work.
+17. As a user, I want to see a todo's effective language and where it came from,
+    so that I can tell whether it inherits or overrides my account preference.
+18. As a session dispatched on a task, I want the task's language at launch, so
+    that my new text matches the task without a dispatch-side flag.
 
 ## Implementation Decisions
 
@@ -218,6 +237,33 @@ not user-facing text.
   A module that ships `label_zhs` needs the host build that accepts the field
   deployed first; against an older host the extra publish field is ignored and
   the shell falls back to the catalog or the English label.
+- **Task language (todo 4687)**: `todo.language` is a nullable plaintext column
+  (`en|zhs`, NULL = inherit), added by the additive
+  `migration/4687_todo_language.sql`. It is not in the
+  `storage/crypto/fields.py` `TodoEntity` field tuple, because the worker and
+  the notice path read it without the owner's key, like `status` / `priority`.
+  `normalize_task_language` accepts the closed set plus the legacy `zh`, turns
+  `default` / empty / NULL into inherit, and rejects an unknown write; an
+  unknown stored value reads as inherit (inert). `resolve_language`,
+  `describe_language`, `resolve_trace_language` and `normalize_task_language`
+  are the only home for the resolution order; no surface re-implements it or
+  reads the account preference beside them. The launch boundary resolves the
+  trace's todo, so an inherited value reaches every backend and a dispatched
+  child with no dispatch-side change. The notice path follows the mutated row:
+  the awaiting notice, `claim_fault` callers (the liveness watchdog and death
+  delivery) and the handoff DM resolve the task language of their trace, while
+  notices to a different recipient keep their own account resolution (share,
+  Telegram/WeChat route, reminder, routine failure, SLA digest). Boundaries: a
+  running turn and the `name` / `desc` typed in the same write stay as written;
+  other todos and other recipients are unaffected; the web chrome follows the
+  signed-in viewer's account preference and only generated text follows the
+  task.
+- **Task-language entry points**: `y todo add|update --language
+  en|zhs|default` (write), `y todo get` prints `Language: <effective>
+  (<source>)`, and the host-owned todo detail select offers an inherit option
+  plus a source hint. `/api/todo` create/update accept `language`;
+  `/api/todo/detail` and `/api/trace/chats` emit `language`,
+  `effective_language` and `language_source`.
 
 ## Testing Decisions
 
@@ -250,6 +296,14 @@ not user-facing text.
   a new awaiting DM uses `【进度】`; a 200-CJK-character `--note` arrives whole.
 - Module checks: `y module publish todo` and `y module publish chat` succeed
   against the live v36 host and report `min_host_version 36`.
+- Task-language checks: pure assertions cover the resolution order and the
+  notice heading (`resolve_language` with a task value, with NULL, and with an
+  unknown stored value; `describe_language` source), and launch inheritance
+  (`apply_session_language` with `zhs`; `session_language` returns the resolved
+  trace value and `en` when the read raises). One real dispatch per value is the
+  deployment check: a new child on a `zhs` task reports `zhs`, and after
+  clearing the task language it reports `en`. Web checks stay the typecheck /
+  test suite plus catalog key and placeholder parity between `en` and `zhs`.
 
 ## Manual Acceptance
 
@@ -268,6 +322,11 @@ not user-facing text.
 
 - Localizing the remaining module panels (finance, rss, note, dev, english and
   the others), skills' own hardcoded text, and public or logged-out chrome.
+- Inline backends (`perplexity`, `openai`, `xai_web`, `xai_x`): they have no
+  launch env and return search results, not session text.
+- A task-level language for the web chrome itself: the chrome follows the
+  signed-in viewer's account preference, and only generated text follows the
+  task language.
 - Translating stored todo text, other users' rows, or shared content.
 - A schema or migration change, a second record/notice language key, free-form
   language values, or an i18n npm dependency with its own runtime.
