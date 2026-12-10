@@ -38,6 +38,22 @@ def get_preference(user_id: int, key: str) -> Optional[UserPreference]:
         return _entity_to_dto(row) if row else None
 
 
+def get_preferences(user_id: int, keys: list[str]) -> dict[str, UserPreference]:
+    unique_keys = list(dict.fromkeys(k for k in keys if k))
+    if not unique_keys:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(UserPreferenceEntity)
+            .filter(
+                UserPreferenceEntity.user_id == user_id,
+                UserPreferenceEntity.key.in_(unique_keys),
+            )
+            .all()
+        )
+        return {row.key: _entity_to_dto(row) for row in rows}
+
+
 def upsert_preference(
     user_id: int,
     key: str,

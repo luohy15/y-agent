@@ -33,11 +33,29 @@ fi
 
 echo "Deploying static files to S3 bucket: $WEB_BUCKET_NAME"
 
-# Sync files to S3
+# Sync hashed assets first (immutable, no --delete yet so in-flight visitors
+# on the previous index.html still resolve old chunks during rollout).
+if [ -d "$STATIC_DIR/assets" ]; then
+    aws s3 sync "$STATIC_DIR/assets" "s3://$WEB_BUCKET_NAME/assets" \
+        $PROFILE_FLAG \
+        --cache-control "public, max-age=31536000, immutable"
+fi
+
+# Sync root static files (index.html, manifest.json, favicons, etc.) with
+# revalidation so deploys take effect immediately.
 aws s3 sync "$STATIC_DIR" "s3://$WEB_BUCKET_NAME" \
     $PROFILE_FLAG \
     --delete \
-    --cache-control "public, max-age=3600"
+    --exclude "assets/*" \
+    --cache-control "public, max-age=0, must-revalidate"
+
+# Prune obsolete hashed assets now that index.html references the new build.
+if [ -d "$STATIC_DIR/assets" ]; then
+    aws s3 sync "$STATIC_DIR/assets" "s3://$WEB_BUCKET_NAME/assets" \
+        $PROFILE_FLAG \
+        --delete \
+        --cache-control "public, max-age=31536000, immutable"
+fi
 
 echo "Static files deployed successfully!"
 

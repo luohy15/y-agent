@@ -7,6 +7,7 @@
 import type { ComponentType } from "react";
 import { API, authFetch } from "../api";
 import { HOST_CONTRACT_VERSION } from "./contract";
+import { ensureLazyExternals } from "./lazyExternals";
 
 export interface ArtifactVersionRef {
   version_id: string;
@@ -130,6 +131,16 @@ async function fetchAndVerify(url: string, expectedSha256: string): Promise<Load
   const digest = toHex(await globalThis.crypto.subtle.digest("SHA-256", bytes));
   if (digest !== (expectedSha256 ?? "").trim().toLowerCase()) {
     throw new ArtifactLoadError("integrity", "Bundle failed integrity check (sha256 mismatch).");
+  }
+
+  const source = new TextDecoder().decode(bytes);
+  try {
+    await ensureLazyExternals(source);
+  } catch (err) {
+    throw new ArtifactLoadError(
+      "fetch",
+      `Could not load required host runtime library: ${(err as Error).message ?? err}`,
+    );
   }
 
   const blob = new Blob([bytes], { type: "text/javascript" });

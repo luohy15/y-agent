@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { API, authFetch, getToken } from "../api";
+import { dropPreloadedPreference, fetchUserPreference } from "./userPreferenceBatch";
 import {
   ACTIVITY_BAR_PINNED_MODULES_KEY,
   normalizePinnedSlugs,
@@ -27,12 +28,11 @@ function preferenceKey(identity: string): string {
 }
 
 async function fetchPinnedSlugs(): Promise<string[]> {
-  const res = await authFetch(`${API}/api/user-preference?key=${encodeURIComponent(ACTIVITY_BAR_PINNED_MODULES_KEY)}`);
+  const res = await fetchUserPreference(ACTIVITY_BAR_PINNED_MODULES_KEY);
   if (!res.ok) {
     throw new Error(`activity bar visibility load failed (${res.status})`);
   }
-  const data = (await res.json()) as PreferenceResponse;
-  return normalizePinnedSlugs(data?.value);
+  return normalizePinnedSlugs(res.data?.value);
 }
 
 /**
@@ -94,6 +94,7 @@ export function useActivityBarVisibility(identity: string | null): ActivityBarVi
       : null;
 
   const write = useCallback(async (target: string[], forIdentity: string) => {
+    dropPreloadedPreference(ACTIVITY_BAR_PINNED_MODULES_KEY);
     inFlightRef.current = true;
     savingRef.current = true;
     setSaving(true);

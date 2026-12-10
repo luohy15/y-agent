@@ -5,6 +5,8 @@ maintainer email and the named account.
 """
 
 import os
+import threading
+import time
 
 from loguru import logger
 
@@ -13,6 +15,15 @@ from storage.repository import user_access as access_repo
 
 ROLLOUT_EMAIL = "roy.luo@alphavantage.co"
 _MAINTAINER_ENV = "Y_AGENT_MODULE_MAINTAINER_USER_ID"
+_MAINTAINER_CACHE_TTL_SECONDS = 60.0
+_maintainer_cache_lock = threading.Lock()
+_maintainer_cache: dict[str, tuple[float, dict]] = {}
+
+
+def _clear_maintainer_cache() -> None:
+    """Clear the process-local maintainer TTL cache (for test isolation)."""
+    with _maintainer_cache_lock:
+        _maintainer_cache.clear()
 
 
 def normalize_email(email: str) -> str:
@@ -24,31 +35,46 @@ def resolve_maintainer() -> dict:
 
     The configured value may be a public user id or an email. Unset,
     unknown, or an account with no email means there is no maintainer.
+    Non-empty resolved records are cached in-process per configured env
+    value for 60s; empty or failed lookups are never cached.
     """
     configured = os.environ.get(_MAINTAINER_ENV, "").strip()
     empty = {"internal_id": None, "email": None, "public_id": None}
     if not configured:
         return empty
+
+    now = time.monotonic()
+    with _maintainer_cache_lock:
+        cached = _maintainer_cache.get(configured)
+        if cached is not None and now - cached[0] < _MAINTAINER_CACHE_TTL_SECONDS:
+            return dict(cached[1])
+
     try:
         if "@" in configured:
             email = normalize_email(configured)
             user = user_repo.get_user_by_normalized_email(email)
-            return {
+            result = {
                 "internal_id": user.id if user else None,
                 "email": email,
                 "public_id": user.user_id if user else None,
             }
-        user = user_repo.get_user_by_user_id(configured)
+        else:
+            user = user_repo.get_user_by_user_id(configured)
+            if not user or not user.email:
+                return empty
+            result = {
+                "internal_id": user.id,
+                "email": normalize_email(user.email),
+                "public_id": user.user_id,
+            }
     except Exception:
         logger.exception("maintainer resolution failed")
         return empty
-    if not user or not user.email:
-        return empty
-    return {
-        "internal_id": user.id,
-        "email": normalize_email(user.email),
-        "public_id": user.user_id,
-    }
+
+    if result["internal_id"] is not None and result["email"]:
+        with _maintainer_cache_lock:
+            _maintainer_cache[configured] = (time.monotonic(), dict(result))
+    return result
 
 
 def _maintainer_email() -> str | None:

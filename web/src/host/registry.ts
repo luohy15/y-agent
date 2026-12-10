@@ -16,12 +16,13 @@ import * as ReactDOMClient from "react-dom/client";
 import * as JsxRuntime from "react/jsx-runtime";
 import * as SWR from "swr";
 import * as SWRInfinite from "swr/infinite";
-import * as Recharts from "recharts";
-import * as LightweightCharts from "lightweight-charts";
 import * as ReactMarkdown from "react-markdown";
 import * as RemarkGfm from "remark-gfm";
 import { EXTERNALS, HOST_CONTRACT_VERSION } from "./contract";
+import { ensureLazyExternals, LAZY_EXTERNAL_SPECIFIERS } from "./lazyExternals";
 import { hostSdk } from "./sdk";
+
+export { ensureLazyExternals };
 
 export interface HostRegistry {
   version: number;
@@ -46,8 +47,8 @@ function asModule(ns: Record<string, unknown>): Record<string, unknown> {
   return { ...ns, __esModule: true, default: ns.default ?? ns };
 }
 
-// Every external except `@y/host`: modules render through the same React
-// instance as the host.
+// Every external except `@y/host` and the lazy chart externals below: modules
+// render through the same React instance as the host.
 const renderingExternals: Record<string, unknown> = {
   react: asModule(React as unknown as Record<string, unknown>),
   "react-dom": asModule(ReactDOM as unknown as Record<string, unknown>),
@@ -55,8 +56,6 @@ const renderingExternals: Record<string, unknown> = {
   "react/jsx-runtime": asModule(JsxRuntime as unknown as Record<string, unknown>),
   swr: asModule(SWR as unknown as Record<string, unknown>),
   "swr/infinite": asModule(SWRInfinite as unknown as Record<string, unknown>),
-  recharts: asModule(Recharts as unknown as Record<string, unknown>),
-  "lightweight-charts": asModule(LightweightCharts as unknown as Record<string, unknown>),
   "react-markdown": asModule(ReactMarkdown as unknown as Record<string, unknown>),
   "remark-gfm": asModule(RemarkGfm as unknown as Record<string, unknown>),
 };
@@ -71,7 +70,9 @@ export function installHostRegistry(sdk: object = hostSdk): void {
 
   // Guards against `contract.json` drifting from what is actually registered
   // above (e.g. a new external added to one but not the other).
-  const missing = EXTERNALS.filter((specifier) => !(specifier in modules));
+  const missing = EXTERNALS.filter(
+    (specifier) => !(specifier in modules) && !LAZY_EXTERNAL_SPECIFIERS.includes(specifier),
+  );
   if (missing.length) {
     throw new Error(`[host-registry] no module registered for externals: ${missing.join(", ")}`);
   }

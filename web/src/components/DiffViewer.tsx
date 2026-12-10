@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback } from "react";
-import { PatchDiff } from "@pierre/diffs/react";
+import { LazyPatchDiff as PatchDiff } from "./lazyHeavy";
 import { API, authFetch } from "../api";
 import { useI18n } from "../i18n";
 import { useDiffWrap } from "../hooks/useDiffWrap";

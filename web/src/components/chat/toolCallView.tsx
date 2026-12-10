@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { PatchDiff } from "@pierre/diffs/react";
+import { LazyPatchDiff as PatchDiff } from "../lazyHeavy";
 
 export interface PresentedContentState {
   status: "loading" | "loaded" | "error";

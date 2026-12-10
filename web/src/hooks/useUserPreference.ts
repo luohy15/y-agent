@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, authFetch } from "../api";
+import { dropPreloadedPreference, fetchUserPreference } from "./userPreferenceBatch";
 
 export type SyncStatus =
   | "idle"
@@ -170,6 +171,7 @@ export function useUserPreference<T>(
   const setValue = useCallback(
     (value: T | null) => {
       if (!enabledRef.current) return;
+      dropPreloadedPreference(keyRef.current);
       pendingRef.current = { value };
       clearTimer();
       timerRef.current = window.setTimeout(() => {
@@ -201,16 +203,14 @@ export function useUserPreference<T>(
     setLoaded(false);
     (async () => {
       try {
-        const res = await authFetch(
-          `${API}/api/user-preference?key=${encodeURIComponent(key)}`,
-        );
+        const res = await fetchUserPreference(key);
         if (cancelled) return;
         if (!res.ok) {
           setStatus("error");
           setLoaded(true);
           return;
         }
-        const data = await res.json();
+        const data = res.data;
         if (cancelled) return;
         // A missing row reports no `updated_at_unix`; revision 0 means "no row".
         revisionRef.current = revisionFrom(data) ?? 0;

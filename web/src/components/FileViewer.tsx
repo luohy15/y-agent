@@ -1,9 +1,13 @@
 import { useEffect, useState, useCallback } from "react";
 import { API } from "../api";
 import { useI18n } from "../i18n";
-import DiffViewer from "./DiffViewer";
-import TraceView, { type TraceChatsResponse, type TraceNote } from "./TraceView";
-import ArtifactView, { type ArtifactMode, type ArtifactType } from "./ArtifactView";
+import type { TraceChatsResponse, TraceNote } from "./TraceView";
+import type { ArtifactMode, ArtifactType } from "./ArtifactView";
+import {
+  LazyArtifactView as ArtifactView,
+  LazyDiffViewer as DiffViewer,
+  LazyTraceView as TraceView,
+} from "./lazyHeavy";
 import ArtifactMount from "../host/ArtifactMount";
 import {
   artifactLabel as uiArtifactLabel,

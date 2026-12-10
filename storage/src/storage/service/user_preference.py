@@ -10,6 +10,10 @@ def get_preference(user_id: int, key: str) -> Optional[UserPreference]:
     return user_pref_repo.get_preference(user_id, key)
 
 
+def get_preferences(user_id: int, keys: list[str]) -> dict[str, UserPreference]:
+    return user_pref_repo.get_preferences(user_id, keys)
+
+
 def upsert_preference(
     user_id: int,
     key: str,

@@ -3,7 +3,7 @@ import { useParams } from "react-router";
 import useSWR from "swr";
 import { useAuth } from "./hooks/useAuth";
 import { useUserPreference } from "./hooks/useUserPreference";
-import { API, authFetch, jsonFetcher } from "./api";
+import { API, jsonFetcher } from "./api";
 import ChatFallbackView from "./components/ChatFallbackView";
 import GoogleSignInButton from "./components/GoogleSignInButton";
 import FileViewer from "./components/FileViewer";
@@ -98,6 +98,8 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { useI18n } from "./i18n";
 import type { ArtifactType } from "./components/ArtifactView";
 import ArtifactMount from "./host/ArtifactMount";
+import { loadArtifact } from "./host/loader";
+import { installHostRegistry } from "./host/registry";
 import {
   artifactSlugFromPanel,
   artifactSlugFromTab,
@@ -122,6 +124,10 @@ import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
 import { applyHostWorkspaceOpen, applyModuleOpenView, mergeModuleOpenViewIntent, resolveModuleOpenView } from "./utils/moduleOpenView";
 import { CONTENT_DRAWER_BODY_CLASS, LeftContentDrawer, mobileContentSurface, RightContentDrawer, useContentDrawerLifecycle, useViewportWidth } from "./components/shell/mobileDrawers";
 import { reconcileMobileSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
+
+if (!globalThis.__Y_HOST__) {
+  installHostRegistry();
+}
 
 function catalogFromModules(modules: readonly Module[]): ModuleCatalogRow[] {
   return modules.map((module) => {
@@ -222,36 +228,36 @@ export default function App() {
   }, []);
   const fileWorkspacePref = useUserPreference<unknown>("fileWorkspace", { enabled: auth.isLoggedIn });
   const viewSelectionPref = useUserPreference<ViewSelectionValue>(VIEW_SELECTION_KEY, { enabled: auth.isLoggedIn });
+  // One /api/module/list subscription feeds both the full module catalog
+  // (Modules panel + visibility authorization) and the enabled rail catalog.
   const {
-    data: uiArtifactsResponse,
+    data: moduleListResponse,
     isLoading: uiArtifactsLoading,
     mutate: mutateUiArtifacts,
-  } = useSWR<unknown>(auth.isLoggedIn ? `${API}/api/module/list?enabled_only=true` : null, jsonFetcher);
-  const uiArtifacts = useMemo(() => modulesFromPayload(uiArtifactsResponse), [uiArtifactsResponse]);
+  } = useSWR<unknown>(
+    auth.isLoggedIn ? `${API}/api/module/list` : null,
+    jsonFetcher,
+  );
+  const allModules = useMemo(() => modulesFromPayload(moduleListResponse), [moduleListResponse]);
+  const uiArtifacts = useMemo(() => allModules.filter((artifact) => artifact.enabled), [allModules]);
   const mountedUiArtifacts = useMemo(() => mountableUiArtifacts(uiArtifacts), [uiArtifacts]);
   // Persist slug → label only after a real enabled list. Logged-out and
   // in-flight loads leave the previous cache alone (no extra fetch).
   useEffect(() => {
-    if (!Array.isArray(uiArtifactsResponse)) return;
-    rememberUiModuleLabels(uiArtifactsResponse);
-  }, [uiArtifactsResponse]);
-  // The Modules panel lists every module, including disabled rows. Visibility
-  // authorization follows that list, not the enabled-only rail catalog.
-  const { data: moduleListResponse } = useSWR<unknown>(
-    auth.isLoggedIn ? `${API}/api/module/list` : null,
-    jsonFetcher,
-  );
+    if (!Array.isArray(moduleListResponse)) return;
+    rememberUiModuleLabels(uiArtifacts);
+  }, [moduleListResponse, uiArtifacts]);
   const paletteModules = useMemo(
-    () => modulesFromPayload(moduleListResponse).map((module) => ({
+    () => allModules.map((module) => ({
       slug: module.slug,
       label: moduleLabel(module),
     })),
-    [moduleListResponse, moduleLabel],
+    [allModules, moduleLabel],
   );
   const activityBarPins = useActivityBarVisibility(auth.isLoggedIn ? auth.email : null);
   const authorizedModuleSlugs = useMemo(
-    () => new Set(modulesFromPayload(moduleListResponse).map((artifact) => artifact.slug)),
-    [moduleListResponse],
+    () => new Set(allModules.map((artifact) => artifact.slug)),
+    [allModules],
   );
   const activityBarVisibility = useMemo(
     () => ({ ...activityBarPins, hiddenSlugs: deriveHiddenSlugs(authorizedModuleSlugs, activityBarPins.pinnedSlugs) }),
@@ -262,7 +268,7 @@ export default function App() {
   const moduleCatalogRef = useRef<{ loaded: boolean; modules: Module[] }>({ loaded: false, modules: [] });
   moduleCatalogRef.current = {
     loaded: Array.isArray(moduleListResponse),
-    modules: modulesFromPayload(moduleListResponse),
+    modules: allModules,
   };
   const uiArtifactBySlug = useMemo(
     () => new Map(mountedUiArtifacts.map((artifact) => [artifact.slug, artifact])),
@@ -295,7 +301,11 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false); // mobile overlay
   const [activityBarOpen, setActivityBarOpen] = useState(false); // mobile activity bar drawer
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem("desktopSidebarOpen") !== "false");
-  const [vmList, setVmList] = useState<VmConfigItem[]>([]);
+  const { data: vmListData } = useSWR<VmConfigItem[]>(
+    auth.isLoggedIn ? `${API}/api/vm-config/list` : null,
+    jsonFetcher,
+  );
+  const vmList = useMemo(() => (Array.isArray(vmListData) ? vmListData : []), [vmListData]);
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = localStorage.getItem("sidebarWidth");
     return saved ? parseInt(saved, 10) : 280;
@@ -592,7 +602,7 @@ export default function App() {
   // dropped instead of rendering "unavailable": fall back to the next valid
   // tab, or an empty workspace when none remains (todo 4468).
   useEffect(() => {
-    if (!auth.isLoggedIn || uiArtifactsLoading || !Array.isArray(uiArtifactsResponse)) return;
+    if (!auth.isLoggedIn || uiArtifactsLoading || !Array.isArray(moduleListResponse)) return;
     const available = new Set(mountedUiArtifacts.map((artifact) => artifact.slug));
     const drop = openFiles.filter((key) => {
       const slug = artifactSlugFromTab(key);
@@ -605,7 +615,7 @@ export default function App() {
     setActiveFile(snapshot.active);
     setPreviewFile(snapshot.preview);
     setFileTabs(snapshot.files);
-  }, [auth.isLoggedIn, uiArtifactsLoading, uiArtifactsResponse, mountedUiArtifacts, openFiles, activeFile, previewFile, fileTabs]);
+  }, [auth.isLoggedIn, uiArtifactsLoading, moduleListResponse, mountedUiArtifacts, openFiles, activeFile, previewFile, fileTabs]);
 
   const openHostWorkspaceTab = useCallback((path: string) => {
     touchWorkspace();
@@ -1384,10 +1394,19 @@ export default function App() {
   useEffect(() => {
     setRightPanel((current) => resolveRightPanel(current, rightPanelItems, !uiArtifactsLoading) as RightPanel);
   }, [uiArtifactsLoading, rightPanelItems]);
+  // Prewarm the SWR-cached shell claimant (chat) and active left-rail module
+  // bundles immediately so their fetches overlap with startup API revalidation.
   useEffect(() => {
-    if (!auth.isLoggedIn) { setVmList([]); return; }
-    authFetch(`${API}/api/vm-config/list`).then(r => r.json()).then(data => setVmList(data || [])).catch(() => setVmList([]));
-  }, [auth.isLoggedIn]);
+    if (!auth.isLoggedIn) return;
+    if (shellArtifact) {
+      void loadArtifact(shellArtifact.active_version).catch(() => {});
+    }
+    const leftSlug = artifactSlugFromPanel(sidebarPanel);
+    const leftArtifact = leftSlug ? uiArtifactBySlug.get(leftSlug) : undefined;
+    if (leftArtifact && leftArtifact.active_version.version_id !== shellArtifact?.active_version.version_id) {
+      void loadArtifact(leftArtifact.active_version).catch(() => {});
+    }
+  }, [auth.isLoggedIn, shellArtifact, sidebarPanel, uiArtifactBySlug]);
 
   // URL /trace/:traceId → open the Todo module's in-place detail (H2). The URL
   // target wins over a stored preference: mark the centre intent before the

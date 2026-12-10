@@ -1,6 +1,5 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { domToPng } from "modern-screenshot";
 import { CHAT_IMAGE_PENDING_ATTR } from "../components/ChatImage";
 import { buildExportFilename, pickImageDelivery } from "./messageExport";
 
@@ -101,6 +100,7 @@ export async function exportElementToPng(
     const backgroundColor = opts.backgroundColor ?? getComputedStyle(document.documentElement)
       .getPropertyValue("--color-sol-base03")
       .trim();
+    const { domToPng } = await import("modern-screenshot");
     const dataUrl = await domToPng(target, { scale: opts.scale ?? 2, backgroundColor });
     return { blob: dataUrlToBlob(dataUrl), dataUrl };
   } finally {

@@ -43,20 +43,22 @@ import {
   useI18n,
 } from "../i18n";
 import { optimisticListMutate } from "../utils/optimisticMutate";
-import { PatchDiff } from "@pierre/diffs/react";
-import ArtifactView from "../components/ArtifactView";
-import CodeEditor from "../components/CodeEditor";
-import HtmlPreview from "../components/HtmlPreview";
+import {
+  LazyArtifactView as ArtifactView,
+  LazyCodeEditor as CodeEditor,
+  LazyHtmlPreview as HtmlPreview,
+  LazyImageLightbox as ImageLightbox,
+  LazyPatchDiff as PatchDiff,
+  LazyTraceView as TraceView,
+} from "../components/lazyHeavy";
 import MarkdownPreview from "../components/shell/MarkdownPreview";
 import MarkdownBodyPreview from "../components/shell/MarkdownBodyPreview";
 import { FrontMatterCard, MARKDOWN_ARTICLE_TABLE_CLASSES } from "../components/shell/FrontMatterCard";
 import ChatMessagePresentation from "../components/chat/ChatMessagePresentation";
 import ChatTurnList from "../components/chat/ChatTurnList";
 import { ChatImage, ChatImageScope, ChatMessageFiles, ChatMessageImages } from "../components/ChatImage";
-import ImageLightbox from "../components/ImageLightbox";
 import ResolvedRangeLabel from "../components/ResolvedRangeLabel";
 import TagsEditor from "../components/TagsEditor";
-import TraceView from "../components/TraceView";
 import {
   formatResolvedDateRange,
   formatResolvedInstantRange,

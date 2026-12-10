@@ -18,7 +18,22 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    plugins: [tailwindcss(), react()],
+    plugins: [
+      tailwindcss(),
+      react(),
+      {
+        // Vite replaces the source `<script type="module">` with a fresh tag,
+        // dropping `data-cfasync="false"`. Re-attach it so Cloudflare Rocket
+        // Loader never intercepts or serializes the module entry script.
+        name: "cf-no-rocket-loader",
+        transformIndexHtml(html) {
+          return html.replace(
+            /<script\s+type="module"/g,
+            '<script data-cfasync="false" type="module"',
+          );
+        },
+      },
+    ],
     resolve: {
       dedupe: ["react", "react-dom"],
     },

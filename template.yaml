@@ -414,6 +414,7 @@ Resources:
               OriginProtocolPolicy: https-only
               OriginReadTimeout: 60  # MCP call budget is 30s; adapter socket timeout is 40s
         Enabled: true
+        HttpVersion: http2and3
         DefaultRootObject: index.html
         ViewerCertificate: !If
           - HasCustomDomain

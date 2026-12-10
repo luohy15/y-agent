@@ -3,7 +3,19 @@ import { ACCESS_REVOKED_EVENT, API, clearToken, getStoredEmail, getToken, setTok
 
 const GOOGLE_CLIENT_ID = (import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || "";
 const MAIN_DOMAIN = (import.meta as any).env?.VITE_MAIN_DOMAIN || "yovy.app";
+const GSI_SCRIPT_SRC = "https://accounts.google.com/gsi/client";
 const isPreview = window.location.hostname !== MAIN_DOMAIN && window.location.hostname !== "localhost";
+
+function ensureGsiScript(): void {
+  if (typeof document === "undefined") return;
+  if (document.querySelector(`script[src="${GSI_SCRIPT_SRC}"]`)) return;
+  const script = document.createElement("script");
+  script.src = GSI_SCRIPT_SRC;
+  script.async = true;
+  script.defer = true;
+  script.dataset.cfasync = "false";
+  document.head.appendChild(script);
+}
 
 export type AccessState = "pending" | "required" | "requested" | "already" | "error" | null;
 type Intent = "sign-in" | "request";
@@ -258,22 +270,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
-    if (!GOOGLE_CLIENT_ID || isPreview) return;
-    const interval = setInterval(() => {
-      if ((window as any).google?.accounts?.id) {
-        clearInterval(interval);
-        if (!gsiInitialized) {
-          gsiInitialized = true;
-          (window as any).google.accounts.id.initialize({
-            client_id: GOOGLE_CLIENT_ID,
-            callback: (response: any) => handleRef.current(response?.credential || ""),
-          });
-        }
-        setGsiReady(true);
+    if (!GOOGLE_CLIENT_ID || isPreview || isLoggedIn || getToken()) return;
+    ensureGsiScript();
+    const tryInit = (): boolean => {
+      if (!(window as any).google?.accounts?.id) return false;
+      if (!gsiInitialized) {
+        gsiInitialized = true;
+        (window as any).google.accounts.id.initialize({
+          client_id: GOOGLE_CLIENT_ID,
+          callback: (response: any) => handleRef.current(response?.credential || ""),
+        });
       }
+      setGsiReady(true);
+      return true;
+    };
+    if (tryInit()) return;
+    const interval = setInterval(() => {
+      if (tryInit()) clearInterval(interval);
     }, 100);
     return () => clearInterval(interval);
-  }, []);
+  }, [isLoggedIn]);
 
   useEffect(() => {
     if (!gsiReady || isPreview || getToken()) return;

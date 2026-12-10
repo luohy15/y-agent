@@ -11,7 +11,7 @@ import {
 } from "react";
 import { API, authFetch, getToken } from "../api";
 import { runHostCommand } from "../host/commands";
-import ImageLightbox from "./ImageLightbox";
+import { LazyImageLightbox as ImageLightbox } from "./lazyHeavy";
 
 export const CHAT_IMAGE_PENDING_ATTR = "data-chat-image-pending";
 

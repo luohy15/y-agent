@@ -7,7 +7,7 @@ import remarkStripComments from "../utils/remarkStripComments";
 import { API } from "../api";
 import DocsToc, { type TocItem } from "./DocsToc";
 import MobileToc from "./MobileToc";
-import HtmlPreview from "./HtmlPreview";
+import { LazyHtmlPreview as HtmlPreview } from "./lazyHeavy";
 import { extractHtmlTitle } from "../utils/previewHtml";
 
 interface NoteShareResponse {

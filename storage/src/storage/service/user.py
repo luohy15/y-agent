@@ -1,11 +1,23 @@
 """User service."""
 
 import os
+import threading
+import time
 from storage.repository.user import (
     get_or_create_user,
     get_user_by_id,
     list_users as repo_list_users,
 )
+
+_MAINTAINER_CACHE_TTL_SECONDS = 60.0
+_maintainer_id_cache_lock = threading.Lock()
+_maintainer_id_cache: dict[str, tuple[float, int]] = {}
+
+
+def _clear_maintainer_cache() -> None:
+    """Clear the process-local module maintainer ID cache (for test isolation)."""
+    with _maintainer_id_cache_lock:
+        _maintainer_id_cache.clear()
 
 
 def list_users():
@@ -48,7 +60,16 @@ def get_module_maintainer_user_id():
     configured = os.environ.get("Y_AGENT_MODULE_MAINTAINER_USER_ID", "").strip()
     if not configured:
         return None
+    now = time.monotonic()
+    with _maintainer_id_cache_lock:
+        cached = _maintainer_id_cache.get(configured)
+        if cached is not None and now - cached[0] < _MAINTAINER_CACHE_TTL_SECONDS:
+            return cached[1]
     from storage.repository.user import get_user_by_user_id
 
     user = get_user_by_user_id(configured)
-    return user.id if user else None
+    if user and user.id is not None:
+        with _maintainer_id_cache_lock:
+            _maintainer_id_cache[configured] = (time.monotonic(), user.id)
+        return user.id
+    return None

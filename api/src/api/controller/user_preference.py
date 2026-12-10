@@ -20,6 +20,9 @@ class UpsertPreferenceRequest(BaseModel):
     base_revision: Optional[int] = None
 
 
+_MAX_BATCH_KEYS = 50
+
+
 def _empty_response(key: str) -> dict:
     return {"key": key, "value": None, "updated_at": None}
 
@@ -28,6 +31,26 @@ def _conflict_body(key: str, current: Optional[UserPreference]) -> dict:
     if current is None:
         return {"key": key, "value": None, "updated_at": None, "updated_at_unix": 0}
     return current.to_dict()
+
+
+@router.get("/batch")
+async def get_preferences_batch(request: Request, keys: str = Query("")):
+    user_id = _get_user_id(request)
+    parsed_keys = list(dict.fromkeys(part.strip() for part in keys.split(",") if part.strip()))
+    if len(parsed_keys) > _MAX_BATCH_KEYS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Too many keys requested (max {_MAX_BATCH_KEYS})",
+        )
+    if not parsed_keys:
+        return {"items": {}}
+    found = user_pref_service.get_preferences(user_id, parsed_keys)
+    return {
+        "items": {
+            key: (found[key].to_dict() if key in found else _empty_response(key))
+            for key in parsed_keys
+        }
+    }
 
 
 @router.get("")

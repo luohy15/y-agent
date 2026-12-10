@@ -8,7 +8,7 @@
   <meta name="description" content="Your todos, notes, links, mail, calendar, accounts and voice stay in one linked record, and an agent works across all of it.">
   <link id="app-favicon" rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="manifest" href="/manifest.json">
-  <script>
+  <script data-cfasync="false">
     (function () {
       var themeColors = { 'solarized-dark': '#002b36', 'solarized-light': '#fdf6e3' };
       var legacyMap = {
@@ -61,12 +61,11 @@
     })();
   </script>
   <link rel="stylesheet" href="/src/style.css">
-  <script async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_MEASUREMENT_ID%"></script>
-  <script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','%VITE_GA_MEASUREMENT_ID%');</script>
-  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <script data-cfasync="false" async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_MEASUREMENT_ID%"></script>
+  <script data-cfasync="false">window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('js',new Date());gtag('config','%VITE_GA_MEASUREMENT_ID%');</script>
 </head>
 <body class="h-dvh bg-sol-base03 text-sol-base0 font-mono">
   <div id="root" class="h-dvh"></div>
-  <script type="module" src="/src/main.tsx"></script>
+  <script data-cfasync="false" type="module" src="/src/main.tsx"></script>
 </body>
 </html>
