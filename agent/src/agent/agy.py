@@ -14,7 +14,10 @@ and closeout relaunches with `--conversation`.
 """
 
 import asyncio
+import base64
+import hashlib
 import json
+import os
 import threading
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
@@ -38,6 +41,150 @@ from agent.claude_code import (
 from agent.input_ledger import InputLedger
 
 IMAGE_UNSUPPORTED = "agy does not support image input"
+
+# Tool scope (todo 4705). agy's model-facing tool surface comes from a custom
+# agent definition's frontmatter `tools:` (oneharness names), not from
+# `init.tools`: that field always reports the CLI's 60-tool registry, whatever
+# the agent grants. The host therefore stages one small definition on the node
+# and passes `--agent` on every launch; `manage_task` is injected by the
+# framework and cannot be removed (see the feature note).
+AGY_AGENT_NAME = "y-agent"
+AGY_AGENT_TOOLS = ["read_file", "write_file", "edit_file", "run_command"]
+# Framework-injected and not removable; the definition body carries the soft
+# "run in the foreground" constraint instead.
+AGY_MODEL_FORCED_TOOLS = ("manage_task",)
+AGY_AGENT_PATH = "$HOME/.gemini/config/agents/y-agent/agent.md"
+
+AGY_AGENT_DEFINITION = (
+    "---\n"
+    f"name: {AGY_AGENT_NAME}\n"
+    "description: y-agent headless coding session\n"
+    "tools:\n"
+    + "".join(f"  - {tool}\n" for tool in AGY_AGENT_TOOLS)
+    + "---\n\n"
+    "You are a y-agent headless coding session on the execution node. "
+    "Run commands in the foreground and finish them inside the turn; never move "
+    "work to a background task.\n"
+)
+AGY_AGENT_SHA256 = hashlib.sha256(AGY_AGENT_DEFINITION.encode("utf-8")).hexdigest()
+
+# The CLI's tool registry, verified against `init.tools` on 1.5.28. It is not
+# the model surface; a name outside it means the CLI grew a tool and is worth
+# one drift warning.
+AGY_TOOLS_DECLARED = (
+    "ask_custom_permission",
+    "ask_permission",
+    "ask_question",
+    "browser_click_element",
+    "browser_drag_pixel_to_pixel",
+    "browser_get_dom",
+    "browser_get_network_request",
+    "browser_input",
+    "browser_list_network_requests",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_move_mouse",
+    "browser_press_key",
+    "browser_refresh_page",
+    "browser_resize_window",
+    "browser_scroll",
+    "browser_scroll_dom",
+    "browser_select_option",
+    "browser_subagent",
+    "call_mcp_tool",
+    "capture_browser_console_logs",
+    "capture_browser_screenshot",
+    "click_browser_pixel",
+    "command_status",
+    "define_subagent",
+    "delete_knowledge",
+    "execute_browser_javascript",
+    "find_by_name",
+    "finish",
+    "generate_image",
+    "grep_search",
+    "invoke_subagent",
+    "list_browser_pages",
+    "list_dir",
+    "list_permissions",
+    "list_plugin_accounts",
+    "list_resources",
+    "manage_inbox",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "notebook_execution",
+    "open_browser_url",
+    "read_browser_page",
+    "read_resource",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "run_workflow",
+    "schedule",
+    "search_marketplace",
+    "search_web",
+    "sed_file",
+    "send_command_input",
+    "send_message",
+    "view_file",
+    "wait",
+    "wait_5_seconds",
+    "write_to_file",
+)
+
+
+def stage_agent_definition(client) -> None:
+    """Idempotently write the custom agent definition onto the node.
+
+    Rewrites only when the file's sha differs, then verifies the written bytes.
+    Raises on any failure; the launch turns that into a fail-open without
+    `--agent` instead of a failed turn.
+    """
+    from agent.claude_code import _ssh_exec
+
+    directory = os.path.dirname(AGY_AGENT_PATH)
+    read_sha = (
+        f'p="{AGY_AGENT_PATH}"; '
+        'if [ -f "$p" ]; then sha256sum "$p" | cut -d" " -f1; fi'
+    )
+    if _ssh_exec(client, read_sha).strip() == AGY_AGENT_SHA256:
+        return
+    payload = base64.b64encode(AGY_AGENT_DEFINITION.encode("utf-8")).decode("ascii")
+    # A per-process temp name keeps two concurrent first launches from moving
+    # or sha-checking each other's half-written file.
+    tmp_path = f"{AGY_AGENT_PATH}.tmp.$$"
+    write_sha = (
+        f'mkdir -p "{directory}" && '
+        f'printf %s {_shell_quote(payload)} | base64 -d > "{tmp_path}" && '
+        f'mv "{tmp_path}" "{AGY_AGENT_PATH}" && '
+        f'sha256sum "{AGY_AGENT_PATH}" | cut -d" " -f1'
+        f' || {{ rm -f "{tmp_path}"; false; }}'
+    )
+    if _ssh_exec(client, write_sha).strip() != AGY_AGENT_SHA256:
+        raise RuntimeError("agent definition sha mismatch after write")
+
+
+def disable_agent_arg(cmd: List[str]) -> None:
+    """Drop a `--agent <name>` pair in place, for the fail-open launch."""
+    try:
+        index = cmd.index("--agent")
+    except ValueError:
+        return
+    del cmd[index:index + 2]
+
+
+def check_init_tools(tools) -> List[str]:
+    """Registry names in `init.tools` outside the verified CLI baseline.
+
+    `init.tools` is the CLI registry, not the model surface, so this only
+    reports that the CLI grew a tool; the granted surface is audited through
+    `init.agent`.
+    """
+    if not isinstance(tools, (list, tuple)):
+        return []
+    return sorted({tool for tool in tools if isinstance(tool, str) and tool not in AGY_TOOLS_DECLARED})
 
 
 def normalize_usage(usage) -> dict:
@@ -182,6 +329,7 @@ class AgyStreamConverter:
         self._saw_assistant_text = False
         self._anon = 0
         self._anon_ids: Dict[int, str] = {}
+        self._tool_scope_logged = False
 
     def _emit(self, msg: Message) -> Message:
         msg.parent_id = self.last_message_id
@@ -295,6 +443,32 @@ class AgyStreamConverter:
         self._saw_assistant_text = True
         return [self._emit(self._assistant(text))]
 
+    def _audit_tool_scope(self, init_info) -> None:
+        """Log the launch's agent and warn when the narrow surface is missing."""
+        if self._tool_scope_logged or not isinstance(init_info, dict):
+            return
+        self._tool_scope_logged = True
+        agent = init_info.get("agent")
+        tools = init_info.get("tools")
+        if agent == AGY_AGENT_NAME:
+            logger.info(
+                "agy tool scope: agent={} expected={} forced={} registry={}",
+                agent, ",".join(AGY_AGENT_TOOLS), ",".join(AGY_MODEL_FORCED_TOOLS),
+                len(tools) if isinstance(tools, (list, tuple)) else "unknown",
+            )
+        else:
+            logger.warning(
+                "agy tool scope drift: launch without the {} definition (init.agent={!r}); "
+                "the model keeps the default tool surface",
+                AGY_AGENT_NAME, agent,
+            )
+        unknown = check_init_tools(tools)
+        if unknown:
+            logger.warning(
+                "agy tool scope drift: {} registry tool(s) outside the verified baseline: {}",
+                len(unknown), ", ".join(unknown),
+            )
+
     def process_line(self, line: str) -> List[Message]:
         obj = parse_stream_line(line)
         if not isinstance(obj, dict):
@@ -305,8 +479,10 @@ class AgyStreamConverter:
         event = obj.get("event")
         if event == "init":
             init_info = obj.get("init")
-            if isinstance(init_info, dict) and isinstance(init_info.get("model"), str):
-                self.model = init_info["model"]
+            if isinstance(init_info, dict):
+                if isinstance(init_info.get("model"), str):
+                    self.model = init_info["model"]
+                self._audit_tool_scope(init_info)
             return []
         if event == "step_update":
             return self._step(obj.get("step_update"))
@@ -318,12 +494,15 @@ class AgyStreamConverter:
 
 
 def build_agy_argv(model: Optional[str] = None, conversation_id: Optional[str] = None,
-                   effort: Optional[str] = None) -> List[str]:
+                   effort: Optional[str] = None, agent: Optional[str] = None) -> List[str]:
     """Headless argv without the prompt. `-p` is added by `_agy_build_exec`.
 
     The model is the plain id (`gemini-4-neon`); the level is a separate
     `--effort` flag, because a suffixed id such as `gemini-4-neon-low`
-    conflicts with `--effort`.
+    conflicts with `--effort`. `--agent` selects the staged narrow definition
+    on fresh and resumed launches alike (it also applies to a conversation
+    started without one). No `--settings` is passed: the narrowed agent grants
+    no web/MCP family, and the settings merge semantics were never verified.
     """
     cmd = ["agy", "--output-format", "stream-json"]
     if model:
@@ -331,6 +510,8 @@ def build_agy_argv(model: Optional[str] = None, conversation_id: Optional[str] =
     if effort:
         cmd.extend(["--effort", effort])
     cmd.append("--dangerously-skip-permissions")
+    if agent:
+        cmd.extend(["--agent", agent])
     if conversation_id:
         cmd.extend(["--conversation", conversation_id])
     return cmd
@@ -356,11 +537,29 @@ def _agy_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _agy_spec() -> "DetachBackendSpec":
+def _agy_spec(cmd: List[str]) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
+
+    def _setup(client, chat_id, prompt, images) -> None:
+        """Stage the narrow agent definition; fail open by dropping `--agent`.
+
+        A definition that cannot be written must not fail the turn: without the
+        flag agy runs its default surface, which the audit then warns about.
+        `cmd` is the list handed to the same launch's `build_exec`.
+        """
+        try:
+            stage_agent_definition(client)
+        except Exception as exc:
+            logger.warning(
+                "agy_tool_scope_unavailable: agent definition not staged ({}); "
+                "launching without --agent", exc,
+            )
+            disable_agent_arg(cmd)
+
     return DetachBackendSpec(
         build_exec=_agy_build_exec,
         parse_initial=_agy_parse_initial,
+        setup=_setup,
         upload_images=False,
     )
 
@@ -387,7 +586,7 @@ async def start_detached_agy_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_agy_spec(),
+        spec=_agy_spec(cmd),
         env=env,
         images=images,
         ssh_client=ssh_client,

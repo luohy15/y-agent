@@ -1443,7 +1443,7 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     story. The model is the plain id and the declared effort level travels as
     a separate `--effort` flag.
     """
-    from agent.agy import IMAGE_UNSUPPORTED, build_agy_argv
+    from agent.agy import AGY_AGENT_NAME, IMAGE_UNSUPPORTED, build_agy_argv
     from agent.chat_target import layout
 
     messages = list(chat.messages)
@@ -1456,7 +1456,7 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
     session_id = agy_resume_conversation(chat.backend, chat.external_id, chat.work_dir == cwd)
     model = _entry_model(entry, bot_config)
-    cmd = build_agy_argv(model, session_id, reasoning_effort)
+    cmd = build_agy_argv(model, session_id, reasoning_effort, AGY_AGENT_NAME)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
     env.update(build_agy_env(chat_id, trace_id, role, last_message_id))
