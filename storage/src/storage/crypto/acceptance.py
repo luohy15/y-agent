@@ -516,7 +516,8 @@ def _voice_parts_flow():
     data = b"\x00\x01" * 100
     with patch.object(voice, "_require_owner", return_value="fixture"), \
             patch.object(voice, "_store", return_value=(objects, "fixture")), \
-            patch.object(voice, "_cleanup_parts"):
+            patch.object(voice, "_cleanup_parts"), \
+            patch.object(voice, "_cleanup_parts_async"):
         result = voice.put_part(59, take, 0, 0, data=data, audio_format="pcm", client=objects)
         replay = voice.put_part(59, take, 0, 0, data=data, audio_format="pcm", client=objects)
         _check("voice retry idempotent", not result["duplicate"] and replay["duplicate"])
@@ -526,8 +527,12 @@ def _voice_parts_flow():
         opened = voice.get_object(59, take, version_id=final["version_id"], client=objects)
         _check("voice finalize decrypts parts", opened == voice._assemble_wav(data, "pcm")
                and final["byte_count"] == len(data) + 44)
+        # A fresh commit returns the assembled bytes; a replay pins the existing
+        # version and omits them (todo 4700).
+        _check("voice finalize returns assembled bytes", final.get("data") == opened)
         replay = voice.finalize_parts(59, take, part_count=1, audio_format="pcm", duration_ms=100, client=objects)
-        _check("voice finalize replay", replay == final)
+        _check("voice finalize replay", replay == {key: value for key, value in final.items() if key != "data"}
+               and "data" not in replay)
 
 
 def _write_key_file(path: Path, payload: dict, mode: int = 0o600) -> None:

@@ -217,33 +217,56 @@ def put_part(
             "sha256": digest.hexdigest(), "duplicate": existing is not None}
 
 
-def _seal_voice(user_id: int, take_id: str, data: bytes, *, column: str = "original") -> tuple[bytes, dict]:
-    from storage.crypto.tenant import key_state, seal
+def _tenant_state(user_id: int):
+    """Read this owner's key state in one short session (todo 4700)."""
+    from storage.crypto.tenant import key_state
     from storage.database.base import get_db
     with get_db() as session:
-        state = key_state(session, user_id)
-        if state.kind in {"none", "disabled"}:
-            return data, {}
-        if state.active is None:
-            raise VoiceStoreError("Voice encryption is unavailable.", "unavailable")
-        token = seal(
-            state.active.dek, user_id=user_id, table="voice", column=column,
-            public_id=take_id, value=base64.b64encode(data).decode("ascii"), key_id=state.active.key_id,
-        )
+        return key_state(session, user_id)
+
+
+def _seal_voice(
+    user_id: int, take_id: str, data: bytes, *, column: str = "original", state=None,
+) -> tuple[bytes, dict]:
+    from storage.crypto.tenant import seal
+    if state is None:
+        state = _tenant_state(user_id)
+    if state.kind in {"none", "disabled"}:
+        return data, {}
+    if state.active is None:
+        raise VoiceStoreError("Voice encryption is unavailable.", "unavailable")
+    token = seal(
+        state.active.dek, user_id=user_id, table="voice", column=column,
+        public_id=take_id, value=base64.b64encode(data).decode("ascii"), key_id=state.active.key_id,
+    )
     stored = token.encode("ascii")
     return stored, {"yenc": "1", "stored_byte_count": str(len(stored))}
 
 
-def _open_voice(user_id: int, take_id: str, data: bytes, *, sealed: bool, column: str = "original") -> bytes:
+def _open_voice(
+    user_id: int, take_id: str, data: bytes, *, sealed: bool, column: str = "original", state=None,
+) -> bytes:
+    """Decrypt one stored part, reusing the caller's key state when given.
+
+    `state` is the owner's key state read once per finalize, so an unsealed part
+    no longer opens a database session of its own (todo 4700).
+    """
     from storage.crypto.tenant import encryption_active, open_stored
     from storage.database.base import get_db
-    with get_db() as session:
-        if not sealed:
-            if encryption_active(session, user_id) or data.startswith(b"yenc:v1:"):
+    if not sealed:
+        if data.startswith(b"yenc:v1:"):
+            raise VoiceStoreError("Stored voice metadata is invalid.", "unavailable")
+        if state is not None:
+            if state.kind == "active":
                 raise VoiceStoreError("Stored voice metadata is invalid.", "unavailable")
             return data
-        if not data.startswith(b"yenc:v1:"):
-            raise VoiceStoreError("Stored voice metadata is invalid.", "unavailable")
+        with get_db() as session:
+            if encryption_active(session, user_id):
+                raise VoiceStoreError("Stored voice metadata is invalid.", "unavailable")
+        return data
+    if not data.startswith(b"yenc:v1:"):
+        raise VoiceStoreError("Stored voice metadata is invalid.", "unavailable")
+    with get_db() as session:
         opened = open_stored(
             session, user_id=user_id, table="voice", column=column, public_id=take_id,
             value=data.decode("ascii"),
@@ -283,11 +306,79 @@ def _cleanup_parts(s3, bucket: str, prefix: str) -> None:
         pass
 
 
+_cleanup_threads: set[threading.Thread] = set()
+_cleanup_threads_lock = threading.Lock()
+
+
+def _cleanup_parts_async(s3, bucket: str, prefix: str) -> None:
+    """Delete transient parts beside the response, never inside it (todo 4700).
+
+    The delete is garbage collection only: the module reads the pinned original
+    and the bucket lifecycle removes whatever a crash leaves behind. A slow S3
+    delete therefore must not sit between the pin and the response, and its
+    failure stays silent exactly as the synchronous path did.
+    """
+    thread = threading.Thread(
+        target=_cleanup_worker, args=(s3, bucket, prefix), name="voice-cleanup", daemon=True,
+    )
+    with _cleanup_threads_lock:
+        _cleanup_threads.add(thread)
+    try:
+        thread.start()
+    except Exception:
+        # A committed original must remain successful even if no worker starts.
+        with _cleanup_threads_lock:
+            _cleanup_threads.discard(thread)
+
+
+def _cleanup_worker(s3, bucket: str, prefix: str) -> None:
+    try:
+        _cleanup_parts(s3, bucket, prefix)
+    finally:
+        with _cleanup_threads_lock:
+            _cleanup_threads.discard(threading.current_thread())
+
+
+_FINALIZE_WORKERS = 8
+
+
+def _concurrent_map(fn, items: list):
+    """Run `fn` over `items` with a bound, returning results in input order.
+
+    A part failure is re-raised from the lowest failing index, so the reported
+    error code does not depend on which worker happened to finish first.
+    """
+    if len(items) < 2:
+        return [fn(item) for item in items]
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(
+        max_workers=min(_FINALIZE_WORKERS, len(items)), thread_name_prefix="voice-finalize",
+    ) as pool:
+        futures = [pool.submit(fn, item) for item in items]
+        outcomes = []
+        for future in futures:
+            try:
+                outcomes.append((future.result(), None))
+            except Exception as exc:  # noqa: BLE001 - re-raised in index order
+                outcomes.append((None, exc))
+    for _value, error in outcomes:
+        if error is not None:
+            raise error
+    return [value for value, _ in outcomes]
+
+
 def finalize_parts(
     user_id: int, take_id: str, *, part_count: int, audio_format: str,
     duration_ms: int, client=None,
 ) -> dict[str, Any]:
-    """Assemble a bounded take once; replay returns the committed pinned version."""
+    """Assemble a bounded take once; replay returns the committed pinned version.
+
+    The fresh-commit response also carries `data`, the assembled WAV bytes, so
+    the module transcribes them without a second read of the object it just
+    written (todo 4700). A replayed or concurrently committed take omits `data`
+    and the module falls back to `voice_get_object` for its pinned version.
+    """
     prefix = _object_prefix(user_id, take_id)
     parts = _parts_prefix(prefix)
     _validate_format(audio_format)
@@ -299,7 +390,7 @@ def finalize_parts(
     existing = _head(s3, bucket, prefix + "original")
     if existing is not None:
         result = _final_result(take_id, existing)
-        _cleanup_parts(s3, bucket, parts)
+        _cleanup_parts_async(s3, bucket, parts)
         return result
     keys = set()
     params = {"Bucket": bucket, "Prefix": parts}
@@ -317,8 +408,7 @@ def finalize_parts(
     total = 0
     byte_limit = VOICE_MAX_BYTES - _WAV_HEADER_BYTES if audio_format == "pcm" else VOICE_MAX_BYTES
     manifest = []
-    for key in ordered:
-        head = _head(s3, bucket, key)
+    for key, head in zip(ordered, _concurrent_map(lambda key: _head(s3, bucket, key), ordered), strict=True):
         if head is None:
             raise VoiceStoreError("An uploaded part is missing.", "conflict")
         meta = _part_metadata(head, audio_format)
@@ -331,8 +421,11 @@ def finalize_parts(
         sealed = stored_meta.get("yenc") == "1"
         stored_size = int(stored_meta["stored_byte_count"]) if sealed else meta["byte_count"]
         manifest.append((key, head["VersionId"], meta, sealed, stored_size))
-    chunks = []
-    for key, version, meta, sealed, stored_size in manifest:
+    # One key-state read covers every unsealed part and the seal below (todo 4700).
+    state = _tenant_state(user_id) if any(not row[3] for row in manifest) else None
+
+    def load(row):
+        key, version, meta, sealed, stored_size = row
         stored = s3.get_object(Bucket=bucket, Key=key, VersionId=version)
         body = stored["Body"]
         try:
@@ -341,16 +434,21 @@ def finalize_parts(
             body.close()
         if len(chunk) != stored_size:
             raise VoiceStoreError("Stored part size does not match metadata.", "unavailable")
-        chunk = _open_voice(user_id, take_id, chunk, sealed=sealed, column=f"part:{key.rsplit('/', 1)[1]}")
+        chunk = _open_voice(
+            user_id, take_id, chunk, sealed=sealed, column=f"part:{key.rsplit('/', 1)[1]}", state=state,
+        )
         if len(chunk) != meta["byte_count"] or hashlib.sha256(chunk).hexdigest() != meta["sha256"]:
             raise VoiceStoreError("Stored part bytes do not match metadata.", "unavailable")
-        chunks.append(chunk)
+        return chunk
+
+    chunks = _concurrent_map(load, manifest)
     data = _assemble_wav(b"".join(chunks), audio_format)
     digest = hashlib.sha256(data)
     metadata = {"sha256": digest.hexdigest(), "byte_count": str(len(data)),
                 "audio_format": "wav", "part_count": str(part_count)}
+    assembled = None
     try:
-        stored, extra = _seal_voice(user_id, take_id, data)
+        stored, extra = _seal_voice(user_id, take_id, data, state=state)
         metadata = {**metadata, **extra}
         stored_digest = hashlib.sha256(stored)
         written = s3.put_object(
@@ -359,6 +457,7 @@ def finalize_parts(
             ChecksumSHA256=base64.b64encode(stored_digest.digest()).decode("ascii"), Metadata=metadata,
         )
         result = _final_result(take_id, {**written, "Metadata": metadata, "ContentLength": len(stored)})
+        assembled = data
     except Exception as exc:
         if _error_code(exc) not in {"PreconditionFailed", "412", "ConditionalRequestConflict", "409"}:
             raise
@@ -366,8 +465,8 @@ def finalize_parts(
         if existing is None:
             raise VoiceStoreError("The take changed concurrently; retry finalize.", "conflict") from exc
         result = _final_result(take_id, existing)
-    _cleanup_parts(s3, bucket, parts)
-    return result
+    _cleanup_parts_async(s3, bucket, parts)
+    return {**result, "data": assembled} if assembled is not None else result
 
 
 def get_object(user_id: int, take_id: str, *, version_id: str, client=None) -> bytes:

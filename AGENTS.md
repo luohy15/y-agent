@@ -350,7 +350,8 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v46** (v46 makes `chat_list`
+  Backend host contract (`agent.module_host`) is **v47** (v47 returns the
+  assembled WAV `data` from a fresh `voice_finalize_parts`, todo 4700; v46 makes `chat_list`
   `tag` mean the same exact tag on the todo of the chat's trace as the v45
   `trace_tag` alias, one storage predicate, todo 4651; v45 adds the optional
   `trace_tag` filter to `chat_list`, an exact tag on the todo of the chat's
@@ -422,6 +423,12 @@ entity + controller + service + CLI slices, and most have a web panel.
   deploy v35, then publish Voice and Chat together. Old Voice uploads no longer
   work; roll back or disable these modules before rolling the host below v35.
   The module owns take rows, concurrent-operation serialization and transcription.
+  Backend contract v47 (todo 4700) returns the assembled WAV `data` from a fresh
+  `voice_finalize_parts`, so the module transcribes without re-reading the object
+  it just wrote; a replay or lost race omits `data` and the module falls back to
+  `voice_get_object`. Part HEAD/GET/decrypt/SHA now run with bounded concurrency
+  (results still validated in index order) and the part cleanup runs beside the
+  response instead of inside it.
 - **Image transport** — API image ingestion stores bytes only under
   `/Users/roy/luohy15/assets/images/`: local writes when available, otherwise SSH-push
   to EC2. Workers SSH-fetch local EC2 paths before Telegram delivery. `Message.images`
@@ -987,7 +994,7 @@ Grouped by feature area:
 - `perplexity.py`, `openai_chat.py`, `xai_search.py` — inline single-shot (non-agentic)
   backends; `xai_search.py` serves both `xai_web` and `xai_x`
 - `config.py` — provider factory, bot/vm config resolution
-- `module_host.py` — backend host contract for modules (`BACKEND_CONTRACT_VERSION = 42`:
+- `module_host.py` — backend host contract for modules (`BACKEND_CONTRACT_VERSION = 47`:
   `session`, `run_vm_command` with work_dir/stdin, `cli_user_id`, external-table
   protocol, plus request-scoped `bot_config_*`, `chat_*` with optional
   `sort_by`/`sort_order`, `note_list_at_path`, owner-bound `note_*`, `tag_*`

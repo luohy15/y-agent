@@ -249,6 +249,12 @@ the chat's trace), resolved by one storage predicate, so `y chat list --tag`
 and `y chat search --tag` agree. `trace_tag` stays accepted for module builds
 that are still rollback-reachable. The chat module raises its floor to 46 when
 it sends `tag` from both commands; deploy this host before publishing it.
+Todo 4700 bumps 46 to 47: `voice_finalize_parts` returns `data`, the assembled
+WAV bytes of a fresh commit, in the same process, so the Voice module
+transcribes without re-reading the object it just wrote. A replayed or
+concurrently committed take omits `data` and the module falls back to
+`voice_get_object` for its pinned version, so an older host or a rollback
+keeps working. No migration or schema change.
 """
 
 from __future__ import annotations
@@ -267,7 +273,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 46
+BACKEND_CONTRACT_VERSION = 47
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -1790,7 +1796,12 @@ def voice_put_part(
 def voice_finalize_parts(
     user_id: int, take_id: str, *, part_count: int, audio_format: str, duration_ms: int,
 ) -> dict[str, Any]:
-    """Commit PCM16 mono 16 kHz or WAV parts as WAV (4 MB, 120s); replay is pinned."""
+    """Commit PCM16 mono 16 kHz or WAV parts as WAV (4 MB, 120s); replay is pinned.
+
+    A fresh commit also carries `data`, the assembled WAV bytes, for in-process
+    transcription (todo 4700). Replay and a lost race omit it, so the module
+    reads its pinned version through `voice_get_object`.
+    """
     _require_tag_owner(user_id)
     from storage.service import voice_store
 
