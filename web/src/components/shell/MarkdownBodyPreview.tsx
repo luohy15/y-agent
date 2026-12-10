@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { useReaderLayout } from "../../host/readerLayout";
 
 export interface MarkdownBodyHeading {
@@ -163,8 +163,26 @@ export default function MarkdownBodyPreview({
     };
   }, [expanded, headings, articleRef]);
 
+  // Expanded layout is centred on the page, not on the area left of the TOC: the
+  // article reserves the rendered TOC width on its left as a transparent border
+  // (inside its border-box), so its content box is symmetric about the page
+  // centre. The reserve tracks the TOC state (w-60 expanded, w-8 rail), so
+  // expanding or collapsing the TOC never moves the column, and the column can
+  // only shrink inside that box, so the TOC never covers body text. When the
+  // page cannot hold 46rem plus that reserve, style.css swaps the desktop TOC for
+  // the tablet popover and drops the reserve, so the body keeps its measure and
+  // the page centre instead of being squeezed. The width transition is dropped
+  // while expanded so the reserve and the TOC width cannot disagree mid-animation.
+  const tocReserve = tocCollapsed ? "2rem" : "15rem";
+  const rootStyle = expanded && headings.length > 0
+    ? ({ "--reader-toc-reserve": tocReserve } as CSSProperties)
+    : undefined;
+
   return (
-    <div className={rootClassName}>
+    <div
+      className={expanded ? `${rootClassName} y-markdown-reader-expanded` : rootClassName}
+      style={rootStyle}
+    >
       <div
         ref={(node) => { articleRef.current = node; }}
         className={expanded ? `${articleClassName} ${EXPANDED_COLUMN_CLASS}` : articleClassName}
@@ -173,7 +191,7 @@ export default function MarkdownBodyPreview({
         {children}
       </div>
       {headings.length > 0 && (
-        <nav className={`y-markdown-toc-desktop flex-col shrink-0 border-l border-sol-base02 transition-all duration-200 ${tocCollapsed ? "w-8" : expanded ? "w-60" : "w-48"}`} data-testid="toc-desktop">
+        <nav className={`y-markdown-toc-desktop flex-col shrink-0 border-l border-sol-base02 ${expanded ? "" : "transition-all duration-200"} ${tocCollapsed ? "w-8" : expanded ? "w-60" : "w-48"}`} data-testid="toc-desktop">
           <button
             type="button"
             onClick={() => setTocCollapsed((value) => {

@@ -62,6 +62,43 @@ html {
   overflow-wrap: break-word;
 }
 
+/* Expanded reader, page-centred (todo 4635): the article reserves the rendered
+ * TOC width on its left as a transparent border inside its border-box, so its
+ * content box is symmetric about the page centre instead of the area left of
+ * the TOC. MarkdownBodyPreview sets `--reader-toc-reserve` from the TOC state
+ * (w-60 15rem, w-8 rail 2rem; the nav is border-box, so its border is already
+ * inside that width). The column then keeps the page centre when the TOC is
+ * expanded or collapsed, and it can only shrink inside the content box, so the
+ * TOC never covers body text. Below the expanded-reader TOC breakpoint (see
+ * below) the TOC is an overlay, so nothing is reserved. */
+.prose.y-markdown-reader-column {
+  border-left: var(--reader-toc-reserve, 0rem) solid transparent;
+}
+
+/* Expanded reader TOC degradation (todo 4635, requirement 1): a page-centred
+ * column needs 46rem plus 2 × (15rem TOC + 1rem padding) = 78rem of layout rem
+ * (1372.8px at the 110% root; media queries measure rem as 16px, hence 86rem).
+ * Below that the desktop TOC would squeeze the body, so it degrades to the
+ * existing tablet popover (floating button below 48rem) and the left reserve
+ * drops to zero: the body keeps its 46rem measure and the page centre. Scoped to
+ * the expanded reader, so the compact view keeps its own 64rem TOC breakpoint. */
+@media (width < 86rem) {
+  .y-markdown-reader-expanded .y-markdown-toc-desktop {
+    display: none;
+  }
+  .y-markdown-reader-expanded .prose.y-markdown-reader-column {
+    border-left-width: 0;
+  }
+}
+
+/* Between the compact breakpoint and the expanded one the base `>=64rem` rule
+ * would keep the tablet popover hidden, so re-show it there. */
+@media (64rem <= width < 86rem) {
+  .y-markdown-reader-expanded .y-markdown-toc-tablet {
+    display: block;
+  }
+}
+
 /* Expanded markdown reader (todo 4635): bound the reading measure on the
  * article's direct block children instead of adding a wrapper element, so the
  * compact DOM and typography's direct-child rules (`>:first-child`,
