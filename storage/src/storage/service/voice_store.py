@@ -20,6 +20,8 @@ _WAV_HEADER_BYTES = 44
 _BUCKET_AUDIT_TTL = 60
 _bucket_audits: dict[str, float] = {}
 _audit_lock = threading.Lock()
+_s3_client = None
+_client_lock = threading.Lock()
 _BLOCK = ("BlockPublicAcls", "BlockPublicPolicy", "IgnorePublicAcls", "RestrictPublicBuckets")
 
 
@@ -79,15 +81,30 @@ def _parts_prefix(prefix: str) -> str:
     return prefix.replace("voice/", "voice-parts/", 1)
 
 
+def _default_client():
+    """Reuse one boto3 S3 client per process (todo 4698).
+
+    A fresh client means a fresh TLS handshake and connection pool for every
+    capability call, including the second call inside one finalize. The lock
+    covers the lazy first construction; botocore clients are safe to share.
+    """
+    global _s3_client
+    if _s3_client is None:
+        with _client_lock:
+            if _s3_client is None:
+                import boto3
+                from botocore.config import Config
+
+                _s3_client = boto3.client("s3", config=Config(signature_version="s3v4"))
+    return _s3_client
+
+
 def _store(client):
     name = os.environ.get("Y_AGENT_S3_BUCKET")
     if not name:
         raise VoiceStoreError("Voice storage is unavailable.", "unavailable")
     if client is None:
-        import boto3
-        from botocore.config import Config
-
-        client = boto3.client("s3", config=Config(signature_version="s3v4"))
+        client = _default_client()
     with _audit_lock:
         if time.monotonic() >= _bucket_audits.get(name, 0):
             _bucket_audits.pop(name, None)
