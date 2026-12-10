@@ -62,16 +62,29 @@ html {
   overflow-wrap: break-word;
 }
 
-/* TOC-independent centring for module views (todo 4689). The consuming module
- * sets `--y-toc-gutter` on its own root; the host defines no value, so a module
- * that never opts in pays nothing. At desktop width the reading area reserves
- * the gutter with `margin-right`, making its column centre `(window - gutter)/2`,
- * and its TOC becomes an overlay pinned to that reserved strip, so expanding,
+/* TOC-independent centring for module views (todo 4689): the reserve variant.
+ * The consuming module sets `--y-toc-gutter` on its own root; the host defines
+ * no value, so a module that never opts in pays nothing, and the token belongs
+ * to this variant only. At desktop width the reading area reserves the gutter
+ * with `margin-right`, making its column centre `(window - gutter)/2`, and its
+ * TOC becomes an overlay pinned to that reserved strip, so expanding,
  * collapsing or hovering the TOC only changes width inside the strip and never
  * moves the column. `.y-reading-toc-host` must be the nearest positioned
- * ancestor of the overlay. The expanded markdown reader does not use these: it
- * is centred on the page by `--reader-toc-reserve` (todo 4635). Below 64rem the
- * classes do not apply, so the narrow-screen TOC keeps its own positioning. */
+ * ancestor of the overlay.
+ *
+ * The other shape is a page-centred overlay, with no reserved strip: the module
+ * keeps `.y-reading-column` centred on the full width and pins its TOC into the
+ * free margin beside the column. Such an overlay must set its own `max-width`
+ * from the column measure and the gap (for example
+ * `calc(50% - var(--y-reading-column)/2 - 1.5rem)`), so a narrow layout
+ * degrades by narrowing the TOC rather than by letting it cover the column, and
+ * it must not set `--y-toc-gutter`. This is the expanded chat view's shape since
+ * todo 4689 revision 3, gated by a container query on the message wrapper.
+ *
+ * These classes stay append-only for rollback-reachable module versions. The
+ * expanded markdown reader uses neither: it is centred on the page by
+ * `--reader-toc-reserve` (todo 4635). Below 64rem the classes do not apply, so
+ * the narrow-screen TOC keeps its own positioning. */
 @media (width >= 64rem) {
   .y-reading-toc-host {
     position: relative;

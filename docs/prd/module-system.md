@@ -1979,13 +1979,24 @@ Beyond the `@y/host` browser contract and the `sol-*` color-token contract (see
 `.y-reading-column` with its `--y-reading-column` measure (the centred 46rem
 reading column the expanded markdown reader and the expanded chat view share,
 todo 4689); the desktop TOC-gutter classes `.y-reading-toc-host`,
-`.y-reading-toc-gutter` and `.y-reading-toc-overlay`, whose `--y-toc-gutter`
-strip the consuming module sets on its own root (no host default); plus
+`.y-reading-toc-gutter` and `.y-reading-toc-overlay`, the *reserve variant* for
+a module whose TOC sits in a reserved strip, whose `--y-toc-gutter` the
+consuming module sets on its own root (no host default); plus
 theme keys `--radius` and `--shadow-float` registered in
 `cli/src/yagent/sdk/theme.css` under `@theme reference`. Modules apply the class
 names from TSX and inherit the tokens at runtime; the class names must never be
 renamed while older module versions stay rollback-reachable. Full control
 conventions live in `docs/prd/design-language.md`.
+
+The alternative is the *page-centred overlay* shape: no gutter is reserved, the
+column stays centred on the full width, and the module pins its own TOC into the
+free margin beside it (the expanded chat view since todo 4689 revision 3, gated
+by a container query on the message wrapper). A page-centred host carries one
+rule: the overlay must set its own `max-width` derived from `--y-reading-column`
+and the gap (for example `calc(50% - var(--y-reading-column)/2 - 1.5rem)`), so a
+narrow layout narrows the TOC instead of letting it cover the column, and it
+must not set `--y-toc-gutter`, which belongs to the reserve variant only. The
+gutter classes remain published for rollback-reachable module versions.
 
 ## Documentation ownership
 
