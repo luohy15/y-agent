@@ -25,6 +25,7 @@ import { sanitizeEmailHtml } from "./sanitizeEmailHtml";
 import { runHostCommand } from "./commands";
 import { openArtifactDetail, useArtifactIntent } from "./intents";
 import { useDetailContext } from "./detailContext";
+import { useReaderLayout } from "./readerLayout";
 import { usePanelLocation } from "./panelLocation";
 import { useTabDirty, useTabRefresh } from "./tabRefresh";
 import { navigateTo } from "./navigation";
@@ -150,6 +151,12 @@ export const hostSdk = {
 
   // detailContext.ts (contract v8) — per-detail-mount host context.
   useDetailContext,
+
+  // readerLayout.ts (contract v39, todo 4689) — whether the desktop "Maximize
+  // center" reading layout is active. The chat module bounds its expanded footer
+  // and empty-state composer to the same `--y-reading-column` measure the host
+  // markdown reader uses. No provider reads as `{ expanded: false }`.
+  useReaderLayout,
 
   // tabRefresh.ts (contract v18) — tab refresh is generic host logic on every
   // module tab; a module only reports an unsaved draft so the host confirms

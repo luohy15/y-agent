@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, authFetch, getToken } from "../api";
 import { runHostCommand } from "../host/commands";
+import { useReaderLayout } from "../host/readerLayout";
 import { useI18n } from "../i18n";
 import { enterIsImeConfirm, usesNewlineOnEnter } from "./enter-policy";
 import HostMessageView, {
@@ -201,6 +202,45 @@ export default function ChatFallbackView({
     }
   }, [draft, sending, chatId, vmName, botName, onChatCreated, connectSSE]);
 
+  const { expanded: readerExpanded } = useReaderLayout();
+
+  const composer = (
+    <div className="mx-4 border-t border-sol-base02 shrink-0">
+      <div className="flex items-start px-2 py-1.5 border-b border-sol-base02">
+        <span className="text-sm sm:text-[0.775rem] text-sol-base01 font-mono mr-2 select-none leading-[1.4]">
+          &gt;
+        </span>
+        <textarea
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => { composingRef.current = false; }}
+          onKeyDown={(e) => {
+            const submit = e.key === "Enter" && !e.shiftKey && !enterIsImeConfirm(e, composingRef.current) && !usesNewlineOnEnter();
+            if (submit) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+          enterKeyHint="enter"
+          rows={1}
+          disabled={sending}
+          placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
+          className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base01/60 disabled:opacity-50"
+        />
+        <button
+          type="button"
+          aria-label={t("chatFallback.send")}
+          onClick={() => void send()}
+          disabled={sending || !draft.trim()}
+          className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-cyan text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan"
+        >
+          {sending ? "…" : t("chatFallback.send")}
+        </button>
+      </div>
+    </div>
+  );
+
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-x-hidden h-full">
       <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base01 border-b border-sol-base02 bg-sol-base03 shrink-0">
@@ -220,40 +260,9 @@ export default function ChatFallbackView({
           No chat selected. Type below to start one.
         </div>
       )}
-      <div className="mx-4 border-t border-sol-base02 shrink-0">
-        <div className="flex items-start px-2 py-1.5 border-b border-sol-base02">
-          <span className="text-sm sm:text-[0.775rem] text-sol-base01 font-mono mr-2 select-none leading-[1.4]">
-            &gt;
-          </span>
-          <textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onCompositionStart={() => { composingRef.current = true; }}
-            onCompositionEnd={() => { composingRef.current = false; }}
-            onKeyDown={(e) => {
-              const submit = e.key === "Enter" && !e.shiftKey && !enterIsImeConfirm(e, composingRef.current) && !usesNewlineOnEnter();
-              if (submit) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-            enterKeyHint="enter"
-            rows={1}
-            disabled={sending}
-            placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
-            className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base01/60 disabled:opacity-50"
-          />
-          <button
-            type="button"
-            aria-label={t("chatFallback.send")}
-            onClick={() => void send()}
-            disabled={sending || !draft.trim()}
-            className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-cyan text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan"
-          >
-            {sending ? "…" : t("chatFallback.send")}
-          </button>
-        </div>
-      </div>
+      {/* Expanded reading column (todo 4689): the composer follows the same
+          measure as the chat module footer; its mx-4 inset stays inside. */}
+      {readerExpanded ? <div className="y-reading-column">{composer}</div> : composer}
     </div>
   );
 }

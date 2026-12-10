@@ -1,5 +1,6 @@
 import { createElement, useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
+import { useReaderLayout } from "../../host/readerLayout";
 import type { ArtifactType } from "../ArtifactView";
 import { ChatImageScope } from "../ChatImage";
 import ChatMessagePresentation, {
@@ -178,7 +179,15 @@ export default function ChatTurnList({ messages, scopeId, running, centered, inl
   }, [messages, containerRef, inline]);
 
   const items = groupTurns(messages);
-  const innerClass = centered ? "max-w-3xl mx-auto w-full flex flex-col gap-3" : "flex flex-col gap-3";
+  // The desktop "Maximize center" reading column (todo 4689) bounds the turn
+  // list only while expanded; the scroller stays full width so its scrollbar
+  // sits beside the ChatToc rail. `centered` keeps its own public/share measure.
+  const { expanded: readerExpanded } = useReaderLayout();
+  const innerClass = centered
+    ? "max-w-3xl mx-auto w-full flex flex-col gap-3"
+    : readerExpanded
+      ? "y-reading-column flex flex-col gap-3"
+      : "flex flex-col gap-3";
 
   const content: ReactNode = (
     <>

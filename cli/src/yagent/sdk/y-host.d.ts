@@ -361,6 +361,17 @@ declare module "@y/host" {
   /** Read the host-only context for this detail mount (generic; shape is host-defined). */
   export function useDetailContext<T = unknown>(): T | null;
 
+  // readerLayout.ts (contract v39, todo 4689) — whether the desktop "Maximize
+  // center" reading layout is active. Use it to bound a full-width chat chrome
+  // (footer / composer) to the host's shared `.y-reading-column` measure, so the
+  // expanded chat reads in the same centred column as the markdown reader.
+  // No provider (public /t/ and /n/, sidebar mounts, compact) reads as
+  // `expanded: false`, which keeps the pre-existing compact layout.
+  export interface ReaderLayout {
+    expanded: boolean;
+  }
+  export function useReaderLayout(): ReaderLayout;
+
   // tabRefresh.ts (contract v18; extended to `panel` surfaces at v19, todo
   // 3680) — refresh is generic host logic. Every module detail tab gets the
   // control unconditionally, and a left-sidebar panel gets it wherever the

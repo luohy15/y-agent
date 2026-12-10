@@ -46,11 +46,28 @@ html {
   }
 }
 
+/* Shared reading measure (todos 4635 / 4689): the expanded markdown reader and
+ * the expanded chat view read in one centred 46rem column (~810px because html
+ * sets font-size:110%). `.y-reading-column` is append-only host CSS for modules
+ * (see docs/prd/module-system.md "Host CSS contract"); `overflow-wrap` keeps
+ * long lines wrapping inside the measure instead of overflowing it. */
+:root {
+  --y-reading-column: 46rem;
+}
+
+.y-reading-column {
+  width: 100%;
+  max-width: var(--y-reading-column);
+  margin-inline: auto;
+  overflow-wrap: break-word;
+}
+
 /* Expanded markdown reader (todo 4635): bound the reading measure on the
  * article's direct block children instead of adding a wrapper element, so the
  * compact DOM and typography's direct-child rules (`>:first-child`,
- * `> ul > li p`, …) stay exactly as they were. 46rem renders as ~810px because
- * html sets font-size:110%. The article stays the full-width scroll container,
+ * `> ul > li p`, …) stay exactly as they were. The measure is the shared
+ * `--y-reading-column` (46rem, todo 4689) because the chat view reads in the
+ * same column. The article stays the full-width scroll container,
  * so the scrollbar sits beside the TOC rather than mid-window.
  * The `.prose` in the selector is not decorative: `.prose pre` / `.prose table`
  * (0-1-1, unlayered, `max-width:100%`) would otherwise beat a 0-1-0 child rule and
@@ -58,7 +75,7 @@ html {
  * wins for every direct child while those rules keep `overflow-x:auto` (they set
  * other properties, so the internal horizontal scroll is untouched). */
 .prose.y-markdown-reader-column > * {
-  max-width: 46rem;
+  max-width: var(--y-reading-column);
   margin-inline: auto;
 }
 
