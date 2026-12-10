@@ -227,9 +227,18 @@ async def list_chats(
             if active(session, user_id):
                 q = q.filter(ChatEntity.chat_id == query)
             else:
+                # Case-insensitive substring search down the pg_bigm GIN
+                # expression indexes (migration 4688): pg_bigm covers 2+
+                # character patterns including CJK, which pg_trgm could not.
+                # Its opclass serves LIKE, not ILIKE, so lowercase the column
+                # and the pattern here. The `chat_id` branch lets all three
+                # branches stay indexable so the planner combines them with a
+                # BitmapOr; dropping it turns a sparse 2-character CJK term
+                # back into a full scan.
+                pattern = f"%{query.lower()}%"
                 q = q.filter(or_(
-                    ChatEntity.title.ilike(f"%{query}%"),
-                    ChatEntity.search_text.ilike(f"%{query}%"),
+                    func.lower(ChatEntity.title).like(pattern),
+                    func.lower(ChatEntity.search_text).like(pattern),
                     ChatEntity.chat_id == query,
                 ))
         # One tag predicate for both `y chat list` and `y chat search` (todo

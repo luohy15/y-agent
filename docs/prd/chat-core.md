@@ -655,9 +655,12 @@ mode (`-i`) serves a human at a terminal.
   denormalized to an indexed column for list filtering. Title (first user
   message, truncated) and search text (concatenated user + assistant text)
   are likewise denormalized at save time. Search also matches an exact chat
-  id alongside case-insensitive title/text substrings; title and search text
-  use pg_trgm GIN indexes once manual migration 3810 is applied (shorter than
-  three characters remains unoptimized).
+  id alongside case-insensitive title/text substrings. Title and search text
+  are matched with `lower(...) LIKE '%term%'` down pg_bigm GIN expression
+  indexes from manual migration 4688, because pg_bigm indexes every 2+
+  character run, including CJK. The pg_trgm indexes from migration 3810 stay
+  installed but no longer serve this query (a 2-character pattern kept no
+  trigram). One-character patterns remain a scan.
 - **Completion predicate** (shared by the SSE done event and CLI `--wait`):
   not running, not interrupted, and the last message is an assistant message
   without tool calls. Interruption is a separate terminal signal carrying its
