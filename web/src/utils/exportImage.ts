@@ -1,6 +1,7 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { CHAT_IMAGE_PENDING_ATTR } from "../components/ChatImage";
+import { ARTIFACT_VIEW_PENDING_ATTR } from "../components/lazyHeavy";
 import { buildExportFilename, pickImageDelivery } from "./messageExport";
 
 function nextFrame(): Promise<void> {
@@ -39,15 +40,18 @@ async function waitForImages(root: HTMLElement, timeoutMs = 5000): Promise<void>
 }
 
 // Wait until lazily-rendered artifacts (mermaid SVG, vega-lite chart) have painted.
-// ArtifactRenderer fills `.artifact-renderer` with an SVG once ready; an unsettled
-// artifact is still empty. Bounded by `timeoutMs` so a failed render degrades gracefully.
+// First wait out any lazy `ArtifactView` Suspense fallback markers, then wait until
+// every `.artifact-renderer` has populated its SVG. Bounded by `timeoutMs` so a
+// failed render degrades gracefully.
 async function waitForArtifacts(root: HTMLElement, timeoutMs = 4000): Promise<void> {
-  const containers = Array.from(root.querySelectorAll<HTMLElement>(".artifact-renderer"));
-  if (containers.length === 0) return;
   const start = Date.now();
+  while (Date.now() - start < timeoutMs && root.querySelector(`[${ARTIFACT_VIEW_PENDING_ATTR}]`)) {
+    await delay(50);
+  }
   while (Date.now() - start < timeoutMs) {
-    const allSettled = containers.every((c) => c.childElementCount > 0);
-    if (allSettled) break;
+    const containers = Array.from(root.querySelectorAll<HTMLElement>(".artifact-renderer"));
+    if (containers.length === 0) return;
+    if (containers.every((c) => c.childElementCount > 0)) break;
     await delay(100);
   }
 }

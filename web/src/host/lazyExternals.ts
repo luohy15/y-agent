@@ -13,13 +13,25 @@ const lazyExternalLoaders: Record<string, () => Promise<Record<string, unknown>>
     asModule((await import("lightweight-charts")) as unknown as Record<string, unknown>),
 };
 
+// Match the actual `__Y_HOST__.modules[...]` lookup or shim error string
+// emitted by `cli/src/yagent/sdk/shims/*.cjs`, avoiding false positives from
+// unrelated prose/comments in non-chart modules.
+const lazyExternalMatchers: Record<string, RegExp> = {
+  recharts:
+    /\bmodules(?:\.recharts|\[\s*["']recharts["']\s*\])|host registry has no module ['"]recharts['"]/,
+  "lightweight-charts":
+    /\bmodules\[\s*["']lightweight-charts["']\s*\]|host registry has no module ['"]lightweight-charts['"]/,
+};
+
 export const LAZY_EXTERNAL_SPECIFIERS: readonly string[] = Object.keys(lazyExternalLoaders);
 
 const lazyExternalCache = new Map<string, Promise<Record<string, unknown>>>();
 
 /** Load and register any lazy externals referenced by an artifact bundle source. */
 export async function ensureLazyExternals(source: string): Promise<void> {
-  const needed = LAZY_EXTERNAL_SPECIFIERS.filter((specifier) => source.includes(specifier));
+  const needed = LAZY_EXTERNAL_SPECIFIERS.filter((specifier) =>
+    lazyExternalMatchers[specifier].test(source),
+  );
   if (needed.length === 0) return;
 
   const registry = globalThis.__Y_HOST__;

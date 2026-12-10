@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 # Deploy static files to S3 bucket
 AWS_PROFILE=${AWS_PROFILE:-}
@@ -33,8 +34,9 @@ fi
 
 echo "Deploying static files to S3 bucket: $WEB_BUCKET_NAME"
 
-# Sync hashed assets first (immutable, no --delete yet so in-flight visitors
-# on the previous index.html still resolve old chunks during rollout).
+# Sync hashed assets first with immutable caching. Do NOT pass --delete here:
+# keeping historical hashed chunks avoids 404s for visitors on cached index.html
+# during rollout and for already-open tabs loading lazy chunks after a deploy.
 if [ -d "$STATIC_DIR/assets" ]; then
     aws s3 sync "$STATIC_DIR/assets" "s3://$WEB_BUCKET_NAME/assets" \
         $PROFILE_FLAG \
@@ -48,14 +50,6 @@ aws s3 sync "$STATIC_DIR" "s3://$WEB_BUCKET_NAME" \
     --delete \
     --exclude "assets/*" \
     --cache-control "public, max-age=0, must-revalidate"
-
-# Prune obsolete hashed assets now that index.html references the new build.
-if [ -d "$STATIC_DIR/assets" ]; then
-    aws s3 sync "$STATIC_DIR/assets" "s3://$WEB_BUCKET_NAME/assets" \
-        $PROFILE_FLAG \
-        --delete \
-        --cache-control "public, max-age=31536000, immutable"
-fi
 
 echo "Static files deployed successfully!"
 

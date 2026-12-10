@@ -21,9 +21,11 @@ const LazyTraceViewInner = lazy(() => import("./TraceView"));
 
 const paneFallback = <div className="p-3 text-xs text-sol-base01 italic">Loading…</div>;
 
+export const ARTIFACT_VIEW_PENDING_ATTR = "data-artifact-view-pending";
+
 export function LazyArtifactView(props: ComponentProps<typeof ArtifactView>) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<div {...{ [ARTIFACT_VIEW_PENDING_ATTR]: "" }} />}>
       <LazyArtifactViewInner {...props} />
     </Suspense>
   );
