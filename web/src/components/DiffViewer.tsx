@@ -40,7 +40,7 @@ function mergeIntoBlocks(ratios: number[], lineHeight: number): MarkerBlock[] {
   return blocks;
 }
 
-function findShadowRoot(container: HTMLElement): ParentNode {
+function findShadowRoot(container: HTMLElement): HTMLElement | ShadowRoot {
   if (container.querySelector("[data-line-type]")) return container;
   const elements = container.querySelectorAll("*");
   for (const el of elements) {
@@ -63,8 +63,33 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
   const [deletionBlocks, setDeletionBlocks] = useState<MarkerBlock[]>([]);
   const [additionBlocks, setAdditionBlocks] = useState<MarkerBlock[]>([]);
   const [cursorRatio, setCursorRatio] = useState<number | null>(null);
-  const [viewportStart, setViewportStart] = useState(0);
-  const [viewportHeight, setViewportHeight] = useState(1);
+  const viewportBarRef = useRef<HTMLDivElement>(null);
+  // Resolved render scope (shadow root, or the container when it renders in the
+  // light DOM). Resolved once per mount and again only when it goes stale.
+  const scopeRef = useRef<HTMLElement | ShadowRoot | null>(null);
+  // Cached geometry so the scroll path never forces a layout read.
+  const metricsRef = useRef({ scrollHeight: 0, clientHeight: 0 });
+  const viewportRafRef = useRef(0);
+  const recalcRafRef = useRef(0);
+
+  // The viewport bar is written straight to the DOM: driving it through React
+  // state re-rendered the whole minimap at scroll frequency (todo 4696 round 2).
+  const paintViewport = useCallback(() => {
+    const container = containerRef.current;
+    const bar = viewportBarRef.current;
+    const metrics = metricsRef.current;
+    if (!container || !bar || metrics.scrollHeight === 0) return;
+    bar.style.top = `${(container.scrollTop / metrics.scrollHeight) * 100}%`;
+    bar.style.height = `${(metrics.clientHeight / metrics.scrollHeight) * 100}%`;
+  }, [containerRef]);
+
+  const paintViewportSoon = useCallback(() => {
+    if (viewportRafRef.current !== 0) return;
+    viewportRafRef.current = requestAnimationFrame(() => {
+      viewportRafRef.current = 0;
+      paintViewport();
+    });
+  }, [paintViewport]);
 
   const recalculate = useCallback(() => {
     const container = containerRef.current;
@@ -72,22 +97,21 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
 
     const scrollHeight = container.scrollHeight;
     if (scrollHeight === 0) return;
+    metricsRef.current = { scrollHeight, clientHeight: container.clientHeight };
+    paintViewport();
 
-    // Update viewport indicator
-    setViewportStart(container.scrollTop / scrollHeight);
-    setViewportHeight(container.clientHeight / scrollHeight);
-
-    const shadowRoot = findShadowRoot(container);
+    const scope = scopeRef.current;
+    if (!scope) return;
 
     const additionRatios: number[] = [];
     const deletionRatios: number[] = [];
     let sampleLineHeight = 0;
 
-    shadowRoot.querySelectorAll("[data-line-type='change-addition']").forEach((el) => {
+    scope.querySelectorAll("[data-line-type='change-addition']").forEach((el) => {
       additionRatios.push(getTopRelativeTo(el, container) / scrollHeight);
       if (!sampleLineHeight) sampleLineHeight = (el as HTMLElement).offsetHeight / scrollHeight;
     });
-    shadowRoot.querySelectorAll("[data-line-type='change-deletion']").forEach((el) => {
+    scope.querySelectorAll("[data-line-type='change-deletion']").forEach((el) => {
       deletionRatios.push(getTopRelativeTo(el, container) / scrollHeight);
       if (!sampleLineHeight) sampleLineHeight = (el as HTMLElement).offsetHeight / scrollHeight;
     });
@@ -98,65 +122,107 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
     setAdditionBlocks(mergeIntoBlocks(additionRatios, sampleLineHeight));
 
     // Find selected/hovered line for cursor column
-    const selected = shadowRoot.querySelector("[data-selected-line]");
-    if (selected) {
-      setCursorRatio(getTopRelativeTo(selected, container) / scrollHeight);
-    } else {
-      setCursorRatio(null);
-    }
-  }, [containerRef]);
+    const selected = scope.querySelector("[data-selected-line]");
+    setCursorRatio(selected ? getTopRelativeTo(selected, container) / scrollHeight : null);
+  }, [containerRef, paintViewport]);
 
-  // Track scroll for viewport indicator
+  // Track scroll for viewport indicator. Nothing expensive may run per scroll
+  // event: one coalesced frame, then a direct style write.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
     const onScroll = () => {
-      const scrollHeight = container.scrollHeight;
-      if (scrollHeight === 0) return;
-      setViewportStart(container.scrollTop / scrollHeight);
-      setViewportHeight(container.clientHeight / scrollHeight);
+      paintViewportSoon();
     };
 
     container.addEventListener("scroll", onScroll, { passive: true });
-    return () => container.removeEventListener("scroll", onScroll);
-  }, [containerRef]);
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      if (viewportRafRef.current !== 0) {
+        cancelAnimationFrame(viewportRafRef.current);
+        viewportRafRef.current = 0;
+      }
+    };
+  }, [containerRef, paintViewportSoon]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
 
+    let shadowObserver: MutationObserver | null = null;
+    let lastWidth = container.clientWidth;
+    let widthKnown = false;
+
+    // One frame-coalesced recompute shared by every observer below.
+    const schedule = () => {
+      if (recalcRafRef.current !== 0) return;
+      recalcRafRef.current = requestAnimationFrame(() => {
+        recalcRafRef.current = 0;
+        recalculate();
+      });
+    };
+
+    const observeScope = (scope: HTMLElement | ShadowRoot) => {
+      shadowObserver?.disconnect();
+      shadowObserver = new MutationObserver(schedule);
+      shadowObserver.observe(scope, { childList: true, subtree: true });
+    };
+
+    // The cached scope is only re-resolved when it actually went away, so the
+    // host mutation callback never rescans the tree.
+    const refreshScope = () => {
+      const scope = scopeRef.current;
+      const alive =
+        scope === container
+          ? container.querySelector("[data-line-type]") !== null
+          : scope instanceof ShadowRoot
+            ? scope.host.isConnected
+            : false;
+      if (alive) return;
+      const next = findShadowRoot(container);
+      if (next === scope) return;
+      scopeRef.current = next;
+      observeScope(next);
+    };
+
+    const initialScope = scopeRef.current ?? findShadowRoot(container);
+    scopeRef.current = initialScope;
+    observeScope(initialScope);
+
     const timer = setTimeout(recalculate, 500);
 
-    const observer = new ResizeObserver(recalculate);
-    observer.observe(container);
-
-    const mutationObserver = new MutationObserver(() => {
-      const elements = container.querySelectorAll("*");
-      for (const el of elements) {
-        if (el.shadowRoot) {
-          shadowMutationObserver.observe(el.shadowRoot, { childList: true, subtree: true });
-        }
-      }
-      recalculate();
+    const resizeObserver = new ResizeObserver(() => {
+      const width = container.clientWidth;
+      metricsRef.current = { scrollHeight: container.scrollHeight, clientHeight: container.clientHeight };
+      paintViewport();
+      // Only a width change can reflow wrapped lines; height-only resizes (the
+      // tablet dynamic viewport during a scroll) just move the viewport bar.
+      // The first observation always computes the blocks once.
+      if (widthKnown && width === lastWidth) return;
+      widthKnown = true;
+      lastWidth = width;
+      schedule();
     });
-    mutationObserver.observe(container, { childList: true, subtree: true });
+    resizeObserver.observe(container);
 
-    const shadowMutationObserver = new MutationObserver(recalculate);
-    const elements = container.querySelectorAll("*");
-    for (const el of elements) {
-      if (el.shadowRoot) {
-        shadowMutationObserver.observe(el.shadowRoot, { childList: true, subtree: true });
-      }
-    }
+    const hostObserver = new MutationObserver(() => {
+      refreshScope();
+      schedule();
+    });
+    hostObserver.observe(container, { childList: true, subtree: true });
 
     return () => {
       clearTimeout(timer);
-      observer.disconnect();
-      mutationObserver.disconnect();
-      shadowMutationObserver.disconnect();
+      resizeObserver.disconnect();
+      hostObserver.disconnect();
+      shadowObserver?.disconnect();
+      if (recalcRafRef.current !== 0) {
+        cancelAnimationFrame(recalcRafRef.current);
+        recalcRafRef.current = 0;
+      }
     };
-  }, [containerRef, recalculate]);
+  }, [containerRef, recalculate, paintViewport]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const container = containerRef.current;
@@ -185,14 +251,17 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
         backgroundColor: "rgba(0, 43, 54, 0.5)",
       }}
     >
-      {/* Viewport indicator — white translucent bar spanning all 3 columns */}
+      {/* Viewport indicator — white translucent bar spanning all 3 columns.
+          `top` and `height` are painted imperatively (paintViewport); the
+          initial values only cover the frame before the first paint. */}
       <div
+        ref={viewportBarRef}
         style={{
           position: "absolute",
           left: 0,
-          top: `${viewportStart * 100}%`,
           width: "100%",
-          height: `${viewportHeight * 100}%`,
+          top: 0,
+          height: "100%",
           backgroundColor: "rgba(147, 161, 161, 0.15)",
           borderTop: "1px solid rgba(147, 161, 161, 0.3)",
           borderBottom: "1px solid rgba(147, 161, 161, 0.3)",
@@ -295,6 +364,11 @@ export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProp
         style={{ paddingRight: `${MINIMAP_WIDTH}px` }}
       >
         <PatchDiff
+          // The library only appends its unsafeCSS <style> node and never
+          // removes it when the option goes away, so dropping the wrap-only
+          // override needs a remount; otherwise scroll mode would keep static
+          // line numbers.
+          key={wrap ? "wrap" : "scroll"}
           patch={diff}
           options={diffViewerOptions(wrap)}
           style={{ "--diffs-tab-size": String(DIFF_TAB_SIZE) } as React.CSSProperties}

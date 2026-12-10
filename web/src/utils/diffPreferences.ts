@@ -37,6 +37,22 @@ export function writeDiffWrap(storage: WriteStorage, wrap: boolean): void {
 }
 
 /**
+ * In wrap mode the library turns `[data-code]` into `display: contents`, so
+ * every line's sticky line number and buffer lands directly in the outer
+ * vertical scroll container. That container never scrolls horizontally (wrap
+ * mode hides the x axis), so sticky does nothing visually while every line
+ * keeps a sticky descendant in the scroll path, a cost proportional to the line
+ * count. Static positioning removes that work. It goes through the library's
+ * `unsafeCSS` layer (injected after `base`, so it wins on layer order), and is
+ * only passed in wrap mode: scroll mode keeps the library's sticky.
+ * Bound to `@pierre/diffs` 1.0.11; re-check on any upgrade.
+ */
+export const DIFF_WRAP_UNSAFE_CSS = [
+  "[data-column-number] { position: static; }",
+  "[data-buffer] { position: static; }",
+].join("\n");
+
+/**
  * Split view keeps both sides on the same grid row track, so a long line wraps
  * on both sides and the pair stays aligned without measuring heights.
  */
@@ -45,6 +61,7 @@ export function diffViewerOptions(wrap: boolean) {
     theme: DIFF_THEME,
     diffStyle: "split" as const,
     overflow: wrap ? ("wrap" as const) : ("scroll" as const),
+    ...(wrap ? { unsafeCSS: DIFF_WRAP_UNSAFE_CSS } : {}),
   };
 }
 
