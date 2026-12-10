@@ -7,6 +7,7 @@ import {
   HOST_FILE_DESCRIPTORS_KEY,
   HOST_WORKSPACE_OWNER_KEY,
 } from "./fileWorkspace";
+import { DIFF_WORKDIRS_KEY } from "./diffTab";
 import { clearViewSelectionCaches, LEGACY_VIEW_SELECTION_KEYS } from "./viewSelection";
 
 /** Keys holding the authenticated user's restored file workspace. */
@@ -16,6 +17,9 @@ export const WORKSPACE_CACHE_KEYS = [
   "previewFile",
   HOST_FILE_DESCRIPTORS_KEY,
   HOST_WORKSPACE_OWNER_KEY,
+  // Absolute paths + worktrees of the open diff tabs (todo 4701), same owner
+  // rule as the workspace it accompanies.
+  DIFF_WORKDIRS_KEY,
 ] as const;
 
 /** Legacy per-module selection keys the y-module surfaces still read once. */

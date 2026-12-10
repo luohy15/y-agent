@@ -47,11 +47,10 @@ import {
 } from "./utils/fileHost";
 import { isSharedItemTabKey, parseOpenSharedItem } from "./utils/sharedItemTabs";
 import {
-  diffSearchParams,
   diffTabKey,
-  diffTabPath,
   isDiffTab,
-  readDiffSearch,
+  readDiffWorkDirs,
+  writeDiffWorkDirs,
   type DiffWorkDirs,
 } from "./utils/diffTab";
 import {
@@ -387,7 +386,11 @@ export default function App() {
   const sidebarRefreshKey = `${sidebarPanel}::${auth.email ?? ""}`;
   const sidebarRefreshChrome = useTabRefreshChrome([sidebarRefreshKey]);
   // Worktree captured at diff-open time, keyed by diff tab key (todo 4701).
-  const [diffWorkDirs, setDiffWorkDirs] = useState<DiffWorkDirs>({});
+  // Browser-local state beside the workspace caches: a reload re-renders every
+  // open diff tab on the tree it was opened from, and the URL carries none.
+  const [diffWorkDirs, setDiffWorkDirs] = useState<DiffWorkDirs>(() =>
+    initialWorkspaceOwnerMatches ? readDiffWorkDirs(localStorage) : {},
+  );
   const [chatWorkDir, setChatWorkDir] = useState<string | null>(null);
   const [chatRefreshKey, setChatRefreshKey] = useState(0);
   // Todo row-body re-open of the selected chat (todo 3715); read at lookup
@@ -437,6 +440,11 @@ export default function App() {
       localStorage.removeItem("previewFile");
     }
   }, [previewFile, fileTabs]);
+  // Keep each open diff tab's worktree beside the persisted workspace (todo
+  // 4701). Entries leave with their tab, and the whole key leaves with none.
+  useEffect(() => {
+    writeDiffWorkDirs(localStorage, diffWorkDirs, openFiles);
+  }, [diffWorkDirs, openFiles]);
   useEffect(() => {
     try {
       localStorage.setItem("host.fileDescriptors.v1", JSON.stringify(Object.values(fileTabs)));
@@ -496,6 +504,7 @@ export default function App() {
         setActiveFile(null);
         setPreviewFile(null);
         setFileTabs({});
+        setDiffWorkDirs({});
         setViewSelectionReady(true);
         // The reset returns the rendered selection to defaults; align the
         // local-intent baseline so the reset itself is never mistaken for a
@@ -1400,47 +1409,6 @@ export default function App() {
     markViewSelectionLocal("centre");
     openEntity(eid, handleOpenFile);
   }, [handleOpenFile, markViewSelectionLocal]);
-
-  // URL ?diff=&dir= → restore that diff tab (todo 4701). The URL wins over the
-  // persisted workspace on a cold install; `dir` also re-points the tab's
-  // worktree so a shared link lands on the same tree. `diffRestoreReady` only
-  // flips after the restored state is committed, so the sync effect below never
-  // strips the params in the same flush that is about to consume them.
-  const diffUrlAppliedRef = useRef(false);
-  const [diffRestoreReady, setDiffRestoreReady] = useState(false);
-  useEffect(() => {
-    if (diffUrlAppliedRef.current) return;
-    diffUrlAppliedRef.current = true;
-    const target = readDiffSearch(window.location.search);
-    if (target) {
-      const key = diffTabKey(target.path);
-      const workDir = target.workDir ?? effectiveWorkDir ?? null;
-      if (workDir) setDiffWorkDirs((prev) => ({ ...prev, [key]: workDir }));
-      markViewSelectionLocal("centre");
-      handlePreviewFile(key, undefined, null, workDir);
-    }
-    setDiffRestoreReady(true);
-  }, [effectiveWorkDir, handlePreviewFile, markViewSelectionLocal]);
-
-  // Keep the URL in step with the active diff tab (todo 4701): replaceState, no
-  // new history entry, and any other params keep their place.
-  useEffect(() => {
-    if (!diffRestoreReady) return;
-    const url = new URL(window.location.href);
-    if (isDiffTab(activeFile)) {
-      const params = diffSearchParams(diffTabPath(activeFile), diffWorkDirs[activeFile] ?? effectiveWorkDir ?? null);
-      url.searchParams.set("diff", params.get("diff") ?? "");
-      const dir = params.get("dir");
-      if (dir) url.searchParams.set("dir", dir);
-      else url.searchParams.delete("dir");
-    } else {
-      url.searchParams.delete("diff");
-      url.searchParams.delete("dir");
-    }
-    const next = `${url.pathname}${url.search}${url.hash}`;
-    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-    if (next !== current) window.history.replaceState(window.history.state, "", next);
-  }, [diffRestoreReady, activeFile, diffWorkDirs, effectiveWorkDir]);
 
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
