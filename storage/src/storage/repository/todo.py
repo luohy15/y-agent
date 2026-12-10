@@ -2,10 +2,11 @@
 
 from datetime import date, timedelta
 from typing import Dict, List, Optional, Tuple
-from sqlalchemy import case, func, or_
+from sqlalchemy import BigInteger, case, func, or_
 from sqlalchemy.orm import defer
 from storage.entity.todo import TodoEntity
 from storage.entity.chat import ChatEntity
+from storage.entity.chat_wakeup import ChatWakeupEntity
 from storage.entity.entity_tag import EntityTagEntity
 from storage.entity.dto import Todo, TodoHistoryEntry
 from storage.repository import entity_tag as tag_repo
@@ -420,6 +421,137 @@ def find_tag_rows_by_ids(user_id: int, todo_ids: List[str]) -> Dict[str, Dict]:
             }
             for todo_id, name, enc_version, updated_at_unix, created_at in rows
         }
+
+
+def list_overview_todos(user_id: int, statuses: List[str], since_unix: int,
+                        limit: int) -> List[Todo]:
+    """Recently updated todos for the overview's active-trace source.
+
+    Bounded index range scan on `(user_id, status, updated_at_unix)` with the
+    encrypted history deferred. Chat-active traces are merged separately.
+    """
+    statuses = sorted({status for status in (statuses or []) if status})
+    if not statuses or limit <= 0:
+        return []
+    with get_db() as session:
+        rows = (
+            session.query(TodoEntity)
+            .filter(TodoEntity.user_id == user_id)
+            .filter(TodoEntity.status.in_(statuses))
+            .filter(TodoEntity.updated_at_unix >= since_unix)
+            .options(defer(TodoEntity.history, raiseload=True))
+            .order_by(TodoEntity.updated_at_unix.desc())
+            .limit(limit)
+            .all()
+        )
+        return [_entity_to_dto(row, include_history=False) for row in rows]
+
+
+def list_overview_todos_by_ids(user_id: int, todo_ids: List[str],
+                               statuses: List[str]) -> List[Todo]:
+    """Resolve merged active-trace candidates by ID, history deferred."""
+    todo_ids = sorted({todo_id for todo_id in (todo_ids or []) if todo_id})
+    statuses = sorted({status for status in (statuses or []) if status})
+    if not todo_ids or not statuses:
+        return []
+    with get_db() as session:
+        rows = (
+            session.query(TodoEntity)
+            .filter(TodoEntity.user_id == user_id)
+            .filter(TodoEntity.todo_id.in_(todo_ids))
+            .filter(TodoEntity.status.in_(statuses))
+            .options(defer(TodoEntity.history, raiseload=True))
+            .all()
+        )
+        return [_entity_to_dto(row, include_history=False) for row in rows]
+
+
+def list_awaiting_todos(user_id: int, limit: int) -> List[Todo]:
+    """Awaiting todos ordered by their own bounded wait-age proxy.
+
+    Oldest `updated_at_unix` first, which is the awaiting transition time
+    unless a later write bumped the row. Reaches the oldest awaiting rows
+    directly instead of sharing a recency window with other sections. History
+    stays deferred.
+    """
+    if limit <= 0:
+        return []
+    with get_db() as session:
+        rows = (
+            session.query(TodoEntity)
+            .filter(TodoEntity.user_id == user_id)
+            .filter(TodoEntity.status == "awaiting")
+            .options(defer(TodoEntity.history, raiseload=True))
+            .order_by(TodoEntity.updated_at_unix.asc())
+            .limit(limit)
+            .all()
+        )
+        return [_entity_to_dto(row, include_history=False) for row in rows]
+
+
+def list_stuck_todos(user_id: int, stale_cutoff: int, now_ms: int,
+                     limit: int) -> List[Todo]:
+    """Active traces with no todo or chat activity before `stale_cutoff`.
+
+    Applies the static exclusions in one bounded query: pinned goals, live
+    `machine_wait`, pending/accepted wakeups, and any chat activity at or after
+    the cutoff. History stays deferred.
+    """
+    if limit <= 0:
+        return []
+    with get_db() as session:
+        recent_chat = (
+            session.query(ChatEntity.id)
+            .filter(ChatEntity.user_id == user_id,
+                    ChatEntity.trace_id == TodoEntity.todo_id,
+                    ChatEntity.updated_at_unix >= stale_cutoff)
+            .exists()
+        )
+        pending_wakeup = (
+            session.query(ChatWakeupEntity.id)
+            .filter(ChatWakeupEntity.user_id == user_id,
+                    ChatWakeupEntity.trace_id == TodoEntity.todo_id,
+                    ChatWakeupEntity.status.in_(("pending", "accepted")))
+            .exists()
+        )
+        wait_until = func.coalesce(
+            func.cast(TodoEntity.machine_wait["until"].as_string(), BigInteger), 0,
+        )
+        rows = (
+            session.query(TodoEntity)
+            .filter(TodoEntity.user_id == user_id)
+            .filter(TodoEntity.status == "active")
+            .filter(TodoEntity.pinned.isnot(True))
+            .filter(TodoEntity.updated_at_unix < stale_cutoff)
+            .filter(~recent_chat)
+            .filter(~pending_wakeup)
+            .filter(or_(TodoEntity.machine_wait.is_(None), wait_until <= now_ms))
+            .options(defer(TodoEntity.history, raiseload=True))
+            .order_by(TodoEntity.updated_at_unix.asc())
+            .limit(limit)
+            .all()
+        )
+        return [_entity_to_dto(row, include_history=False) for row in rows]
+
+
+def list_histories(user_id: int, todo_ids: List[str]) -> Dict[str, list]:
+    """Return `{todo_id: raw history}` for the given IDs.
+
+    Loads entities rather than columns so the tenant-crypto `load` hook opens
+    the encrypted history JSON. Only the bounded overview candidate set calls
+    this.
+    """
+    todo_ids = sorted({todo_id for todo_id in (todo_ids or []) if todo_id})
+    if not todo_ids:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(TodoEntity)
+            .filter(TodoEntity.user_id == user_id)
+            .filter(TodoEntity.todo_id.in_(todo_ids))
+            .all()
+        )
+        return {row.todo_id: (row.history or []) for row in rows}
 
 
 def get_all_todo_ids(user_id: int) -> List[str]:

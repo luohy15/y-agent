@@ -1,6 +1,5 @@
 """Todo service."""
 
-import ast
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 from loguru import logger
@@ -15,6 +14,7 @@ from storage.repository import trace_runtime as runtime_repo
 from storage.repository import entity_tag as tag_repo
 from storage.service import gateway as gateway_service
 from storage.service import user_preference as user_pref_service
+from storage.service.todo_history import changed_progress
 from storage.service.todo_notice import (
     FAULT_TEXT_LIMIT,
     fault_sentence,
@@ -26,8 +26,6 @@ from storage.service.user_preference import DEFAULT_LANGUAGE
 from storage.service.trace_runtime import derive_runtime, machine_wait_live
 from storage.util import generate_id, get_utc_iso8601_timestamp, get_unix_timestamp, local_today
 from storage.todo_sla import OPEN_STATUSES, resolve_sla, is_overdue, format_digest
-
-_CHANGED_NOTE_PREFIX = "changed: "
 
 
 def list_todos(
@@ -226,23 +224,8 @@ def create_todo(
 
 
 def _changed_progress_value(note: str) -> Optional[str]:
-    """Extract the new `progress` value from an `update_todo` history note.
-
-    `update_todo` writes notes as `"changed: field1=<repr>, field2=<repr>, ..."`, which is
-    valid Python keyword-argument syntax by construction, so it round-trips through ast
-    parsing exactly. Returns None if the note isn't in that format, has no `progress` key,
-    or fails to parse (e.g. a `created` / `pinned` action note uses a different format).
-    """
-    if not note.startswith(_CHANGED_NOTE_PREFIX):
-        return None
-    body = note[len(_CHANGED_NOTE_PREFIX):]
-    try:
-        call = ast.parse(f"f({body})", mode="eval").body
-        changed = {kw.arg: ast.literal_eval(kw.value) for kw in call.keywords if kw.arg}
-    except (SyntaxError, ValueError, TypeError):
-        return None
-    value = changed.get("progress")
-    return value if isinstance(value, str) else None
+    """Extract the new `progress` value from an `update_todo` history note."""
+    return changed_progress(note)
 
 
 def get_latest_marker(todo: Todo, marker: str) -> Optional[str]:

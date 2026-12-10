@@ -1319,6 +1319,65 @@ def get_trace_chat_status(user_id: int, trace_ids: list) -> dict:
         }
 
 
+def trace_last_activity(user_id: int, trace_ids: List[str]) -> Dict[str, int]:
+    """Return `{trace_id: max chat updated_at_unix}` for the given traces.
+
+    Index-grouped by trace so the overview can merge chat activity into each
+    todo's last-activity time without scanning all chats.
+    """
+    trace_ids = sorted({trace_id for trace_id in (trace_ids or []) if trace_id})
+    if not trace_ids:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(
+                ChatEntity.trace_id,
+                func.max(ChatEntity.updated_at_unix),
+            )
+            .filter(ChatEntity.user_id == user_id)
+            .filter(ChatEntity.trace_id.in_(trace_ids))
+            .group_by(ChatEntity.trace_id)
+            .all()
+        )
+        return {
+            trace_id: int(updated)
+            for trace_id, updated in rows
+            if trace_id and updated is not None
+        }
+
+
+def list_recent_chats(user_id: int, since_unix: int, limit: int) -> List[Dict]:
+    """Return chats updated at or after `since_unix`, newest first.
+
+    Only summary columns are selected; the chat JSON is never loaded.
+    """
+    if limit <= 0:
+        return []
+    with get_db() as session:
+        rows = (
+            session.query(
+                ChatEntity.chat_id,
+                ChatEntity.trace_id,
+                ChatEntity.updated_at_unix,
+                ChatEntity.status,
+            )
+            .filter(ChatEntity.user_id == user_id)
+            .filter(ChatEntity.updated_at_unix >= since_unix)
+            .order_by(ChatEntity.updated_at_unix.desc())
+            .limit(limit)
+            .all()
+        )
+        return [
+            {
+                "chat_id": chat_id,
+                "trace_id": trace_id,
+                "updated_at_unix": int(updated_at_unix or 0),
+                "status": status or "idle",
+            }
+            for chat_id, trace_id, updated_at_unix, status in rows
+        ]
+
+
 def set_chat_unread(user_id: int, chat_id: str, unread: bool) -> None:
     """Set the unread column on a chat without touching updated_at.
 
