@@ -62,6 +62,33 @@ html {
   overflow-wrap: break-word;
 }
 
+/* TOC-independent centring for module views (todo 4689). The consuming module
+ * sets `--y-toc-gutter` on its own root; the host defines no value, so a module
+ * that never opts in pays nothing. At desktop width the reading area reserves
+ * the gutter with `margin-right`, making its column centre `(window - gutter)/2`,
+ * and its TOC becomes an overlay pinned to that reserved strip, so expanding,
+ * collapsing or hovering the TOC only changes width inside the strip and never
+ * moves the column. `.y-reading-toc-host` must be the nearest positioned
+ * ancestor of the overlay. The expanded markdown reader does not use these: it
+ * is centred on the page by `--reader-toc-reserve` (todo 4635). Below 64rem the
+ * classes do not apply, so the narrow-screen TOC keeps its own positioning. */
+@media (width >= 64rem) {
+  .y-reading-toc-host {
+    position: relative;
+  }
+
+  .y-reading-toc-gutter {
+    margin-right: var(--y-toc-gutter);
+  }
+
+  .y-reading-toc-overlay {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(100% - var(--y-toc-gutter));
+  }
+}
+
 /* Expanded reader, page-centred (todo 4635): the article reserves the rendered
  * TOC width on its left as a transparent border inside its border-box, so its
  * content box is symmetric about the page centre instead of the area left of

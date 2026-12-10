@@ -1975,10 +1975,12 @@ plane, not public shares or the association primitive. Instance inventory:
 
 Beyond the `@y/host` browser contract and the `sol-*` color-token contract (see
 `pages/feature-y-agent-theming.md`), host `web/src/style.css` ships an
-**append-only CSS class contract** for module UI: `.y-check` and `.y-field`, plus
+**append-only CSS class contract** for module UI: `.y-check` and `.y-field`;
 `.y-reading-column` with its `--y-reading-column` measure (the centred 46rem
 reading column the expanded markdown reader and the expanded chat view share,
-todo 4689), plus
+todo 4689); the desktop TOC-gutter classes `.y-reading-toc-host`,
+`.y-reading-toc-gutter` and `.y-reading-toc-overlay`, whose `--y-toc-gutter`
+strip the consuming module sets on its own root (no host default); plus
 theme keys `--radius` and `--shadow-float` registered in
 `cli/src/yagent/sdk/theme.css` under `@theme reference`. Modules apply the class
 names from TSX and inherit the tokens at runtime; the class names must never be
