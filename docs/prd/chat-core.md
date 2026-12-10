@@ -658,9 +658,10 @@ mode (`-i`) serves a human at a terminal.
   id alongside case-insensitive title/text substrings. Title and search text
   are matched with `lower(...) LIKE '%term%'` down pg_bigm GIN expression
   indexes from manual migration 4688, because pg_bigm indexes every 2+
-  character run, including CJK. The pg_trgm indexes from migration 3810 stay
-  installed but no longer serve this query (a 2-character pattern kept no
-  trigram). One-character patterns remain a scan.
+  character run, including CJK. The pg_trgm indexes from migration 3810 are
+  dropped by migration 4688 (`4688_drop_chat_trgm.sql`): nothing served off
+  them once a 2-character pattern kept no trigram, and they cost ~193 MB plus
+  one GIN insert per save. One-character patterns remain a scan.
 - **Completion predicate** (shared by the SSE done event and CLI `--wait`):
   not running, not interrupted, and the last message is an assistant message
   without tool calls. Interruption is a separate terminal signal carrying its
