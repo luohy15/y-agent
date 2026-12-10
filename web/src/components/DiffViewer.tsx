@@ -2,6 +2,8 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { PatchDiff } from "@pierre/diffs/react";
 import { API, authFetch } from "../api";
 import { useI18n } from "../i18n";
+import { useDiffWrap } from "../hooks/useDiffWrap";
+import { DIFF_TAB_SIZE, diffViewerOptions } from "../utils/diffPreferences";
 
 interface DiffViewerProps {
   filePath: string;
@@ -249,6 +251,7 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
 
 export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProps) {
   const { t } = useI18n();
+  const { wrap } = useDiffWrap();
   const [diff, setDiff] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -286,8 +289,16 @@ export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProp
 
   return (
     <div className="h-full flex">
-      <div ref={containerRef} className="h-full overflow-auto flex-1">
-        <PatchDiff patch={diff} options={{ theme: "solarized-dark" }} />
+      <div
+        ref={containerRef}
+        className={`h-full min-w-0 flex-1 ${wrap ? "overflow-y-auto overflow-x-hidden" : "overflow-auto"}`}
+        style={{ paddingRight: `${MINIMAP_WIDTH}px` }}
+      >
+        <PatchDiff
+          patch={diff}
+          options={diffViewerOptions(wrap)}
+          style={{ "--diffs-tab-size": String(DIFF_TAB_SIZE) } as React.CSSProperties}
+        />
       </div>
       <ScrollbarMarkers containerRef={containerRef} />
     </div>

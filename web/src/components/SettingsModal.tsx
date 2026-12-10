@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { MODES, type Mode, type ThemePrefs } from "../utils/theme";
 import { LANGUAGES, useI18n, type Language } from "../i18n";
 import { listAudioInputs, readInputDeviceId, writeInputDeviceId, type AudioInput } from "../utils/voiceInput";
+import { useDiffWrap } from "../hooks/useDiffWrap";
 
 interface SettingsModalProps {
   open: boolean;
@@ -68,6 +69,26 @@ function MicrophoneField() {
           ? t("settings.microphoneUnavailable")
           : t("settings.microphoneHint")}
       </p>
+    </div>
+  );
+}
+
+function DiffWrapField() {
+  const { t } = useI18n();
+  const { wrap, setWrap } = useDiffWrap();
+  return (
+    <div>
+      <label htmlFor="settings-diff-wrap" className="flex items-center gap-2 text-xs font-medium text-sol-base1">
+        <input
+          id="settings-diff-wrap"
+          type="checkbox"
+          checked={wrap}
+          onChange={(event) => setWrap(event.target.checked)}
+          className="accent-sol-blue"
+        />
+        {t("settings.diffWrap")}
+      </label>
+      <p className="mt-1 text-sol-base01 text-xs">{t("settings.diffWrapHint")}</p>
     </div>
   );
 }
@@ -153,6 +174,7 @@ export default function SettingsModal({ open, prefs, onModeChange, onClose }: Se
             </select>
             <p className="mt-1 text-sol-base01 text-xs">{t("settings.languageHint")}</p>
           </div>
+          <DiffWrapField />
           <MicrophoneField />
         </div>
       </div>
