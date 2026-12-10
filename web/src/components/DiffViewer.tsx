@@ -9,7 +9,12 @@ interface DiffViewerProps {
   filePath: string;
   vmName?: string | null;
   workDir?: string;
+  /** Reveal the right Diff panel ("back to changes") when the target is gone. */
+  onOpenDiffList?: () => void;
 }
+
+/** Why a diff cannot be shown; anything unknown reads as a load failure. */
+type DiffUnavailableReason = "worktree" | "missing" | "load";
 
 interface MarkerBlock {
   startRatio: number;
@@ -374,18 +379,21 @@ function ScrollbarMarkers({ containerRef }: { containerRef: React.RefObject<HTML
   );
 }
 
-export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProps) {
+export default function DiffViewer({ filePath, vmName, workDir, onOpenDiffList }: DiffViewerProps) {
   const { t } = useI18n();
   const { wrap } = useDiffWrap();
   const [diff, setDiff] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  // The API reports whether the target is still diffable (todo 4701): a deleted
+  // worktree / file must read as "unavailable", not as an empty patch or an
+  // internal "unknown tab".
+  const [unavailable, setUnavailable] = useState<DiffUnavailableReason | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
 
   useEffect(() => {
     setLoading(true);
-    setError(null);
+    setUnavailable(null);
     setDiff(null);
     authFetch(`${API}/api/git/diff?path=${encodeURIComponent(filePath)}${vmQuery}`, { cache: "no-store" })
       .then((res) => {
@@ -394,10 +402,14 @@ export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProp
       })
       .then((data) => {
         setDiff(data.diff || "");
+        if (data.available === false) {
+          const reason = data.reason === "worktree" || data.reason === "missing" ? data.reason : "load";
+          setUnavailable(reason);
+        }
         setLoading(false);
       })
-      .catch((e) => {
-        setError(e.message);
+      .catch(() => {
+        setUnavailable("load");
         setLoading(false);
       });
   }, [filePath, vmQuery]);
@@ -405,8 +417,28 @@ export default function DiffViewer({ filePath, vmName, workDir }: DiffViewerProp
   if (loading) {
     return <p className="text-sol-base01 italic text-sm p-3">{t("diff.loading")}</p>;
   }
-  if (error) {
-    return <p className="text-sol-red text-sm p-3">{error}</p>;
+  if (unavailable) {
+    return (
+      <div className="h-full flex flex-col items-start gap-2 p-4">
+        <p className="text-sol-base1 text-sm">{t("diff.unavailable")}</p>
+        <p className="text-sol-base01 italic text-sm">
+          {unavailable === "worktree"
+            ? t("diff.unavailableWorktree")
+            : unavailable === "missing"
+            ? t("diff.unavailableMissing")
+            : t("diff.unavailableLoadFailed")}
+        </p>
+        {onOpenDiffList && (
+          <button
+            type="button"
+            onClick={onOpenDiffList}
+            className="text-sol-blue hover:text-sol-base1 text-sm cursor-pointer"
+          >
+            {t("diff.backToList")}
+          </button>
+        )}
+      </div>
+    );
   }
   if (!diff) {
     return <p className="text-sol-base01 text-sm p-3">{t("git.noChanges")}</p>;

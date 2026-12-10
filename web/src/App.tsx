@@ -47,6 +47,14 @@ import {
 } from "./utils/fileHost";
 import { isSharedItemTabKey, parseOpenSharedItem } from "./utils/sharedItemTabs";
 import {
+  diffSearchParams,
+  diffTabKey,
+  diffTabPath,
+  isDiffTab,
+  readDiffSearch,
+  type DiffWorkDirs,
+} from "./utils/diffTab";
+import {
   closeWorkspaceTabKey,
   dropTabHistory,
   fileDirtyPayload,
@@ -378,7 +386,8 @@ export default function App() {
   // signing in as someone else starts a clean registry/nonce, never a click.
   const sidebarRefreshKey = `${sidebarPanel}::${auth.email ?? ""}`;
   const sidebarRefreshChrome = useTabRefreshChrome([sidebarRefreshKey]);
-  const [diffFiles, setDiffFiles] = useState<Set<string>>(new Set());
+  // Worktree captured at diff-open time, keyed by diff tab key (todo 4701).
+  const [diffWorkDirs, setDiffWorkDirs] = useState<DiffWorkDirs>({});
   const [chatWorkDir, setChatWorkDir] = useState<string | null>(null);
   const [chatRefreshKey, setChatRefreshKey] = useState(0);
   // Todo row-body re-open of the selected chat (todo 3715); read at lookup
@@ -868,11 +877,21 @@ export default function App() {
     setPreviewFile((current) => current === path ? null : current);
   }, [touchWorkspace]);
 
-  const handleOpenDiffFile = useCallback((path: string) => {
-    const diffPath = `diff:${path}`;
-    setDiffFiles((prev) => new Set(prev).add(diffPath));
+  const handleOpenDiffFile = useCallback((path: string, workDir?: string | null) => {
+    const diffPath = diffTabKey(path);
+    if (workDir) {
+      setDiffWorkDirs((prev) => (prev[diffPath] === workDir ? prev : { ...prev, [diffPath]: workDir }));
+    }
     handlePreviewFile(diffPath);
   }, [handlePreviewFile]);
+
+  // "Back to changes" from an unavailable diff (todo 4701): reveal the right
+  // Diff panel instead of leaving the reader on a dead tab.
+  const handleOpenDiffList = useCallback(() => {
+    setRightPanel("diff");
+    setRightPanelCollapsed(false);
+    if (window.innerWidth < 768) applySurface({ type: "open", surface: "right" });
+  }, [applySurface]);
 
   const handleOpenArtifact = useCallback((type: ArtifactType, spec: string) => {
     touchWorkspace();
@@ -932,8 +951,13 @@ export default function App() {
       return next;
     });
     setPreviewFile((current) => current === path ? null : current);
-    if (path.startsWith("diff:")) {
-      setDiffFiles((prev) => { const next = new Set(prev); next.delete(path); return next; });
+    if (isDiffTab(path)) {
+      setDiffWorkDirs((prev) => {
+        if (!(path in prev)) return prev;
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      });
     }
     if (path.startsWith("artifact:")) {
       setArtifactTabs((prev) => { const next = { ...prev }; delete next[path]; return next; });
@@ -961,6 +985,7 @@ export default function App() {
     setFileDirty({});
     setFileFocus({});
     setSharedItemTabs({});
+    setDiffWorkDirs({});
   }, [touchWorkspace]);
 
   const handleSelectFile = useCallback((path: string) => {
@@ -1376,6 +1401,47 @@ export default function App() {
     openEntity(eid, handleOpenFile);
   }, [handleOpenFile, markViewSelectionLocal]);
 
+  // URL ?diff=&dir= → restore that diff tab (todo 4701). The URL wins over the
+  // persisted workspace on a cold install; `dir` also re-points the tab's
+  // worktree so a shared link lands on the same tree. `diffRestoreReady` only
+  // flips after the restored state is committed, so the sync effect below never
+  // strips the params in the same flush that is about to consume them.
+  const diffUrlAppliedRef = useRef(false);
+  const [diffRestoreReady, setDiffRestoreReady] = useState(false);
+  useEffect(() => {
+    if (diffUrlAppliedRef.current) return;
+    diffUrlAppliedRef.current = true;
+    const target = readDiffSearch(window.location.search);
+    if (target) {
+      const key = diffTabKey(target.path);
+      const workDir = target.workDir ?? effectiveWorkDir ?? null;
+      if (workDir) setDiffWorkDirs((prev) => ({ ...prev, [key]: workDir }));
+      markViewSelectionLocal("centre");
+      handlePreviewFile(key, undefined, null, workDir);
+    }
+    setDiffRestoreReady(true);
+  }, [effectiveWorkDir, handlePreviewFile, markViewSelectionLocal]);
+
+  // Keep the URL in step with the active diff tab (todo 4701): replaceState, no
+  // new history entry, and any other params keep their place.
+  useEffect(() => {
+    if (!diffRestoreReady) return;
+    const url = new URL(window.location.href);
+    if (isDiffTab(activeFile)) {
+      const params = diffSearchParams(diffTabPath(activeFile), diffWorkDirs[activeFile] ?? effectiveWorkDir ?? null);
+      url.searchParams.set("diff", params.get("diff") ?? "");
+      const dir = params.get("dir");
+      if (dir) url.searchParams.set("dir", dir);
+      else url.searchParams.delete("dir");
+    } else {
+      url.searchParams.delete("diff");
+      url.searchParams.delete("dir");
+    }
+    const next = `${url.pathname}${url.search}${url.hash}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (next !== current) window.history.replaceState(window.history.state, "", next);
+  }, [diffRestoreReady, activeFile, diffWorkDirs, effectiveWorkDir]);
+
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
 
@@ -1731,7 +1797,7 @@ export default function App() {
         />
       );
     }
-    return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
+    return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path, effectiveWorkDir ?? null); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
   };
 
   const viewportWidth = useViewportWidth();
@@ -1961,7 +2027,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffFiles={diffFiles} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
