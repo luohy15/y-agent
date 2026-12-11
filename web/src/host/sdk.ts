@@ -64,7 +64,8 @@ import {
   formatResolvedInstantRange,
 } from "../utils/resolvedRange";
 import remarkStripComments from "../utils/remarkStripComments";
-import { parseLocalFileReference } from "../utils/localFileLinks";
+import { isAbsoluteHttpHref, isFileLikePath, isRelativeLocalHref, parseLocalFileReference, resolveRelativeFilePath } from "../utils/localFileLinks";
+import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode, markdownPathTargetLabel } from "../components/shell/MarkdownPathLink";
 import { HANDOFF_MARKER_TOKENS, splitHandoffMarkers } from "../utils/handoffMarker";
 import { citationDomain, citationHostname } from "../components/citationDomain";
 import { artifactIcon } from "../components/panelCatalog";
@@ -222,6 +223,16 @@ export const hostSdk = {
   // instead of bundling a copy.
   MarkdownPreview,
 
+  // shell/MarkdownPathLink.tsx (contract v40, todo 4719) — the one shared
+  // in-app file-path leaf. Inline-code and Markdown-link paths render through
+  // it in the chat bubble and the markdown preview; resolution and the open
+  // action stay caller-supplied, so a module can add existence validation
+  // without its own copy of the click/keyboard/hover/copy behavior.
+  MarkdownPathCode,
+  MarkdownPathAnchor,
+  MarkdownFencedBlock,
+  markdownPathTargetLabel,
+
   // shell/FrontMatterCard.tsx (contract v28, todo 3884) — one presentational
   // metadata card for the public trace and the authenticated file module.
   // `tags` replaces the read-only chips when a module passes its own editor.
@@ -252,9 +263,14 @@ export const hostSdk = {
 
   // remarkStripComments.ts / localFileLinks.ts / citationDomain.ts /
   // citationLinks.ts (contract v5, R2) — markdown rendering helpers shared
-  // with HostMessageView.
+  // with HostMessageView. The path helpers moved here so a module reuses the
+  // same recognition and traversal rules instead of a second copy (todo 4719).
   remarkStripComments,
   parseLocalFileReference,
+  isFileLikePath,
+  isRelativeLocalHref,
+  isAbsoluteHttpHref,
+  resolveRelativeFilePath,
   normalizeLinks,
   citationDomain,
   citationHostname,
@@ -314,6 +330,12 @@ export type {
 export type { TagsEditorProps } from "../components/TagsEditor";
 export type { HtmlPreviewProps } from "../components/HtmlPreview";
 export type { MarkdownPreviewProps } from "../components/shell/MarkdownPreview";
+export type {
+  MarkdownPathAnchorProps,
+  MarkdownPathCodeProps,
+  MarkdownPathResolver,
+  MarkdownPathVerifier,
+} from "../components/shell/MarkdownPathLink";
 export type { MarkdownBodyPreviewProps, MarkdownBodyHeading } from "../components/shell/MarkdownBodyPreview";
 export type { FrontMatterCardProps } from "../components/shell/FrontMatterCard";
 export type {

@@ -11,6 +11,7 @@ import remarkStripComments from "../../utils/remarkStripComments";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
+import { MarkdownFencedBlock, MarkdownPathCode } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -292,11 +293,11 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
               const artifact = artifactFromPreNode(node) ?? artifactFromPreChildren(children);
               if (!artifact) {
                 const code = codeTextFromPreNode(node) ?? nodeText(children).replace(/\n$/, "");
-                if (!code) return <pre>{children}</pre>;
+                if (!code) return <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>;
                 return (
                   <div className="group/code relative">
                     <CopyButton text={code} label={t("chat.copy.code")} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/code:opacity-100 pointer-coarse:opacity-100" />
-                    <pre>{children}</pre>
+                    <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>
                   </div>
                 );
               }
@@ -323,12 +324,18 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
               return <a href={href} {...anchorProps}>{children}</a>;
             },
             code({ children, className, ...codeProps }: { children?: ReactNode; className?: string; [key: string]: unknown }) {
-              const text = String(children).replace(/\n$/, "");
-              const fileRef = !className ? resolveFileReference?.(text, { allowRelative: true }) : null;
-              if (fileRef && onOpenFile) {
-                return <code {...codeProps} className="cursor-pointer text-sol-cyan hover:underline" onClick={() => onOpenFile(fileRef.path, fileRef.line)}>{children}</code>;
-              }
-              return <code className={className} {...codeProps}>{children}</code>;
+              return (
+                <MarkdownPathCode
+                  raw={String(children).replace(/\n$/, "")}
+                  className={className}
+                  resolver={resolveFileReference}
+                  open={onOpenFile ? (target) => onOpenFile(target.path, target.line) : undefined}
+                  copyable
+                  rest={codeProps}
+                >
+                  {children}
+                </MarkdownPathCode>
+              );
             },
           } as any}
         >{markdownContent}</ReactMarkdown>

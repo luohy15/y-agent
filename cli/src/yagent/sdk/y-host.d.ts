@@ -546,6 +546,41 @@ declare module "@y/host" {
   }
   export function MarkdownPreview(props: MarkdownPreviewProps): any;
 
+  // shell/MarkdownPathLink.tsx (contract v40, todo 4719) — the one shared
+  // in-app file-path leaf. Inline-code and Markdown-link paths render through
+  // it in the chat bubble and the markdown preview; resolution and the open
+  // action stay caller-supplied, so a module can add existence validation
+  // without its own copy of the click/keyboard/hover/copy behavior.
+  export type MarkdownPathResolver = (
+    raw?: string | null,
+    options?: { allowRelative?: boolean },
+  ) => LocalFileReference | null;
+  export type MarkdownPathVerifier = (target: LocalFileReference) => boolean | Promise<boolean>;
+  export function markdownPathTargetLabel(target: LocalFileReference): string;
+  /** Wrap a Markdown `pre` renderer's children so fenced blocks are never
+   * scanned for paths (works even when a fence has no language class). */
+  export function MarkdownFencedBlock(props: { children?: any }): any;
+  export interface MarkdownPathCodeProps {
+    raw: string;
+    className?: string;
+    resolver?: MarkdownPathResolver;
+    open?: (target: LocalFileReference) => void;
+    verify?: MarkdownPathVerifier;
+    copyable?: boolean;
+    children?: any;
+    rest?: Record<string, unknown>;
+  }
+  export function MarkdownPathCode(props: MarkdownPathCodeProps): any;
+  export interface MarkdownPathAnchorProps {
+    href?: string;
+    resolver?: MarkdownPathResolver;
+    open?: (target: LocalFileReference) => void;
+    verify?: MarkdownPathVerifier;
+    children?: any;
+    [key: string]: unknown;
+  }
+  export function MarkdownPathAnchor(props: MarkdownPathAnchorProps): any;
+
   // shell/FrontMatterCard.tsx (contract v28, todo 3884) — presentational
   // front-matter card. `tags` replaces the read-only chips. `forceTagsBlock`
   // keeps the tags area when a caller has an editor but no tag values yet.
@@ -851,6 +886,16 @@ declare module "@y/host" {
     href?: string | null,
     options?: { allowRelative?: boolean },
   ): LocalFileReference | null;
+  export function isFileLikePath(path: string): boolean;
+  export function isRelativeLocalHref(href: string): boolean;
+  export function isAbsoluteHttpHref(href: string): boolean;
+  /** Resolve a relative link against its document. The href is percent-decoded
+   * first; a malformed escape, URL scheme, query, control character, decoded
+   * absolute path, or a `..` that would climb above the base's root is
+   * rejected with null (path traversal, todo 4719). An absolute base anchors
+   * at the filesystem root, so workspace containment remains the verifier's
+   * job. */
+  export function resolveRelativeFilePath(baseFilePath: string, href: string): string | null;
   export type NormalizedCitationLink = {
     url: string;
     title?: string;

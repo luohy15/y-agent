@@ -9,10 +9,78 @@ function decodePath(path: string): string | null {
   }
 }
 
-function hasFileLikeSegment(path: string): boolean {
+/**
+ * A link target must be fully decoded before any boundary check: `decodeURI`
+ * leaves `%2F`, `%3F` and similar reserved escapes encoded, so an encoded
+ * absolute path or query would slip through as a literal filename.
+ */
+function decodeComponentPath(path: string): string | null {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return null;
+  }
+}
+
+export function isFileLikePath(path: string): boolean {
   const segments = path.split("/").filter(Boolean);
   const name = segments[segments.length - 1] || "";
   return name.includes(".");
+}
+
+export function isRelativeLocalHref(href: string): boolean {
+  return !/^(https?:\/\/|mailto:|#|\/)/.test(href);
+}
+
+export function isAbsoluteHttpHref(href: string): boolean {
+  return /^https?:\/\//i.test(href);
+}
+
+/**
+ * Resolve a relative link against the document that contains it.
+ *
+ * The href is percent-decoded first; a malformed escape, a URL scheme, a query
+ * string, a control character, a protocol-relative `//` or a path that decodes
+ * to an absolute one is rejected. Segments are then joined without adding a
+ * leading slash, so the result can never become a filesystem absolute path on
+ * its own; a `..` that would climb above the base's root is rejected rather
+ * than normalized (path traversal, todo 4719).
+ *
+ * An absolute `baseFilePath` anchors at the filesystem root, so a result may
+ * still leave the document's directory. Workspace containment is the caller's
+ * policy and belongs to the optional `MarkdownPathVerifier` (or resolver), not
+ * to this string helper.
+ */
+export function resolveRelativeFilePath(baseFilePath: string, href: string): string | null {
+  if (!href || CONTROL_CHAR_RE.test(href)) return null;
+  if (href.startsWith("#") || href.startsWith("//") || URL_SCHEME_RE.test(href)) return null;
+
+  // Drop a `#fragment` the way Markdown links use it; the file is the target.
+  const pathWithoutFragment = href.split("#", 1)[0];
+  if (!pathWithoutFragment) return null;
+
+  const decoded = decodeComponentPath(pathWithoutFragment);
+  if (!decoded) return null;
+  if (decoded.startsWith("/")) return null;
+  if (CONTROL_CHAR_RE.test(decoded) || decoded.includes("?") || URL_SCHEME_RE.test(decoded)) return null;
+
+  const dir = baseFilePath.includes("/") ? baseFilePath.substring(0, baseFilePath.lastIndexOf("/") + 1) : "";
+  const parts = (dir + decoded).split("/");
+  const resolved: string[] = [];
+  for (const part of parts) {
+    if (part === "..") {
+      // Only the leading empty segment of a filesystem-absolute base can be
+      // popped by a `..`; going above it is traversal, not normalization.
+      if (resolved.length === 0 || (resolved.length === 1 && resolved[0] === "")) return null;
+      resolved.pop();
+    } else if (part !== ".") {
+      resolved.push(part);
+    }
+  }
+  // `..` can consume the entire relative result (`('pages/a.md', '..')`); an
+  // empty string is not a path, so callers that test `!== null` get null.
+  if (resolved.length === 0) return null;
+  return resolved.join("/");
 }
 
 export interface LocalFileLinkOptions {
@@ -62,7 +130,7 @@ export function parseLocalFileReference(href?: string | null, options: LocalFile
 
   const reference = splitLineSuffix(decoded);
   if (!reference) return null;
-  if (!hasFileLikeSegment(reference.path)) return null;
+  if (!isFileLikePath(reference.path)) return null;
 
   return reference;
 }

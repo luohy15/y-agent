@@ -1,31 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSlug from "rehype-slug";
-import { parseLocalFileReference } from "../../utils/localFileLinks";
+import {
+  isAbsoluteHttpHref,
+  isFileLikePath,
+  isRelativeLocalHref,
+  parseLocalFileReference,
+  resolveRelativeFilePath,
+} from "../../utils/localFileLinks";
 import { parseFrontMatter } from "../../utils/markdown";
 import { extractMarkdownHeadings } from "../../utils/markdownExport";
 import { FrontMatterCard, MARKDOWN_ARTICLE_TABLE_CLASSES } from "./FrontMatterCard";
 import MarkdownBodyPreview from "./MarkdownBodyPreview";
-
-function resolveRelativePath(currentFilePath: string, href: string): string {
-  const dir = currentFilePath.includes("/") ? currentFilePath.substring(0, currentFilePath.lastIndexOf("/") + 1) : "";
-  const parts = (dir + href).split("/");
-  const resolved: string[] = [];
-  for (const part of parts) {
-    if (part === "..") resolved.pop();
-    else if (part !== ".") resolved.push(part);
-  }
-  return resolved.join("/");
-}
-
-function isRelativeLink(href: string): boolean {
-  return !/^(https?:\/\/|mailto:|#|\/)/.test(href);
-}
-
-function isAbsoluteHttpLink(href: string): boolean {
-  return /^https?:\/\//i.test(href);
-}
+import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode } from "./MarkdownPathLink";
 
 export interface MarkdownPreviewProps {
   content: string;
@@ -36,6 +24,15 @@ export interface MarkdownPreviewProps {
 
 /**
  * Shared markdown renderer used by FileViewer (auth + public).
+ *
+ * Local paths use the same shared leaf as the chat bubble (todo 4719): inline
+ * code and Markdown links resolve through one parser, and the caller's cost of
+ * opening is the only difference. Code blocks (`className` present) are never
+ * scanned. A relative href resolves against `currentFilePath`; the href is
+ * percent-decoded first and a `..` that would climb above the base's root is
+ * rejected instead of normalized. An absolute `currentFilePath` anchors at the
+ * filesystem root, so workspace containment remains the verifier's job (todo
+ * 4719).
  */
 export default function MarkdownPreview({ content, currentFilePath, onOpenFile, onExternalLinkClick }: MarkdownPreviewProps) {
   const { data: frontMatter, body } = useMemo(() => parseFrontMatter(content ?? ""), [content]);
@@ -54,6 +51,19 @@ export default function MarkdownPreview({ content, currentFilePath, onOpenFile, 
     return () => window.cancelAnimationFrame(raf);
   }, [body]);
 
+  const resolveLocalReference = useCallback((raw?: string | null) => {
+    const fileRef = parseLocalFileReference(raw, { allowRelative: false });
+    if (fileRef) return fileRef;
+    if (!raw || !currentFilePath || !isRelativeLocalHref(raw)) return null;
+    if (!isFileLikePath(raw.split("#", 1)[0])) return null;
+    const resolved = resolveRelativeFilePath(currentFilePath, raw.split("#", 1)[0]);
+    return resolved ? { path: resolved } : null;
+  }, [currentFilePath]);
+
+  const openReference = useCallback((target: { path: string; line?: number }) => {
+    onOpenFile?.(target.path, target.line);
+  }, [onOpenFile]);
+
   return (
     <MarkdownBodyPreview
       headings={headings}
@@ -66,24 +76,33 @@ export default function MarkdownPreview({ content, currentFilePath, onOpenFile, 
         rehypePlugins={[rehypeSlug]}
         components={{
           a: ({ href, children, ...props }) => {
-            const fileRef = parseLocalFileReference(href, { allowRelative: false });
-            if (fileRef && onOpenFile) {
+            if (href && onOpenFile && resolveLocalReference(href)) {
               return (
-                <a href={href} onClick={(e) => { e.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...props}>{children}</a>
+                <MarkdownPathAnchor href={href} resolver={resolveLocalReference} open={openReference} {...props}>
+                  {children}
+                </MarkdownPathAnchor>
               );
             }
-            if (href && currentFilePath && onOpenFile && isRelativeLink(href)) {
-              return (
-                <a href={href} onClick={(e) => { e.preventDefault(); onOpenFile(resolveRelativePath(currentFilePath, href)); }} {...props}>{children}</a>
-              );
-            }
-            if (href && onExternalLinkClick && isAbsoluteHttpLink(href)) {
+            if (href && onExternalLinkClick && isAbsoluteHttpHref(href)) {
               return (
                 <a href={href} onClick={(e) => { e.preventDefault(); onExternalLinkClick(href); }} {...props}>{children}</a>
               );
             }
             return <a href={href} {...props}>{children}</a>;
           },
+          pre: ({ children }) => <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>,
+          code: ({ children, className, ...codeProps }) => (
+            <MarkdownPathCode
+              raw={String(children).replace(/\n$/, "")}
+              className={className}
+              resolver={resolveLocalReference}
+              open={onOpenFile ? openReference : undefined}
+              copyable
+              rest={codeProps}
+            >
+              {children}
+            </MarkdownPathCode>
+          ),
         }}
       >
         {body}
