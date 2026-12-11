@@ -60,6 +60,10 @@ PRESET_MARKER = "@preset/"
 # across two rows. Matched case-insensitively, after the routing suffix.
 PROVIDER_MODEL_ALIASES = {
     "deepseek-ai/deepseek-v4.1-flash-1017-fast": "deepseek/deepseek-v4.1-flash-1017",
+    # A Claude Code transcript records Baseten's self-reported id without the
+    # vendor segment, so the same weights would still split into an unpriced
+    # second row (todo 4727).
+    "deepseek-v4.1-flash-1017-fast": "deepseek/deepseek-v4.1-flash-1017",
 }
 
 

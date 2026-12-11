@@ -539,8 +539,9 @@ entity + controller + service + CLI slices, and most have a web panel.
   agy stores NULL cost with `unknown`. One canonicalizer
   (`canonical_usage_model`) turns every recorded id into the bare catalog id,
   including a static provider-native alias (todo 4727: Baseten's
-  `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` merges into
-  `deepseek/deepseek-v4.1-flash-1017`), so one model is one row; stored
+  `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast`, with or without the vendor
+  segment, merges into `deepseek/deepseek-v4.1-flash-1017`), so one model is
+  one row; stored
   historical rows are never rewritten. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage
   backfill [--days]` pulls OpenRouter history. Live's run rate is window-derived
