@@ -447,6 +447,9 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
         from worker.death_delivery import current_run, persist_terminal, deliver_death
         if not current_run(chat_id, proc):
             return
+        if await _maybe_failover_provider_route(
+                chat_id, user_id, proc, result, settled.handled_ids(), lambda_req_id):
+            return
         if (backend_type == "claude_code" and _should_resume_5xx(result, proc)
                 and updated_session_id and fresh and not fresh.interrupted):
             from agent.claude_code import _is_rate_limit_error_text
@@ -1080,6 +1083,105 @@ def _should_resume_5xx(result: dict, proc: dict) -> bool:
         return False
     from agent.claude_code import _is_retryable_api_error_text
     return _is_retryable_api_error_text(result_data.get("result"))
+
+
+def _provider_failover_error(result: dict, proc: dict, backend_type: str) -> bool:
+    """A terminal, retryable upstream fault with no usable output (todo 4727)."""
+    if result.get("status") != "error" or result.get("resume_refused"):
+        return False
+    if proc.get("has_usable_output") or result.get("has_usable_output"):
+        return False
+    result_data = result.get("result_data")
+    text = result_data.get("result") if isinstance(result_data, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        text = result.get("attempt_stderr") or result.get("startup_diagnostic")
+    if backend_type == "claude_code":
+        from agent.claude_code import _is_retryable_api_error_text
+        return _is_retryable_api_error_text(text)
+    from storage.service.llm_routing import is_retryable_provider_error
+    return is_retryable_provider_error(text)
+
+
+def _provider_failover_target(user_id: int, chat, proc: dict):
+    """The other eligible route for the turn's backend, or None when no flip is due.
+
+    Only a turn that ran on the hashed assignment may move: once a chat carries
+    the failover pin, the pin lasts for the chat's lifetime (no ping-pong).
+    """
+    if proc.get("provider_route_pinned") or not proc.get("provider_route"):
+        return None
+    if chat is None or chat.provider_route:
+        return None
+    from storage.service import bot_config as bot_config_service
+    from storage.service.llm_routing import other_route, routes_of
+    name = chat.bot_name or proc.get("bot_name")
+    if not name:
+        return None
+    try:
+        config = bot_config_service.get_config(user_id, name)
+    except Exception as exc:  # noqa: BLE001 - failover is best-effort
+        logger.warning("provider failover config read failed: chat_id={} error={}",
+                       chat.id, type(exc).__name__)
+        return None
+    if config is None:
+        return None
+    return other_route(routes_of(config), proc["provider_route"], proc.get("backend_type"))
+
+
+async def _maybe_failover_provider_route(chat_id: str, user_id: int, proc: dict,
+                                         result: dict, handled_input_ids, lambda_req_id: str) -> bool:
+    """Pin the other provider route and relaunch the same turn once.
+
+    Returns True when this function owns the outcome (a relaunch was started,
+    or a peer already claimed it), False to let normal closeout continue.
+    """
+    from storage.service import chat as chat_service
+    from worker.death_delivery import persist_terminal
+
+    if int(proc.get("resume_5xx_retries") or 0) >= 1:
+        return False
+    backend_type = proc.get("backend_type")
+    if backend_type not in ("claude_code", "codex", "dsh"):
+        return False
+    if not _provider_failover_error(result, proc, backend_type):
+        return False
+    fresh = await chat_service.get_chat(user_id, chat_id)
+    if not fresh or fresh.interrupted:
+        return False
+    target = _provider_failover_target(user_id, fresh, proc)
+    if target is None:
+        return False
+    from storage.repository import chat as chat_repo
+    try:
+        chat_repo.mutate_chat_locked(
+            chat_id,
+            lambda current: setattr(current, "provider_route", target.provider),
+            user_id=user_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - a failed pin must not kill the turn path
+        logger.warning("provider failover pin write failed: chat_id={} error={}",
+                       chat_id, type(exc).__name__)
+        return False
+    logger.warning(
+        "provider failover: chat_id={} backend={} {} -> {}",
+        chat_id, backend_type, proc.get("provider_route"), target.provider,
+    )
+    from worker.process_manager import set_resume_pending, claim_resume
+    proc["resume_retry_at"] = time.time()
+    set_resume_pending(chat_id, proc, result, proc["resume_retry_at"])
+    if not claim_resume(chat_id, proc, lambda_req_id):
+        return True
+    fresh = await persist_terminal(chat_id, proc, {**result, "status": "completed"}, outcome=None)
+    if not fresh or fresh.interrupted:
+        return True
+    await _relaunch_claude_code_turn(
+        chat_id, user_id, proc,
+        resume_5xx_retries=1,
+        run_seq=fresh.run_seq,
+        continuation_from_id=proc.get("scope_first_id"),
+        handled_input_ids=handled_input_ids,
+    )
+    return True
 
 
 def _apply_completion_metadata(fresh, result: dict, result_data: dict, proc: dict, chat_id: str,

@@ -59,7 +59,9 @@ def register_process(chat_id: str, user_id: int, vm_name: str,
                      codex_refusal_retries: int = 0,
                      resume_thread_id: str = None,
                      codex_harness: str = None,
-                     model: str = None) -> None:
+                     model: str = None,
+                     provider_route: str = None,
+                     provider_route_pinned: bool = False) -> None:
     """Register a running tmux process in DynamoDB. status=running, offset=0."""
     now = int(time.time())
     item = {
@@ -92,6 +94,10 @@ def register_process(chat_id: str, user_id: int, vm_name: str,
         item["backend_type"] = {"S": backend_type}
     if model:
         item["model"] = {"S": model}
+    if provider_route:
+        item["provider_route"] = {"S": provider_route}
+        if provider_route_pinned:
+            item["provider_route_pinned"] = {"BOOL": True}
     if initial_msg_count is not None:
         item["initial_msg_count"] = {"N": str(initial_msg_count)}
     if resume_5xx_retries:

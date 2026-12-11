@@ -22,6 +22,9 @@ class ChatEntity(Base, BaseEntity):
     # Sticky snapshot of the vm_config node name that runs this chat; NULL and
     # `default`/`ec2` all mean the orchestrator itself. See chat_target.
     execution_target = Column(String, nullable=True)
+    # Provider route pinned by a failover (todo 4727); NULL means the chat's
+    # deterministic hashed route. Survives turns.
+    provider_route = Column(String, nullable=True)
     json_content = Column(Text, nullable=False)
     search_text = Column(Text, nullable=True)  # extracted message text for fast search
     status = Column(String, nullable=False, server_default="idle")

@@ -13,6 +13,8 @@ class BotConfigEntity(Base, BaseEntity):
     api_type = Column(String, nullable=True)
     backend = Column(String, nullable=True)
     backends = Column(JSON, nullable=True)
+    # In-process provider routing (todo 4727); encrypted with api_key/backends.
+    routes = Column(JSON, nullable=True)
     model = Column(String, nullable=False, default="")
     description = Column(Text, nullable=True)
     openrouter_config = Column(JSON, nullable=True)

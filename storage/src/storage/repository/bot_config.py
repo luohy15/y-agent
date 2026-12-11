@@ -5,8 +5,10 @@ from storage.entity.bot_config import BotConfigEntity
 from storage.entity.dto import BotConfig
 from storage.dto.bot import (
     normalize_backends,
+    normalize_routes,
     normalize_tier_weights,
     stored_backends_of,
+    stored_routes_of,
     subscription_tiers_of,
     tier_weights_of,
 )
@@ -21,6 +23,7 @@ def _entity_to_dto(entity: BotConfigEntity) -> BotConfig:
         api_type=entity.api_type,
         backend=entity.backend,
         backends=stored_backends_of(entity),
+        routes=stored_routes_of(entity),
         model=entity.model,
         description=entity.description,
         openrouter_config=entity.openrouter_config,
@@ -55,6 +58,7 @@ def _dto_to_entity_fields(config: BotConfig) -> dict:
         api_type=None,
         backend=preferred,
         backends=stored,
+        routes=normalize_routes(config.routes),
         model=model,
         description=config.description,
         openrouter_config=config.openrouter_config,

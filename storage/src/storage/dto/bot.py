@@ -18,6 +18,9 @@ class BotConfig:
     api_type: Optional[str] = None
     backend: Optional[str] = None
     backends: Optional[List[Dict]] = None
+    # In-process provider routing (todo 4727). Authoritative over the entry's
+    # base_url/model/key while present; see storage.service.llm_routing.
+    routes: Optional[List[Dict]] = None
     model: str = ""
     description: Optional[str] = None
     openrouter_config: Optional[Dict] = None
@@ -184,6 +187,83 @@ def stored_backends_of(config) -> Optional[List[dict]]:
     return _parse_entries(stored, strict=False)
 
 
+# In-process provider routes (todo 4727). A route may only serve backends whose
+# protocol mount is known; default is all three agentic relay backends.
+ROUTE_BACKENDS = ("claude_code", "codex", "dsh")
+_ROUTE_KEYS = {"provider", "base_url", "model", "api_key", "weight", "backends"}
+
+
+def _parse_routes(value, *, strict: bool) -> Optional[List[dict]]:
+    try:
+        if not isinstance(value, list) or not value:
+            raise ValueError("routes must be a nonempty list")
+        cleaned = []
+        seen = set()
+        for item in value:
+            if not isinstance(item, dict):
+                raise ValueError("routes entries must be objects")
+            unknown = set(item) - _ROUTE_KEYS
+            if unknown:
+                raise ValueError(f"unknown key {sorted(unknown)[0]}")
+            provider = item.get("provider")
+            if not isinstance(provider, str) or not provider.strip():
+                raise ValueError("provider is required")
+            provider = provider.strip().lower()
+            if provider in seen:
+                raise ValueError(f"duplicate provider {provider}")
+            base_url = item.get("base_url")
+            api_key = item.get("api_key")
+            model = item.get("model")
+            weight = item.get("weight")
+            if not isinstance(base_url, str) or not base_url.strip():
+                raise ValueError("base_url is required")
+            if not isinstance(api_key, str) or not api_key.strip():
+                raise ValueError("api_key is required")
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError("model is required")
+            if isinstance(weight, bool) or not isinstance(weight, (int, float)) or (
+                    weight <= 0 or not math.isfinite(weight)):
+                raise ValueError("weight must be a finite positive number")
+            backends = item.get("backends")
+            if backends is None:
+                backends = list(ROUTE_BACKENDS)
+            elif not isinstance(backends, list) or not backends:
+                raise ValueError("backends must be a nonempty list of claude_code, codex, dsh")
+            elif any(not isinstance(name, str) or name not in ROUTE_BACKENDS for name in backends) or (
+                    len(set(backends)) != len(backends)):
+                raise ValueError("backends must list claude_code, codex, dsh without repeats")
+            seen.add(provider)
+            cleaned.append({
+                "provider": provider,
+                "base_url": base_url.strip().rstrip("/"),
+                "model": model.strip(),
+                "api_key": api_key.strip(),
+                # Canonical order keeps a stored row byte-stable across writes.
+                "weight": float(weight),
+                "backends": [name for name in ROUTE_BACKENDS if name in backends],
+            })
+        return cleaned
+    except ValueError:
+        if strict:
+            raise
+        return None
+
+
+def normalize_routes(routes) -> Optional[List[dict]]:
+    """Validate a write. Returns the cleaned list, or None when unset."""
+    if routes is None:
+        return None
+    return _parse_routes(routes, strict=True)
+
+
+def stored_routes_of(config) -> Optional[List[dict]]:
+    """The valid stored provider routes, or None when the bot has none."""
+    stored = getattr(config, "routes", None)
+    if stored is None:
+        return None
+    return _parse_routes(stored, strict=False)
+
+
 def backend_entries_of(config) -> List[dict]:
     """Stored array when valid, otherwise one entry derived from the row columns."""
     return stored_backends_of(config) or [_row_entry(config)]
@@ -268,9 +348,13 @@ def effective_openrouter_config(bot_config) -> Optional[Dict]:
 
 
 # Known providers ignore the stored path. An empty mount means the bare origin.
+# Fireworks and Baseten are per-provider routing targets (todo 4727): a route
+# stores the origin only, and each backend gets its own protocol mount.
 _PROVIDER_PATHS = {
     "api.deepseek.com": {"claude_code": "/anthropic", "pi": "/anthropic", "dsh": "/anthropic", "codex": "", "openai": ""},
     "openrouter.ai": {"claude_code": "/api", "pi": "/api", "codex": "/api/v1", "openai": "/api/v1"},
+    "api.fireworks.ai": {"claude_code": "/inference", "dsh": "/inference", "codex": "/inference/v1"},
+    "inference.baseten.co": {"claude_code": "", "dsh": "", "codex": "/v1"},
 }
 
 
@@ -303,7 +387,8 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
 
     ``openrouter`` for the stock OpenRouter API and the Cloudflare AI Gateway
     passthrough, ``deepseek`` for the DeepSeek official Anthropic mount,
-    ``relay`` for a legacy ``cr_`` relay key still in a bot config, else None.
+    ``fireworks`` / ``baseten`` for a per-provider route (todo 4727), ``relay``
+    for a legacy ``cr_`` relay key still in a bot config, else None.
     This is the transcript/turn ledger `source`. The relay value only labels
     traffic that has not been repointed yet; no relay deployment is assumed.
     """
@@ -317,6 +402,10 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
         return "openrouter"
     if host == "api.deepseek.com":
         return "deepseek"
+    if host == "api.fireworks.ai":
+        return "fireworks"
+    if host == "inference.baseten.co":
+        return "baseten"
     if (api_key or "").strip().startswith("cr_"):
         return "relay"
     return None

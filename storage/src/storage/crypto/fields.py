@@ -85,7 +85,7 @@ SPECS = {
     ),
     "BotConfigEntity": _spec(
         "bot_config", "name",
-        ("api_key", "backends", "openrouter_config", "prompts", "description", "effort_evidence"),
+        ("api_key", "backends", "routes", "openrouter_config", "prompts", "description", "effort_evidence"),
     ),
     "VmConfigEntity": _spec("vm_config", "name", ("api_token", "vm_name", "work_dir")),
     "UserPreferenceEntity": _spec("user_preference", "key", ("value",)),

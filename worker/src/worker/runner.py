@@ -11,6 +11,7 @@ from loguru import logger
 
 from agent.telegram_delivery import send_telegram_photo_reference
 from storage.dto.bot import provider_base_url, provider_pipe_of
+from storage.service.llm_routing import resolve_chat_provider, routed_entry
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
@@ -973,6 +974,12 @@ def _entry_model(entry, bot_config) -> str | None:
     return model or None
 
 
+def _entry_api_key(entry, bot_config) -> str | None:
+    """The routed key when the entry carries one, else the bot row's key."""
+    raw = (entry or {}).get("api_key") or (getattr(bot_config, "api_key", None) or "")
+    return raw.strip() or None
+
+
 def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_name: str = None,
                               work_dir: str = None, trace_id: str = None, role: str = None,
                               continuation_from_id: str = None,
@@ -1037,7 +1044,7 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
     api_base_url = provider_base_url(
         (entry or {}).get("base_url") or bot_config.base_url, "claude_code", bot_config.api_key,
     ) or None
-    api_key = bot_config.api_key if bot_config.api_key else None
+    api_key = _entry_api_key(entry, bot_config)
     env = {
         **validate_launch_env(getattr(chat, "launch_env", None), strict=False),
         **_workspace_env(),
@@ -1055,16 +1062,18 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
         # capping natively-1M models (e.g. fable) at a 200k context window.
         # This escape hatch restores the 1M window.
         env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
-        if provider_pipe_of(api_base_url, api_key) == "openrouter":
-            # OpenRouter caches a prompt prefix only when it is byte-stable
+        pipe = provider_pipe_of(api_base_url, api_key)
+        if pipe in ("openrouter", "fireworks", "baseten"):
+            # These providers cache a prompt prefix only when it is byte-stable
             # across turns. Claude Code's attribution block carries a per-turn
             # nonce in system[0], and its own session header is not the sticky
-            # key. Drop the block and give OpenRouter the per-chat key the
-            # relay used to inject (todo 4585).
+            # key. Drop the block and give the provider the per-chat key (todo
+            # 4585, and x-session-affinity for the routed providers in 4727).
             env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
             if chat_id:
                 custom_headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
-                sticky_header = f"x-session-id: {chat_id}"
+                header = "x-session-id" if pipe == "openrouter" else "x-session-affinity"
+                sticky_header = f"{header}: {chat_id}"
                 env["ANTHROPIC_CUSTOM_HEADERS"] = (
                     f"{custom_headers}\n{sticky_header}" if custom_headers else sticky_header
                 )
@@ -1142,7 +1151,7 @@ def build_codex_provider_args(bot_config, entry: dict = None) -> list:
         "codex",
         getattr(bot_config, "api_key", None),
     )
-    api_key = (getattr(bot_config, "api_key", None) or "").strip()
+    api_key = ((entry or {}).get("api_key") or getattr(bot_config, "api_key", None) or "").strip()
     missing = []
     if not base_url:
         missing.append("base_url")
@@ -1219,10 +1228,11 @@ def apply_session_language(params: dict, language: str) -> None:
 
 
 def build_codex_env(bot_config, chat_id: str = None, trace_id: str = None,
-                    role: str = None, last_message_id: str = None) -> dict:
+                    role: str = None, last_message_id: str = None,
+                    api_key: str = None) -> dict:
     """Codex subprocess env. OPENAI_API_KEY is the relay credential, never an argv flag."""
     env = {
-        "OPENAI_API_KEY": bot_config.api_key,
+        "OPENAI_API_KEY": api_key if api_key is not None else bot_config.api_key,
         "TZ": os.getenv("Y_AGENT_TIMEZONE") or "Asia/Shanghai",
         **_workspace_env(),
     }
@@ -1326,7 +1336,8 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
 
     user_prompt = with_codex_skill_preamble(user_prompt, chat.skill, resume)
 
-    env.update(build_codex_env(bot_config, chat_id, trace_id, role, last_message_id))
+    env.update(build_codex_env(bot_config, chat_id, trace_id, role, last_message_id,
+                               api_key=_entry_api_key(entry, bot_config)))
     return {
         "prompt": user_prompt,
         "images": user_images,
@@ -1621,7 +1632,7 @@ def load_dsh_overrides(user_id: int, now=None, getter=None):
 
 
 def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
-                  base_url=None, dsh_home=None):
+                  base_url=None, dsh_home=None, api_key=None):
     """dsh launch env: DeepSeek credentials plus a per-launch DSH_HOME.
 
     The model and effort travel in the launch patch, not this env. dsh reads
@@ -1632,8 +1643,9 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
     wrong place. `chat.launch_env` may still isolate it per launch.
     """
     resolved_base = base_url if base_url is not None else getattr(bot_config, "base_url", "")
-    api_key = (getattr(bot_config, "api_key", "") or "").strip()
-    missing = [name for name, value in (("base_url", resolved_base), ("api_key", api_key))
+    key = (api_key if api_key is not None else getattr(bot_config, "api_key", "")) or ""
+    key = key.strip()
+    missing = [name for name, value in (("base_url", resolved_base), ("api_key", key))
                if not (value or "").strip()]
     if missing:
         name = getattr(bot_config, "name", None) or "?"
@@ -1646,9 +1658,9 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
         "DSH_PERMISSION_MODE": "danger-full-access",
         "DSH_HOME": dsh_home or DSH_HOME_DEFAULT,
         "DEEPSEEK_BASE_URL": provider_base_url(
-            resolved_base, "dsh", getattr(bot_config, "api_key", None),
+            resolved_base, "dsh", key or None,
         ),
-        "DEEPSEEK_API_KEY": getattr(bot_config, "api_key", "") or "",
+        "DEEPSEEK_API_KEY": key,
     }
     if chat_id:
         env["Y_CHAT_ID"] = chat_id
@@ -1712,15 +1724,17 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     cmd = build_dsh_argv(patch_path=patch_path(chat_id), session_id=session_id)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
+    dsh_api_key = _entry_api_key(entry, bot_config)
     env.update(build_dsh_env(
         bot_config, chat_id, trace_id, role, last_message_id,
         base_url=(entry or {}).get("base_url"), dsh_home=env.get("DSH_HOME"),
+        api_key=dsh_api_key,
     ))
     # OpenRouter rejects the adapter's enabled thinking block (no budget_tokens),
     # so the launch patch disables thinking only on that pipe. Official
     # DeepSeek keeps the requested effort unchanged.
     patch_openrouter = provider_pipe_of(
-        env.get("DEEPSEEK_BASE_URL"), bot_config.api_key,
+        env.get("DEEPSEEK_BASE_URL"), dsh_api_key,
     ) == "openrouter"
     # Only the OpenRouter route needs a host model catalog: dsh follows the
     # provider's `/models` listing on api.deepseek.com alone, so the official
@@ -1799,6 +1813,23 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     # The caller supplies the launch backend. Do not re-derive it from the bot,
     # whose preferred backend may differ from the chat pin.
     effective_backend = next_backend
+    # In-process provider routing (todo 4727): one chat, one upstream. The pin
+    # is authoritative; otherwise the hash picks deterministically. Routes are
+    # authoritative over the entry's base_url/model/key while the bot has them.
+    routing = resolve_chat_provider(
+        bot_config, chat_id, getattr(chat, "provider_route", None), effective_backend,
+    )
+    if routing.source == "unsupported":
+        raise ValueError(
+            f"bot {bot_config.name!r} has provider routes but none serves backend "
+            f"{effective_backend!r} (no host config fallback)"
+        )
+    if routing.route is not None:
+        entry = routed_entry(entry, routing.route)
+        logger.info(
+            "Provider route for chat {}: provider={} source={} model={}",
+            chat_id, routing.route.provider, routing.source, routing.route.model,
+        )
     if effective_backend == "codex":
         params = _build_codex_params(chat, chat_id, user_id, bot_config,
                                      vm_name=vm_name, work_dir=work_dir,
@@ -1997,6 +2028,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             codex_refusal_retries=codex_refusal_retries,
             resume_thread_id=params.get("thread_id") if params.get("resume") else None,
             codex_harness=params.get("harness") if effective_backend == "codex" else None,
+            provider_route=routing.route.provider if routing.route is not None else None,
+            provider_route_pinned=bool(routing.route is not None and routing.pinned),
         )
     except Exception as e:
         if mcp_material is not None:

@@ -157,6 +157,8 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
         chat.routine_id = entity.routine_id
     # Unconditional: NULL means ec2, and must beat a stale copy in the blob.
     chat.execution_target = entity.execution_target
+    # Same rule: the failover pin (NULL = hashed route) is a column fact.
+    chat.provider_route = entity.provider_route
     return chat
 
 
@@ -431,6 +433,7 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
         trace_id=chat.trace_id,
         routine_id=chat.routine_id,
         execution_target=chat.execution_target,
+        provider_route=chat.provider_route,
         json_content=content,
         search_text=search_text,
         status=status,
@@ -602,6 +605,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
             entity.trace_id = _resolve_immutable_field(entity, chat, "trace_id")
             entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
             entity.execution_target = _resolve_immutable_field(entity, chat, "execution_target")
+            entity.provider_route = _resolve_routing_field(entity, chat, "provider_route")
             entity.status = status
         else:
             chat.topic = chat.role
@@ -621,6 +625,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 trace_id=chat.trace_id,
                 routine_id=chat.routine_id,
                 execution_target=chat.execution_target,
+                provider_route=chat.provider_route,
                 json_content=content,
                 search_text=search_text,
                 status=status,
@@ -869,6 +874,7 @@ def _write_chat_to_row(entity: ChatEntity, chat: Chat) -> None:
     entity.trace_id = _resolve_immutable_field(entity, chat, "trace_id")
     entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
     entity.execution_target = _resolve_immutable_field(entity, chat, "execution_target")
+    entity.provider_route = _resolve_routing_field(entity, chat, "provider_route")
     entity.status = _chat_status(chat)
 
 
@@ -1115,6 +1121,7 @@ def find_phase_worker_row(
                     ChatEntity.skill,
                     ChatEntity.routine_id,
                     ChatEntity.execution_target,
+                    ChatEntity.provider_route,
                     func.length(ChatEntity.json_content).label("json_chars"),
                 )
                 .filter_by(user_id=user_id, trace_id=trace_id)
@@ -1154,6 +1161,7 @@ def find_phase_worker_row(
                 skill=metadata.skill,
                 routine_id=metadata.routine_id,
                 execution_target=metadata.execution_target,
+                provider_route=metadata.provider_route,
                 json_content=json_content,
             )
             chat = _entity_to_chat(row)

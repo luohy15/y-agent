@@ -94,6 +94,29 @@ def fireworks_model_slug(model: str) -> str | None:
     return None
 
 
+# Per-provider token prices for a routed bot (todo 4727), USD per token. The
+# OpenRouter catalog lists the model at its own list price, not what Baseten or
+# Fireworks charge for the fast tier, so a routed row must be priced by the
+# provider that served it. Keyed (ledger source, canonical bare model id).
+PROVIDER_PRICES = {
+    ("baseten", "deepseek-v4.1-flash-1017"): {
+        "prompt": 0.60e-6, "completion": 2.40e-6,
+        "cache_read": 0.014e-6, "cache_write": 0.60e-6,
+    },
+    ("fireworks", "deepseek-v4.1-flash-1017"): {
+        "prompt": 1.20e-6, "completion": 4.80e-6,
+        "cache_read": 0.024e-6, "cache_write": 1.20e-6,
+    },
+}
+
+
+def provider_prices_for(source: str | None, model: str) -> dict | None:
+    """The routed provider's per-token prices, or None for an unpriced route."""
+    if not source or not model:
+        return None
+    return PROVIDER_PRICES.get((source, canonical_usage_model(model)))
+
+
 def strip_routing_suffix(model: str) -> str:
     """Drop a trailing OpenRouter preset or routing suffix, case-insensitively."""
     if not model:
@@ -261,13 +284,16 @@ def prices_for(model: str, catalog: dict | None = None) -> dict | None:
 
 def estimate_cost_usd(model: str, input_tokens, output_tokens,
                       cache_read_tokens, cache_write_tokens,
-                      catalog: dict | None = None) -> float | None:
+                      catalog: dict | None = None,
+                      source: str | None = None) -> float | None:
     """Estimated USD for one request, or None when the model has no price.
 
     A NULL counter contributes nothing. The result is `estimated`, never a
-    measured figure.
+    measured figure. `source` is the ledger pipe: a routed provider is priced
+    from `PROVIDER_PRICES` before the OpenRouter catalog, because the catalog
+    price is the model list price, not the provider's fast-tier price.
     """
-    prices = prices_for(model, catalog)
+    prices = provider_prices_for(source, model) or prices_for(model, catalog)
     if prices is None:
         return None
     total = 0.0

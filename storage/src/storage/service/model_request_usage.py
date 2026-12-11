@@ -90,6 +90,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
             counters["cache_read_tokens"],
             counters["cache_write_tokens"],
             catalog=catalog,
+            source=source,
         )
         if cost_usd is not None:
             cost_basis = "estimated"
@@ -114,7 +115,11 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
 
 
 def _source_for_chat(user_id: int, chat_id: str) -> str:
-    """Provider pipe (openrouter | deepseek | relay) from the chat's current bot."""
+    """Provider pipe (openrouter | deepseek | baseten | fireworks | relay) of this chat.
+
+    A bot with provider routes (todo 4727) attributes each row to the route the
+    chat resolves to, so a split bot records one source per upstream.
+    """
     from storage.database.base import get_db
     from storage.dto.bot import provider_pipe_of
     from storage.entity.chat import ChatEntity
@@ -122,15 +127,21 @@ def _source_for_chat(user_id: int, chat_id: str) -> str:
 
     try:
         with get_db() as session:
-            bot_name = session.query(ChatEntity.bot_name).filter(
+            row = session.query(
+                ChatEntity.bot_name, ChatEntity.provider_route, ChatEntity.backend,
+            ).filter(
                 ChatEntity.user_id == user_id,
                 ChatEntity.chat_id == chat_id,
-            ).scalar()
-        if not bot_name:
+            ).first()
+        if not row or not row.bot_name:
             return SOURCE_UNKNOWN
-        config = bot_config_service.get_config(user_id, bot_name)
+        config = bot_config_service.get_config(user_id, row.bot_name)
         if config is None:
             return SOURCE_UNKNOWN
+        from storage.service.llm_routing import resolve_chat_provider
+        provider = resolve_chat_provider(config, chat_id, row.provider_route, row.backend)
+        if provider.route is not None:
+            return provider.route.provider
         return provider_pipe_of(config.base_url, config.api_key) or SOURCE_UNKNOWN
     except Exception as exc:  # noqa: BLE001 - attribution must not fail the write path
         logger.warning("ledger source lookup failed: chat_id={} error={}", chat_id, type(exc).__name__)

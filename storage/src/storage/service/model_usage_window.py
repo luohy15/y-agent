@@ -37,12 +37,17 @@ SOURCE_DEEPSEEK = "deepseek"
 SOURCE_AGY = "agy"
 SOURCE_INLINE = "inline"
 SOURCE_RELAY = "relay"
+SOURCE_BASETEN = "baseten"
+SOURCE_FIREWORKS = "fireworks"
 SOURCE_UNKNOWN = "unknown"
 
 # Sources that have no provider analytics endpoint and are therefore rolled up
 # from the request ledger. `openrouter` is added only when analytics produced
 # no rows (analytics wins when it did).
-LEDGER_ROLLUP_SOURCES = (SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY, SOURCE_UNKNOWN)
+LEDGER_ROLLUP_SOURCES = (
+    SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
+    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_UNKNOWN,
+)
 
 # Go-forward window: yesterday + today, so the previous day's final hours are
 # repaired after midnight. A backfill may widen it.
