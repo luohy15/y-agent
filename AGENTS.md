@@ -650,7 +650,7 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   official DeepSeek route keeps dsh's native shape and maps `medium` to `high`
   and `xhigh` to `max`. On the stream side a `thinking` event is buffered onto
   the next committed message instead of becoming an empty assistant bubble.
-  The launch patch text and the three module-owned Cordis plugins it inserts
+  The launch patch text and the four module-owned Cordis plugins it inserts
   are **not** host-owned source since todo 4598: they come from the `agent`
   module's
   `overrides/` bundle, loaded at each launch and cached per owner for 60s, so
@@ -688,15 +688,16 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   LLM call (~55 KB body) on a session title y-agent never reads. The NDJSON
   event stream and the steer / usage paths are
   unchanged.
-  A missing, disabled or scope-restricted read renders the host-generated
-  base patch (route and tool-scope rows only: no banner, no prompt section,
-  no prompt or steer plugin), logged as `dsh_overrides_unavailable` rather
-  than failing the launch. The OpenRouter normalization plugin is the only
-  *conditional* host-owned fallback: when the module bundle is unavailable, or
-  its `dsh-openrouter-usage` plugin is missing or invalid, the host substitutes
-  its own copy of those bytes (staged as `cc-<chat_id>-openrouter.mjs`) so an
-  OpenRouter-routed turn does not fail on null cache counters. The cross-model
-  replay repair (`dsh-replay-repair`, staged as `cc-<chat_id>-replay.mjs`) is
+  A missing, disabled or scope-restricted read renders the host-generated base
+  patch (route and tool-scope rows only: no banner, no prompt section, no
+  prompt, steer or bearer plugin), logged as `dsh_overrides_unavailable`
+  rather than failing the launch. The OpenRouter normalization plugin is the
+  only *conditional* host-owned fallback: when the module bundle is
+  unavailable, or its `dsh-openrouter-usage` plugin is missing or invalid, the
+  host substitutes its own copy of those bytes (staged as
+  `cc-<chat_id>-openrouter.mjs`) so an OpenRouter-routed turn does not fail on
+  null cache counters. The cross-model replay repair (`dsh-replay-repair`,
+  staged as `cc-<chat_id>-replay.mjs`) is
   host-owned *unconditionally* (todo 4599): every launch, on both routes and
   the base patch, carries the host bytes, replacing a bundle-declared copy, and
   drops assistant thinking blocks whose `signature` the replay cannot provide,
@@ -723,7 +724,20 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   every launch, and closeout reads it so the turn's step rows carry the real
   total (`cost_basis='real'`, apportioned by billable tokens) instead of a
   catalog estimate. The provider route, request shape and cache accounting are
-  otherwise unchanged. The env carries
+  otherwise unchanged.
+  Another bundle plugin, `dsh-bearer-auth` (staged as
+  `cc-<chat_id>-bearer.mjs`, todo 4727), covers what dsh's
+  `deepseek-official` route lacks on Baseten: dsh's api-key resolver sends only
+  `x-api-key`, and `https://inference.baseten.co` reads only
+  `Authorization: Bearer` (measured 2026-12-11: `x-api-key` alone 401, a Bearer
+  header alone or the two together 200). The plugin wraps the turn's fetch and,
+  for a request that already carries `x-api-key` and no `authorization`, adds
+  the Bearer token derived from the launch's own `DEEPSEEK_API_KEY`; every other
+  request passes through untouched, so the OpenRouter Messages mount and the CC
+  relay keep their behavior. It is inserted on both routes, changes no route
+  row, base URL or existing header, and has no host fallback copy: without the
+  module bundle a Baseten launch still fails with 401.
+  The env carries
   `DEEPSEEK_BASE_URL` (Anthropic Messages root),
   `DEEPSEEK_API_KEY`, `DSH_HOME` (absolute default `/Users/roy/luohy15/agent/dsh`,
   overridable through `chat.launch_env`) and `DSH_PERMISSION_MODE=danger-full-access`.

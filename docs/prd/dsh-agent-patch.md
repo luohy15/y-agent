@@ -9,13 +9,14 @@ status: implemented
 ## Problem
 
 A `dsh` turn starts with a `--patch` file: a YAML launch patch naming the
-provider, model and reasoning effort, plus three module-owned Cordis plugin
+provider, model and reasoning effort, plus four module-owned Cordis plugin
 sources that y-agent inserts into that same patch (prompt section, live steer,
 OpenRouter cache-counter normalization with session affinity, reported-cost
-spooling and the adaptive-thinking rewrite). All of it used to live inside the
-deployed `y-agent` tree — the patch as a Python string builder, the plugins as
-`.mjs` files beside the backend. A fourth plugin, the cross-model replay repair
-(todo 4599), is host-owned from the start and never comes from the bundle.
+spooling and the adaptive-thinking rewrite, and the Baseten Bearer auth of todo
+4727). All of it used to live inside the deployed `y-agent` tree — the patch
+as a Python string builder, the plugins as `.mjs` files beside the backend. A
+fifth plugin, the cross-model replay repair (todo 4599), is host-owned from
+the start and never comes from the bundle.
 
 That made the cheapest possible change — one sentence of prompt prose, or a
 line in a plugin — cost a full worker redeploy, with everything else a redeploy
@@ -130,10 +131,11 @@ truncates the spool at every launch, and closeout reads it to record the turn's
 real cost in `model_request_usage` (`cost_basis='real'`, apportioned across the
 turn's step rows). The same plugin carries the thinking rewrite described
 below; its `thinking` / `effort` config is host-rendered there too. There is no
-fallback for the prompt or steer plugins:
-without the module, those are simply absent, and a mid-turn message ends the
-turn and closeout relaunches it, the pre-plugin behavior. The host does not
-fail the launch on a missing bundle.
+fallback for the prompt, steer or bearer plugins:
+without the module, the prompt and steer plugins are simply absent (a mid-turn
+message ends the turn and closeout relaunches it, the pre-plugin behavior), and
+a Baseten launch keeps sending only `x-api-key` and fails with 401. The host
+does not fail the launch on a missing bundle.
 
 **The cross-model replay repair is unconditional and host-owned** (todo 4599).
 dsh 0.2.2-rc.5 keeps a thinking block's `signature` only when the stored
@@ -163,6 +165,23 @@ diagnostic, and it returns a new `Response` without `content-encoding` /
 so a genuinely truncated tool payload keeps the bounded one-turn failure.
 Repair-and-execute is the chosen behavior: a `tool_use` stop asserts normal
 completion, and in the lost-closure case the command text is complete.
+
+**The bearer auth plugin is bundle-only, with no host copy** (todo 4727). dsh
+0.2.2-rc.5's `deepseek-official` route authenticates through
+`@deepseek-ai/dsh-llm-deepseek-api-key`, whose `resolveAuth` sends only
+`x-api-key`, while Baseten's Anthropic-compatible endpoint
+(`https://inference.baseten.co`) reads only `Authorization: Bearer`: measured
+against Baseten on 2026-12-11, `x-api-key` alone is 401, Bearer alone and the
+two headers together are 200. The module's `dsh-bearer-auth` plugin
+(`net:fetch`) wraps the turn's fetch and, for a request that already carries
+`x-api-key` and no `authorization`, adds the token from the process's own
+`DEEPSEEK_API_KEY`; every other request passes through untouched, so the
+OpenRouter Messages mount (which accepts a Bearer header natively) and the CC
+relay (whose extractor reads `x-api-key` first) keep their behavior. It is
+inserted on both routes, stages as `cc-<chat_id>-bearer.mjs`, changes no route
+row, base URL or existing header, and logs nothing. Being request-shaped rather
+than launch safety, it has no host fallback: without the module bundle a
+Baseten launch still fails with 401.
 
 An available but **invalid** bundle keeps the renderer's long-standing
 behavior: the invalid template prose is skipped and every plugin that passes
@@ -356,6 +375,8 @@ keeps its v43 floor.
 A v43 host without the published module launches every dsh turn on the
 host-generated base patch plus the host-owned plugins, so publish the module
 before the first dsh turn is expected to carry the prompt and steer plugins.
+A Baseten-routed launch additionally needs a bundle that declares
+`dsh-bearer-auth`, since that plugin has no host copy.
 
 ## Acceptance (todo 4598)
 
