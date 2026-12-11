@@ -1140,6 +1140,27 @@ async def get_share_chat(share_id: str = Query(...), password: Optional[str] = Q
     }
 
 
+def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
+    """The provider route this chat runs on now, or None when its bot has none.
+
+    `chat.provider_route` stores only a failover pin (todo 4727), so a chat that
+    never failed over has NULL there: its route is the deterministic chat-id
+    hash. The detail surface shows one value, the pin when present and the
+    hashed route otherwise. Bots without routes keep their payload unchanged.
+    """
+    if not chat.bot_name:
+        return None
+    config = bot_service.get_config(user_id, chat.bot_name)
+    if config is None or not getattr(config, "routes", None):
+        return None
+    from storage.dto.bot import preferred_backend
+    from storage.service.llm_routing import resolve_chat_provider
+
+    backend = chat.backend or preferred_backend(config)
+    resolved = resolve_chat_provider(config, chat.id, chat.provider_route, backend)
+    return resolved.route.provider if resolved.route is not None else None
+
+
 @router.get("/detail")
 async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     user_id = _get_user_id(request)
@@ -1165,6 +1186,9 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         result["backend"] = chat.backend
     if chat.bot_name:
         result["bot_name"] = chat.bot_name
+    provider_route = _current_provider_route(user_id, chat)
+    if provider_route:
+        result["provider_route"] = provider_route
     if chat.tier:
         result["tier"] = chat.tier
     result.update(execution_target_detail(chat))

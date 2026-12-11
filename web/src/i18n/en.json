@@ -320,6 +320,7 @@
   "chat.shell.viewTodo": "View todo",
   "chat.shell.skill": "Skill: {skill}",
   "chat.shell.backend": "Backend: {backend}",
+  "chat.shell.provider": "Current provider: {provider}",
   "chat.shell.machine": "Machine: {machine}",
   "chat.shell.refresh": "Refresh chat and context",
   "chat.shell.voiceOnHint": "Voice play controls shown. Click for text only.",

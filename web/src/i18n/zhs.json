@@ -320,6 +320,7 @@
   "chat.shell.viewTodo": "查看待办",
   "chat.shell.skill": "技能：{skill}",
   "chat.shell.backend": "后端：{backend}",
+  "chat.shell.provider": "当前 provider：{provider}",
   "chat.shell.machine": "机器：{machine}",
   "chat.shell.refresh": "刷新会话与上下文",
   "chat.shell.voiceOnHint": "已显示语音播放控件。点击仅看文本。",
