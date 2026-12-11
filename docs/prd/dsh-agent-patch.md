@@ -257,6 +257,46 @@ does not carry the pair: no dsh bot uses that route, and whether its limit lives
 in the gateway or upstream DeepSeek is unverified. The row renders per launch,
 so a running turn keeps the old rows and the next launch picks the fix up.
 
+## Dev-trace context snapshot (todo 4677)
+
+A dsh turn has no in-turn clock and no model window: `dsh-time-context` is not
+mounted on the headless profile, and the window would normally come from the
+adapter's model info. The host's `llm-deepseek.models` row carries
+`id`/`inputModalities` only, and adding `contextWindow` there is refused on
+purpose: it would arm the base `compaction-basic` row, whose
+`floor(min(0.8·W, W − O − 65536))` budget would compact history inside the turn
+and fight y-agent's resume gate and handoff model. The window therefore stays a
+host-rendered launch fact, never catalog data.
+
+The host renders `context_window` and `started_at` into the `y-agent-prompt`
+plugin's config only when the chat's trace has a `skill=dev` chat and the
+resolved model has a catalog window. The gate is trace-level, so the leader's
+own launches are covered as well once a design / plan / impl / review phase
+chat exists; it does not consult `dev_worktree.todo_id` (a plan or design
+phase has no worktree). With the key present, the plugin registers one
+`systemPrompt.context` contribution whose provider text is rebuilt at each
+assembly:
+
+- used tokens from dsh's own `tokenMeter.contextPressure(session)` (input plus
+  cache read plus cache write: the last provider-reported request size, more
+  accurate than the closeout-time badge approximation);
+- `Date.now() - started_at` for this turn's elapsed time, anchored at the
+  launch input's timestamp and falling back to the plugin's load time.
+
+Both numbers are quantized downward (10k tokens, 5 minutes), so the durable
+runtime-context snapshot is re-sent a handful of times per turn rather than
+every step, and each re-send replaces the earlier snapshot instead of
+appending a second fact. A missing meter, an unavailable session or no
+provider settlement yet yields empty text: no contribution, no injected
+message, no assembly failure. Using a context contribution rather than a
+section is what keeps the Anthropic prefix cache intact: a section change
+rewrites `system[0]` on every step.
+
+Neither key appears on any other launch, so a non-dev trace's patch stays
+byte-identical, and either deployment order stays inert: the plugin without
+`context_window` registers nothing, and the host without a published module
+renders only its base patch.
+
 ## Scope of the launch-time read
 
 The launch-time read follows the active version's `dispatch_scope` (todo 4638),

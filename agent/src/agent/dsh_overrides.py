@@ -819,7 +819,9 @@ def _plugin_name(role_id: str, chat_id: Optional[str]) -> str:
 
 
 def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, str],
-                   section: str, effort: Optional[str] = None) -> Dict[str, str]:
+                   section: str, effort: Optional[str] = None,
+                   context_window: Optional[int] = None,
+                   started_at: Optional[int] = None) -> Dict[str, str]:
     """The host-decided config of one wired plugin row."""
     if role_id == "y-agent-steer":
         return {"dir": spool_dir(chat_id)}
@@ -837,10 +839,22 @@ def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, s
             "thinking": json.dumps(OPENROUTER_THINKING),
             "effort": json.dumps(effort or DEFAULT_THINKING_EFFORT),
         }
-    if role_id == "y-agent-prompt" and section:
+    if role_id == "y-agent-prompt":
         # The section prose rides the patch as the plugin's `text` config, so
         # it is written by the bundle and the plugin carries no wording.
-        return {"text": json.dumps(section)}
+        config: Dict[str, str] = {}
+        if section:
+            config["text"] = json.dumps(section)
+        # The live context snapshot (todo 4677) is host data: dsh exposes the
+        # used prompt size but has no window, and its clock is not mounted on
+        # the headless profile. Both keys appear only on a dev trace whose
+        # model resolves a window, so every other launch is byte-identical;
+        # without `context_window` the plugin registers no snapshot at all.
+        if context_window and context_window > 0:
+            config["context_window"] = json.dumps(int(context_window))
+            if started_at and started_at > 0:
+                config["started_at"] = json.dumps(int(started_at))
+        return config
     return {}
 
 
@@ -993,6 +1007,8 @@ def render(
     openrouter: bool = False,
     chat_id: Optional[str] = None,
     image_input: bool = False,
+    context_window: Optional[int] = None,
+    started_at: Optional[int] = None,
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
@@ -1007,6 +1023,12 @@ def render(
     expanded from the launch parameters. That section is also handed to the
     prompt plugin as its `text` config, which is how the prompt prose reaches
     the model without living in the plugin source.
+
+    `context_window` and `started_at` are the dev-trace context snapshot facts
+    (todo 4677). The caller resolves them only for a dev trace whose model has
+    a window, and passes neither otherwise; the prompt plugin then carries no
+    `context_window` and registers no snapshot, so every other launch's patch
+    stays byte-identical.
 
     An invalid bundle never fails the launch. Its prose (banner, section) is
     skipped, and every plugin is kept only when it passes on its own, so a bad
@@ -1084,7 +1106,9 @@ def render(
     for role_id in wired:
         lines.append(f"    - id: {role_id}")
         lines.append(f"      name: {_plugin_name(role_id, chat_id)}")
-        config = _plugin_config(role_id, chat_id, directives, section, effort)
+        config = _plugin_config(role_id, chat_id, directives, section, effort,
+                                context_window=context_window,
+                                started_at=started_at)
         if config:
             lines.append("      config:")
             for key, value in config.items():

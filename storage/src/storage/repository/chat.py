@@ -1199,6 +1199,20 @@ def find_chat_by_role(user_id: int, role: str) -> Optional[Chat]:
         return None
 
 
+def has_dev_chat(user_id: int, trace_id: str) -> bool:
+    """Whether any chat on this trace was dispatched to the dev skill.
+
+    The dev trace gate (todo 4677) keys on `skill`: the design / plan / impl /
+    review phase chats of a dev trace carry it, so one query covers the whole
+    trace (including the leader's own launches) and traces without a worktree.
+    Query errors propagate; the caller keeps the feature off.
+    """
+    with get_db() as session:
+        return (session.query(ChatEntity.id)
+                .filter_by(user_id=user_id, trace_id=trace_id, skill="dev")
+                .first()) is not None
+
+
 def find_chats_with_messages_by_trace_id(user_id: int, trace_id: str) -> list:
     """Find all chats in a trace, returning (chat_id, title, topic, skill, backend, bot_name, json_content) tuples.
     Includes json_content so caller can extract message-level time segments."""

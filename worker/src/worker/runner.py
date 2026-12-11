@@ -1662,10 +1662,30 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
     return env
 
 
+def _dsh_dev_context_window(user_id, trace_id, model):
+    """The dev-trace context window for this launch, or None (todo 4677).
+
+    Runs off the event loop because it queries the trace's chats and the model
+    catalog. A non-dev trace, an unresolved model, or a query error yields
+    None, which leaves the launch patch byte-identical: without
+    `context_window` the prompt plugin registers no context snapshot.
+    """
+    from storage.service import chat as chat_service
+    from storage.service import model_context
+
+    try:
+        if not chat_service.is_dev_trace(user_id, trace_id):
+            return None
+        return model_context.get_context_window(model)
+    except Exception as exc:
+        logger.warning("dsh dev context snapshot unavailable trace={}: {}", trace_id, exc)
+        return None
+
+
 def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
                       work_dir=None, trace_id=None, role=None,
                       continuation_from_id=None, handled_input_ids=None,
-                      entry=None, overrides=None):
+                      entry=None, overrides=None, dev_context_window=None):
     """Extract prompt, build cmd/env/cwd for dsh. Resume only when work_dir matches.
 
     Model and reasoning effort live in the launch patch; the env carries the
@@ -1674,7 +1694,9 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
 
     `overrides` is the bundle `_start_detached` resolved (it is loaded on a
     worker thread, never on the dispatch event loop); when omitted here the
-    bundle is loaded inline, which is fine off-loop.
+    bundle is loaded inline, which is fine off-loop. `dev_context_window` is
+    the caller-resolved dev-trace window: when present this turn starts a
+    context snapshot anchored at the launch input's timestamp (todo 4677).
     """
     from agent.dsh import build_dsh_argv, patch_path
     from agent.chat_target import layout
@@ -1722,6 +1744,12 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     # off the event loop.
     if overrides is None:
         overrides = load_dsh_overrides(user_id)
+    # The dev-trace snapshot's elapsed-time anchor is the input that launched
+    # this turn (todo 4677); the plugin falls back to its load time when the
+    # patch carries no `started_at`.
+    patch_started_at = None
+    if dev_context_window and selected:
+        patch_started_at = getattr(selected[-1], "unix_timestamp", None)
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": images, "input_ids": [m.id for m in selected if m.id],
@@ -1732,6 +1760,8 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "patch_openrouter": patch_openrouter,
         "patch_image_input": patch_image_input,
         "patch_overrides": overrides,
+        "patch_context_window": dev_context_window,
+        "patch_started_at": patch_started_at,
         "messages": messages,
     }
 
@@ -1797,12 +1827,22 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         # The bundle read is DB + S3 and must not block the dispatch loop, so
         # it runs on a worker thread (same shape as the MCP launch grant).
         launch_overrides = await asyncio.to_thread(load_dsh_overrides, user_id)
+        # The dev-trace context snapshot is gated here (todo 4677): the trace
+        # query and the model-catalog read also run off the loop, and None
+        # (non-dev trace, no window, query error) keeps the patch unchanged.
+        dev_context_window = None
+        if trace_id:
+            dev_context_window = await asyncio.to_thread(
+                _dsh_dev_context_window, user_id, trace_id,
+                _entry_model(entry, bot_config),
+            )
         params = _build_dsh_params(chat, chat_id, user_id, bot_config,
                                    vm_name=vm_name, work_dir=work_dir,
                                    trace_id=trace_id, role=role,
                                    continuation_from_id=continuation_from_id,
                                    handled_input_ids=handled_input_ids,
-                                   entry=entry, overrides=launch_overrides)
+                                   entry=entry, overrides=launch_overrides,
+                                   dev_context_window=dev_context_window)
     elif effective_backend == "claude_code":
         params = _build_claude_code_params(chat, chat_id, user_id, bot_config,
                                             vm_name=vm_name, work_dir=work_dir,
@@ -1900,6 +1940,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             openrouter=bool(params.get("patch_openrouter")),
             bundle=params.get("patch_overrides"),
             image_input=bool(params.get("patch_image_input")),
+            context_window=params.get("patch_context_window"),
+            started_at=params.get("patch_started_at"),
         )
     else:
         from agent.claude_code import start_detached_ssh

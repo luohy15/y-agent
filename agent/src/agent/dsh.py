@@ -498,7 +498,9 @@ def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
 def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
               openrouter: bool = False,
               bundle: Optional[dsh_overrides.DshOverrides] = None,
-              image_input: bool = False) -> "DetachBackendSpec":
+              image_input: bool = False,
+              context_window: Optional[int] = None,
+              started_at: Optional[int] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
@@ -514,7 +516,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         selected = dsh_overrides.ensure_replay_plugin(selected)
         payload = dsh_overrides.render(
             selected, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
-            image_input=image_input,
+            image_input=image_input, context_window=context_window, started_at=started_at,
         )
         # Rendering validates and degrades a bad bundle (prose dropped, each
         # valid plugin kept), so nothing reaches the node from an unvalidated
@@ -550,6 +552,8 @@ async def start_detached_dsh_ssh(
     openrouter: bool = False,
     bundle: Optional[dsh_overrides.DshOverrides] = None,
     image_input: bool = False,
+    context_window: Optional[int] = None,
+    started_at: Optional[int] = None,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
@@ -559,8 +563,9 @@ async def start_detached_dsh_ssh(
     host-generated base patch plus the OpenRouter fallback applies when it is
     None. `image_input` is the resolved model's declared image capability: it
     widens the host model catalog row so `read_image` may hand the adapter an
-    image (todo 4590). Returns the session id from the initial `session` event,
-    else None.
+    image (todo 4590). `context_window` and `started_at` are the dev-trace
+    snapshot facts the caller resolved (todo 4677); both stay None for every
+    other launch.
     """
     from agent.detach import _start_detached_tmux
     return await _start_detached_tmux(
@@ -569,7 +574,8 @@ async def start_detached_dsh_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_dsh_spec(model, effort, openrouter, bundle, image_input),
+        spec=_dsh_spec(model, effort, openrouter, bundle, image_input,
+                       context_window, started_at),
         env=env,
         images=images,
         ssh_client=ssh_client,

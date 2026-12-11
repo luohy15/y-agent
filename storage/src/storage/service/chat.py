@@ -377,6 +377,16 @@ def handoff_dispatch_skip_reason(chat: Chat, tokens, limit, *, trace_running: bo
     return None
 
 
+def is_dev_trace(user_id: int, trace_id: str) -> bool:
+    """Whether this trace is a dev trace: any chat on it runs the dev skill.
+
+    The dsh context snapshot gate (todo 4677) asks this before rendering the
+    used/window and elapsed-time facts, so a non-dev trace's launch stays
+    byte-identical. An unknown trace is not a dev trace.
+    """
+    return chat_repo.has_dev_chat(user_id, trace_id)
+
+
 def _trace_has_running_chat(user_id: int, trace_id: str, *, exclude_chat_id: str) -> bool:
     """Any other chat on the trace is still running: its callback is pending."""
     from storage.database.base import get_db
