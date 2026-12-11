@@ -1,18 +1,24 @@
 // Recognition rules for chat-id references in assistant Markdown (todo 4730).
 //
 // A chat id is a six-character lowercase hex string (chat ids such as
-// `f74409`). Bare hex is never a link: the reference must be either
+// `f74409`). The reference must be either
 //
-// - an inline-code span whose preceding visible prose ends with a chat keyword
-//   (`design chat `f74409``), or whose own text carries a `chat:` / `chat id:` /
-//   `chat_id:` / `#` prefix (`` `chat:f74409` ``), or
+// - an inline-code span whose whole text is exactly such an id
+//   (`` `f74409` ``) or carries a `chat:` / `chat id:` / `chat_id:` / `#`
+//   prefix (`` `chat:f74409` ``), or
 // - prose of the form `chat f74409` / `chat_id: f74409` / `会话 f74409`.
+//
+// Wrapping the id in inline code is the author's explicit reference marker, so
+// the span itself needs no adjacent keyword (todo 4730 round 3: a real message
+// wrote "plan child (`5eccb6`)" and never linked). Prose still needs the
+// keyword, because a bare hex token there is indistinguishable from any other
+// hex string.
 //
 // This module is pure string logic: the remark plugin (`remarkChatReferences`)
 // turns a recognised reference into a `chat://<id>` link or a `data-chat-id`
 // marker, and the shared Markdown leaf validates the id against the chat
-// module before it becomes clickable. Fenced blocks, link text and bare hex
-// are never scanned (requirement 5 of todo 4730).
+// module before it becomes clickable. Fenced blocks and link text are never
+// scanned, and the leaf's existence check decides link versus plain text.
 
 const CHAT_ID_RE = /^[0-9a-f]{6}$/;
 
@@ -38,8 +44,8 @@ export function parseChatHref(href?: string | null): string | null {
  * `isChatId`, so `chat:F74409` stays plain text. */
 const CHAT_CODE_PREFIX_RE = /^(?:chat(?:\s+id)?|chat_id|会话)\s*[:：]\s*([0-9a-f]{6})$|^#([0-9a-f]{6})$/i;
 
-/** `chat:f74409` / `chat id: f74409` / `#f74409` → `f74409`; a bare id or an
- * unprefixed `chat f74409` is not this form (that one needs prose context). */
+/** `chat:f74409` / `chat id: f74409` / `#f74409` → `f74409`. A bare id is not
+ * this form; the caller accepts it directly as an exact inline-code id. */
 export function parseChatCodeReference(raw: string): string | null {
   const text = raw.trim();
   if (!text) return null;
@@ -47,15 +53,6 @@ export function parseChatCodeReference(raw: string): string | null {
   if (!match) return null;
   const id = match[1] ?? match[2] ?? "";
   return isChatId(id) ? id : null;
-}
-
-/** The visible prose immediately before an inline-code span ends with a chat
- * keyword, optionally followed by a colon. Word characters before `chat` are
- * rejected, so `chatty` never qualifies. */
-const CHAT_KEYWORD_TAIL_RE = /(?:^|[^A-Za-z0-9_])(?:chat(?:\s+id)?|会话)[\s:：]*$/i;
-
-export function endsWithChatKeyword(text: string): boolean {
-  return CHAT_KEYWORD_TAIL_RE.test(text);
 }
 
 /** Prose form. The leading `(^|[^A-Za-z0-9_])` guard and the trailing
