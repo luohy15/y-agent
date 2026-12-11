@@ -1431,6 +1431,16 @@ export default function App() {
 
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
+  // Full view hides both side panels. The header's maximize button, the Ctrl+F
+  // shortcut and the persisted layout share this one toggle; the keydown
+  // handler below outlives renders, so it reads the current layout from a ref.
+  const centerMaximizedRef = useRef(false);
+  centerMaximizedRef.current = !desktopSidebarOpen && rightPanelCollapsed;
+  const toggleCenterMaximized = useCallback(() => {
+    const restorePanels = centerMaximizedRef.current;
+    setDesktopSidebarOpen(restorePanels);
+    setRightPanelCollapsed(!restorePanels);
+  }, []);
 
   const openFileSearch = useCallback(() => {
     setFileSearchContext({ vmName: null, workDir: effectiveWorkDir ?? null });
@@ -1442,6 +1452,17 @@ export default function App() {
       if (e.ctrlKey && e.key === "`") {
         e.preventDefault();
         setChatHide((v) => !v);
+      }
+      // Ctrl+F toggles full view (the header's maximize button) and suppresses
+      // the browser's find dialog. Text inputs get no exception: this is a
+      // view-level shortcut, so it stays consistent wherever focus sits. The
+      // code editor keeps its own in-file search because CodeMirror handles
+      // Ctrl+F first and marks the event defaultPrevented before it bubbles
+      // here.
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key === "f" && !e.defaultPrevented) {
+        e.preventDefault();
+        toggleCenterMaximized();
+        return;
       }
       // Ctrl+<number> switches FileViewer tabs (1-8 by position, 9 = last tab,
       // browser convention). Only when the FileViewer panel is active (chat hidden)
@@ -1516,7 +1537,7 @@ export default function App() {
       window.removeEventListener("keydown", handler);
       window.removeEventListener("message", onPreviewKeydown);
     };
-  }, [handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch]);
+  }, [handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized]);
 
   // Mouse back/forward buttons (button 3/4) step the active file tab's history
   // instead of navigating the browser out of the SPA (todo 3288 S5). Only
@@ -1844,15 +1865,7 @@ export default function App() {
           onToggleLeft={() => setDesktopSidebarOpen(v => !v)}
           onToggleBottom={() => setBottomPanelCollapsed(v => !v)}
           onToggleRight={() => setRightPanelCollapsed(v => !v)}
-          onToggleMaximize={() => {
-            if (centerMaximized) {
-              setDesktopSidebarOpen(true);
-              setRightPanelCollapsed(false);
-            } else {
-              setDesktopSidebarOpen(false);
-              setRightPanelCollapsed(true);
-            }
-          }}
+          onToggleMaximize={toggleCenterMaximized}
           meta={
             <>
               {chatListTraceId && (
