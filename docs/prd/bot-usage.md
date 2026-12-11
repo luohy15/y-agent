@@ -885,8 +885,11 @@ later delivery.
   `gemini-3.5-flash-lite`, `glm-5.3`), never the provider's prefixed or dated
   form (`deepseek/deepseek-v4.1-flash-20261017`). One canonicalizer runs at
   every write: strip a trailing routing suffix (`:nitro` / `:floor` /
-  `:online` / `:free`, case-insensitive), resolve the dated `canonical_slug`
-  through the catalog map, then drop the vendor segment. `:batch` / `:tee` are
+  `:online` / `:free`, case-insensitive), apply a static provider-native alias
+  (todo 4727: Baseten's `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` is the same
+  weights as `deepseek/deepseek-v4.1-flash-1017`, matched case-insensitively),
+  resolve the dated `canonical_slug` through the catalog map, then drop the
+  vendor segment. `:batch` / `:tee` are
   variant identities and keep their suffix; `*`, `unknown`, an id without `/`
   and a `~` moving alias pass through. One model is therefore one row across
   the ledger and the window. `derive_provider` keeps its bare-id prefix
@@ -943,7 +946,9 @@ later delivery.
 - **Alias normalization.** `model_pricing.alias_map(catalog)` maps a dated
   `canonical_slug` to its unique plain catalog id (variant and opaque ids
   skipped; an ambiguous slug omitted), and `canonical_usage_model` applies the
-  routing-suffix strip, that map, and the vendor strip. The ledger applies it
+  routing-suffix strip, the static provider-native alias table
+  (`PROVIDER_MODEL_ALIASES`, an id the catalog does not list under this name),
+  that map, and the vendor strip. The ledger applies it
   at `build_row`; transcript uploads build the map once and use it for both the
   stored rows and the ledger, and `chat_model_activity` receives it so trace
   activity agrees. Relay and legacy passthrough ids are absent from the catalog
