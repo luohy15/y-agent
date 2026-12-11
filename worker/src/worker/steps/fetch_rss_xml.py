@@ -39,7 +39,7 @@ from worker.steps._scrape_extract import BROWSER_HEADERS, extract_scrape_items, 
 LOCK_NAME = "fetch_rss_xml"
 
 FAIL_THRESHOLD = int(os.environ.get("RSS_FAIL_THRESHOLD", 3))
-FAIL_COOLDOWN = int(os.environ.get("RSS_FAIL_COOLDOWN_SECONDS", 86400))
+FAIL_COOLDOWN = int(os.environ.get("RSS_FAIL_COOLDOWN_SECONDS", 3600))  # 1 hour
 
 
 def _in_cooldown(feed) -> bool:
