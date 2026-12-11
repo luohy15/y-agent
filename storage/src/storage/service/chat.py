@@ -951,7 +951,11 @@ def maybe_notice_handoff_crossing(
     from storage.service import gateway as gateway_service
 
     try:
-        result = gateway_service.send(user_id, _handoff_notice_text(user_id, chat, tokens, limit))
+        result = gateway_service.send(
+            user_id,
+            _handoff_notice_text(user_id, chat, tokens, limit),
+            message_type="context_handoff",
+        )
     except Exception:
         logger.exception("handoff notice send failed chat {}", chat.id)
         result = None

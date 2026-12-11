@@ -79,7 +79,7 @@ def _check_reminders():
             text += f"\n{reminder.description}"
 
         try:
-            result = gateway_service.send(user_id, text)
+            result = gateway_service.send(user_id, text, message_type="reminder")
             if not result:
                 logger.warning(
                     "[check_reminders] skip reminder {}: no channel",
@@ -177,7 +177,7 @@ def _tick_routines():
             try:
                 language = user_pref_service.get_language(user_id)
                 text = notice_text.notice("routine_failure", language, name=routine.name, error=str(e))
-                if not gateway_service.send(user_id, text):
+                if not gateway_service.send(user_id, text, message_type="routine_failure"):
                     logger.warning(
                         "[tick_routines] gateway skipped routine={}: no channel",
                         routine.routine_id,

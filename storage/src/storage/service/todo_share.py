@@ -250,7 +250,10 @@ def notify_share(recipient_id: int, owner_label: str, todo_name: str) -> bool:
     name = todo_name or notice_text.notice("share_unknown_todo", language)
     try:
         return bool(gateway_service.send(
-            recipient_id, notice_text.notice("share", language, who=who, name=name)))
+            recipient_id,
+            notice_text.notice("share", language, who=who, name=name),
+            message_type="todo_share",
+        ))
     except Exception:
         logger.exception("todo share notice failed user_id={}", recipient_id)
         return False

@@ -1,19 +1,29 @@
-"""Host notification gateway. Preference picks WeChat or Telegram; the other is the fallback."""
+"""Host notification gateway. WeChat-first by default; cross-channel fallback is opt-in."""
 
+import hashlib
+import secrets
 from dataclasses import dataclass
 from typing import Optional
 
 from loguru import logger
 
+from storage.database.base import get_db
+from storage.entity.gateway_delivery import GatewayDeliveryEntity
 from storage.repository.chat import chat_exists
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat as wechat_service
 from storage.service.reply_route import format_chat_route
 from storage.service.telegram import resolve_target
-from storage.util import send_telegram_message_checked
+from storage.util import (
+    TelegramSendResult,
+    get_unix_timestamp,
+    send_telegram_message_detailed,
+)
 
 CHANNEL_KEY = "notify_channel"
+FALLBACK_KEY = "notify_fallback"
 CHANNELS = ("wechat", "telegram")
+CONTENT_PREVIEW_MAX = 120
 
 
 @dataclass
@@ -23,10 +33,13 @@ class GatewayResult:
     fallback_from: Optional[str] = None
     preference: Optional[str] = None
     error: Optional[str] = None
-    # Set when WeChat's current token cannot deliver a proactive text
-    # (quota | expired | none). No WeChat row is written; the gateway still tries
-    # the other bound channel, and this reason is the failure when none delivers.
+    # Set when WeChat's current token cannot deliver immediately
+    # (quota | expired | none). When fallback is off, the row is queued as
+    # `blocked_on_context` (`ok=True, status="deferred"`). When fallback is on,
+    # no WeChat row is written and the other bound channel is tried instead.
     deferred: Optional[str] = None
+    delivery_id: Optional[str] = None
+    status: Optional[str] = None
 
     def __bool__(self):
         return self.ok
@@ -38,6 +51,10 @@ class GatewayResult:
             "fallback_from": self.fallback_from,
             "preference": self.preference,
         }
+        if self.delivery_id:
+            payload["delivery_id"] = self.delivery_id
+        if self.status:
+            payload["status"] = self.status
         if self.error:
             payload["error"] = self.error
         if self.deferred:
@@ -45,25 +62,37 @@ class GatewayResult:
         return payload
 
 
-def resolve_order(pref, availability):
-    """Channels to try: preferred first, then the other, skipping unavailable ones.
-
-    A missing availability flag is unavailable. An unknown preference means telegram.
-    """
-    preferred = pref if pref in CHANNELS else "telegram"
-    other = "telegram" if preferred == "wechat" else "wechat"
+def _availability_flags(availability):
     if isinstance(availability, dict):
-        flags = {name: bool(availability.get(name)) for name in CHANNELS}
-    else:
-        present = set(availability or ())
-        flags = {name: name in present for name in CHANNELS}
-    return [name for name in (preferred, other) if flags[name]]
+        return {name: bool(availability.get(name)) for name in CHANNELS}
+    present = set(availability or ())
+    return {name: name in present for name in CHANNELS}
 
 
-def _preference(user_id):
-    row = user_pref_service.get_preference(user_id, CHANNEL_KEY)
-    value = row.value if row else None
-    return value if value in CHANNELS else "telegram"
+def resolve_preferred(pref, availability=None):
+    """Effective preferred channel: explicit pref, else bound/available (wechat over telegram)."""
+    if pref in CHANNELS:
+        return pref
+    if availability is not None:
+        flags = _availability_flags(availability)
+        if flags["wechat"]:
+            return "wechat"
+        if flags["telegram"]:
+            return "telegram"
+    return "wechat"
+
+
+def resolve_order(pref, availability, fallback=False):
+    """Channels to try: preferred first, then the other only when fallback is enabled.
+
+    When `pref` is unset/unknown, picks an available channel preferring WeChat
+    over Telegram so existing single-channel users suffer no regression.
+    """
+    flags = _availability_flags(availability)
+    preferred = resolve_preferred(pref, flags)
+    other = "telegram" if preferred == "wechat" else "wechat"
+    candidates = (preferred, other) if fallback else (preferred,)
+    return [name for name in candidates if flags[name]]
 
 
 def _stored_preference(user_id):
@@ -72,63 +101,190 @@ def _stored_preference(user_id):
     return value if value in CHANNELS else None
 
 
+def _preference(user_id, availability=None):
+    return resolve_preferred(_stored_preference(user_id), availability)
+
+
+def _fallback_enabled(user_id) -> bool:
+    row = user_pref_service.get_preference(user_id, FALLBACK_KEY)
+    value = (row.value or "").strip().lower() if row and isinstance(row.value, str) else ""
+    return value == "on"
+
+
 def set_channel(user_id, channel):
     if channel == "default":
         user_pref_service.delete_preference(user_id, CHANNEL_KEY)
-        return "telegram"
+        return "wechat"
     if channel not in CHANNELS:
         raise ValueError("channel must be wechat, telegram, or default")
     user_pref_service.upsert_preference(user_id, CHANNEL_KEY, channel)
     return channel
 
 
-def _wechat_available(user_id):
-    return bool(wechat_service.notify_available(user_id))
+def set_fallback(user_id, value) -> bool:
+    if value == "default":
+        user_pref_service.delete_preference(user_id, FALLBACK_KEY)
+        return False
+    if value is True or (isinstance(value, str) and value.strip().lower() == "on"):
+        user_pref_service.upsert_preference(user_id, FALLBACK_KEY, "on")
+        return True
+    if value is False or (isinstance(value, str) and value.strip().lower() == "off"):
+        user_pref_service.upsert_preference(user_id, FALLBACK_KEY, "off")
+        return False
+    raise ValueError("fallback must be on, off, or default")
+
+
+def _wechat_available(user_id, *, require_heartbeat=True):
+    return bool(wechat_service.notify_available(user_id, require_heartbeat=require_heartbeat))
 
 
 def _telegram_available(user_id):
     return resolve_target(user_id) is not None
 
 
-def _wechat_send(user_id, text):
-    return wechat_service.notify_user(user_id, text)
+def _wechat_send(
+    user_id,
+    text,
+    *,
+    delivery_id=None,
+    delivery_record=None,
+    queue_when_blocked=False,
+    allow_stale_heartbeat=False,
+):
+    return wechat_service.notify_user(
+        user_id,
+        text,
+        delivery_id=delivery_id,
+        delivery_record=delivery_record,
+        queue_when_blocked=queue_when_blocked,
+        allow_stale_heartbeat=allow_stale_heartbeat,
+    )
 
 
 def _telegram_send(user_id, text):
     target = resolve_target(user_id)
     if not target:
-        return False
-    return bool(send_telegram_message_checked(target[0], target[1], text))
+        return TelegramSendResult(ok=False, failure_reason="telegram_unavailable")
+    return send_telegram_message_detailed(target[0], target[1], text)
 
 
-def _flag(hook, user_id):
+def _flag(hook, user_id, **kwargs):
     try:
-        return bool(hook(user_id) if callable(hook) else hook)
+        if not callable(hook):
+            return bool(hook)
+        return bool(hook(user_id, **kwargs) if kwargs else hook(user_id))
+    except TypeError:
+        if kwargs:
+            return bool(hook(user_id))
+        logger.exception("gateway probe failed user_id={}", user_id)
+        return False
     except Exception:
         logger.exception("gateway probe failed user_id={}", user_id)
         return False
 
 
-def _deliver(hook, user_id, text):
-    """The hook's own outcome; a WeChat attempt returns a NotifyResult, not a bool."""
-    return hook(user_id, text) if callable(hook) else hook
+def _deliver(hook, user_id, text, **kwargs):
+    """Invoke a channel delivery hook, tolerating simpler test stubs without kwargs."""
+    if not callable(hook):
+        return hook
+    if not kwargs:
+        return hook(user_id, text)
+    try:
+        return hook(user_id, text, **kwargs)
+    except TypeError:
+        return hook(user_id, text)
+
+
+def allows_auto_telegram(user_id) -> bool:
+    """Whether automatic (non-explicit) Telegram delivery (e.g. manager images) is allowed.
+
+    When WeChat is preferred (explicitly or by unset default with WeChat bound)
+    and cross-channel fallback is off, no automatic image/message may spill to Telegram.
+    """
+    try:
+        if _fallback_enabled(user_id):
+            return True
+        stored = _stored_preference(user_id)
+        if stored == "telegram":
+            return True
+        if stored == "wechat":
+            return False
+        return not _flag(_wechat_available, user_id, require_heartbeat=False)
+    except Exception:
+        logger.exception("gateway allows_auto_telegram failed user_id={}", user_id)
+        return False
+
+
+def build_delivery_record(
+    *,
+    delivery_id: str,
+    user_id: int,
+    text: str,
+    message_type: str,
+    channel: Optional[str],
+    preferred_channel: Optional[str],
+    recipient: Optional[str],
+    chunk_count: int,
+    status: str,
+    provider_code: Optional[str] = None,
+    failure_reason: Optional[str] = None,
+    retry_count: int = 0,
+    sent_at_unix: Optional[int] = None,
+    delivered_at_unix: Optional[int] = None,
+) -> dict:
+    """Build a credential-free GatewayDeliveryEntity column dict."""
+    msg_type = (message_type or "general").strip() or "general"
+    return {
+        "delivery_id": delivery_id,
+        "user_id": user_id,
+        "recipient": str(recipient) if recipient is not None and str(recipient) else None,
+        "channel": channel,
+        "preferred_channel": preferred_channel,
+        "message_type": msg_type,
+        "content_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "content_preview": text[:CONTENT_PREVIEW_MAX],
+        "content_length": len(text),
+        "chunk_count": int(chunk_count or 0),
+        "status": status,
+        "provider_code": str(provider_code) if provider_code is not None else None,
+        "failure_reason": str(failure_reason)[:200] if failure_reason else None,
+        "retry_count": int(retry_count or 0),
+        "sent_at_unix": int(sent_at_unix if sent_at_unix is not None else get_unix_timestamp()),
+        "delivered_at_unix": int(delivered_at_unix) if delivered_at_unix is not None else None,
+    }
+
+
+def _record_delivery(record: dict) -> None:
+    """Fail-safe persistence of one gateway delivery row; never blocks sending."""
+    try:
+        with get_db() as db:
+            db.add(GatewayDeliveryEntity(**record))
+    except Exception:
+        logger.exception(
+            "gateway delivery record failed delivery_id={} user_id={}",
+            record.get("delivery_id"),
+            record.get("user_id"),
+        )
 
 
 def status(user_id):
-    pref = _preference(user_id)
+    stored = _stored_preference(user_id)
+    fallback = _fallback_enabled(user_id)
     availability = {
         "wechat": _flag(_wechat_available, user_id),
         "telegram": _flag(_telegram_available, user_id),
     }
+    pref = resolve_preferred(stored, availability)
     return {
         "preference": pref,
-        "stored": _stored_preference(user_id),
+        "stored": stored,
+        "fallback": fallback,
         "availability": availability,
-        "order": resolve_order(pref, availability),
+        "order": resolve_order(stored, availability, fallback=fallback),
     }
 
 
-def send(user_id, text, reply_chat=None) -> GatewayResult:
+def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayResult:
     if not isinstance(text, str) or not text.strip():
         return GatewayResult(False)
     if reply_chat is not None:
@@ -139,50 +295,231 @@ def send(user_id, text, reply_chat=None) -> GatewayResult:
         if not chat_exists(user_id, reply_chat):
             return GatewayResult(False, error="chat_not_found")
         text = prefixed
+    delivery_id = secrets.token_hex(16)
+    sent_at_unix = get_unix_timestamp()
     try:
-        pref = _preference(user_id)
+        stored = _stored_preference(user_id)
+        fallback = _fallback_enabled(user_id)
     except Exception:
         logger.exception("gateway preference failed user_id={}", user_id)
-        return GatewayResult(False)
+        _record_delivery(build_delivery_record(
+            delivery_id=delivery_id,
+            user_id=user_id,
+            text=text,
+            message_type=message_type,
+            channel=None,
+            preferred_channel=None,
+            recipient=None,
+            chunk_count=0,
+            status="failed",
+            failure_reason="preference_error",
+            sent_at_unix=sent_at_unix,
+        ))
+        return GatewayResult(False, error="preference_error", delivery_id=delivery_id, status="failed")
     availability = {
-        "wechat": _flag(_wechat_available, user_id),
+        "wechat": _flag(_wechat_available, user_id, require_heartbeat=fallback),
         "telegram": _flag(_telegram_available, user_id),
     }
-    order = resolve_order(pref, availability)
+    pref = resolve_preferred(stored, availability)
+    order = resolve_order(stored, availability, fallback=fallback)
     deferred = None
+    last_outcome = None
+    last_channel = None
     failure = None
     for index, channel in enumerate(order):
-        hook = _wechat_send if channel == "wechat" else _telegram_send
         try:
-            outcome = _deliver(hook, user_id, text)
-        except Exception:
+            if channel == "wechat":
+                wechat_base_record = build_delivery_record(
+                    delivery_id=delivery_id,
+                    user_id=user_id,
+                    text=text,
+                    message_type=message_type,
+                    channel="wechat",
+                    preferred_channel=pref,
+                    recipient=None,
+                    chunk_count=0,
+                    status="queued",
+                    sent_at_unix=sent_at_unix,
+                )
+                outcome = _deliver(
+                    _wechat_send,
+                    user_id,
+                    text,
+                    delivery_id=delivery_id,
+                    delivery_record=wechat_base_record,
+                    queue_when_blocked=not fallback,
+                    allow_stale_heartbeat=not fallback,
+                )
+            else:
+                outcome = _deliver(_telegram_send, user_id, text)
+        except Exception as exc:
             logger.exception("gateway send failed user_id={} channel={}", user_id, channel)
             outcome = None
+            last_outcome = None
+            last_channel = channel
+            failure = f"{channel}_exception:{type(exc).__name__}"
+            continue
         if channel == "wechat" and getattr(outcome, "status", None) == "deferred":
-            # No WeChat row was written: the provider window cannot deliver a
-            # proactive text, so try the other bound channel immediately. The
-            # reason is kept for the failure result when none delivers.
+            if getattr(outcome, "queued", False):
+                logger.warning(
+                    "gateway deferred_queued user_id={} channel=wechat reason={} delivery_id={}",
+                    user_id, outcome.reason, delivery_id,
+                )
+                if not getattr(outcome, "delivery_recorded", False):
+                    _record_delivery(build_delivery_record(
+                        delivery_id=delivery_id,
+                        user_id=user_id,
+                        text=text,
+                        message_type=message_type,
+                        channel="wechat",
+                        preferred_channel=pref,
+                        recipient=getattr(outcome, "recipient", None),
+                        chunk_count=getattr(outcome, "chunk_count", 0) or 0,
+                        status="deferred",
+                        failure_reason=outcome.reason,
+                        sent_at_unix=sent_at_unix,
+                    ))
+                return GatewayResult(
+                    True,
+                    channel="wechat",
+                    preference=pref,
+                    deferred=outcome.window,
+                    delivery_id=delivery_id,
+                    status="deferred",
+                )
+            # Explicit fallback mode: no WeChat row was written, so try the other
+            # bound channel immediately without duplicate fan-out.
             logger.warning("gateway deferred user_id={} channel=wechat reason={}", user_id, outcome.reason)
             deferred = outcome
+            last_outcome = outcome
+            last_channel = "wechat"
             continue
         if not outcome:
-            failure = getattr(outcome, "reason", None) or failure
+            last_outcome = outcome
+            last_channel = channel
+            failure = (
+                getattr(outcome, "failure_reason", None)
+                or getattr(outcome, "reason", None)
+                or failure
+            )
             continue
-        fallback = pref if channel != pref else None
-        if fallback:
+        fallback_from = pref if channel != pref else None
+        if fallback_from:
             if deferred is not None and pref == "wechat":
                 reason = "deferred"
             else:
                 reason = "failed" if pref in order[:index] else "unavailable"
             logger.warning(
                 "gateway fallback user_id={} from={} to={} reason={}",
-                user_id, fallback, channel, reason,
+                user_id, fallback_from, channel, reason,
             )
-        logger.info("gateway sent user_id={} channel={} preference={}", user_id, channel, pref)
-        return GatewayResult(True, channel=channel, fallback_from=fallback, preference=pref)
+        logger.info(
+            "gateway sent user_id={} channel={} preference={} delivery_id={}",
+            user_id, channel, pref, delivery_id,
+        )
+        if channel == "wechat":
+            rec_status = "queued"
+            delivered_at = None
+            provider_code = None
+            retry_count = 0
+            chunk_count = getattr(outcome, "chunk_count", 1) or 1
+        else:
+            rec_status = "sent"
+            delivered_at = get_unix_timestamp()
+            provider_code = getattr(outcome, "provider_code", None) or "200"
+            retry_count = getattr(outcome, "retry_count", 0) or 0
+            chunk_count = getattr(outcome, "chunk_count", 1) or 1
+        if not (channel == "wechat" and getattr(outcome, "delivery_recorded", False)):
+            _record_delivery(build_delivery_record(
+                delivery_id=delivery_id,
+                user_id=user_id,
+                text=text,
+                message_type=message_type,
+                channel=channel,
+                preferred_channel=pref,
+                recipient=getattr(outcome, "recipient", None),
+                chunk_count=chunk_count,
+                status=rec_status,
+                provider_code=provider_code,
+                retry_count=retry_count,
+                sent_at_unix=sent_at_unix,
+                delivered_at_unix=delivered_at,
+            ))
+        return GatewayResult(
+            True,
+            channel=channel,
+            fallback_from=fallback_from,
+            preference=pref,
+            delivery_id=delivery_id,
+            status=rec_status,
+        )
     if deferred is not None:
-        return GatewayResult(False, channel="wechat", preference=pref,
-                             error=deferred.reason, deferred=deferred.window)
-    logger.warning("gateway undelivered user_id={} preference={} order={}",
-                   user_id, pref, ",".join(order) or "none")
-    return GatewayResult(False, preference=pref, error=failure or ("no_channel" if not order else None))
+        if last_channel == "telegram":
+            rec_channel = "telegram"
+            rec_code = getattr(last_outcome, "provider_code", None)
+            rec_reason = getattr(last_outcome, "failure_reason", None) or deferred.reason
+            rec_retry = getattr(last_outcome, "retry_count", 0) or 0
+            rec_recipient = getattr(last_outcome, "recipient", None)
+            rec_chunks = getattr(last_outcome, "chunk_count", 0) or 0
+        else:
+            # Unqueued deferred window with no other bound channel: terminal
+            # non-delivery (HTTP 503), recorded as failed rather than deferred
+            # so `deferred` exclusively represents queued redelivery rows.
+            rec_channel = "wechat"
+            rec_code = None
+            rec_reason = deferred.reason
+            rec_retry = 0
+            rec_recipient = getattr(deferred, "recipient", None)
+            rec_chunks = 0
+        _record_delivery(build_delivery_record(
+            delivery_id=delivery_id,
+            user_id=user_id,
+            text=text,
+            message_type=message_type,
+            channel=rec_channel,
+            preferred_channel=pref,
+            recipient=rec_recipient,
+            chunk_count=rec_chunks,
+            status="failed",
+            provider_code=rec_code,
+            failure_reason=rec_reason,
+            retry_count=rec_retry,
+            sent_at_unix=sent_at_unix,
+        ))
+        return GatewayResult(
+            False,
+            channel="wechat",
+            preference=pref,
+            error=deferred.reason,
+            deferred=deferred.window,
+            delivery_id=delivery_id,
+            status="failed",
+        )
+    err = failure or ("no_channel" if not order else "send_failed")
+    _record_delivery(build_delivery_record(
+        delivery_id=delivery_id,
+        user_id=user_id,
+        text=text,
+        message_type=message_type,
+        channel=last_channel,
+        preferred_channel=pref,
+        recipient=getattr(last_outcome, "recipient", None),
+        chunk_count=getattr(last_outcome, "chunk_count", 0) or 0,
+        status="failed",
+        provider_code=getattr(last_outcome, "provider_code", None),
+        failure_reason=err,
+        retry_count=getattr(last_outcome, "retry_count", 0) or 0,
+        sent_at_unix=sent_at_unix,
+    ))
+    logger.warning(
+        "gateway undelivered user_id={} preference={} order={} error={}",
+        user_id, pref, ",".join(order) or "none", err,
+    )
+    return GatewayResult(
+        False,
+        channel=last_channel,
+        preference=pref,
+        error=err,
+        delivery_id=delivery_id,
+        status="failed",
+    )

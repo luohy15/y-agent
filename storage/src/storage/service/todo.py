@@ -362,7 +362,9 @@ def _maybe_notice(user_id: int, todo_id: str, todo: Optional[Todo], entered: boo
             # The mutated row's own task language wins, else the owner's account
             # preference (todo 4687); the notice follows the task it is about.
             lang = language or user_pref_service.resolve_language(user_id, todo.language)
-            result = gateway_service.send(user_id, awaiting_notice_text(todo, extra, lang))
+            result = gateway_service.send(
+                user_id, awaiting_notice_text(todo, extra, lang), message_type="todo_awaiting",
+            )
             if not result.ok:
                 logger.warning(
                     "todo awaiting notice undelivered: user_id={} todo_id={} channel={} preference={}",
@@ -532,7 +534,7 @@ def audit_todos(user_id: int) -> dict:
 
 def notify_sla_digest(user_id: int) -> bool:
     text = format_digest(audit_todos(user_id), user_pref_service.get_language(user_id))
-    return bool(gateway_service.send(user_id, text)) if text else False
+    return bool(gateway_service.send(user_id, text, message_type="todo_sla_digest")) if text else False
 
 
 def _append_progress_result(progress: Optional[str], result: str) -> str:

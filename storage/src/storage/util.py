@@ -1,6 +1,7 @@
 import os
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, List, Optional
 from urllib.parse import urlparse
@@ -298,14 +299,108 @@ def get_telegram_bot_token() -> str:
     return os.environ.get("TELEGRAM_BOT_TOKEN_DEV", os.getenv("TELEGRAM_BOT_TOKEN", ""))
 
 
+@dataclass
+class TelegramSendResult:
+    """Structured transport outcome for a Telegram sendMessage call (no credentials)."""
+
+    ok: bool
+    provider_code: Optional[str] = None
+    failure_reason: Optional[str] = None
+    retry_count: int = 0
+    chunk_count: int = 0
+    recipient: Optional[str] = None
+
+    def __bool__(self):
+        return self.ok
+
+
+def _parse_telegram_response(resp):
+    status_code = getattr(resp, "status_code", None)
+    code_str = str(status_code) if status_code is not None else None
+    try:
+        data = resp.json()
+    except Exception:
+        return False, code_str, f"http_{code_str}" if code_str else "invalid_json"
+    if not isinstance(data, dict):
+        return False, code_str, f"http_{code_str}" if code_str else "invalid_payload"
+    if getattr(resp, "is_success", False) and data.get("ok") is True:
+        return True, code_str or "200", None
+    err_code = data.get("error_code")
+    code = str(err_code) if err_code is not None else code_str
+    desc = data.get("description")
+    desc_str = desc.strip()[:120] if isinstance(desc, str) and desc.strip() else None
+    return False, code, desc_str
+
+
+def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> TelegramSendResult:
+    """Bounded text delivery returning structured status, code, reason, and retry count.
+
+    Never includes `bot_token` in any returned field or error message.
+    """
+    import httpx
+
+    recipient = str(chat_id) if chat_id is not None and str(chat_id) else None
+    if not bot_token or not chat_id or not text:
+        return TelegramSendResult(
+            ok=False, failure_reason="telegram_missing_target", recipient=recipient,
+        )
+    html_text = markdown_to_telegram_html(text)
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    max_len = 4096
+    html_chunks = [html_text[i:i + max_len] for i in range(0, len(html_text), max_len)]
+    plain_chunks = [text[i:i + max_len] for i in range(0, len(text), max_len)]
+    chunk_count = len(html_chunks)
+    retry_count = 0
+    try:
+        with httpx.Client() as client:
+            for i, chunk in enumerate(html_chunks):
+                payload = {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"}
+                resp = client.post(url, json=payload)
+                api_ok, code, desc = _parse_telegram_response(resp)
+                if not api_ok:
+                    retry_count += 1
+                    fallback_payload = {
+                        "chat_id": chat_id,
+                        "text": plain_chunks[i] if i < len(plain_chunks) else chunk,
+                    }
+                    resp = client.post(url, json=fallback_payload)
+                    api_ok, code, desc = _parse_telegram_response(resp)
+                if not api_ok:
+                    safe_desc = desc.replace(bot_token, "[redacted]") if desc and bot_token else desc
+                    if code and safe_desc:
+                        reason = f"telegram_{code}:{safe_desc}"
+                    elif code:
+                        reason = f"telegram_{code}"
+                    else:
+                        reason = safe_desc or "telegram_rejected"
+                    return TelegramSendResult(
+                        ok=False,
+                        provider_code=code,
+                        failure_reason=reason[:200],
+                        retry_count=retry_count,
+                        chunk_count=chunk_count,
+                        recipient=recipient,
+                    )
+    except Exception as exc:
+        return TelegramSendResult(
+            ok=False,
+            failure_reason=f"telegram_error:{type(exc).__name__}",
+            retry_count=retry_count,
+            chunk_count=chunk_count,
+            recipient=recipient,
+        )
+    return TelegramSendResult(
+        ok=True,
+        provider_code="200",
+        retry_count=retry_count,
+        chunk_count=chunk_count,
+        recipient=recipient,
+    )
+
+
 def send_telegram_message_checked(bot_token: str, chat_id, text: str) -> bool:
     """Bounded text delivery with an explicit transport outcome, never DTO mutation."""
-    if not bot_token or not chat_id or not text:
-        return False
-    try:
-        return send_telegram_message(bot_token, chat_id, text, checked=True)
-    except Exception:
-        return False
+    return send_telegram_message_detailed(bot_token, chat_id, text).ok
 
 
 def send_telegram_message(bot_token: str, chat_id, text: str, *, checked=False):

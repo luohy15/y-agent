@@ -20,45 +20,75 @@ Telegram as the fallback, and revert by changing config.
 ## Solution
 
 A host-owned gateway chooses the channel at send time. `storage.service.gateway`
-reads the owner preference `notify_channel` (`wechat` or `telegram`; unset means
-`telegram`), probes availability, tries the preferred channel, then the other.
-`POST /api/gateway/send`, `GET /api/gateway/status`, and `PUT /api/gateway/config`
-are the authenticated HTTP surface. `y gateway send|config|status` is the CLI.
+reads the owner preferences `notify_channel` (`wechat` or `telegram`; when
+unset, prefers an available bound WeChat account over Telegram, defaulting to
+`wechat`) and `notify_fallback` (`off` or `on`; default `off`).
+`POST /api/gateway/send`, `GET /api/gateway/status`, `PUT /api/gateway/config`,
+`GET /api/gateway/stats`, and `GET /api/gateway/deliveries` are the
+authenticated HTTP surface. `y gateway send|config|status|stats|log` is the CLI.
 There is no `y notify` command for this surface.
 Admin, worker, and storage callers use the service directly because they are
-not request-scoped module clients.
+not request-scoped module clients, and every host caller tags its send with an
+explicit `message_type`.
 
 Availability:
 
 - Telegram: bot token and `user.telegram_id`.
-- WeChat: a `wechat_account` owned by that user, status `active`, an active
-  `wechat_peer` for that user, and `heartbeat` younger than 300 seconds.
-  `notify_user` does not require the maintainer gate used by manual `y wechat
-  send`. It returns `queued`, `deferred`, or `unavailable`. A missing, spent, or
-  aged-out `context_token` cannot deliver a proactive text and writes no outbox
-  row: `notify_user` returns `deferred` with
-  `deferred:wechat_window(quota|token_expired|no_context)`, so the gateway moves
-  on to the other bound channel immediately instead of queueing a notice that
-  would arrive stale later. The WeChat PRD's outbound accounting owns those
-  limits.
+- WeChat: a `wechat_account` owned by that user, status `active`, and an active
+  `wechat_peer` for that user. When `notify_fallback` is `on`, the bridge
+  heartbeat must also be younger than 300 seconds so a stalled bridge can fall
+  back immediately. When `notify_fallback` is `off` (the default), a brief
+  bridge heartbeat gap still queues as `pending` in `wechat_outbox` until the
+  bridge recovers. `notify_user` does not require the maintainer gate used by
+  manual `y wechat send`. It returns `queued`, `deferred`, or `unavailable`.
+  When `notify_fallback` is `off` and the WeChat `context_token` window is
+  closed (spent quota, aged-out token, or no token yet), `notify_user` still
+  queues the message into `wechat_outbox` as `blocked_on_context` (24-hour
+  redelivery TTL, bounded by the 100-row per-peer cap) and returns `deferred`
+  with `queued=True`; the gateway records `status="deferred"` and does not fall
+  back to Telegram. Only when `notify_fallback` is explicitly `on` does a
+  closed WeChat window skip writing a WeChat row and return
+  `deferred:wechat_window(quota|token_expired|no_context)` so the gateway moves
+  on to the other bound channel without duplicate fan-out. The WeChat PRD's
+  outbound accounting owns those limits.
 
-Fallback is automatic but never silent, and it is limited to a channel that was
-unavailable, actually failed, or returned a deferred WeChat window. Whenever the
-channel that delivers is not the preferred one, the result carries
-`fallback_from` naming the preferred channel and a warning is logged with the
-reason (`unavailable` when the preference was skipped as unavailable, `failed`
-when it was attempted and returned failure, `deferred` when WeChat could not
-deliver a proactive text). A deferred WeChat window is not a delivery and not a
-duplicate: no WeChat row is written, so the other channel is tried at once. Only
-when no channel delivers does the send fail, and its 503 carries that
-`deferred:wechat_window(...)` reason instead of a bare failure. A successful
-send logs one info line naming the delivered channel and the preference. There
-is no duplicate fan-out: WeChat delivery is a single outbox enqueue committed
-only on success, so a fallback cannot leave a copy on both channels. The send
-fails when neither channel is available (with `error=no_channel`) or both
-attempts fail. The HTTP send then returns 503. WeChat notifications are
-text-only. `y telegram send` stays the explicit Telegram escape hatch for images
-and diagnostics.
+Cross-channel fallback is opt-in (`notify_fallback=on`) and never silent. With
+the default `notify_fallback=off`, `resolve_order` never crosses over to
+Telegram when WeChat is preferred (explicitly or via the unset WeChat-first
+default), and automatic manager image pushes to Telegram are suppressed as well
+(`gateway.allows_auto_telegram`). When `notify_fallback=on`, fallback is
+limited to a channel that was unavailable, actually failed, or returned an
+unqueued deferred WeChat window. Whenever the channel that delivers is not the
+preferred one, the result carries `fallback_from` naming the preferred channel
+and a warning is logged with the reason (`unavailable` when the preference was
+skipped as unavailable, `failed` when it was attempted and returned failure,
+`deferred` when WeChat could not deliver a proactive text). Only when no
+channel delivers or queues does the send fail (HTTP 503), carrying `no_channel`,
+the transport error, or the unqueued `deferred:wechat_window(...)` reason.
+Every successful send logs one info line naming the delivered channel and the
+preference. There is no duplicate fan-out. WeChat notifications are text-only.
+`y telegram send` and `POST /api/telegram/send` stay the explicit Telegram
+escape hatch for manual text, images, and diagnostics.
+
+Every gateway send attempt is persisted fail-safe to `gateway_delivery`
+(`delivery_id`, `user_id`, `recipient`, `channel`, `preferred_channel`,
+`message_type`, `content_sha256`, 120-character `content_preview` registered in
+`storage/crypto/fields.py` `SPECS` for tenant encryption, `content_length`,
+`chunk_count`, `status` in `queued|deferred|sent|failed|expired`,
+`provider_code`, `failure_reason`, `retry_count`, `sent_at_unix`,
+`delivered_at_unix`, `enc_version`). Never store credentials or bot tokens in
+any column. Telegram deliveries record structured HTTP/API error codes and
+retry counts synchronously. WeChat deliveries link their chunked
+`wechat_outbox` rows via `wechat_outbox.delivery_id`; `claim`, `ack`, inbound
+revival, and eviction aggregate all chunks of a `delivery_id` back onto
+`gateway_delivery` (marking `sent` with `delivered_at_unix` only when every
+chunk is `sent`, and reflecting `deferred`/`failed`/`expired` with provider
+code and reason otherwise). `GET /api/gateway/stats` and `y gateway stats`
+aggregate per-day, per-channel, per-`message_type`, and per-`failure_reason`
+counts in the deployment or requested timezone, reporting
+`wechat_coverage_rate = wechat_sent / total` alongside `wechat_queued`,
+`wechat_deferred`, and `telegram_leak_count`. `GET /api/gateway/deliveries` and
+`y gateway log` list owner-scoped delivery records.
 
 `send` accepts an optional `reply_chat`. The chat must already exist for that
 owner; a missing or foreign id returns `chat_not_found` and sends nothing
@@ -79,16 +109,20 @@ transcribes it through the published `voice` module as the sending peer's own
 user, so the transcript becomes the message body and the take lands in that
 user's Voice archive. Any rejection is one explicit notice on the originating
 channel, never a silent drop. `y gateway send --reply-chat <id>` passes it.
-`config` and `status` are unchanged.
 
 For manager turns, the worker mirrors user text from web or CLI through the
 gateway before execution. Neither channel echoes its own input. WeChat-origin
 turns reply only through the WeChat outbox (`enqueue_reply`), regardless of
 the preference. All other manager replies use the gateway, including replies
-to Telegram input. Images travel separately and only when Telegram is bound.
+to Telegram input. Automatic manager image pushes to Telegram run only when
+`gateway.allows_auto_telegram` is true (i.e. `notify_channel=telegram`,
+`notify_fallback=on`, or unset preference with no bound WeChat account) and
+Telegram is bound.
 
-No schema migration. The trial is `y gateway config --channel wechat`. Revert is
-`--channel telegram` or `--channel default` (delete the preference).
+Apply `migration/4711_gateway_delivery.sql` (additive: `gateway_delivery` table
+and indexes, plus `wechat_outbox.delivery_id` and its partial index) before
+deploying. Preference commands are `y gateway config --channel wechat|telegram|default`
+and `y gateway config --fallback off|on|default`.
 
 ## User Stories
 
@@ -125,32 +159,29 @@ No schema migration. The trial is `y gateway config --channel wechat`. Revert is
 
 ## Acceptance criteria
 
-- Unset or unknown `notify_channel` prefers Telegram. `wechat` prefers WeChat.
-  The order is preferred, then the other, and an unavailable channel is omitted.
-- WeChat is available only for the owning user with an active account, an active
-  peer, and a heartbeat less than 300 seconds old.
-- A WeChat send failure followed by a Telegram success reports channel
-  `telegram` and `fallback_from=wechat`, and logs a warning. Both attempts
-  failing is a failure and does not claim a fallback.
-- An unavailable preferred channel followed by the other channel succeeding
-  reports that other channel and `fallback_from=<preferred>`, and logs a
-  warning naming the reason. A closed WeChat window (spent allowance, aged-out
-  token, no token) writes no WeChat row and attempts the other bound channel in
-  that same send, reporting `fallback_from=wechat`; with no other channel the
-  send fails with the `deferred:wechat_window(...)` reason. Every successful send
-  logs one info line with the delivered channel; no send reaches both channels.
-- Host callers for todo awaiting, the SLA digest, access notices, reminders,
-  routine failures, and manager death notices use the gateway.
-- A WeChat manager DM gets one outbox reply and no gateway send. A Telegram
-  DM gets no mirror and one gateway reply. Web and CLI manager text gets a
-  gateway mirror then a gateway reply, even when Telegram is unbound.
-- `y gateway send` prints a fallback note on stderr when `fallback_from` is set.
-- `y gateway send --reply-chat <id>` and `POST /api/gateway/send` with
-  `reply_chat` deliver text that starts with `/<id> `. An unknown id is 404
-  and neither channel is attempted. A reply that starts with `/<id> ` routes
-  to that owner chat on Telegram and WeChat. WeChat still routes it when the
-  bridge prepends `> ` quote lines. A miss tells the sender
-  `chat /<id> not found` and does not open a manager turn.
-- Deploy the host before pointing skills at `y gateway`, then set
-  `--channel wechat`. Confirm one plain-text WeChat receipt, switch to
-  Telegram and confirm that receipt, then restore WeChat.
+- Unset `notify_channel` prefers an available bound WeChat account over
+  Telegram (so single-channel users suffer no regression). `notify_fallback`
+  defaults to `off`: `resolve_order` never spills to Telegram unless
+  `notify_fallback=on` is explicitly set.
+- When `notify_fallback=off` and WeChat is active, a brief bridge heartbeat gap
+  queues as `pending` and a closed WeChat window queues as `blocked_on_context`
+  (24-hour redelivery TTL, 100-row cap) instead of spilling to Telegram;
+  automatic manager image pushes to Telegram are also suppressed.
+- When `notify_fallback=on`, a WeChat failure, unavailable bridge, or closed
+  WeChat window (no WeChat row written) tries Telegram in the same send,
+  reporting `channel=telegram` and `fallback_from=wechat` with a warning log;
+  no send reaches both channels.
+- Every gateway send attempt is persisted fail-safe to `gateway_delivery` with
+  `message_type`, `content_sha256`, 120-char tenant-encrypted `content_preview`,
+  structured Telegram error codes/retries, and async WeChat chunk aggregation
+  via `wechat_outbox.delivery_id`. No credentials or tokens are ever stored.
+- Host callers for todo awaiting, SLA digest, todo share, context handoff,
+  access notices, reminders, routine failures, manager mirror/reply, and
+  manager death notices use the gateway with explicit `message_type` tags.
+- `GET /api/gateway/stats` / `y gateway stats` accurately report per-day and
+  per-channel `wechat_coverage_rate` and `telegram_leak_count`, and
+  `GET /api/gateway/deliveries` / `y gateway log` list owner-scoped delivery
+  history.
+- `y gateway send --reply-chat <id> [--type <type>]` and `POST /api/gateway/send`
+  with `reply_chat` deliver text starting with `/<id> `; unknown ids return 404
+  without attempting delivery.

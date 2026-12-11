@@ -458,13 +458,16 @@ Outbound:
    allowance is spent (10) or the token is older than 24 h (measured: a 19.4
    h-old token still sent, a 43.4 h-old one was rejected), so a backlog produces
    no wasted request per parked row. Each row's own deadline is enqueue time
-   plus 30 minutes: when it passes, `claim` marks the row `expired` with
-   `last_error=outbox_stale`, and a later inbound neither revives nor delivers
-   it. A row keeps the last rejection in `error_code` / `last_error`
-   (`send_blocked:quota`, `send_blocked:token_expired`, `send_blocked:context`,
-   `send_blocked:no_context`, `send_failed:<code>`, `outbox_stale`,
-   `outbox_evicted`), so a backlog's reason is readable instead of inferred, and
-   the bridge prints one journald line when an account's allowance is spent and
+   plus 24 hours: when it passes, `claim` or the next inbound marks the row
+   `expired` with `last_error=outbox_stale`, and a later inbound neither
+   revives nor delivers it. A row keeps the last rejection in `error_code` /
+   `last_error` (`send_blocked:quota`, `send_blocked:token_expired`,
+   `send_blocked:context`, `send_blocked:no_context`, `send_failed:<code>`,
+   `outbox_stale`, `outbox_evicted`) and carries an optional `delivery_id`
+   linking it back to `gateway_delivery`; `claim`, `ack`, inbound revival, and
+   eviction aggregate all chunks of a `delivery_id` onto `gateway_delivery`
+   (marking `sent` with `delivered_at_unix` only once every chunk is `sent`).
+   The bridge prints one journald line when an account's allowance is spent and
    one when it recovers.
 4. A per-peer queue is capped at 100 unsent rows. A user's own reply never
    fails the turn: at the cap, `enqueue_reply` evicts the oldest still-queued
@@ -473,19 +476,22 @@ Outbound:
    of a bare success, and `y wechat status` reports the window state, the sends
    used on the token, the blocked count, the oldest unsent row's age and the
    last send error (code and reason). `notify_user` returns `queued`,
-   `deferred`, or `unavailable`. Only a fresh window enqueues: a spent
-   allowance, an aged-out token, or no token at all returns
-   `deferred:wechat_window(quota|token_expired|no_context)` and writes no row,
-   so the gateway immediately tries the user's other bound channel and reports
-   that reason when none can deliver. A manual `y wechat send` writes no row
-   either while the window is closed. The inbound-reply path still queues: a
-   reply the current token cannot deliver waits as `blocked_on_context` and is
-   sent after the peer's next inbound only while it is younger than 30 minutes,
-   which is the same bound that stops a stale notice from being delivered late.
+   `deferred`, or `unavailable`. When the gateway's `notify_fallback` is `off`
+   (default), `notify_user` accepts `allow_stale_heartbeat=True` (so a brief
+   bridge restart still queues as `pending`) and `queue_when_blocked=True` (so
+   a closed window still writes `blocked_on_context` rows with the 24-hour
+   redelivery TTL, drained in order on the peer's next inbound, and never
+   spills to Telegram). When `notify_fallback` is explicitly `on`,
+   `queue_when_blocked=False` writes no row and returns
+   `deferred:wechat_window(quota|token_expired|no_context)` so the gateway
+   immediately tries the user's other bound channel without duplicate fan-out.
+   A manual `y wechat send` still writes no row while the window is closed. The
+   inbound-reply path continues to queue replies as `blocked_on_context` under
+   the same 24-hour redelivery TTL.
 5. Markdown becomes WeChat-readable plain text: code fences and markup removed,
    links reduced to display text, artifact fences reduced to the same
    placeholders Telegram uses. Long messages are split with an explicit
-   continuation marker.
+   continuation marker at the 1500-character chunk cap (`wechat_format.chunks`).
 6. One peer's queue, retries or failures never block or consume another peer's
    delivery.
 
@@ -577,6 +583,9 @@ master key can read plaintext.
   before; their send count starts at 0, and their deadline comes from the row's
   own enqueue time. A context whose mint time is unknown reads `token_expired`
   until its owner's next inbound stamps it.
+- Apply `migration/4711_gateway_delivery.sql` (additive: `gateway_delivery`
+  table/indexes and `wechat_outbox.delivery_id` + partial index) before
+  deploying the code that reads or writes them.
 - `Y_AGENT_WECHAT_BRIDGE_KEY` must be set on the API (SAM parameter
   `WechatBridgeKey`) and in the relay's systemd `EnvironmentFile` together with
   `Y_AGENT_WECHAT_BRIDGE_API`. An empty key fails every bridge route closed; an

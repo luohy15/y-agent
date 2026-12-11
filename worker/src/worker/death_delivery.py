@@ -97,7 +97,7 @@ async def deliver_death(chat_id, proc, outcome, error):
     text = f"{prefix} {error_text}"
     if chat.role == "manager":
         try:
-            if gateway_service.send(user_id, text):
+            if gateway_service.send(user_id, text, message_type="death_notice"):
                 return "role"
         except Exception:
             logger.warning("Death role delivery failed: chat_id={}", chat_id)

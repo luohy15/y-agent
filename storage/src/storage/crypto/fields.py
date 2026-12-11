@@ -43,6 +43,7 @@ def _spec(table: str, public: str, fields: tuple[str, ...], bidx=(), clear=(), o
 
 
 SPECS = {
+    "GatewayDeliveryEntity": _spec("gateway_delivery", "delivery_id", ("content_preview",)),
     "WechatAccountEntity": _spec("wechat_account", "account", ("bot_token",)),
     "WechatContextEntity": _spec("wechat_context", "key", ("context_token",)),
     "WechatOutboxEntity": _spec("wechat_outbox", "outbox_id", ("text",)),

@@ -38,12 +38,11 @@ LIVE = ("open", "awaiting_code")
 # rejected, and the 10th accepted send is the last one.
 WINDOW_SENDS = 10
 WINDOW_TTL_SECONDS = 24 * 60 * 60
-# A queued row is deliverable only briefly. A notice that has waited half an
-# hour is stale, so the bridge expires it (`outbox_stale`) instead of delivering
-# it late; before this bound, a closed window let a backlog burst out at the
-# recipient's next inbound message. Proactive text is not queued at all when the
-# window is closed, so this bound mainly limits a reply whose token was spent.
-OUTBOX_TTL_SECONDS = 30 * 60
+# A queued row stays eligible for redelivery up to 24 h so proactive notices
+# parked during a closed window (`blocked_on_context`) drain in order on the
+# recipient's next inbound instead of spilling to Telegram; after 24 h `claim`
+# retires it as `expired` (`outbox_stale`).
+OUTBOX_TTL_SECONDS = 24 * 60 * 60
 OUTBOX_ATTEMPTS = 5
 OUTBOX_CAP = 100
 RETRY_BASE_SECONDS = 30
@@ -68,16 +67,25 @@ class ChannelError(Exception):
 class NotifyResult:
     """What one proactive enqueue actually achieved.
 
-    `queued` means a row was written and will be sent at the next drain.
-    `deferred` means the current inbound token cannot deliver a proactive text
-    (quota spent, token aged out, or no token yet); no row is written, so the
-    gateway tries the other bound channel instead. `unavailable` means there is
-    no live bridge, no active peer, or no room in the queue at all.
+    `queued` means a row was written as `pending` and will be sent at the next
+    drain. `deferred` means the current inbound token cannot deliver right now
+    (quota spent, token aged out, or no token yet): when `queued=True` (default
+    no-fallback mode), the row was still parked in `blocked_on_context` for
+    redelivery on the next inbound; when `queued=False` (fallback enabled), no
+    row was written so the gateway can try the other bound channel without
+    duplicating. `unavailable` means there is no active account/peer, live
+    bridge (when required), or room in the queue. `delivery_recorded` is True
+    when `notify_user` already handled `gateway_delivery` persistence inside
+    the outbox transaction.
     """
 
     status: str
     window: str | None = None
     reason: str | None = None
+    queued: bool = False
+    recipient: str | None = None
+    chunk_count: int = 0
+    delivery_recorded: bool = False
 
     def __bool__(self):
         return self.status == "queued"
@@ -494,6 +502,7 @@ def _remember_context(db, account, peer, owner, context_token):
     context.sent_count = 0
     now_ms = get_unix_timestamp()
     context.token_minted_at_unix = now_ms
+    touched = set()
     for row in db.scalars(select(Outbox).filter_by(account=account.account, peer=peer, status="blocked_on_context")):
         if _deadline_passed(row, now_ms):
             row.status = "expired"
@@ -501,6 +510,11 @@ def _remember_context(db, account, peer, owner, context_token):
         else:
             row.status = "pending"
             row.last_error = None
+            row.error_code = None
+        if row.delivery_id:
+            touched.add(row.delivery_id)
+    if touched:
+        _sync_delivery_ids(db, touched, now_ms)
     _clear_send_error(db, account, peer)
 
 
@@ -879,7 +893,9 @@ def _make_room(db, account, peer, parts, evict):
     if not evict:
         raise ChannelError(429, "Peer outbox full")
     now = int(time.time())
+    now_ms = get_unix_timestamp()
     evicted = 0
+    touched = set()
     for row in db.scalars(select(Outbox).where(
             Outbox.account == account.account, Outbox.peer == peer,
             Outbox.status.in_(("pending", "blocked_on_context"))).order_by(Outbox.seq)):
@@ -888,8 +904,12 @@ def _make_room(db, account, peer, parts, evict):
         row.status = "expired"
         row.last_error = "outbox_evicted"
         row.lease = None
+        if row.delivery_id:
+            touched.add(row.delivery_id)
         queued -= 1
         evicted += 1
+    if touched:
+        _sync_delivery_ids(db, touched, now_ms)
     if evicted:
         logger.warning("wechat outbox evicted peer={} rows={}", peer, evicted)
         _note(db, account, peer, "outbox_evicted", now)
@@ -897,20 +917,21 @@ def _make_room(db, account, peer, parts, evict):
         raise ChannelError(429, "Peer outbox full")
 
 
-def enqueue(db, account, peer, body, key, user_id, *, evict=False):
+def enqueue(db, account, peer, body, key, user_id, *, evict=False, delivery_id=None, parts=None):
     """Queue one text for a peer; returns the row status (``None`` on a repeat)."""
     from storage.service.wechat_format import chunks
 
-    parts = chunks(body)
+    parts = list(parts) if parts is not None else chunks(body)
     ids = outbox_ids(key, len(parts))
     if not ids or db.scalar(select(Outbox.seq).filter_by(outbox_id=ids[0])):
         return None
     _make_room(db, account, peer, len(parts), evict)
-    status = "pending" if context_window(
-        context_for(db, account, peer), get_unix_timestamp()) == "fresh" else "blocked_on_context"
+    state = context_window(context_for(db, account, peer), get_unix_timestamp())
+    status = "pending" if state == "fresh" else "blocked_on_context"
+    last_error = None if status == "pending" else window_reason(state)
     for outbox_id, part in zip(ids, parts, strict=True):
         db.add(Outbox(account=account.account, peer=peer, user_id=user_id, outbox_id=outbox_id,
-                      text=part, status=status))
+                      text=part, status=status, last_error=last_error, delivery_id=delivery_id))
     return status
 
 
@@ -1087,11 +1108,13 @@ def bridge_live(heartbeat, now):
     return 0 <= age < WECHAT_BRIDGE_STALE_SECONDS
 
 
-def _notify_target(db, user_id, now, *, lock=True):
+def _notify_target(db, user_id, now, *, lock=True, require_heartbeat=True):
     if lock:
         lock_channel(db)
     account = own_account(db, user_id)
-    if not account or account.status != "active" or not bridge_live(account.heartbeat, now):
+    if not account or account.status != "active":
+        return None
+    if require_heartbeat and not bridge_live(account.heartbeat, now):
         return None
     row = peer_for_user(db, user_id)
     if not row or row.status != "active":
@@ -1099,43 +1122,149 @@ def _notify_target(db, user_id, now, *, lock=True):
     return account, row
 
 
-def notify_available(user_id):
+def notify_available(user_id, *, require_heartbeat=True):
     try:
         with get_db() as db:
-            return _notify_target(db, user_id, int(time.time()), lock=False) is not None
+            return _notify_target(
+                db, user_id, int(time.time()), lock=False, require_heartbeat=require_heartbeat,
+            ) is not None
     except Exception:
         logger.exception("wechat notify availability failed user_id={}", user_id)
         return False
 
 
-def notify_user(user_id, text):
+def _record_delivery_inline(db, delivery_record, *, recipient, chunk_count, status, failure_reason):
+    """Fail-safe insert of GatewayDeliveryEntity in the same TX as wechat_outbox.
+
+    Flushes outer outbox rows before opening the savepoint so a delivery-log
+    error rolls back only the delivery row and never blocks WeChat queueing.
+    """
+    from storage.entity.gateway_delivery import GatewayDeliveryEntity
+
+    if not delivery_record:
+        return False
+    db.flush()
+    payload = {
+        **delivery_record,
+        "channel": "wechat",
+        "recipient": str(recipient) if recipient is not None and str(recipient) else None,
+        "chunk_count": int(chunk_count or 0),
+        "status": status,
+        "failure_reason": str(failure_reason)[:200] if failure_reason else None,
+        "delivered_at_unix": None,
+    }
+    try:
+        with db.begin_nested():
+            db.add(GatewayDeliveryEntity(**payload))
+            db.flush()
+    except Exception:
+        logger.exception(
+            "gateway delivery inline record failed delivery_id={} user_id={}",
+            payload.get("delivery_id"),
+            payload.get("user_id"),
+        )
+    return True
+
+
+def notify_user(
+    user_id,
+    text,
+    *,
+    delivery_id=None,
+    delivery_record=None,
+    queue_when_blocked=False,
+    allow_stale_heartbeat=False,
+):
     """Queue a proactive text for this user's peer. No maintainer gate. Never raises.
 
-    Only a fresh window enqueues. A spent or aged-out token (or none yet) cannot
-    deliver proactively, so no row is written: the gateway reports `deferred`
-    with the reason and tries the other bound channel instead. Queueing for the
-    peer's next inbound is what turned stale notices into a burst later.
+    When `queue_when_blocked=True` (the default no-fallback mode), a closed
+    window still writes `blocked_on_context` rows (TTL 24 h) so the peer's next
+    inbound drains them in order, and `allow_stale_heartbeat=True` lets a brief
+    bridge heartbeat gap still queue as `pending`. When `queue_when_blocked=False`
+    (explicit fallback enabled), a closed window writes no row so the gateway
+    can try the other bound channel without duplicate fan-out. When
+    `delivery_record` is provided, the initial `gateway_delivery` row is written
+    atomically in the same transaction (isolated by a savepoint after flushing
+    outbox rows) so bridge `claim`/`ack` can never observe an outbox row before
+    its parent delivery exists.
     """
     if not isinstance(text, str) or not text.strip():
+        return NotifyResult("unavailable", reason="empty_text")
+    from storage.service.wechat_format import chunks
+
+    parts = chunks(text)
+    if not parts:
         return NotifyResult("unavailable", reason="empty_text")
     now = int(time.time())
     now_ms = get_unix_timestamp()
     try:
         with get_db() as db:
-            target = _notify_target(db, user_id, now)
+            target = _notify_target(db, user_id, now, require_heartbeat=not allow_stale_heartbeat)
             if not target:
                 return NotifyResult("unavailable", reason="wechat_unavailable")
             account, row = target
             state = context_window(context_for(db, account, row.peer), now_ms)
             if state != "fresh":
-                return NotifyResult("deferred", window=state, reason=window_deferred(state))
-            enqueue(db, account, row.peer, text, secrets.token_hex(16), row.user_id)
+                if not queue_when_blocked:
+                    return NotifyResult(
+                        "deferred", window=state, reason=window_deferred(state),
+                        queued=False, recipient=row.peer, chunk_count=0,
+                    )
+                enqueue(
+                    db, account, row.peer, text, secrets.token_hex(16), row.user_id,
+                    delivery_id=delivery_id, parts=parts,
+                )
+                reason = window_deferred(state)
+                recorded = _record_delivery_inline(
+                    db,
+                    delivery_record,
+                    recipient=row.peer,
+                    chunk_count=len(parts),
+                    status="deferred",
+                    failure_reason=reason,
+                )
+                return NotifyResult(
+                    "deferred", window=state, reason=reason,
+                    queued=True, recipient=row.peer, chunk_count=len(parts),
+                    delivery_recorded=recorded,
+                )
+            row_status = enqueue(
+                db, account, row.peer, text, secrets.token_hex(16), row.user_id,
+                delivery_id=delivery_id, parts=parts,
+            )
+            if row_status == "blocked_on_context":
+                reason = window_deferred("expired")
+                recorded = _record_delivery_inline(
+                    db,
+                    delivery_record,
+                    recipient=row.peer,
+                    chunk_count=len(parts),
+                    status="deferred",
+                    failure_reason=reason,
+                )
+                return NotifyResult(
+                    "deferred", window="expired", reason=reason,
+                    queued=True, recipient=row.peer, chunk_count=len(parts),
+                    delivery_recorded=recorded,
+                )
+            recorded = _record_delivery_inline(
+                db,
+                delivery_record,
+                recipient=row.peer,
+                chunk_count=len(parts),
+                status="queued",
+                failure_reason=None,
+            )
+            return NotifyResult(
+                "queued", window="fresh", queued=True,
+                recipient=row.peer, chunk_count=len(parts),
+                delivery_recorded=recorded,
+            )
     except ChannelError:
         return NotifyResult("unavailable", reason="wechat_outbox_full")
     except Exception:
         logger.exception("wechat notify failed user_id={}", user_id)
         return NotifyResult("unavailable", reason="wechat_error")
-    return NotifyResult("queued", window="fresh")
 
 
 def authenticate(token):
@@ -1180,16 +1309,129 @@ def enqueue_reply(chat, user_id):
                 return
 
 
+def aggregate_outbox_delivery(rows, now_ms):
+    """Aggregate chunked outbox rows sharing a delivery_id into gateway_delivery fields."""
+    items = list(rows or ())
+    if not items:
+        return None
+    retry_count = sum(max(0, (getattr(row, "attempts", 0) or 0) - 1) for row in items)
+    statuses = [getattr(row, "status", None) for row in items]
+    if all(status == "sent" for status in statuses):
+        return {
+            "status": "sent",
+            "provider_code": "0",
+            "failure_reason": None,
+            "retry_count": retry_count,
+            "delivered_at_unix": now_ms,
+        }
+    for terminal_status, default_reason in (("failed", "send_failed"), ("expired", "outbox_stale")):
+        matched = [row for row in items if getattr(row, "status", None) == terminal_status]
+        if matched:
+            chosen = next(
+                (row for row in reversed(matched)
+                 if getattr(row, "error_code", None) is not None or getattr(row, "last_error", None)),
+                matched[-1],
+            )
+            code = getattr(chosen, "error_code", None)
+            return {
+                "status": terminal_status,
+                "provider_code": str(code) if code is not None else None,
+                "failure_reason": getattr(chosen, "last_error", None) or default_reason,
+                "retry_count": retry_count,
+                "delivered_at_unix": None,
+            }
+    blocked = [row for row in items if getattr(row, "status", None) == "blocked_on_context"]
+    if blocked:
+        chosen = next(
+            (row for row in reversed(blocked)
+             if getattr(row, "error_code", None) is not None or getattr(row, "last_error", None)),
+            blocked[-1],
+        )
+        code = getattr(chosen, "error_code", None)
+        return {
+            "status": "deferred",
+            "provider_code": str(code) if code is not None else None,
+            "failure_reason": getattr(chosen, "last_error", None) or "send_blocked:context",
+            "retry_count": retry_count,
+            "delivered_at_unix": None,
+        }
+    errored = next(
+        (row for row in reversed(items) if getattr(row, "status", None) != "sent" and (
+            getattr(row, "error_code", None) is not None or getattr(row, "last_error", None)
+        )),
+        None,
+    )
+    code = getattr(errored, "error_code", None) if errored is not None else None
+    return {
+        "status": "queued",
+        "provider_code": str(code) if code is not None else None,
+        "failure_reason": getattr(errored, "last_error", None) if errored is not None else None,
+        "retry_count": retry_count,
+        "delivered_at_unix": None,
+    }
+
+
+def _sync_delivery_ids(db, delivery_ids, now_ms):
+    """Fail-safe write-back from wechat_outbox rows to gateway_delivery.
+
+    Flushes outer outbox/context/peer mutations *before* starting the savepoint
+    so a delivery-log failure can never roll back WeChat channel state. Updates
+    only plaintext metadata columns via Core UPDATE to avoid decrypt/re-seal
+    churn on `content_preview`.
+    """
+    from storage.entity.gateway_delivery import GatewayDeliveryEntity
+    from storage.util import get_utc_iso8601_timestamp
+
+    ids = [did for did in delivery_ids if did]
+    if not ids:
+        return
+    # Flush outer WeChat mutations before entering the fail-safe savepoint.
+    db.flush()
+    try:
+        with db.begin_nested():
+            for did in ids:
+                rows = list(db.scalars(select(Outbox).where(Outbox.delivery_id == did)).all())
+                agg = aggregate_outbox_delivery(rows, now_ms)
+                if agg is None:
+                    continue
+                values = {
+                    "status": agg["status"],
+                    "provider_code": agg["provider_code"],
+                    "failure_reason": agg["failure_reason"],
+                    "retry_count": agg["retry_count"],
+                    "delivered_at_unix": (
+                        func.coalesce(GatewayDeliveryEntity.delivered_at_unix, agg["delivered_at_unix"])
+                        if agg["delivered_at_unix"] is not None
+                        else None
+                    ),
+                    "updated_at": get_utc_iso8601_timestamp(),
+                    "updated_at_unix": now_ms,
+                }
+                db.execute(
+                    update(GatewayDeliveryEntity)
+                    .where(GatewayDeliveryEntity.delivery_id == did)
+                    .values(**values)
+                )
+    except Exception:
+        logger.exception("gateway delivery sync failed delivery_ids={}", ids)
+
+
 def claim(db, account):
     now = int(time.time())
     now_ms = get_unix_timestamp()
-    # Parked rows are not scanned below, so one bulk write retires the ones past
-    # their own deadline; a later inbound never revives them.
-    db.execute(update(Outbox).where(
+    touched = set()
+    # Parked rows are not scanned below, so expire the ones past their own
+    # deadline here and sync their gateway_delivery parents.
+    stale_rows = db.scalars(select(Outbox).where(
         Outbox.account == account.account, Outbox.status == "blocked_on_context",
         Outbox.created_at_unix.is_not(None),
         Outbox.created_at_unix <= now_ms - OUTBOX_TTL_SECONDS * 1000,
-    ).values(status="expired", last_error="outbox_stale"))
+    ))
+    for row in stale_rows:
+        row.status = "expired"
+        row.last_error = "outbox_stale"
+        if row.delivery_id:
+            touched.add(row.delivery_id)
     rows = db.scalars(select(Outbox).where(
         Outbox.account == account.account, Outbox.status.in_(("pending", "leased"))).order_by(Outbox.seq))
     waiting = set()
@@ -1198,7 +1440,10 @@ def claim(db, account):
             continue
         if not admitted(row.user_id):
             row.status = "failed"
+            row.last_error = "admission_revoked"
             _note(db, account, row.peer, "admission_revoked", now)
+            if row.delivery_id:
+                touched.add(row.delivery_id)
             continue
         context = context_for(db, account, row.peer)
         state = outbox_state(row, context, now_ms)
@@ -1210,20 +1455,28 @@ def claim(db, account):
             row.status = "expired" if state == "deadline_passed" else "failed"
             row.last_error = "outbox_stale" if state == "deadline_passed" else "lease_attempts_exhausted"
             _note(db, account, row.peer, row.last_error, now)
+            if row.delivery_id:
+                touched.add(row.delivery_id)
             continue
         if state is not None:
             # No token yet, or the token's quota/lifetime is spent: park the row
             # without spending a provider call. The next inbound revives it.
             row.status = "blocked_on_context"
             row.last_error = window_reason(state)
+            if row.delivery_id:
+                touched.add(row.delivery_id)
             continue
         row.lease = secrets.token_hex(16)
         row.status = "leased"
         row.attempts += 1
         row.available = now + 60
+        if touched:
+            _sync_delivery_ids(db, touched, now_ms)
         return {"item": {"outbox_id": row.outbox_id, "lease": row.lease, "text": row.text,
                          "peer": row.peer, "context_token": context.context_token},
                 "window": "fresh"}
+    if touched:
+        _sync_delivery_ids(db, touched, now_ms)
     return {"item": None, "window": "exhausted" if window_exhausted(db, account) else "fresh"}
 
 
@@ -1280,6 +1533,7 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
     if ok and pid:
         row.provider_message_id = pid
     now = int(time.time())
+    now_ms = get_unix_timestamp()
     if ok:
         finish(row, True, now)
         row.error_code = None
@@ -1288,6 +1542,8 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
         if context is not None:
             context.sent_count = next_sent_count(context.sent_count)
         _clear_send_error(db, account, row.peer)
+        if row.delivery_id:
+            _sync_delivery_ids(db, {row.delivery_id}, now_ms)
         return {"ok": True}
     code = _error_code(error_code)
     row.error_code = code
@@ -1298,7 +1554,7 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
         row.available = 0
         # The provider says only `ret=-2`; our own accounting says which limit.
         context = context_for(db, account, row.peer)
-        state = context_window(context, get_unix_timestamp())
+        state = context_window(context, now_ms)
         row.last_error = window_reason(state) if state != "fresh" else "send_blocked:context"
         if context is not None and state == "fresh":
             # A rejection we cannot explain from our own count still means the
@@ -1306,6 +1562,8 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
             # without spending one rejected provider call per row.
             context.sent_count = WINDOW_SENDS
         _note(db, account, row.peer, row.last_error, now)
+        if row.delivery_id:
+            _sync_delivery_ids(db, {row.delivery_id}, now_ms)
         return {"ok": True}
     finish(row, False, now)
     if row.status == "failed":
@@ -1315,4 +1573,6 @@ def ack(db, account, outbox_id, lease, ok, provider_message_id=None,
     else:
         row.last_error = "send_rejected"
     _note(db, account, row.peer, row.last_error, now)
+    if row.delivery_id:
+        _sync_delivery_ids(db, {row.delivery_id}, now_ms)
     return {"ok": True}

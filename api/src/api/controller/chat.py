@@ -318,8 +318,12 @@ def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths
     if not image_paths or chat.role != "manager":
         return []
 
+    from storage.service import gateway as gateway_service
     from storage.service.telegram import resolve_target
     from agent.telegram_delivery import send_telegram_photo_reference
+
+    if not gateway_service.allows_auto_telegram(user_id):
+        return []
 
     telegram_target = resolve_target(user_id, role=chat.role)
     if not telegram_target:

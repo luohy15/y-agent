@@ -177,7 +177,7 @@ def _notice_failure(row: dict) -> str | None:
     if maintainer["internal_id"] is None:
         return "maintainer unresolved"
     text = _notice_text(row["email"], row.get("first_requested_at"))
-    result = gateway_service.send(maintainer["internal_id"], text)
+    result = gateway_service.send(maintainer["internal_id"], text, message_type="access_request")
     if not result:
         # A deferred WeChat window is a real non-delivery now: no outbox row is
         # queued, so the bounded retry loop keeps trying and finally records the

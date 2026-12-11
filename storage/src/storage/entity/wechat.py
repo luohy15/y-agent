@@ -85,12 +85,15 @@ class WechatOutboxEntity(Base, BaseEntity):
     # The provider's last rejection for this row: its ret code and our bounded reason.
     error_code = Column(Integer)
     last_error = Column(String)
+    delivery_id = Column(String)
 
 
 # Defined outside the class body: `text` there resolves to the class's own column.
 Index("ix_wechat_outbox_provider_msg", WechatOutboxEntity.__table__.c.account,
       WechatOutboxEntity.__table__.c.peer, WechatOutboxEntity.__table__.c.provider_message_id,
       postgresql_where=text("provider_message_id IS NOT NULL"))
+Index("ix_wechat_outbox_delivery_id", WechatOutboxEntity.__table__.c.delivery_id,
+      postgresql_where=text("delivery_id IS NOT NULL"))
 
 
 class WechatInboundEntity(Base, BaseEntity):

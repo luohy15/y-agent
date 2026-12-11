@@ -268,9 +268,12 @@ def _resolve_telegram_target(chat, user_id: int):
     session-reply delivery. Non-manager named sessions and anonymous chats
     never route here; their detail surface is web, not Telegram.
     """
+    from storage.service import gateway as gateway_service
     from storage.service.telegram import resolve_target
 
     if chat.role != "manager":
+        return None
+    if not gateway_service.allows_auto_telegram(user_id):
         return None
     return resolve_target(user_id, role=chat.role)
 
@@ -350,7 +353,7 @@ def manager_delivery_plan(role, source) -> tuple[bool, bool]:
 def _send_manager_text(user_id, text, kind):
     from storage.service import gateway
 
-    result = gateway.send(user_id, text)
+    result = gateway.send(user_id, text, message_type=f"manager_{kind}")
     if result.ok:
         logger.info("manager {} accepted via {}", kind, result.channel)
     else:
