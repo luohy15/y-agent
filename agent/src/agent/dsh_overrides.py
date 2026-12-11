@@ -182,6 +182,11 @@ OPENROUTER_CONFIGURED_ROWS = (
 # on both routes and in the bundle-less base patch.
 PLUGIN_ROLES = {
     "dsh-replay-repair": "replay",
+    # Baseten's Anthropic-compatible endpoint only reads a Bearer token, so a
+    # launch against it needs a second auth header beside dsh's own `x-api-key`
+    # (todo 4727). The plugin comes from the bundle, adds the header the request
+    # does not carry, and is inserted on both routes.
+    "dsh-bearer-auth": "bearer",
     "dsh-openrouter-usage": "openrouter",
     "y-agent-steer": "steer",
     "y-agent-prompt": "prompt",

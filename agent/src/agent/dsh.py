@@ -36,7 +36,7 @@ from loguru import logger
 
 from storage.entity.dto import Message
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
-from agent import dsh_openrouter, dsh_overrides, dsh_prompt, dsh_replay, dsh_steer
+from agent import dsh_bearer, dsh_openrouter, dsh_overrides, dsh_prompt, dsh_replay, dsh_steer
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
@@ -484,6 +484,7 @@ def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
     selected = {plugin.id: plugin for plugin in bundle.plugins}
     installers = {
         "dsh-replay-repair": dsh_replay.install,
+        "dsh-bearer-auth": dsh_bearer.install,
         "y-agent-steer": dsh_steer.install,
         "y-agent-prompt": dsh_prompt.install,
         "dsh-openrouter-usage": dsh_openrouter.install,
