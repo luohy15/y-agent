@@ -553,35 +553,40 @@ entity + controller + service + CLI slices, and most have a web panel.
   nothing is stored. Deployment passes `OPENROUTER_API_KEY` (inference, voice
   transcription and balances) plus `OPENROUTER_MANAGEMENT_KEY` (Analytics) to
   API and worker. See `docs/prd/bot-usage.md`.
-- **Bot resolution (todos 4578 / 4588 / 4643; advisory only)**: a new chat's bot
+- **Bot resolution (todos 4578 / 4588 / 4643 / 4727; advisory only)**: a new chat's bot
   is never chosen implicitly, and no creation path calls resolution code. Without
   `--bot` it keeps the worker default, which is the tier2 `deepseek` bot (dsh
   preferred, `claude_code` second; the old `deepseek-dsh` row is deleted). A
   dispatcher that wants the policy route runs `y bot resolve` (new chat metadata
   `--role` / `--skill` / `--trace-id` / `--on`) and passes the printed name as
-  `--bot` while omitting `--tier`. The policy row is two bots,
-  `{"default": "deepseek", "fast": "deepseek-fast"}`: `manager` gets `fast` and
-  every other class gets `default` (classes: `manager`, `interactive`, `leader`,
-  `dev`). An open todo tagged `urgent` on the chat's trace overrides the class
-  pick, so every new chat on that trace, including an unclassifiable traced
-  skill worker, resolves to `fast`. The tag is the only urgency signal: only the
-  user's explicit urgent request puts it on a todo, never an agent's guess.
-  Existing chats keep their stored bot, so urgency affects new chats only.
+  `--bot` while omitting `--tier`. The policy row is three bots,
+  `{"default": "deepseek", "fast": "deepseek-fast", "slow": "deepseek-slow"}`,
+  and the chat's trace alone picks one: an open todo tagged `urgent` resolves
+  every new chat on that trace, including an unclassifiable traced skill worker,
+  to `fast`; `not-urgent` resolves to `slow`; and no tag, no trace, a closed todo
+  or an unreadable todo resolves to `default`. `urgent` wins when a todo carries
+  both tags, and the tags are the only urgency/slowness signal: only the user's
+  explicit request puts one on a todo, never an agent's guess. The chat class
+  (`manager` / `leader` / `dev` / `interactive`) no longer selects a bot:
+  `manager` tagless gets `default`, and `class` survives only as diagnostics in
+  `y bot resolve --json` and the preview. Existing chats keep their stored bot,
+  so a tag affects new chats only.
   `storage/src/storage/service/bot_resolution.py` holds the validator,
   classifier and `resolve_new_chat`; the API preview is
-  `GET /api/chat/bot-resolution`. Advisory guards: a stored bot/backend,
+  `GET /api/chat/bot-resolution` and carries `bot` / `source` / `class` / `tag` /
+  `policy`. Advisory guards: a stored bot/backend,
   explicit tier/effort/backend, a subscription node or an explicit bot differing
   from the recommendation yields no recommendation. **The worker keeps no
   selection or routing logic**; it runs the stored bot or the default pool.
   Image input is not a routing or creation input: the dsh default reads an
   attached image through its own `read_image` tool (todo 4590), with no
   capability-aware selection, manager special case or image-specific creation
-  fallback. An absent, legacy (`speed`/`nitro`/`speed_when`/`nitro_for`) or
-  malformed (not exactly `default` + `fast`) policy disables resolution, and a
-  missing or disabled route bot fails open to `deepseek`. `y bot policy
-  show|set|clear` manages the row, and deleting it is the kill switch.
-  `model_pricing.strip_routing_suffix` drops an `@preset/<slug>` so route-2
-  usage keeps the real model id.
+  fallback. An absent, legacy (`speed`/`nitro`/`speed_when`/`nitro_for`, or the
+  superseded two-bot row) or malformed (not exactly `default` + `fast` + `slow`)
+  policy disables resolution, and a missing or disabled route bot fails open to
+  `deepseek`. `y bot policy show|set|clear` manages the row, and deleting it is
+  the kill switch. `model_pricing.strip_routing_suffix` drops an `@preset/<slug>`
+  so route-2 usage keeps the real model id.
 
 ## Agent Runtime
 

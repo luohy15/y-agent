@@ -514,12 +514,14 @@ async def get_bot_resolution(
     trace_id: Optional[str] = None,
     on: Optional[str] = None,
 ):
-    """Preview the recommended bot for a new chat (todo 4578 / 4588).
+    """Preview the recommended bot for a new chat (todos 4578 / 4588 / 4727).
 
     A dispatcher that would otherwise assess a tier calls this first; when a
     bot name comes back it passes it as --bot and omits --tier. This is an
     explicit resolution step: a new chat that does not pass --bot keeps the
-    worker default. The probe carries the chat metadata the resolver classifies.
+    worker default. The probe carries the chat metadata the resolver reads; the
+    bot follows only the trace's open todo tag (``urgent`` / ``not-urgent``),
+    which is echoed as ``tag`` next to the diagnostic ``class``.
     ``source`` says where the name came from (``policy`` / ``default``), or
     ``none`` for the empty answer a subscription node keeps.
     """
@@ -532,6 +534,7 @@ async def get_bot_resolution(
         "bot": decision["bot"] if decision else None,
         "source": decision["source"] if decision else "none",
         "class": bot_resolution.classify_chat(probe),
+        "tag": bot_resolution.trace_tag(user_id, trace_id),
         "policy": bot_resolution.load_policy(user_id),
     }
 
