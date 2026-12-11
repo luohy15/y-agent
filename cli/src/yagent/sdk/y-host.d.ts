@@ -546,16 +546,21 @@ declare module "@y/host" {
   }
   export function MarkdownPreview(props: MarkdownPreviewProps): any;
 
-  // shell/MarkdownPathLink.tsx (contract v40, todo 4719) — the one shared
-  // in-app file-path leaf. Inline-code and Markdown-link paths render through
-  // it in the chat bubble and the markdown preview; resolution and the open
-  // action stay caller-supplied, so a module can add existence validation
-  // without its own copy of the click/keyboard/hover/copy behavior.
+  // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
+  // todo 4730) — the one shared in-app file-path and chat-id leaf. Inline-code
+  // and Markdown-link paths render through it in the chat bubble and the
+  // markdown preview; resolution and the open action stay caller-supplied, so a
+  // module can add existence validation without its own copy of the
+  // click/keyboard/hover/copy behavior. A chat id reaches it as `chatId`
+  // (marked inline code) or as a `chat://<id>` href, and becomes clickable only
+  // when both `onOpenChat` and `verifyChat` are present and the verification
+  // passes; every other case keeps plain text (no unverified link can render).
   export type MarkdownPathResolver = (
     raw?: string | null,
     options?: { allowRelative?: boolean },
   ) => LocalFileReference | null;
   export type MarkdownPathVerifier = (target: LocalFileReference) => boolean | Promise<boolean>;
+  export type MarkdownChatVerifier = (chatId: string) => boolean | Promise<boolean>;
   export function markdownPathTargetLabel(target: LocalFileReference): string;
   /** Wrap a Markdown `pre` renderer's children so fenced blocks are never
    * scanned for paths (works even when a fence has no language class). */
@@ -566,6 +571,9 @@ declare module "@y/host" {
     resolver?: MarkdownPathResolver;
     open?: (target: LocalFileReference) => void;
     verify?: MarkdownPathVerifier;
+    chatId?: string;
+    onOpenChat?: (chatId: string) => void;
+    verifyChat?: MarkdownChatVerifier;
     copyable?: boolean;
     children?: any;
     rest?: Record<string, unknown>;
@@ -576,6 +584,8 @@ declare module "@y/host" {
     resolver?: MarkdownPathResolver;
     open?: (target: LocalFileReference) => void;
     verify?: MarkdownPathVerifier;
+    onOpenChat?: (chatId: string) => void;
+    verifyChat?: MarkdownChatVerifier;
     children?: any;
     [key: string]: unknown;
   }
@@ -654,6 +664,9 @@ declare module "@y/host" {
     onSelectTrace?: (traceId: string) => void;
     onOpenArtifact?: (type: ArtifactType, spec: string) => void;
     resolveFileReference?: (href?: string | null, options?: { allowRelative?: boolean }) => { path: string; line?: number } | null;
+    /** Chat-id existence check for rendered `chat://<id>` references; absent
+     * means no chat-id linkification (contract v41, todo 4730). */
+    verifyChat?: MarkdownChatVerifier;
     /** Play-control capability for `voice`; absent = text only. */
     voiceControl?: (voice: PresentedVoice) => any;
   }
@@ -694,6 +707,8 @@ declare module "@y/host" {
     onOpenArtifact?: (type: ArtifactType, spec: string) => void;
     onLoadFullContent?: LoadPresentedContent;
     getFullContent?: GetPresentedContent;
+    /** Chat-id existence check forwarded to every bubble (contract v41). */
+    verifyChat?: ChatMessagePresentationProps["verifyChat"];
     /** Play-control capability for `message.voice`; absent = text only. */
     voiceControl?: (voice: PresentedVoice) => any;
   }

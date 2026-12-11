@@ -8,10 +8,12 @@ import { ChatImage, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
 import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
 import remarkStripComments from "../../utils/remarkStripComments";
+import remarkChatReferences from "../../utils/remarkChatReferences";
+import { parseChatHref } from "../../utils/chatLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
-import { MarkdownFencedBlock, MarkdownPathCode } from "../shell/MarkdownPathLink";
+import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -68,6 +70,13 @@ export interface ChatMessagePresentationProps {
   onSelectTrace?: (traceId: string) => void;
   onOpenArtifact?: (type: ArtifactType, spec: string) => void;
   resolveFileReference?: ResolveFileReference;
+  /**
+   * Existence check for a chat-id reference before it becomes clickable
+   * (contract v41, todo 4730). Referentially stable; a rejected/errored id
+   * stays plain text. Chat-id linkification requires this together with
+   * `onSelectChat`: without either one the ids stay plain text.
+   */
+  verifyChat?: (chatId: string) => boolean | Promise<boolean>;
   /**
    * Renders the play control for `voice`. Absent capability = text only, so
    * public/share/fallback views never gain voice logic (contract v35).
@@ -253,7 +262,7 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
   const {
     role, content, images, files, voice, links, toolName, arguments: args, timestamp, dimmed, toolCallId,
     contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
-    onSelectChat, onSelectTrace, onOpenArtifact, resolveFileReference, voiceControl,
+    onSelectChat, onSelectTrace, onOpenArtifact, resolveFileReference, verifyChat, voiceControl,
   } = props;
   const [artifactMode, setArtifactMode] = useState<Record<string, ArtifactMode>>({});
   const { t } = useI18n();
@@ -279,14 +288,22 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
 
   const markdownContent = preprocessCitationLinks(content, links);
   const citationLinks = normalizeLinks(links);
+  // Chat-id links need both halves of the capability: somewhere to open the chat
+  // and a verifier that proves the id exists for this user. Without either one
+  // the plugin is absent, so prose stays plain text and no `chat://` href is
+  // produced (todo 4730; a v41 host with a pre-v41 chat module must not linkify).
+  const chatLinks = Boolean(onSelectChat && verifyChat);
+  const remarkPlugins = chatLinks
+    ? [remarkGfm, remarkStripComments, remarkChatReferences]
+    : [remarkGfm, remarkStripComments];
   return (
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
       {!dimmed && <TimestampLine timestamp={timestamp} />}
       <div className={`y-chat-message-text prose prose-sm max-w-none ${dimmed ? "text-sol-base01" : "text-sol-base0"}`}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkStripComments]}
-          urlTransform={(url: string) => url.startsWith("cite://") ? url : defaultUrlTransform(url)}
+          remarkPlugins={remarkPlugins}
+          urlTransform={(url: string) => url.startsWith("cite://") || url.startsWith("chat://") ? url : defaultUrlTransform(url)}
           components={{
             img: ChatImage,
             pre({ children, node }: { children?: ReactNode; node?: HastNode }) {
@@ -317,6 +334,7 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
               const rawHref = href || node?.url;
               const citationIndices = parseCitationHref(rawHref);
               if (citationIndices) return <CitationChip citationIndices={citationIndices} citationLinks={citationLinks} fallback={typeof children === "string" ? children : ""} />;
+              if (parseChatHref(rawHref)) return <MarkdownPathAnchor href={rawHref} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
               const fileRef = resolveFileReference?.(rawHref);
               if (fileRef && onOpenFile) {
                 return <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}>{children}</a>;
@@ -324,10 +342,16 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
               return <a href={href} {...anchorProps}>{children}</a>;
             },
             code({ children, className, ...codeProps }: { children?: ReactNode; className?: string; [key: string]: unknown }) {
+              // The remark plugin marks a recognised inline-code chat id with
+              // `data-chat-id`; fenced blocks never carry it (todo 4730).
+              const chatId = typeof codeProps["data-chat-id"] === "string" ? codeProps["data-chat-id"] : undefined;
               return (
                 <MarkdownPathCode
                   raw={String(children).replace(/\n$/, "")}
                   className={className}
+                  chatId={chatId}
+                  onOpenChat={onSelectChat}
+                  verifyChat={verifyChat}
                   resolver={resolveFileReference}
                   open={onOpenFile ? (target) => onOpenFile(target.path, target.line) : undefined}
                   copyable

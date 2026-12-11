@@ -47,13 +47,15 @@ export interface ChatTurnListProps {
   onSelectChat?: (chatId: string) => void;
   onSelectTrace?: (traceId: string) => void;
   onOpenArtifact?: (type: ArtifactType, spec: string) => void;
+  /** Chat-id existence check; forwarded to every bubble (contract v41). */
+  verifyChat?: ChatMessagePresentationProps["verifyChat"];
   onLoadFullContent?: LoadPresentedContent;
   getFullContent?: GetPresentedContent;
   /** Play-control capability for `message.voice`; absent = text only. */
   voiceControl?: (voice: PresentedVoice) => ReactNode;
 }
 
-type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "onOpenArtifact" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
+type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "onOpenArtifact" | "verifyChat" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
 
 function Bubble({ message, caps, dimmed, onShowSources }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; onShowSources?: ChatMessagePresentationProps["onShowSources"] }) {
   return <ChatMessagePresentation role={message.role} content={message.content} images={message.images} files={message.files} voice={message.voice} links={message.links} toolName={message.toolName} arguments={message.arguments} timestamp={message.timestamp} dimmed={dimmed} toolCallId={message.toolCallId} contentTruncated={message.contentTruncated} contentLength={message.contentLength} onShowSources={onShowSources} {...caps} />;

@@ -223,11 +223,14 @@ export const hostSdk = {
   // instead of bundling a copy.
   MarkdownPreview,
 
-  // shell/MarkdownPathLink.tsx (contract v40, todo 4719) — the one shared
-  // in-app file-path leaf. Inline-code and Markdown-link paths render through
-  // it in the chat bubble and the markdown preview; resolution and the open
-  // action stay caller-supplied, so a module can add existence validation
-  // without its own copy of the click/keyboard/hover/copy behavior.
+  // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
+  // todo 4730) — the one shared in-app file-path and chat-id leaf. Inline-code
+  // and Markdown-link paths render through it in the chat bubble and the
+  // markdown preview; resolution and the open action stay caller-supplied, so a
+  // module can add existence validation without its own copy of the
+  // click/keyboard/hover/copy behavior. `chatId` / `onOpenChat` / `verifyChat`
+  // are the chat counterparts; the chat module supplies the verifier, and a
+  // chat id becomes a link only when both capabilities are present.
   MarkdownPathCode,
   MarkdownPathAnchor,
   MarkdownFencedBlock,
@@ -333,6 +336,7 @@ export type { MarkdownPreviewProps } from "../components/shell/MarkdownPreview";
 export type {
   MarkdownPathAnchorProps,
   MarkdownPathCodeProps,
+  MarkdownChatVerifier,
   MarkdownPathResolver,
   MarkdownPathVerifier,
 } from "../components/shell/MarkdownPathLink";
