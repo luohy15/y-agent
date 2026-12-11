@@ -329,6 +329,8 @@
   "chat.shell.steer": "Steer",
   "chat.shell.stop": "Stop",
   "chat.shell.steerPlaceholder": "Steer the agent...",
+  "chat.nav.back": "Back",
+  "chat.nav.forward": "Forward",
   "chat.shell.continueInNewChat": "continue in new chat",
   "chat.conv.selected": "{count} selected",
   "chat.conv.exporting": "Exporting…",

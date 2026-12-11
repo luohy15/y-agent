@@ -29,12 +29,21 @@ import {
   registerTodoDetailEntryPoints,
 } from "./utils/todoDetailEntryPoints";
 import {
+  chatClearReasonFromPayload,
   chatIdFromPayload,
   openChat,
   setChatTraceFilter,
   traceIdFromPayload,
   usePublishSelectedChatIntent,
 } from "./utils/chatHost";
+import {
+  chatHistoryAvailability,
+  EMPTY_CHAT_HISTORY,
+  recordChatStep,
+  replaceChatEntry,
+  stepChatHistory,
+  type ChatHistory,
+} from "./utils/chatNavHistory";
 import {
   fileOpenPayload,
   fileRevealPayload,
@@ -409,6 +418,40 @@ export default function App() {
   const [todoOpenRefreshKey, setTodoOpenRefreshKey] = useState(0);
   const selectedChatIdRef = useRef(selectedChatId);
   selectedChatIdRef.current = selectedChatId;
+  // Session-scoped chat back/forward stacks (todo 4736), the chat-surface twin
+  // of `fileHistory`: one entry per conversation the centre chat surface showed,
+  // `null` standing for the empty new-chat composer. Not persisted, so a reload
+  // starts with both arrows disabled.
+  const [chatHistory, setChatHistory] = useState<ChatHistory>(EMPTY_CHAT_HISTORY);
+  const chatHistoryRef = useRef(chatHistory);
+  chatHistoryRef.current = chatHistory;
+  const chatNavAvailability = useMemo(() => chatHistoryAvailability(chatHistory), [chatHistory]);
+  // Record one chat-selection change as a stack step; a reselect is not a step
+  // (R4). Every entry point calls this explicitly instead of an effect watching
+  // `selectedChatId`, so adopting the persisted viewSelection is never mistaken
+  // for a navigation.
+  const recordChatSelection = useCallback((next: string | null) => {
+    // Capture `current` here, never inside the updater: the ref is reassigned
+    // during render, and an updater that runs at render time (no eager state
+    // because an earlier setState in the same batch made the fiber dirty) would
+    // then read `next` as the current chat and drop the step.
+    const current = selectedChatIdRef.current;
+    setChatHistory((prev) => recordChatStep(prev, current, next));
+  }, []);
+  // R6: a chat created from the empty composer replaces that entry in place, so
+  // back skips the empty composer and returns to the chat the user came from.
+  const replaceChatSelection = useCallback(() => {
+    setChatHistory((prev) => replaceChatEntry(prev));
+  }, []);
+  /** Step the chat stacks by one entry; false when that direction is empty. */
+  const stepSelectedChatHistory = useCallback((direction: "back" | "forward"): boolean => {
+    const step = stepChatHistory(chatHistoryRef.current, selectedChatIdRef.current, direction);
+    if (!step) return false;
+    markViewSelectionLocal("selection");
+    setChatHistory(step.history);
+    setSelectedChatId(step.chatId);
+    return true;
+  }, [markViewSelectionLocal]);
   const [rightPanelRefreshKey, setRightPanelRefreshKey] = useState(0);
   // Generic refresh for the right module mount (todo 4153). Git keeps
   // rightPanelRefreshKey; Files still publishes its own intent refresh.
@@ -509,6 +552,9 @@ export default function App() {
       lastWorkspacePayloadRef.current = null;
       if (wasLoggedIn) {
         setSelectedChatId(null);
+        // Chat stacks are session-scoped and must not carry another account's
+        // chats into the next sign-in (todo 4736).
+        setChatHistory(EMPTY_CHAT_HISTORY);
         setChatHide(false);
         setChatListTraceId(null);
         setOpenFiles([]);
@@ -711,7 +757,7 @@ export default function App() {
     const unregisterTodoDetail = registerTodoDetailEntryPoints({
       handleOpenFile,
       setChatListTraceId: (id) => { markViewSelectionLocal("selection"); setChatListTraceId(id); },
-      setSelectedChatId: (id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); },
+      setSelectedChatId: (id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); },
       setChatHide: (hide) => { markViewSelectionLocal("centre"); setChatHide(hide); },
       getSelectedChatId: () => selectedChatIdRef.current,
       requestChatRefresh: () => setTodoOpenRefreshKey((k) => k + 1),
@@ -723,6 +769,7 @@ export default function App() {
       const chatId = chatIdFromPayload(payload);
       if (chatId === undefined) return;
       markViewSelectionLocal("selection");
+      recordChatSelection(chatId);
       openChat(chatId, {
         selectedChatId,
         setSelectedChatId,
@@ -730,6 +777,12 @@ export default function App() {
         setChatListOpen: (open) => applySurface(open ? { type: "open", surface: "right" } : surfaceActionForHostNavigation("chat-select")),
         bumpChatRefresh: () => setChatRefreshKey((k) => k + 1),
       });
+    });
+    const unregisterChatHistoryStep = registerHostCommand("chat.historyStep", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const { direction } = payload as { direction?: unknown };
+      if (direction !== "back" && direction !== "forward") return;
+      stepSelectedChatHistory(direction);
     });
     const unregisterChatSetTraceFilter = registerHostCommand("chat.setTraceFilter", (payload) => {
       const traceId = traceIdFromPayload(payload);
@@ -786,6 +839,7 @@ export default function App() {
     return () => {
       unregisterTodoDetail();
       unregisterChatOpen();
+      unregisterChatHistoryStep();
       unregisterChatSetTraceFilter();
       unregisterChatSetRoutineFilter();
       unregisterLinkOpen();
@@ -795,7 +849,7 @@ export default function App() {
       unregisterEnglishOpen();
       unregisterRssOpen();
     };
-  }, [handleOpenFile, selectedChatId, markViewSelectionLocal]);
+  }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory]);
 
   // Todo 3816: Modules-row activation. `openArtifactDetail` stays a direct
   // slug opener; this command classifies the catalog row first.
@@ -1135,6 +1189,10 @@ export default function App() {
   }, [touchWorkspace]);
   const handleFileBack = useCallback(() => stepFileTabHistory("back"), [stepFileTabHistory]);
   const handleFileForward = useCallback(() => stepFileTabHistory("forward"), [stepFileTabHistory]);
+  // Chat-surface twin of the pair above (todo 4736): the same chord and mouse
+  // buttons, routed by the visible centre surface.
+  const handleChatBack = useCallback(() => stepSelectedChatHistory("back"), [stepSelectedChatHistory]);
+  const handleChatForward = useCallback(() => stepSelectedChatHistory("forward"), [stepSelectedChatHistory]);
 
   // C1: publish retained per-location VM/work-directory context for the
   // Files module panel — no node picker in the host header (todo 4656), so
@@ -1378,7 +1436,7 @@ export default function App() {
   // a send is "no explicit pick" and the backend default bot applies.
   // R7 (plan-3046-right-sidebar.md): also carries the host trace filter, so
   // the right chat panel can consume it once it opts in via usePanelLocation.
-  usePublishSelectedChatIntent(selectedChatId, null, chatListTraceId, chatRefreshKey, todoOpenRefreshKey);
+  usePublishSelectedChatIntent(selectedChatId, null, chatListTraceId, chatRefreshKey, todoOpenRefreshKey, chatNavAvailability);
   // Plan H2 (pages/plan-3071-note-module.md decision 7): publish the note
   // trace-scope intent and per-location VM/work-directory context. Both
   // locations use the default node (todo 4656 removed the node picker).
@@ -1514,20 +1572,31 @@ export default function App() {
         e.preventDefault();
         if (activeFileRef.current) handleCloseFile(activeFileRef.current);
       }
-      // File tab back/forward (todo 3288). Apple: Cmd+[ / Cmd+]. Non-Apple:
-      // Alt+ArrowLeft / Alt+ArrowRight. Same guard shape as the close shortcut.
+      // History back/forward, routed by the visible centre surface: files mode
+      // steps the active file tab's history (todo 3288), chat mode steps the
+      // chat stacks (todo 4736). Apple: Cmd+[ / Cmd+]. Non-Apple: Alt+ArrowLeft
+      // / Alt+ArrowRight. Same guard shape as the close shortcut.
+      const stepVisibleHistory = (direction: "back" | "forward") => {
+        if (chatHideRef.current) {
+          if (direction === "back") handleFileBack(); else handleFileForward();
+        } else if (direction === "back") {
+          handleChatBack();
+        } else {
+          handleChatForward();
+        }
+      };
       if (isApplePlatform()) {
         if (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "[" || e.key === "]")) {
           const el = document.activeElement;
           if ((el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && !el.dataset.editor) return;
           e.preventDefault();
-          if (e.key === "[") handleFileBack(); else handleFileForward();
+          stepVisibleHistory(e.key === "[" ? "back" : "forward");
         }
       } else if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
         const el = document.activeElement;
         if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return;
         e.preventDefault();
-        if (e.code === "ArrowLeft") handleFileBack(); else handleFileForward();
+        stepVisibleHistory(e.code === "ArrowLeft" ? "back" : "forward");
       }
     };
     // Sandboxed (origin-null) HTML preview iframes swallow keydown events when
@@ -1548,26 +1617,33 @@ export default function App() {
       window.removeEventListener("keydown", handler);
       window.removeEventListener("message", onPreviewKeydown);
     };
-  }, [handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized]);
+  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized]);
 
-  // Mouse back/forward buttons (button 3/4) step the active file tab's history
-  // instead of navigating the browser out of the SPA (todo 3288 S5). Only
-  // active while the file viewer panel is showing and the tab has a step to take.
+  // Mouse back/forward buttons (button 3/4) step history instead of navigating
+  // the browser out of the SPA (todo 3288 S5), routed by the visible centre
+  // surface like the chord (todo 4736). Default is prevented only when that
+  // surface actually has a step to take.
   useEffect(() => {
     const handler = (e: MouseEvent) => {
       if (e.button !== 3 && e.button !== 4) return;
-      if (!chatHideRef.current) return;
-      const activeId = activeFileRef.current;
-      if (!activeId) return;
       const direction = e.button === 3 ? "back" : "forward";
-      const stack = fileHistoryRef.current[activeId]?.[direction];
-      if (!stack || stack.length === 0) return;
+      if (chatHideRef.current) {
+        const activeId = activeFileRef.current;
+        if (!activeId) return;
+        const stack = fileHistoryRef.current[activeId]?.[direction];
+        if (!stack || stack.length === 0) return;
+        e.preventDefault();
+        if (direction === "back") handleFileBack(); else handleFileForward();
+        return;
+      }
+      const stack = direction === "back" ? chatHistoryRef.current.back : chatHistoryRef.current.forward;
+      if (stack.length === 0) return;
       e.preventDefault();
-      if (direction === "back") handleFileBack(); else handleFileForward();
+      if (direction === "back") handleChatBack(); else handleChatForward();
     };
     window.addEventListener("mousedown", handler);
     return () => window.removeEventListener("mousedown", handler);
-  }, [handleFileBack, handleFileForward]);
+  }, [handleChatBack, handleChatForward, handleFileBack, handleFileForward]);
 
   useEffect(() => {
     const dirty = Object.values(fileDirty).some(Boolean);
@@ -1653,8 +1729,12 @@ export default function App() {
 
   const handleChatCreated = useCallback((chatId: string) => {
     markViewSelectionLocal("selection");
+    // R6: created from the empty composer, the new chat takes that entry's
+    // place (no step recorded), so back returns to the chat the user came from.
+    if (selectedChatIdRef.current === null) replaceChatSelection();
+    else recordChatSelection(chatId);
     setSelectedChatId(chatId);
-  }, [markViewSelectionLocal]);
+  }, [markViewSelectionLocal, recordChatSelection, replaceChatSelection]);
 
   // D-B (pages/decision-3042-chat-shell-host-seam.md): host commands the chat
   // module shell emits that had no registerHostCommand wiring yet. `chat.open`
@@ -1670,8 +1750,13 @@ export default function App() {
       if (!chatId) return;
       handleChatCreated(chatId);
     });
-    const unregisterChatCleared = registerHostCommand("chat.cleared", () => {
+    const unregisterChatCleared = registerHostCommand("chat.cleared", (payload) => {
       markViewSelectionLocal("selection");
+      // A user clear is a step back to the empty composer (R3). A chat that
+      // 404s on load only drops the selection: recording it would push the dead
+      // chat onto `back`, wipe `forward`, and make back ping-pong through it,
+      // which breaks "stepping into it still recovers with forward" (R7).
+      if (chatClearReasonFromPayload(payload) === "user") recordChatSelection(null);
       setSelectedChatId(null);
     });
     const unregisterWorkDirChanged = registerHostCommand("chat.workDirChanged", (payload) => {
@@ -1701,7 +1786,7 @@ export default function App() {
       unregisterOpenFile();
       unregisterOpenArtifact();
     };
-  }, [handleChatCreated, handleOpenFile, handleOpenArtifact, handlePreviewFile, markViewSelectionLocal]);
+  }, [handleChatCreated, handleOpenFile, handleOpenArtifact, handlePreviewFile, markViewSelectionLocal, recordChatSelection]);
 
   // Tag module click-to-navigate: one type-dispatch callback covering all 10
   // tag carriers. The actual dispatch logic lives in utils/tagNavigate.ts; this
@@ -1710,7 +1795,7 @@ export default function App() {
   const handleTagNavigate = useCallback((entityType: string, item: TagResultItem) => {
     navigateTag(entityType, item, {
       setChatListTraceId,
-      setSelectedChatId,
+      setSelectedChatId: (id) => { recordChatSelection(id); setSelectedChatId(id); },
       setChatHide,
       handleOpenFile,
       handlePreviewFile,
@@ -1719,7 +1804,7 @@ export default function App() {
       moduleCatalog: catalogFromModules(moduleCatalogRef.current.modules),
     });
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("tag-navigate"));
-  }, [handleOpenFile, handlePreviewFile, defaultWorkDir, applySurface]);
+  }, [handleOpenFile, handlePreviewFile, defaultWorkDir, applySurface, recordChatSelection]);
 
   const openModulesPanel = useCallback(() => {
     if (!uiArtifactBySlug.has("module")) return;
@@ -2026,7 +2111,7 @@ export default function App() {
             <CentreModeTabs
               mode={chatHide ? "files" : "chat"}
               onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
-              onNew={() => { markViewSelectionLocal("selection"); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
+              onNew={() => { markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
             />
             {/* Center top: FileViewer / ChatView */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
@@ -2038,7 +2123,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live

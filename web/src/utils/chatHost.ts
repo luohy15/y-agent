@@ -4,6 +4,7 @@
 // the verify unit tests can exercise shell-state movement without mounting App.
 import { useEffect } from "react";
 import { setArtifactIntent } from "../host/intents";
+import type { ChatHistoryAvailability } from "./chatNavHistory";
 
 export interface OpenChatDeps {
   selectedChatId?: string | null;
@@ -42,13 +43,16 @@ export function setChatTraceFilter(
  * `todoOpenRefreshKey` is a separate counter bumped only when a Todo row-body
  * open (`todo.open`) resolves to the chat already selected; the chat shell
  * reloads on a change of this field alone, so it never doubles with the chat
- * module's own list-row reselect signal. Same omission rule. */
+ * module's own list-row reselect signal. Same omission rule. `chatHistory`
+ * (todo 4736) is the availability of the host's chat back/forward stacks, which
+ * the shell header renders as its arrow pair; omitted means both disabled. */
 export function publishSelectedChatIntent(
   chatId: string | null,
   botName: string | null = null,
   traceId: string | null = null,
   refreshKey?: number,
   todoOpenRefreshKey?: number,
+  chatHistory?: ChatHistoryAvailability,
 ): void {
   setArtifactIntent("chat", {
     kind: "selected",
@@ -57,23 +61,27 @@ export function publishSelectedChatIntent(
     traceId,
     ...(typeof refreshKey === "number" ? { refreshKey } : {}),
     ...(typeof todoOpenRefreshKey === "number" ? { todoOpenRefreshKey } : {}),
+    ...(chatHistory ? { chatHistory } : {}),
     nonce: Date.now(),
   });
 }
 
 /** Publish the selected-chat intent on every selectedChatId/botName/traceId/
- * refreshKey/todoOpenRefreshKey change (including null). Both counters are
- * optional and only included in the payload when they are numbers. */
+ * refreshKey/todoOpenRefreshKey/chatHistory change (including null). Both
+ * counters are optional and only included in the payload when they are
+ * numbers; `chatHistory` must be a stable object (memoized on the stacks) so a
+ * re-render does not republish the intent. */
 export function usePublishSelectedChatIntent(
   selectedChatId: string | null,
   botName: string | null = null,
   traceId: string | null = null,
   refreshKey?: number,
   todoOpenRefreshKey?: number,
+  chatHistory?: ChatHistoryAvailability,
 ): void {
   useEffect(() => {
-    publishSelectedChatIntent(selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey);
-  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey]);
+    publishSelectedChatIntent(selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory);
+  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory]);
 }
 
 /** Parse `{ chatId }` from a host-command payload; undefined means malformed. */
@@ -92,4 +100,18 @@ export function traceIdFromPayload(payload: unknown): string | null | undefined 
   if (traceId === null) return null;
   if (typeof traceId === "string") return traceId;
   return undefined;
+}
+
+/**
+ * Parse `{ reason }` from a `chat.cleared` payload (todo 4736). Only an
+ * explicit user clear is a history step; a chat that 404s on load reports
+ * `"missing"` and anything unrecognized (including an older sender that
+ * passes no payload) reads as `"missing"` too, because mistaking a dead chat
+ * for a navigation destroys the forward stack, while the other direction only
+ * loses one convenience step until both sides are updated.
+ */
+export function chatClearReasonFromPayload(payload: unknown): "user" | "missing" {
+  if (!payload || typeof payload !== "object") return "missing";
+  const { reason } = payload as { reason?: unknown };
+  return reason === "user" ? "user" : "missing";
 }

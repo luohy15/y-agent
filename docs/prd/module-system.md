@@ -1683,8 +1683,8 @@ than mounting a fallback that would open a wasted SSE; an enabled claimant
 mounts; otherwise the host renders `ChatFallbackView`. Like the other surfaces it
 receives **no props**: what the shell module needs from the app arrives through
 the existing intent channel, and what it needs the app to do goes out through
-`runHostCommand` (the host registers nine for chat, e.g. `chat.open`, `chat.setTraceFilter`,
-`chat.openFile`, `chat.openArtifact`, `chat.openTrace`).
+`runHostCommand` (the host registers ten for chat, e.g. `chat.open`, `chat.historyStep`,
+`chat.setTraceFilter`, `chat.openFile`, `chat.openArtifact`, `chat.openTrace`).
 
 **The renderer seam is the shared presenter, not a second bubble.** Todo 3892
 supersedes the todo 3042/3061 choice to keep public bubble presentation

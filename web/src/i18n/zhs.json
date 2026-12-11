@@ -329,6 +329,8 @@
   "chat.shell.steer": "插话",
   "chat.shell.stop": "停止",
   "chat.shell.steerPlaceholder": "给代理插话...",
+  "chat.nav.back": "后退",
+  "chat.nav.forward": "前进",
   "chat.shell.continueInNewChat": "在新会话中继续",
   "chat.conv.selected": "已选 {count} 条",
   "chat.conv.exporting": "导出中…",
