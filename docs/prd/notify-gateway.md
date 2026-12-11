@@ -43,9 +43,9 @@ Availability:
   manual `y wechat send`. It returns `queued`, `deferred`, or `unavailable`.
   When `notify_fallback` is `off` and the WeChat `context_token` window is
   closed (spent quota, aged-out token, or no token yet), `notify_user` still
-  queues the message into `wechat_outbox` as `blocked_on_context` (24-hour
-  redelivery TTL, bounded by the 100-row per-peer cap) and returns `deferred`
-  with `queued=True`; the gateway records `status="deferred"` and does not fall
+  queues the message into `wechat_outbox` as `blocked_on_context` (gateway rows
+  keep a 7-day redelivery TTL, bounded by the 100-row per-peer cap) and returns
+  `deferred` with `queued=True`; the gateway records `status="deferred"` and does not fall
   back to Telegram. Only when `notify_fallback` is explicitly `on` does a
   closed WeChat window skip writing a WeChat row and return
   `deferred:wechat_window(quota|token_expired|no_context)` so the gateway moves
@@ -165,7 +165,7 @@ and `y gateway config --fallback off|on|default`.
   `notify_fallback=on` is explicitly set.
 - When `notify_fallback=off` and WeChat is active, a brief bridge heartbeat gap
   queues as `pending` and a closed WeChat window queues as `blocked_on_context`
-  (24-hour redelivery TTL, 100-row cap) instead of spilling to Telegram;
+  (7-day gateway redelivery TTL, 100-row cap) instead of spilling to Telegram;
   automatic manager image pushes to Telegram are also suppressed.
 - When `notify_fallback=on`, a WeChat failure, unavailable bridge, or closed
   WeChat window (no WeChat row written) tries Telegram in the same send,

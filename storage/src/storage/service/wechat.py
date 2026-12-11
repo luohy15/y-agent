@@ -38,11 +38,17 @@ LIVE = ("open", "awaiting_code")
 # rejected, and the 10th accepted send is the last one.
 WINDOW_SENDS = 10
 WINDOW_TTL_SECONDS = 24 * 60 * 60
-# A queued row stays eligible for redelivery up to 24 h so proactive notices
-# parked during a closed window (`blocked_on_context`) drain in order on the
-# recipient's next inbound instead of spilling to Telegram; after 24 h `claim`
-# retires it as `expired` (`outbox_stale`).
+# A queued row stays eligible for redelivery up to 24 h so channel-local
+# replies parked during a closed window (`blocked_on_context`) drain in order on
+# the recipient's next inbound instead of spilling to Telegram; after 24 h
+# `claim` retires the row as `expired` (`outbox_stale`) so a reply cannot
+# surface a week late.
 OUTBOX_TTL_SECONDS = 24 * 60 * 60
+# A gateway-tracked notice (the row carries a `delivery_id`) may wait much
+# longer: a recipient can stay silent for days, and the next inbound is the only
+# thing that reopens the window, so expiring at 24 h loses the notice outright.
+# The queue stays bounded by the per-peer cap.
+GATEWAY_OUTBOX_TTL_SECONDS = 7 * 24 * 60 * 60
 OUTBOX_ATTEMPTS = 5
 OUTBOX_CAP = 100
 RETRY_BASE_SECONDS = 30
@@ -793,18 +799,29 @@ async def notice_handoff_crossing(account, message_id, chat_id):
         logger.exception("wechat handoff notice failed chat_id={}", chat_id)
 
 
-def outbox_deadline(created_at_unix):
+def outbox_ttl_seconds(delivery_id):
+    """Redelivery TTL for one queued row.
+
+    A gateway-tracked notice (`delivery_id` set) keeps the long TTL; a
+    channel-local reply or manual send (no `delivery_id`) keeps the short one.
+    """
+    return GATEWAY_OUTBOX_TTL_SECONDS if delivery_id else OUTBOX_TTL_SECONDS
+
+
+def outbox_deadline(row):
     """When a queued notice stops being worth delivering, or ``None`` if unknown.
 
-    `created_at_unix` is the platform's millisecond column.
+    `row.created_at_unix` is the platform's millisecond column.
     """
+    created_at_unix = getattr(row, "created_at_unix", None)
     if not isinstance(created_at_unix, int):
         return None
-    return created_at_unix + OUTBOX_TTL_SECONDS * 1000
+    ttl = outbox_ttl_seconds(getattr(row, "delivery_id", None))
+    return created_at_unix + ttl * 1000
 
 
 def _deadline_passed(row, now_ms):
-    deadline = outbox_deadline(getattr(row, "created_at_unix", None))
+    deadline = outbox_deadline(row)
     return deadline is not None and now_ms >= deadline
 
 
@@ -1178,7 +1195,8 @@ def notify_user(
     """Queue a proactive text for this user's peer. No maintainer gate. Never raises.
 
     When `queue_when_blocked=True` (the default no-fallback mode), a closed
-    window still writes `blocked_on_context` rows (TTL 24 h) so the peer's next
+    window still writes `blocked_on_context` rows (redelivery TTL 24 h locally,
+    7 d when the row carries a `delivery_id`) so the peer's next
     inbound drains them in order, and `allow_stale_heartbeat=True` lets a brief
     bridge heartbeat gap still queue as `pending`. When `queue_when_blocked=False`
     (explicit fallback enabled), a closed window writes no row so the gateway
@@ -1421,13 +1439,15 @@ def claim(db, account):
     now_ms = get_unix_timestamp()
     touched = set()
     # Parked rows are not scanned below, so expire the ones past their own
-    # deadline here and sync their gateway_delivery parents.
+    # deadline here and sync their gateway_delivery parents. The deadline is
+    # per row (gateway notices keep a longer TTL), so it is checked in Python
+    # instead of as a single SQL cutoff.
     stale_rows = db.scalars(select(Outbox).where(
         Outbox.account == account.account, Outbox.status == "blocked_on_context",
-        Outbox.created_at_unix.is_not(None),
-        Outbox.created_at_unix <= now_ms - OUTBOX_TTL_SECONDS * 1000,
     ))
     for row in stale_rows:
+        if not _deadline_passed(row, now_ms):
+            continue
         row.status = "expired"
         row.last_error = "outbox_stale"
         if row.delivery_id:

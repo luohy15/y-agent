@@ -458,7 +458,11 @@ Outbound:
    allowance is spent (10) or the token is older than 24 h (measured: a 19.4
    h-old token still sent, a 43.4 h-old one was rejected), so a backlog produces
    no wasted request per parked row. Each row's own deadline is enqueue time
-   plus 24 hours: when it passes, `claim` or the next inbound marks the row
+   plus its redelivery TTL: a gateway-tracked notice (the row carries a
+   `delivery_id`) keeps 7 days, because a peer can stay silent for days and the
+   next inbound is the only thing that reopens the window; a channel-local reply
+   or manual send (no `delivery_id`) keeps 24 hours so it cannot surface a week
+   late. When the deadline passes, `claim` or the next inbound marks the row
    `expired` with `last_error=outbox_stale`, and a later inbound neither
    revives nor delivers it. A row keeps the last rejection in `error_code` /
    `last_error` (`send_blocked:quota`, `send_blocked:token_expired`,
@@ -479,7 +483,7 @@ Outbound:
    `deferred`, or `unavailable`. When the gateway's `notify_fallback` is `off`
    (default), `notify_user` accepts `allow_stale_heartbeat=True` (so a brief
    bridge restart still queues as `pending`) and `queue_when_blocked=True` (so
-   a closed window still writes `blocked_on_context` rows with the 24-hour
+   a closed window still writes `blocked_on_context` rows with the per-row
    redelivery TTL, drained in order on the peer's next inbound, and never
    spills to Telegram). When `notify_fallback` is explicitly `on`,
    `queue_when_blocked=False` writes no row and returns
@@ -487,7 +491,7 @@ Outbound:
    immediately tries the user's other bound channel without duplicate fan-out.
    A manual `y wechat send` still writes no row while the window is closed. The
    inbound-reply path continues to queue replies as `blocked_on_context` under
-   the same 24-hour redelivery TTL.
+   the 24-hour redelivery TTL (a reply carries no `delivery_id`).
 5. Markdown becomes WeChat-readable plain text: code fences and markup removed,
    links reduced to display text, artifact fences reduced to the same
    placeholders Telegram uses. Long messages are split with an explicit
