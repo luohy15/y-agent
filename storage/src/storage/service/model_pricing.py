@@ -55,16 +55,43 @@ ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":free")
 PRESET_MARKER = "@preset/"
 
 # Provider-native ids for a model the OpenRouter catalog only lists under its
-# own id. Baseten serves the same DeepSeek V4.1 Flash weights under its own
-# snapshot name (todo 4727), so a usage row would otherwise split one model
-# across two rows. Matched case-insensitively, after the routing suffix.
+# own id. Baseten and Fireworks serve the same DeepSeek V4.1 Flash weights under
+# their own names (todo 4727), so a usage row would otherwise split one model
+# across several rows. Matched case-insensitively, after the routing suffix.
 PROVIDER_MODEL_ALIASES = {
     "deepseek-ai/deepseek-v4.1-flash-1017-fast": "deepseek/deepseek-v4.1-flash-1017",
     # A Claude Code transcript records Baseten's self-reported id without the
     # vendor segment, so the same weights would still split into an unpriced
     # second row (todo 4727).
     "deepseek-v4.1-flash-1017-fast": "deepseek/deepseek-v4.1-flash-1017",
+    # Fireworks names the two served variants by their trailing slug; the
+    # `accounts/fireworks/{routers,models}` path around it is routing, not
+    # identity (todo 4727).
+    "deepseek-v4p1-flash-1017-ultrafast": "deepseek/deepseek-v4.1-flash-1017",
+    "deepseek-v4p1-flash-1017": "deepseek/deepseek-v4.1-flash-1017",
 }
+
+# Fireworks addresses a model by path (`accounts/fireworks/routers/<slug>`,
+# `accounts/fireworks/models/<slug>`), which the single vendor-segment strip
+# below mangled into `fireworks/...` or `models/...` extra rows. These are the
+# prefix spellings past writes kept; the trailing slug is the identity.
+FIREWORKS_PATH_PREFIXES = (
+    "accounts/fireworks/routers/",
+    "accounts/fireworks/models/",
+    "fireworks/routers/",
+    "fireworks/models/",
+    "routers/",
+    "models/",
+)
+
+
+def fireworks_model_slug(model: str) -> str | None:
+    """The model slug of a Fireworks path id, or None for any other id."""
+    lowered = model.lower()
+    for prefix in FIREWORKS_PATH_PREFIXES:
+        if lowered.startswith(prefix) and len(model) > len(prefix):
+            return model[len(prefix):]
+    return None
 
 
 def strip_routing_suffix(model: str) -> str:
@@ -114,15 +141,20 @@ def canonical_usage_model(model: str, aliases: dict | None = None) -> str:
     """The model id a usage row records.
 
     Routing preset/suffix first (`@preset/<slug>`, `:nitro` / `:floor` /
-    `:online` / `:free`), then a static provider-native alias (Baseten's own id
-    for a catalog model), then the catalog alias map, then the vendor prefix
-    (`vendor/name` -> `name`). `:batch` / `:tee` keep their suffix. `*`,
-    `unknown`, an id without `/`, and a `~` moving alias pass through.
+    `:online` / `:free`), then a static provider-native alias (Baseten's or
+    Fireworks' own id for a catalog model, matched on the full id or on the
+    trailing slug of a Fireworks path), then the catalog alias map, then the
+    vendor prefix (`vendor/name` -> `name`). `:batch` / `:tee` keep their
+    suffix. `*`, `unknown`, an id without `/`, and a `~` moving alias pass
+    through.
     """
     if not isinstance(model, str) or not model:
         return model
     base = strip_routing_suffix(model)
     base = PROVIDER_MODEL_ALIASES.get(base.lower(), base)
+    slug = fireworks_model_slug(base)
+    if slug is not None:
+        base = PROVIDER_MODEL_ALIASES.get(slug.lower(), base)
     if base in ("*", "unknown") or "/" not in base or base.startswith("~"):
         return base
     resolved = aliases.get(base, base) if aliases else base

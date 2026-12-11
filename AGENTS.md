@@ -540,7 +540,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   (`canonical_usage_model`) turns every recorded id into the bare catalog id,
   including a static provider-native alias (todo 4727: Baseten's
   `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast`, with or without the vendor
-  segment, merges into `deepseek/deepseek-v4.1-flash-1017`), so one model is
+  segment, and Fireworks'
+  `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
+  path ids, matched by full id or trailing slug, merge into
+  `deepseek/deepseek-v4.1-flash-1017`), so one model is
   one row; stored
   historical rows are never rewritten. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage

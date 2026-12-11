@@ -887,8 +887,11 @@ later delivery.
   every write: strip a trailing routing suffix (`:nitro` / `:floor` /
   `:online` / `:free`, case-insensitive), apply a static provider-native alias
   (todo 4727: Baseten's `deepseek-ai/DeepSeek-V4.1-Flash-1017-Fast` and the
-  vendor-less `DeepSeek-V4.1-Flash-1017-Fast` a transcript reports are the same
-  weights as `deepseek/deepseek-v4.1-flash-1017`, matched case-insensitively),
+  vendor-less `DeepSeek-V4.1-Flash-1017-Fast` a transcript reports, plus
+  Fireworks' `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
+  path ids and the prefix-truncated spellings past writes kept, are the same
+  weights as `deepseek/deepseek-v4.1-flash-1017`, matched case-insensitively;
+  a Fireworks path is resolved by its trailing slug),
   resolve the dated `canonical_slug` through the catalog map, then drop the
   vendor segment. `:batch` / `:tee` are
   variant identities and keep their suffix; `*`, `unknown`, an id without `/`
@@ -949,8 +952,9 @@ later delivery.
   skipped; an ambiguous slug omitted), and `canonical_usage_model` applies the
   routing-suffix strip, the static provider-native alias table
   (`PROVIDER_MODEL_ALIASES`, an id the catalog does not list under this name,
-  in both the vendor-prefixed and the transcript's vendor-less spelling),
-  that map, and the vendor strip. The ledger applies it
+  in the vendor-prefixed, the transcript's vendor-less, and Fireworks'
+  path/slug spellings; `fireworks_model_slug` reduces a Fireworks path to its
+  trailing slug before the same lookup), that map, and the vendor strip. The ledger applies it
   at `build_row`; transcript uploads build the map once and use it for both the
   stored rows and the ledger, and `chat_model_activity` receives it so trace
   activity agrees. Relay and legacy passthrough ids are absent from the catalog
