@@ -95,7 +95,9 @@ export interface MarkdownPathCodeProps {
   resolver?: MarkdownPathResolver;
   open?: (target: LocalFileReference) => void;
   verify?: MarkdownPathVerifier;
-  /** Inline paths copy their resolved target from a hover/focus affordance. */
+  /** Inline paths copy their resolved target from a hover/focus affordance. The
+   * button is an absolute overlay so it never reserves inline space: no blank
+   * gap after the path and no reflow when it appears. */
   copyable?: boolean;
   children?: ReactNode;
   rest?: Record<string, unknown>;
@@ -131,7 +133,7 @@ export function MarkdownPathCode({
     return <code className={className} {...domProps}>{children}</code>;
   }
   return (
-    <span className="group/path inline">
+    <span className="group/path relative inline">
       <code
         {...domProps}
         role="link"
@@ -149,10 +151,14 @@ export function MarkdownPathCode({
         {children}
       </code>
       {copyable && (
+        // Out of the inline flow: the affordance appears over the gap after the
+        // path on hover/focus and disappears again without moving any text.
+        // While hidden it ignores pointer events, so it cannot swallow a click
+        // meant for the neighbouring text.
         <CopyButton
           text={target.path}
           label={t("file.copyPath")}
-          className="ml-1 align-middle opacity-0 transition-opacity group-hover/path:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+          className="absolute left-full top-1/2 z-10 -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover/path:pointer-events-auto group-hover/path:opacity-100 group-focus-within/path:pointer-events-auto group-focus-within/path:opacity-100"
         />
       )}
     </span>

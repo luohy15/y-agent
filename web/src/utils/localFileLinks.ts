@@ -138,3 +138,39 @@ export function parseLocalFileReference(href?: string | null, options: LocalFile
 export function localFilePathFromMarkdownHref(href?: string | null, options: LocalFileLinkOptions = {}): string | null {
   return parseLocalFileReference(href, options)?.path ?? null;
 }
+
+/** A known work-dir root, normalized for boundary comparison; null when unset. */
+function knownWorkDirRoot(value: string | null | undefined): string | null {
+  if (!value || !value.startsWith("/")) return null;
+  return value.length > 1 ? value.replace(/\/+$/, "") : value;
+}
+
+/**
+ * Work-directory root for a file tab, derived from the path being opened.
+ *
+ * The chat bubble builds an absolute path from its own work dir, while the
+ * trace note list sends `workDir: null` (todo 4719). Both then reached
+ * `makeFileTab` with a work dir that does not contain the file, so the viewer
+ * resolved `pages/*.md` against the wrong root and every existence check 404'd.
+ * The one tab entry point therefore picks the most specific known root that
+ * actually contains an absolute path. Roots match on a segment boundary, so
+ * `/ws/pref` never claims `/ws/prefix/a.md`. A relative path keeps the caller's
+ * value untouched, and when no root contains the path that value is preserved
+ * instead of being invented.
+ */
+export function fileTabWorkDir(
+  path: string,
+  callerWorkDir: string | null,
+  chatWorkDir: string | null,
+  defaultWorkDir: string | null,
+): string | null {
+  if (!path.startsWith("/")) return callerWorkDir;
+  let best: string | null = null;
+  for (const candidate of [callerWorkDir, chatWorkDir, defaultWorkDir]) {
+    const root = knownWorkDirRoot(candidate);
+    if (!root) continue;
+    if (path !== root && !path.startsWith(`${root}/`)) continue;
+    if (best === null || root.length > best.length) best = root;
+  }
+  return best ?? callerWorkDir;
+}

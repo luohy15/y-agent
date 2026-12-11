@@ -77,6 +77,7 @@ import {
   type OrdinaryFileTab,
   type TabHistoryMap,
 } from "./utils/fileWorkspace";
+import { fileTabWorkDir } from "./utils/localFileLinks";
 import {
   DEFAULT_VIEW_SELECTION,
   parseViewSelection,
@@ -644,7 +645,17 @@ export default function App() {
   ) => {
     touchWorkspace();
     markViewSelectionLocal("centre");
-    const tab = makeFileTab(path, vmName, workDir);
+    // Single tab entry point for every ordinary open (chat bubble, trace note
+    // list, Files panel). The caller's work dir can be the chat's project root
+    // while the file lives in the workspace, and `file.open` from the trace note
+    // list passes null; derive the most specific known root instead of trusting
+    // it, so the viewer resolves `pages/*.md` against the root that contains it
+    // (todo 4719).
+    const tab = makeFileTab(
+      path,
+      vmName,
+      fileTabWorkDir(path, workDir, effectiveWorkDir ?? null, defaultWorkDir ?? null),
+    );
     const { snapshot: next, history: nextHistory } = openOrdinaryWorkspaceTabWithHistory(
       {
         openTabs: openFilesRef.current,
@@ -666,7 +677,7 @@ export default function App() {
     }
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("ordinary-file"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface]);
+  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir]);
 
   const openOrdinaryFile = useCallback((
     path: string,
