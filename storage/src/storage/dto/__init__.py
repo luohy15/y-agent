@@ -5,6 +5,12 @@ from storage.dto.bot import (
     DEFAULT_OPENROUTER_CONFIG,
     effective_openrouter_config,
     _throughput_enabled,
+    normalize_openrouter_config,
+    provider_prefs,
+    service_tier_pref,
+    strip_nitro,
+    routing_pinned,
+    dsh_openrouter_routing,
 )
 from storage.dto.vm import VmConfig
 from storage.dto.chat import ContentPart, Message, Chat, trailing_user_messages
@@ -24,6 +30,8 @@ from storage.dto.english_word import EnglishWord
 __all__ = [
     "BotConfig", "DEFAULT_OPENROUTER_CONFIG",
     "effective_openrouter_config", "_throughput_enabled",
+    "normalize_openrouter_config", "provider_prefs", "service_tier_pref",
+    "strip_nitro", "routing_pinned", "dsh_openrouter_routing",
     "VmConfig",
     "ContentPart", "Message", "Chat", "trailing_user_messages",
     "TodoHistoryEntry", "Todo",

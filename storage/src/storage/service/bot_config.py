@@ -16,8 +16,17 @@ def get_config(user_id: int, name: str = "default") -> Optional[BotConfig]:
 
 
 def add_config(user_id: int, config: BotConfig) -> BotConfig:
-    from storage.dto.bot import has_relay_only_entry, normalize_backends, subscription_tiers_of
+    from storage.dto.bot import (
+        has_relay_only_entry,
+        normalize_backends,
+        normalize_openrouter_config,
+        subscription_tiers_of,
+    )
 
+    # One strict funnel for the provider/service_tier routing row (todo 4752):
+    # a malformed shape raises here and the bot write path turns it into a 422,
+    # so no launch ever reads an unvalidated row it must guess at.
+    config.openrouter_config = normalize_openrouter_config(config.openrouter_config)
     stored, preferred, base_url, model = normalize_backends(
         config.backends, backend=config.backend, api_type=config.api_type,
         base_url=config.base_url, model=config.model,

@@ -41,9 +41,20 @@
  *    provider accepts that shape at all five levels. Without the config, or
  *    with an invalid effort, the request body is left untouched.
  *
- * Everything else, including the model and the provider route, passes through
- * unchanged. An older host that renders no plugin config (todo 4598 contract)
- * gets the todo-4583 normalization alone.
+ * 5. Provider routing and service tier (todo 4752). The adapter sends no
+ *    `provider` object and no top-level `service_tier`, so a bot cannot pin
+ *    its endpoint pool or ask for priority capacity. When the host renders
+ *    `config.provider_prefs` (JSON text of `{order|only|ignore|allow_fallbacks|
+ *    sort|require_parameters}`) and/or `config.service_tier` (a JSON string),
+ *    every Messages
+ *    POST instead carries `provider` and `payload.service_tier`. Each field is
+ *    validated on its own: an invalid one is skipped and the rest of the body
+ *    is still rewritten.
+ *
+ * Everything else, including the model, passes through unchanged. An older
+ * host that renders no plugin config (todo 4598 contract) gets the todo-4583
+ * normalization alone. Items 4 and 5 share one body read: the request body is
+ * read once and left as the caller's init when nothing is valid.
  *
  * This file is staged beside the launch patch on the execution node by
  * `agent.dsh_overrides`, which sources its bytes from the `agent` module's
@@ -65,6 +76,13 @@ const MESSAGES_PATH = '/v1/messages'
 const SESSION_HEADER = 'x-session-id'
 const ADAPTIVE_THINKING = 'adaptive'
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+const PROVIDER_LIST_KEYS = ['order', 'only', 'ignore']
+const PROVIDER_BOOL_KEYS = ['allow_fallbacks', 'require_parameters']
+const PROVIDER_SORTS = new Set(['price', 'throughput', 'latency'])
+const SERVICE_TIERS = new Set(['default', 'flex', 'priority', 'fast', 'ultrafast'])
+const MAX_PROVIDER_SLUGS = 16
+const MAX_PROVIDER_SLUG_LENGTH = 64
+const PROVIDER_SLUG = /^[a-z0-9][a-z0-9._-]*(\/[a-z0-9][a-z0-9._-]*)*$/u
 const NULL_COUNTERS = [
   [/"cache_read_input_tokens"\s*:\s*null/gu, '"cache_read_input_tokens":0'],
   [/"cache_creation_input_tokens"\s*:\s*null/gu, '"cache_creation_input_tokens":0'],
@@ -131,18 +149,64 @@ function parseJsonObject(text) {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
 }
 
+/** A plugin-config JSON string parsed into a value, or null when absent/bad. */
+function parseConfigJson(value) {
+  if (typeof value !== 'string' || value === '') return null
+  try {
+    return JSON.parse(value)
+  } catch {
+    return null
+  }
+}
+
+/** A provider-slug list the host's own validator would accept. */
+function isProviderSlugList(value) {
+  return Array.isArray(value) && value.length > 0 && value.length <= MAX_PROVIDER_SLUGS
+    && value.every((slug) => typeof slug === 'string'
+      && slug.length <= MAX_PROVIDER_SLUG_LENGTH && PROVIDER_SLUG.test(slug))
+}
+
 /**
- * The request init whose Messages body thinks adaptively at `effort`, or the
- * init unchanged when the config is absent/invalid or the body is not a JSON
- * object this plugin can rewrite (a stream body is left alone).
- *
- * `fetch` reads the body from the init when it has one and from the Request
- * otherwise; a Request body is read on a clone so the original stays usable.
- * The framing headers that stop matching the rewritten bytes are dropped, and
- * fetch recomputes them for the string body.
+ * The `provider` object this plugin may write, or null when nothing usable.
+ * The host renders an already-normalized object; this re-checks it so a stale
+ * or hand-edited config can never put an unknown field on the wire.
  */
-function withThinking(input, init, thinking, effort) {
-  if (thinking !== ADAPTIVE_THINKING || !EFFORT_LEVELS.has(effort)) return Promise.resolve(init)
+function sanitizeProviderPrefs(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const clean = {}
+  for (const key of PROVIDER_LIST_KEYS) {
+    if (isProviderSlugList(value[key])) clean[key] = value[key]
+  }
+  for (const key of PROVIDER_BOOL_KEYS) {
+    if (typeof value[key] === 'boolean') clean[key] = value[key]
+  }
+  if (PROVIDER_SORTS.has(value.sort)) clean.sort = value.sort
+  return Object.keys(clean).length > 0 ? clean : null
+}
+
+/** The top-level service tier this plugin may write, or null. */
+function sanitizeServiceTier(value) {
+  return typeof value === 'string' && SERVICE_TIERS.has(value) ? value : null
+}
+
+/**
+ * The request init whose Messages body carries the thinking policy, the
+ * provider prefs and/or the service tier, or the init unchanged when none of
+ * them is valid or the body is not a JSON object this plugin can rewrite (a
+ * stream body is left alone).
+ *
+ * The body is read once and every valid part is applied in that same pass;
+ * with nothing valid the caller's init is returned untouched. `fetch` reads
+ * the body from the init when it has one and from the Request otherwise; a
+ * Request body is read on a clone so the original stays usable. The framing
+ * headers that stop matching the rewritten bytes are dropped, and fetch
+ * recomputes them for the string body.
+ */
+function withBodyPolicy(input, init, policy) {
+  const thinkingOn = policy.thinking === ADAPTIVE_THINKING && EFFORT_LEVELS.has(policy.effort)
+  const provider = policy.provider
+  const serviceTier = policy.serviceTier
+  if (!thinkingOn && provider === null && serviceTier === null) return Promise.resolve(init)
   const base = { ...(init ?? {}) }
   const readBody = async () => {
     if (base.body !== undefined && base.body !== null) return base.body
@@ -157,11 +221,15 @@ function withThinking(input, init, thinking, effort) {
     if (typeof body !== 'string') return init
     const payload = parseJsonObject(body)
     if (payload === null) return init
-    payload.thinking = { type: ADAPTIVE_THINKING }
-    const outputConfig = payload.output_config !== null && typeof payload.output_config === 'object'
-      ? payload.output_config
-      : {}
-    payload.output_config = { ...outputConfig, effort }
+    if (thinkingOn) {
+      payload.thinking = { type: ADAPTIVE_THINKING }
+      const outputConfig = payload.output_config !== null && typeof payload.output_config === 'object'
+        ? payload.output_config
+        : {}
+      payload.output_config = { ...outputConfig, effort: policy.effort }
+    }
+    if (provider !== null) payload.provider = provider
+    if (serviceTier !== null) payload.service_tier = serviceTier
     const headerBase = base.headers !== undefined
       ? base.headers
       : input instanceof Request ? input.headers : undefined
@@ -256,13 +324,17 @@ export function apply(ctx, config = {}) {
   const costFile = typeof settings.cost_file === 'string' ? settings.cost_file : ''
   const thinking = typeof settings.thinking === 'string' ? settings.thinking : ''
   const effort = typeof settings.effort === 'string' ? settings.effort : ''
+  const provider = sanitizeProviderPrefs(parseConfigJson(settings.provider_prefs))
+  const serviceTier = sanitizeServiceTier(parseConfigJson(settings.service_tier))
   const original = globalThis.fetch
   if (typeof original !== 'function') return
   const wrapped = async (input, init) => {
     const onMount = isMessagesMount(targetUrl(input))
     let requestInit = init
     if (onMount && requestMethod(input, init) === 'POST') {
-      requestInit = await withThinking(input, requestInit, thinking, effort)
+      requestInit = await withBodyPolicy(input, requestInit, {
+        thinking, effort, provider, serviceTier,
+      })
     }
     const response = await original(input, onMount && sessionId !== ''
       ? withSessionHeader(input, requestInit, sessionId)
