@@ -273,17 +273,30 @@ the only aggregation input.
 
 ### Exclusion list, floor, review deadline and audit
 
-The bot module owns the write surface (`y bot provider status|exclude|clear`,
-plus `GET /provider`, `POST /provider/exclude`, `POST /provider/clear` in the
-module API). Its write target is the OpenRouter preset referenced by the bot's
-model string, not the bot row: the bot module refuses the retired bot-row field
-with a 422 (todo 4762) and the `bot_config.openrouter_config` column itself is
-dropped. A bot whose model string pins no `@preset/<slug>` is refused because
-there is no routing object to edit.
-`dry-run` returns the composed plan without writing.
-`status` reports the current ignore list, the catalog's provider families and
-the audit rows, and a catalog pull failure degrades to `catalog.status =
-unavailable` instead of failing the status read.
+The bot module owns the read (`y bot provider status` and `GET /provider`) and
+keeps the retired write routes mounted (`y bot provider exclude|clear`,
+`POST /provider/exclude`, `POST /provider/clear`) so an older caller reaches a
+refusal instead of a missing route. The write target, when it exists, is the
+OpenRouter preset referenced by the bot's model string, never the bot row: the
+`bot_config.openrouter_config` column is dropped (todo 4762). There is no write
+path to the preset yet (S4 waits for the provider-attributed data), so both
+write routes refuse with a 409 that names the preset and write nothing,
+`--dry-run` included. A bot whose model string pins no `@preset/<slug>` is
+refused with a message that asks for the pin first, because there is no routing
+object to edit.
+
+`status` reads the ignore list from the preset the model string pins
+(`GET /api/v1/presets/{slug}`, the same management-key read as
+`y bot preset check`): the preset's state, version, own `config.model` and
+`provider.ignore`, plus the kept provider families from the catalog minus that
+list. Failures fail closed as facts: a preset that could not be read
+(`unchecked`, `missing`, `auth_error`, `unavailable`, ...) or a bad pointer
+reports the ignore list and the kept count as unknown instead of empty, a model
+string with no preset says explicitly that routing is not preset-managed, and a
+catalog pull failure degrades to `catalog.status = unavailable` instead of
+failing the status read. The `bot_provider_audit` rows and the 14-day review
+deadline are shown as the history of the retired row writes that S4 reuses, not
+as a list the module maintains.
 
 The provider set comes from the public endpoints catalog
 (`/api/v1/models/<model>/endpoints`, module-level 10-minute cache); endpoint
@@ -294,15 +307,17 @@ provider families must remain after exclusion (`--keep`, floor 3); a
 closed when the catalog is unavailable, because it will not write a guessed
 provider set.
 
-Every apply records a `bot_provider_audit` row (append-only: bot name, action,
-model, providers before/after, catalog size, kept count, floor, `review_due_on`
-14 days out, note) and the migration `bot/migration/001_bot_provider_audit.sql`
-creates the table additively. `clear` restores `providers_before` from the first
-exclude in the current series (an earlier clear closes a series) and refuses
-with 409 if the bot's list changed outside the module; it is the one-line
-rollback. No update or delete exists on the audit table. `--recommended` shells
-out to `y usage provider --review --json`; its candidates are proposals and a
-named `exclude` is still required.
+Once the S4 write path exists, `dry-run` will return the composed plan without
+writing and every apply will record a `bot_provider_audit` row (append-only:
+bot name, action, model, providers before/after, catalog size, kept count,
+floor, `review_due_on` 14 days out, note); the migration
+`bot/migration/001_bot_provider_audit.sql` creates that table additively.
+`clear` will restore `providers_before` from the first exclude in the current
+series (an earlier clear closes a series) and refuse with 409 if the bot's list
+changed outside the module; it is the one-line rollback. No update or delete
+exists on the audit table. `--recommended` shells out to
+`y usage provider --review --json`; its candidates are proposals, it writes
+nothing, and a named apply is still required.
 
 Enabling an exclusion on a production bot is the owner's explicit action. The
 module never applies one on its own, and no default routing changes: the preset
