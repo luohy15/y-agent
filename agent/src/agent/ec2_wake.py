@@ -20,6 +20,21 @@ from storage.repository import pipeline_lock
 IDLE_THRESHOLD_SECONDS = 60
 STOP_LOCK_SECONDS = 960
 
+# A scheduled `vm_command` routine holds this lock for its whole run so the
+# idle-stop sweep never hibernates the node under it. It covers the 180s
+# command timeout in storage.service.routine plus one minute of slack.
+ROUTINE_LOCK_TTL_SECONDS = 240
+
+
+def routine_lock_action(vm_config: VmConfig, routine_id: str) -> str:
+    """Per-instance routine lock. Idle-stop scans the matching prefix."""
+    return f"node-routine:{vm_config.ec2_region}:{vm_config.ec2_instance_id}:{routine_id}"
+
+
+def routine_lock_prefix(vm_config: VmConfig) -> str:
+    return f"node-routine:{vm_config.ec2_region}:{vm_config.ec2_instance_id}:"
+
+
 # EC2 calls run in a thread their caller cannot cancel (ssh_exec's prelude,
 # the usage-limit sweep's sleep-state probe), so the transport carries its own
 # bound (todo 3226). botocore defaults to a 60s read timeout with up to five
@@ -201,7 +216,9 @@ def _probe_ssh(vm_config: VmConfig, timeout: float) -> bool:
 
 
 def request_wake_or_probe(
-    vm_config: VmConfig, probe_timeout: float = _NOWAIT_PROBE_TIMEOUT_SECONDS
+    vm_config: VmConfig,
+    probe_timeout: float = _NOWAIT_PROBE_TIMEOUT_SECONDS,
+    activity: bool = True,
 ) -> bool:
     """Non-blocking counterpart of ensure_and_touch_vm (todo 3777).
 
@@ -211,7 +228,7 @@ def request_wake_or_probe(
     response), a running VM that fails one bounded SSH probe is left to boot,
     and an in-flight blocking prelude is never joined. Never sleeps or waits.
     """
-    if not prepare_runtime(vm_config, wait=False):
+    if not prepare_runtime(vm_config, wait=False, activity=activity):
         return False
     if not (vm_config.vm_name and vm_config.vm_name.startswith("ssh:")):
         return True
@@ -287,7 +304,7 @@ def clear_prelude_state(instance_id: str | None = None) -> None:
         _CONFIRMED_UP.pop(instance_id, None)
 
 
-def _run_prelude(vm_config: VmConfig) -> None:
+def _run_prelude(vm_config: VmConfig, activity: bool) -> None:
     if ensure_vm_running(vm_config):
         touch_last_up(vm_config)
         if vm_config.last_up:
@@ -295,8 +312,16 @@ def _run_prelude(vm_config: VmConfig) -> None:
                 _CONFIRMED_UP[_vm_key(vm_config)] = vm_config.last_up
 
 
-def prepare_runtime(vm_config, *, wait=True):
-    vm_service.touch_activity(vm_config)
+def prepare_runtime(vm_config, *, wait=True, activity=True):
+    """Clear the way for a wake/command.
+
+    `activity=False` (a scheduled routine, todo 4754) skips the
+    `last_active_at` write: scheduling is not user activity and must not keep
+    a node awake. Everything else (stop-lock wait, stop-requested staleness)
+    is unchanged.
+    """
+    if activity:
+        vm_service.touch_activity(vm_config)
     if not vm_config.id or not vm_config.ec2_instance_id or not vm_config.ec2_region:
         return True
     action = vm_service.idle_stop_action(vm_config)
@@ -322,14 +347,14 @@ def prepare_runtime(vm_config, *, wait=True):
     return True
 
 
-def ensure_and_touch_vm(vm_config: VmConfig) -> None:
+def ensure_and_touch_vm(vm_config: VmConfig, activity: bool = True) -> None:
     """Ensure the EC2 VM is running and update last_up timestamp.
 
     Concurrent callers for the same VM join one in-flight prelude (describe,
     SSH readiness, last_up write). last_up is still written on the whole
     stale branch, as it was before this change.
     """
-    prepare_runtime(vm_config)
+    prepare_runtime(vm_config, activity=activity)
     if not (vm_config.vm_name and vm_config.vm_name.startswith("ssh:")):
         return
     if not vm_config.ec2_instance_id or not vm_config.ec2_region:
@@ -365,11 +390,11 @@ def ensure_and_touch_vm(vm_config: VmConfig) -> None:
             if confirmed and not _is_stale(confirmed):
                 vm_config.last_up = confirmed
                 return
-        _run_prelude(vm_config)
+        _run_prelude(vm_config, activity)
         return
 
     try:
-        _run_prelude(vm_config)
+        _run_prelude(vm_config, activity)
         flight["last_up"] = vm_config.last_up
     except Exception as exc:
         flight["error"] = exc

@@ -22,6 +22,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Fixed
 
+- **Scheduled routines no longer keep the host awake (4754)**: a `vm_command` routine runs with `activity=False`, so it stops renewing `vm_config.last_active_at`; a ten-minute disk-space monitor was the reason the default host could not hibernate since 2026-11-26. `routine.wake_vm` (new, `y routine add|update --wake/--no-wake`, default TRUE = today's behaviour) makes such a routine skip a stopped node and record `skipped: node asleep` instead of starting it. A routine command holds a per-instance `node-routine:` lock for its run plus a minute and refuses while the idle-stop lock is live; the five-minute sweep holds its lock and refuses while any routine lock on that instance is live, so neither cuts the other in half. The sweep also runs a new optional `vm_config.idle_guard` argv over SSH on the probe connection: exit 0 means the host has no work of its own, anything else yields `guard_busy` and blocks hibernation (fail closed, dry run included). Apply `migration/4754_routine_wake_vm.sql` (additive: `routine.wake_vm`, `vm_config.idle_guard`) before deploying.
+
 ### Removed
 
 ## [0.5.38] - 2026-12-13

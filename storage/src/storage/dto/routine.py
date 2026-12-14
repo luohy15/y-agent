@@ -19,6 +19,7 @@ class Routine:
     action: str = "chat"
     command: Optional[List[str]] = None
     vm_name: Optional[str] = None
+    wake_vm: bool = True
     last_run_at: Optional[str] = None
     last_run_status: Optional[str] = None
     last_chat_id: Optional[str] = None
@@ -45,6 +46,7 @@ class Routine:
             action=data.get('action', 'chat'),
             command=data.get('command'),
             vm_name=data.get('vm_name'),
+            wake_vm=data.get('wake_vm', True),
             last_run_at=data.get('last_run_at'),
             last_run_status=data.get('last_run_status'),
             last_chat_id=data.get('last_chat_id'),
@@ -62,6 +64,7 @@ class Routine:
             'message': self.message,
             'enabled': self.enabled,
             'action': self.action,
+            'wake_vm': self.wake_vm,
         }
         if self.description is not None:
             result['description'] = self.description

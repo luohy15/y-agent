@@ -12,6 +12,22 @@ non-EC2 alias on its own owner's EC2 anchor shares the anchor wake path.
 An alias with no wake path, conflicting identity, unsupported platform,
 unknown activity or failed probe prevents a stop.
 
+A scheduled `vm_command` routine is not user activity: it never renews
+`last_active_at`, so a frequent monitor cannot keep a node awake. Each routine
+command holds `node-routine:<region>:<instance>:<routine_id>` for its run plus a
+minute, and refuses to start while the idle-stop lock is live. The sweep holds
+the idle-stop lock and refuses while any `node-routine:` lock on that instance
+is live, so a command is never hibernated mid-run and never starts under a
+stop. A routine created with `wake_vm=false` skips a stopped node instead of
+starting it and records `skipped: node asleep`; `wake_vm=true` (the default)
+keeps the previous behaviour.
+
+`vm_config.idle_guard` is an optional argv list executed over SSH on the same
+connection as the connection probe, with the node's own login, under a 5s
+timeout. Exit 0 confirms the host has no work of its own; a non-zero status, a
+timeout or an error yields `guard_busy` and blocks hibernation. A dry run
+executes the guard too.
+
 The worker requires 900 seconds of inactivity, no running SQL chat or DynamoDB
 process on the target or through the anchor, and no other established SSH
 session. It locks the physical instance, probes without waking, and rechecks
@@ -30,7 +46,9 @@ anchor wake. A failed probe never authorizes hibernation.
 ## Rollout and acceptance
 
 1. Have the maintainer apply `migration/4407_vm_idle_stop.sql` before the new
-   ORM runs. Grant the worker describe access and `ec2:StopInstances` only for
+   ORM runs, and `migration/4754_routine_wake_vm.sql` (additive:
+   `routine.wake_vm`, `vm_config.idle_guard`) before deploying the routine and
+   sweep changes. Grant the worker describe access and `ec2:StopInstances` only for
    the enrolled instance ARNs. Confirm wake principals can start those nodes.
 2. Require `HibernationOptions.Configured=true` and guest swap/resume configured
    for the actual memory size. Verify `/swap` is active after boot and the

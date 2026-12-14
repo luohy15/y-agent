@@ -46,6 +46,7 @@ class CreateRoutineRequest(RoutineRoleRequest):
     action: str = "chat"
     command: Optional[List[str]] = None
     vm_name: Optional[str] = None
+    wake_vm: bool = True
 
 
 class UpdateRoutineRequest(RoutineRoleRequest):
@@ -62,6 +63,7 @@ class UpdateRoutineRequest(RoutineRoleRequest):
     action: Optional[str] = None
     command: Optional[List[str]] = None
     vm_name: Optional[str] = None
+    wake_vm: Optional[bool] = None
 
 
 class RoutineIdRequest(BaseModel):
@@ -123,6 +125,7 @@ async def create_routine(req: CreateRoutineRequest, request: Request):
             action=req.action,
             command=req.command,
             vm_name=req.vm_name,
+            wake_vm=req.wake_vm,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e

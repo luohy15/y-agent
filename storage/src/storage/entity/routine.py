@@ -30,6 +30,9 @@ class RoutineEntity(Base, BaseEntity):
     # vm_command payload — argv list (never a shell string; see run_vm_command)
     command = Column(JSON().with_variant(JSONB, "postgresql"), nullable=True)
     vm_name = Column(String, nullable=True)
+    # FALSE means the routine only runs while the node is already awake; a
+    # stopped node is skipped instead of started (todo 4754).
+    wake_vm = Column(Boolean, nullable=False, server_default=text("true"), default=True)
 
     # pre-fire guard — dotted path to a (user_id: int) -> bool callable
     guard = Column(String, nullable=True)

@@ -67,6 +67,7 @@ async def ssh_exec(
     timeout: float = 30,
     check: bool = False,
     wake: bool | str = True,
+    activity: bool = True,
 ) -> str:
     # Off the loop: this prelude can do a boto3 describe/start, an SSH-ready
     # poll, and a DB write, and running it inline blocked the caller's event
@@ -75,7 +76,7 @@ async def ssh_exec(
     # wall clock is bounded in agent.ec2_wake, not here: a cancelled caller
     # abandons this thread and only the operation itself can end it.
     if wake and wake != "nowait":
-        await _offload(ensure_and_touch_vm, vm_config)
+        await _offload(ensure_and_touch_vm, vm_config, activity)
     user, host, port = _parse_ssh_target(vm_config.vm_name)
     key = paramiko.Ed25519Key.from_private_key(io.StringIO(vm_config.api_token))
 

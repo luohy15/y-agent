@@ -1,5 +1,5 @@
 from dataclasses import dataclass, asdict
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 @dataclass
 class VmConfig:
@@ -16,6 +16,7 @@ class VmConfig:
     enabled: bool = True
     auth_mode: Optional[str] = None  # NULL means relay
     last_active_at: Optional[int] = None
+    idle_guard: Optional[List[str]] = None  # argv; NULL means no guard
 
     @classmethod
     def from_dict(cls, data: Dict) -> 'VmConfig':

@@ -12,6 +12,8 @@ from storage.role import legacy_topic_to_role
 @click.option('--message', default=None, help="Message body to dispatch when fired (required for --action chat)")
 @click.option('--command', default=None, help="Shell command to run on the VM, shlex-split to argv (required for --action vm-command)")
 @click.option('--vm-name', default=None, help='VM to run --command on (--action vm-command only); default VM if omitted')
+@click.option('--wake/--no-wake', 'wake_vm', default=True, show_default=True,
+              help='Allow --action vm-command to start a hibernated node. --no-wake skips it instead.')
 @click.option('--target-role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
 @click.option('--target-topic', '--topic', 'target_topic', default=None, hidden=True)
 @click.option('--skill', 'target_skill', default=None, help='Target skill (anonymous dispatch)')
@@ -20,7 +22,7 @@ from storage.role import legacy_topic_to_role
 @click.option('--desc', 'description', default=None, help='Description')
 @click.option('--guard', default=None, help='Pre-fire guard (module:func dotted path)')
 @click.option('--disabled', is_flag=True, default=False, help='Create in disabled state')
-def routine_add(name, schedule, action, message, command, vm_name, target_role, target_topic, target_skill, work_dir, backend, description, guard, disabled):
+def routine_add(name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, backend, description, guard, disabled):
     """Add a new routine."""
     action = action.replace('-', '_')
     if action == 'chat' and not message:
@@ -33,6 +35,7 @@ def routine_add(name, schedule, action, message, command, vm_name, target_role, 
         "schedule": schedule,
         "action": action,
         "enabled": not disabled,
+        "wake_vm": wake_vm,
     }
     if message is not None:
         body["message"] = message

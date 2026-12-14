@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
-from typing import Optional
+from typing import List, Optional
 
 from storage.entity.dto import VmConfig
 from storage.service import vm_config as vm_service
@@ -26,6 +26,9 @@ class VmConfigRequest(BaseModel):
     enabled: Optional[bool] = None
     # None means omitted: keep the stored mode. A new row defaults to relay.
     auth_mode: Optional[str] = None
+    # None means omitted: keep the stored guard. An explicit empty list clears
+    # it (todo 4754).
+    idle_guard: Optional[List[str]] = None
 
 
 def _node_dict(config: VmConfig) -> dict:
@@ -47,6 +50,7 @@ def _node_dict(config: VmConfig) -> dict:
         "ec2_region": config.ec2_region,
         "last_up": config.last_up,
         "last_active_at": config.last_active_at,
+        "idle_guard": config.idle_guard,
     }
 
 
@@ -71,6 +75,7 @@ async def set_vm_config(req: VmConfigRequest, request: Request):
         namespace=req.namespace,
         enabled=True if req.enabled is None else req.enabled,
         auth_mode=req.auth_mode,
+        idle_guard=req.idle_guard,
     )
     if name == vm_service.DEFAULT_NODE:
         # The default node is the orchestrator and is managed by the existing
@@ -79,6 +84,8 @@ async def set_vm_config(req: VmConfigRequest, request: Request):
         existing = vm_service.get_config(user_id, name)
         if req.api_token is None:
             config.api_token = existing.api_token if existing else ""
+        if "idle_guard" not in req.model_fields_set:
+            config.idle_guard = existing.idle_guard if existing else None
         try:
             vm_service.preserve_ec2(config, existing, req.model_fields_set)
             vm_service.assign_auth_mode(config, existing, provided=req.auth_mode is not None)
@@ -97,6 +104,7 @@ async def set_vm_config(req: VmConfigRequest, request: Request):
             enabled_provided=req.enabled is not None,
             ec2_fields=req.model_fields_set,
             auth_mode_provided=req.auth_mode is not None,
+            idle_guard_provided="idle_guard" in req.model_fields_set,
         )
     except vm_service.NodeProtected as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

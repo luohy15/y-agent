@@ -117,6 +117,28 @@ def is_locked(action: str, ttl_seconds: int = 840) -> bool:
         return locked_at >= cutoff
 
 
+def any_locked(prefix: str, ttl_seconds: int = 840) -> bool:
+    """Return True if any live lock row's action starts with `prefix`.
+
+    Used by the idle-stop sweep with the `node-routine:` prefix (todo 4754): a
+    scheduled command in flight must not be hibernated under. A DB error reads
+    as busy, so the stop is suppressed rather than taken on an incomplete view.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=ttl_seconds)
+    try:
+        with get_db() as session:
+            rows = session.query(PipelineLockEntity.locked_at).filter(
+                PipelineLockEntity.action.startswith(prefix, autoescape=True)
+            ).all()
+    except Exception:
+        return True
+    for (locked_at,) in rows:
+        parsed = _parse_iso8601(locked_at)
+        if parsed is not None and parsed >= cutoff:
+            return True
+    return False
+
+
 def try_acquire_exclusive_lock(action: str, ttl_seconds: int) -> bool:
     """Atomically acquire a lock. Concurrent callers cannot both succeed.
 

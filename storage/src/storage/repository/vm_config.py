@@ -22,6 +22,7 @@ def _entity_to_dto(entity: VmConfigEntity) -> VmConfig:
         namespace=entity.namespace,
         enabled=True if entity.enabled is None else bool(entity.enabled),
         auth_mode=entity.auth_mode,
+        idle_guard=entity.idle_guard,
     )
 
 
@@ -38,6 +39,7 @@ def _dto_to_entity_fields(config: VmConfig) -> dict:
         namespace=config.namespace,
         enabled=config.enabled,
         auth_mode=config.auth_mode,
+        idle_guard=config.idle_guard,
     )
 
 

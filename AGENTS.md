@@ -77,8 +77,13 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
 
 - **Idle-stop (todo 4407)**: the scheduled worker groups SSH endpoints across
   owners. `vm_config.last_active_at` is runtime activity, not the `last_up`
-  readiness cache. Apply `migration/4407_vm_idle_stop.sql` before deployment;
-  see `docs/prd/vm-wake-lifecycle.md` for hibernation prerequisites and rollout.
+  readiness cache; a scheduled `vm_command` routine never renews it, so a
+  monitor cannot keep a node awake (todo 4754). A routine's `wake_vm` decides
+  whether a stopped node is started or skipped, and `vm_config.idle_guard` is an
+  argv guard the sweep runs over SSH before hibernating (exit 0 = no own work).
+  Apply `migration/4407_vm_idle_stop.sql` and `migration/4754_routine_wake_vm.sql`
+  before deployment; see `docs/prd/vm-wake-lifecycle.md` for hibernation
+  prerequisites and rollout.
 
 - **Bounded-job retirement (todo 4204)**: the former Codex browser-job API, CLI,
   runner and storage code are removed, and the UI-only Machine module's authoring

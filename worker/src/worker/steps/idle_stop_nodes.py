@@ -7,10 +7,20 @@ from datetime import datetime, timezone
 from loguru import logger
 
 from agent.chat_target import _parse_address, _connect
-from agent.ec2_wake import STOP_LOCK_SECONDS, _ec2_client
+from agent.ec2_wake import (
+    ROUTINE_LOCK_TTL_SECONDS,
+    STOP_LOCK_SECONDS,
+    _ec2_client,
+    routine_lock_prefix,
+)
+from agent.tools.ssh_exec import _shell_quote
 from storage.repository import pipeline_lock, vm_config
 from storage.service.vm_config import idle_stop_action, normalize_node_name
 from worker.process_manager import get_running_processes
+
+# A node-local guard (vm_config.idle_guard) answers "does this host still have
+# its own work?" with its exit status. Any other outcome is unknown.
+GUARD_TIMEOUT_SECONDS = 5
 
 
 def _endpoint(node):
@@ -60,7 +70,13 @@ def _snapshot():
 
 
 def _probe(rows, owner, node):
-    """Count established sshd connections; exactly one must be our own probe."""
+    """Decide whether the node is quiet enough to hibernate.
+
+    One SSH session answers both questions: exactly one established sshd
+    connection exists (our own probe), and the node-local `idle_guard` argv,
+    when configured, exits 0. Returns "free" only when both hold; a busy or
+    unknown answer never authorizes a stop.
+    """
     anchor = next(config for uid, config in rows if uid == owner and config.name == "default")
     user, host, port = _parse_address(node.vm_name)
     outer = client = None
@@ -73,7 +89,11 @@ def _probe(rows, owner, node):
         client = _connect(host, port, user, node.api_token or anchor.api_token, sock=channel)
         _, stdout, _ = client.exec_command(f"ss -Htn state established '( sport = :{port} )'", timeout=5)
         lines = stdout.readlines()
-        return stdout.channel.recv_exit_status() == 0 and len(lines) == 1
+        if stdout.channel.recv_exit_status() != 0 or len(lines) != 1:
+            return "ssh_busy_or_unknown"
+        if node.idle_guard and not _run_guard(client, node.idle_guard):
+            return "guard_busy"
+        return "free"
     finally:
         if client:
             client.close()
@@ -81,11 +101,48 @@ def _probe(rows, owner, node):
             outer.close()
 
 
+def _run_guard(client, argv):
+    """Run the guard argv on the same connection, bounded by GUARD_TIMEOUT_SECONDS.
+
+    A channel timeout alone does not bound `recv_exit_status()`: paramiko waits
+    on an exit-status event that carries no timeout, and a guard whose output
+    fills the channel window stalls forever unless stdout is read. So this
+    opens one session, drains stdout as it arrives, and gives up at the
+    deadline by closing the channel. True only on a clean exit 0; a timeout
+    reads as guard_busy and never blocks the sweep.
+    """
+    channel = None
+    try:
+        deadline = time.monotonic() + GUARD_TIMEOUT_SECONDS
+        channel = client.get_transport().open_session()
+        channel.settimeout(GUARD_TIMEOUT_SECONDS)
+        channel.exec_command(" ".join(_shell_quote(part) for part in argv))
+        while time.monotonic() < deadline:
+            if channel.recv_ready():
+                channel.recv(65536)  # drain; the guard's output is not used
+            elif channel.exit_status_ready():
+                while channel.recv_ready():
+                    channel.recv(65536)
+                return channel.recv_exit_status() == 0
+            else:
+                time.sleep(0.05)
+        logger.info("idle-stop guard timed out after {}s", GUARD_TIMEOUT_SECONDS)
+        return False
+    except Exception as exc:
+        logger.info("idle-stop guard failed: {}", exc)
+        return False
+    finally:
+        if channel is not None:
+            channel.close()
+
+
 def _consider(rows, owner, node, endpoint, dry_run):
     action = idle_stop_action(node)
     if not pipeline_lock.try_acquire_exclusive_lock(action, STOP_LOCK_SECONDS):
         return "locked"
     try:
+        if pipeline_lock.any_locked(routine_lock_prefix(node), ROUTINE_LOCK_TTL_SECONDS):
+            return "routine_running"
         ec2 = _ec2_client(node.ec2_region)
         ids = [node.ec2_instance_id]
         instance = ec2.describe_instances(InstanceIds=ids)["Reservations"][0]["Instances"][0]
@@ -95,8 +152,9 @@ def _consider(rows, owner, node, endpoint, dry_run):
             return "already_stopped"
         if instance["State"]["Name"] != "running" or not instance["HibernationOptions"]["Configured"]:
             return "not_running_or_not_configured"
-        if not _probe(rows, owner, node):
-            return "ssh_busy_or_unknown"
+        probe = _probe(rows, owner, node)
+        if probe != "free":
+            return probe
         current, decisions = _snapshot()
         members = {(uid, config.id, config.name, config.ec2_region, config.ec2_instance_id, config.vm_name)
                    for uid, config in rows if _endpoint(config) == endpoint}

@@ -120,8 +120,22 @@ def get_config(user_id: int, name: str = "default") -> Optional[VmConfig]:
     return vm_repo.get_config(user_id, name)
 
 
+def validate_idle_guard(value: Optional[list]) -> Optional[list]:
+    """The idle-stop guard is an argv list, never a shell string (todo 4754).
+
+    An empty list is how an explicit clear arrives, so it is stored NULL: the
+    sweep then runs no guard instead of an empty command.
+    """
+    if value is None or value == [] or value == "":
+        return None
+    if not isinstance(value, list) or not all(isinstance(part, str) and part for part in value):
+        raise InvalidNode("idle_guard must be a list of argv strings")
+    return list(value)
+
+
 def set_config(user_id: int, config: VmConfig) -> VmConfig:
     config.namespace = validate_node_namespace(config.namespace)
+    config.idle_guard = validate_idle_guard(config.idle_guard)
     return vm_repo.set_config(user_id, config)
 
 
@@ -140,6 +154,7 @@ def assign_auth_mode(config: VmConfig, existing: Optional[VmConfig], *, provided
 
 def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
              enabled_provided: bool = True, auth_mode_provided: bool = False,
+             idle_guard_provided: bool = True,
              ec2_fields=("ec2_instance_id", "ec2_region")) -> VmConfig:
     """Create or update a non-default node.
 
@@ -147,6 +162,8 @@ def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
     update that leaves the key out keeps the stored one. An omitted `enabled`
     keeps the stored value, so `y node add` does not re-enable a disabled node.
     An omitted `auth_mode` keeps the stored value; a new row defaults to relay.
+    An omitted `idle_guard` keeps the stored one; an explicit empty list clears
+    it (todo 4754).
     """
     canonical = validate_node_name(normalize_node_name(config.name))
     if canonical == DEFAULT_NODE:
@@ -163,6 +180,8 @@ def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
     if not enabled_provided:
         config.enabled = existing.enabled if existing else True
     assign_auth_mode(config, existing, provided=auth_mode_provided)
+    if not idle_guard_provided:
+        config.idle_guard = existing.idle_guard if existing else None
     return set_config(user_id, config)
 
 

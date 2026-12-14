@@ -24,6 +24,7 @@ VALID_ACTIONS = ("chat", "vm_command")
 
 # Headroom for one command plus a cold EC2 wake inside the admin Lambda's 300s
 # ceiling (A8); see pages/decision-3020-module-system-vm-command-timeout.md.
+# Keep agent.ec2_wake.ROUTINE_LOCK_TTL_SECONDS above this value plus a minute.
 VM_COMMAND_TIMEOUT = 180
 
 # last_run_status is a free-form column read by `y routine get`/`list`; keep a
@@ -96,6 +97,7 @@ def add_routine(
     action: str = "chat",
     command: Optional[List[str]] = None,
     vm_name: Optional[str] = None,
+    wake_vm: bool = True,
 ) -> Routine:
     validate_role(target_role)
     _validate_routine_payload(action, message, command)
@@ -115,6 +117,7 @@ def add_routine(
         action=action,
         command=command,
         vm_name=vm_name,
+        wake_vm=wake_vm,
     )
     return routine_repo.save_routine(user_id, routine)
 
@@ -267,11 +270,51 @@ def _run_coro_sync(coro):
         return pool.submit(asyncio.run, coro).result()
 
 
-async def _run_vm_command_for_routine(user_id: int, vm_name: Optional[str], command: List[str], timeout: float) -> str:
+async def _run_vm_command_for_routine(
+    user_id: int,
+    vm_name: Optional[str],
+    command: List[str],
+    timeout: float,
+    wake: bool = True,
+) -> str:
     from agent.module_host import request_owner, run_vm_command
 
     with request_owner(user_id):
-        return await run_vm_command(user_id, vm_name, command, timeout=timeout)
+        return await run_vm_command(
+            user_id, vm_name, command, timeout=timeout, wake=wake, activity=False
+        )
+
+
+def _run_routine_command(user_id: int, routine: Routine) -> str:
+    """Run the command and translate its outcome into a last_run_status."""
+    from agent.module_host import ModuleVmAsleepError
+
+    try:
+        _run_coro_sync(
+            _run_vm_command_for_routine(
+                user_id, routine.vm_name, routine.command, VM_COMMAND_TIMEOUT,
+                wake=routine.wake_vm,
+            )
+        )
+        return "ok"
+    except ModuleVmAsleepError:
+        return "skipped: node asleep"
+    except Exception as e:
+        first_line = str(e).splitlines()[0] if str(e) else e.__class__.__name__
+        logger.warning(
+            "[fire_routine] vm_command routine={} failed: {}", routine.routine_id, e
+        )
+        return f"error: {first_line}"[:MAX_STATUS_LEN]
+
+
+def _routine_node_config(user_id: int, routine: Routine):
+    """The node row a routine command contends for, or None without EC2 identity."""
+    from storage.service import vm_config as vm_service
+
+    config = vm_service.get_config(user_id, vm_service.normalize_node_name(routine.vm_name))
+    if config is None or not config.ec2_region or not config.ec2_instance_id:
+        return None
+    return config
 
 
 def _fire_vm_command_routine(user_id: int, routine: Routine) -> str:
@@ -281,18 +324,39 @@ def _fire_vm_command_routine(user_id: int, routine: Routine) -> str:
     timeout is a normal outcome for a command run here — it is stamped into
     last_run_status rather than raised past the caller, unlike a 'chat'
     dispatch failure.
+
+    Scheduled work is not user activity (todo 4754): the command runs with
+    `activity=False`, so it no longer renews `vm_config.last_active_at` and
+    cannot keep the node awake. `wake_vm=False` skips a stopped node instead of
+    starting it. Two cross-checked locks keep a routine command and the
+    idle-stop sweep from overlapping: this path holds a `node-routine:` lock and
+    refuses while the idle-stop lock is live; the sweep holds its own lock and
+    refuses while any `node-routine:` lock on that instance is live.
     """
+    from agent import ec2_wake
+    from storage.repository import pipeline_lock
+    from storage.service import vm_config as vm_service
+
+    config = _routine_node_config(user_id, routine)
+    lock_action = ec2_wake.routine_lock_action(config, routine.routine_id) if config else None
+    acquired = False
+    status = None
     try:
-        _run_coro_sync(
-            _run_vm_command_for_routine(user_id, routine.vm_name, routine.command, VM_COMMAND_TIMEOUT)
-        )
-        status = "ok"
-    except Exception as e:
-        first_line = str(e).splitlines()[0] if str(e) else e.__class__.__name__
-        status = f"error: {first_line}"[:MAX_STATUS_LEN]
-        logger.warning(
-            "[fire_routine] vm_command routine={} failed: {}", routine.routine_id, e
-        )
+        if lock_action:
+            acquired = pipeline_lock.try_acquire_exclusive_lock(
+                lock_action, ec2_wake.ROUTINE_LOCK_TTL_SECONDS
+            )
+            if not acquired:
+                status = "skipped: routine busy"
+        if status is None and config and pipeline_lock.is_locked(
+            vm_service.idle_stop_action(config), ec2_wake.STOP_LOCK_SECONDS
+        ):
+            status = "skipped: idle-stop busy"
+        if status is None:
+            status = _run_routine_command(user_id, routine)
+    finally:
+        if acquired:
+            pipeline_lock.release_lock(lock_action)
 
     routine.last_run_at = get_utc_iso8601_timestamp()
     routine.last_run_status = status

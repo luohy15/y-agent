@@ -14,6 +14,8 @@ from storage.role import legacy_topic_to_role
 @click.option('--message', default=None, help='New message body')
 @click.option('--command', default=None, help='New shell command to run on the VM, shlex-split to argv (--action vm-command)')
 @click.option('--vm-name', default=None, help='New VM to run --command on (--action vm-command only)')
+@click.option('--wake/--no-wake', 'wake_vm', default=None,
+              help='Allow --action vm-command to start a hibernated node. --no-wake skips it instead.')
 @click.option('--target-role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
 @click.option('--target-topic', '--topic', 'target_topic', default=None, hidden=True)
 @click.option('--skill', 'target_skill', default=None, help='New target skill')
@@ -21,7 +23,7 @@ from storage.role import legacy_topic_to_role
 @click.option('--backend', default=None, type=click.Choice(['claude_code']), help='New agent backend')
 @click.option('--desc', 'description', default=None, help='New description')
 @click.option('--guard', default=None, help="Pre-fire guard (module:func dotted path); pass '' to detach")
-def routine_update(routine_id, name, schedule, action, message, command, vm_name, target_role, target_topic, target_skill, work_dir, backend, description, guard):
+def routine_update(routine_id, name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, backend, description, guard):
     """Update a routine."""
     body = {"routine_id": routine_id}
     if name is not None:
@@ -36,6 +38,8 @@ def routine_update(routine_id, name, schedule, action, message, command, vm_name
         body["command"] = shlex.split(command)
     if vm_name is not None:
         body["vm_name"] = vm_name
+    if wake_vm is not None:
+        body["wake_vm"] = wake_vm
     if target_topic is not None:
         click.echo("warning: --target-topic/--topic is deprecated; use --target-role or --skill", err=True)
         if target_role is None:

@@ -23,6 +23,7 @@ async def execute_vm_command(
     work_dir: Optional[str] = None,
     check: bool = False,
     wake: bool | str = True,
+    activity: bool = True,
 ) -> str:
     """Execute argv using a resolved VM config.
 
@@ -34,7 +35,9 @@ async def execute_vm_command(
     according to their own ownership rules before reaching this primitive.
     `wake=False` skips `ensure_and_touch_vm` so a caller that already refused a
     stopped VM does not pay the unbounded cold-boot prelude; `wake="nowait"`
-    skips it too (the caller already probed).
+    skips it too (the caller already probed). `activity=False` keeps the call
+    from renewing `vm_config.last_active_at`: a scheduled routine is not user
+    activity and must not hold the node awake (todo 4754).
     """
     if not _is_default_node(vm_config):
         from agent.config import VmConfigError
@@ -65,6 +68,7 @@ async def execute_vm_command(
         timeout=timeout,
         check=check,
         wake=wake,
+        activity=activity,
     )
 
 
@@ -77,6 +81,7 @@ async def run_vm_command(
     stdin: Optional[str] = None,
     check: bool = False,
     wake: bool | str = True,
+    activity: bool = True,
 ) -> str:
     """Resolve a user's VM then execute an argv command on it.
 
@@ -94,4 +99,5 @@ async def run_vm_command(
         work_dir=work_dir,
         check=check,
         wake=wake,
+        activity=activity,
     )

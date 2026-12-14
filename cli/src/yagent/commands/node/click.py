@@ -1,5 +1,6 @@
 import json
 import re
+import shlex
 from pathlib import Path
 
 import click
@@ -78,8 +79,11 @@ def node_show(name):
               help='How claude authenticates on this node. Omit to keep the stored mode.')
 @click.option('--ec2-instance-id', help='EC2 instance ID. Omit to preserve.')
 @click.option('--ec2-region', help='EC2 region. Omit to preserve.')
+@click.option('--idle-guard', default=None,
+              help='Command run over SSH before hibernation; exit 0 means the node has no work of '
+                   'its own. shlex-split to argv. Omit to preserve, pass "" to clear.')
 def node_add(name, host, user, port, platform, namespace, key_file, inherit_key, work_dir, auth_mode,
-             ec2_instance_id, ec2_region):
+             ec2_instance_id, ec2_region, idle_guard):
     """Create or update a non-default node. No deploy is needed."""
     if key_file and inherit_key:
         raise click.UsageError('choose --key-file or --inherit-key, not both')
@@ -99,6 +103,8 @@ def node_add(name, host, user, port, platform, namespace, key_file, inherit_key,
         payload['ec2_instance_id'] = ec2_instance_id
     if ec2_region is not None:
         payload['ec2_region'] = ec2_region
+    if idle_guard is not None:
+        payload['idle_guard'] = shlex.split(idle_guard)
     if key_file:
         payload['api_token'] = key_file.read_text()
     node = api_request('POST', '/api/vm-config', json=payload).json()

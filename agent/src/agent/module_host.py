@@ -393,6 +393,7 @@ async def run_vm_command(
     work_dir: Optional[str] = None,
     stdin: Optional[str] = None,
     wake: bool | str = True,
+    activity: bool = True,
 ) -> str:
     """Run argv on the authenticated owner's default VM (local when no api_token).
 
@@ -416,6 +417,8 @@ async def run_vm_command(
     stopped is started once, one that is running gets a single short SSH probe,
     and any not-ready outcome (including exceeding the 1s wall-clock budget)
     raises ModuleVmWakingError (retry_after seconds) instead of waiting.
+    `activity=False` (todo 4754) skips the `vm_config.last_active_at` renewal:
+    a scheduled routine is not user activity and must not hold the node awake.
     """
     if not argv:
         raise ValueError("argv must be a non-empty list")
@@ -454,7 +457,8 @@ async def run_vm_command(
         # timeouts, but the caller is answered within the budget regardless.
         try:
             ready = await asyncio.wait_for(
-                _offload(request_wake_or_probe, vm_config), NOWAIT_BUDGET_SECONDS
+                _offload(request_wake_or_probe, vm_config, activity=activity),
+                NOWAIT_BUDGET_SECONDS,
             )
         except asyncio.TimeoutError:
             ready = False
@@ -475,6 +479,7 @@ async def run_vm_command(
         work_dir=work_dir,
         check=True,
         wake=wake,
+        activity=activity,
     )
 
 
