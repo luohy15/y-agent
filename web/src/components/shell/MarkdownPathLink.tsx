@@ -22,12 +22,15 @@
 // `onOpenChat` / `verifyChat` are the chat counterparts of `open` / `verify`,
 // and the click/keyboard/hover/copy behavior stays this one implementation. A
 // chat target without an open callback or a passing verifier stays plain text,
-// so no `chat://` href ever reaches the DOM.
+// so no `chat://` href ever reaches the DOM. Inline code also carries the id
+// itself: when the plugin's marker never arrives the leaf re-derives it from the
+// raw span (todo 4730 fix), and `chatId={null}` is the caller's explicit "do not
+// derive" for a fenced block or link text.
 import { createContext, useContext, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { CopyButton } from "../chat/messageChrome";
 import { useI18n } from "../../i18n";
 import type { LocalFileReference } from "../../utils/localFileLinks";
-import { isChatId, parseChatHref } from "../../utils/chatLinks";
+import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
 
 /** Marks the `<code>` elements rendered inside a fenced block. A fenced block
  * may have no language class (` ``` `), so the class alone cannot tell inline
@@ -38,6 +41,22 @@ const FencedCodeContext = createContext(false);
  * scanned for paths. */
 export function MarkdownFencedBlock({ children }: { children?: ReactNode }) {
   return <FencedCodeContext.Provider value={true}>{children}</FencedCodeContext.Provider>;
+}
+
+/** Marks the `<code>` elements rendered inside a link's text (todo 4730 fix).
+ * Same shape as `MarkdownFencedBlock`: the leaf cannot see its parent, so the
+ * caller that owns an anchor states the nesting rule. Inline code inside link
+ * text keeps the parent's click target: deriving a chat id there would nest a
+ * second link inside the anchor, which is the exclusion the remark plugin
+ * already applies by not scanning link subtrees. */
+const LinkTextContext = createContext(false);
+
+/** Wrap the children of a Markdown anchor so an inline-code chat id inside it
+ * stays plain text. `MarkdownPathAnchor` already applies this to the anchors it
+ * renders itself (`chat://` ids, file targets, pass-through hrefs), so a caller
+ * only needs it around anchors it renders outside this leaf. */
+export function MarkdownLinkText({ children }: { children?: ReactNode }) {
+  return <LinkTextContext.Provider value={true}>{children}</LinkTextContext.Provider>;
 }
 
 export type MarkdownPathResolver = (
@@ -128,8 +147,13 @@ export interface MarkdownPathCodeProps {
   verify?: MarkdownPathVerifier;
   /** Recognised chat id from the remark plugin (`data-chat-id`). Takes
    * precedence over the file resolver; verified and opened through
-   * `verifyChat` / `onOpenChat` (contract v41, todo 4730). */
-  chatId?: string;
+   * `verifyChat` / `onOpenChat` (contract v41, todo 4730).
+   *
+   * Three states (todo 4730 fix): a string is the caller's id, `null` means the
+   * caller says "not a chat id here" (no derivation), and `undefined` means the
+   * marker never arrived, so the leaf re-derives it from `raw` with the same
+   * rule the remark plugin uses. */
+  chatId?: string | null;
   onOpenChat?: (chatId: string) => void;
   verifyChat?: MarkdownChatVerifier;
   /** Inline paths copy their resolved target from a hover/focus affordance. The
@@ -160,11 +184,22 @@ export function MarkdownPathCode({
 }: MarkdownPathCodeProps) {
   const { t } = useI18n();
   const fenced = useContext(FencedCodeContext);
+  const insideLink = useContext(LinkTextContext);
   // react-markdown's ExtraProps carries the mdast node; it is not a DOM prop.
   // The remark plugin's `data-chat-id` marker is leaf input only: never let it
   // reach the DOM, in the linked or the fallback state (todo 4730 round 2).
   const { node: _node, "data-chat-id": _chatIdMarker, ...domProps } = rest ?? {};
-  const chatTarget = !fenced && !className && chatId && isChatId(chatId) ? chatId : null;
+  const chatTarget = useMemo(() => {
+    if (fenced || className || insideLink) return null;
+    if (chatId === null) return null;
+    if (chatId !== undefined) return isChatId(chatId) ? chatId : null;
+    // No marker: re-derive from the span's own text. The marker is a delivery
+    // detail (mdast `hProperties` -> DOM prop -> caller), and any segment of
+    // that chain can drop it; the rule itself is cheap and lives in one place,
+    // so a dropped marker degrades to the same recognition instead of plain
+    // text (todo 4730 fix).
+    return chatIdFromInlineCode(raw);
+  }, [fenced, className, insideLink, chatId, raw]);
   const chatUsable = useVerifiedTargetKey(chatTarget, chatTarget ?? "", verifyChat);
   const target = useMemo(() => {
     if (chatTarget || fenced || className || !resolver || !open) return null;
@@ -300,7 +335,7 @@ export function MarkdownPathAnchor({
           }}
           onKeyDown={(event) => openOnKey(event, () => onOpenChat(chatId))}
         >
-          {children}
+          <MarkdownLinkText>{children}</MarkdownLinkText>
         </a>
         <CopyButton text={chatId} label={t("chat.copyChatId")} className={COPY_OVERLAY_CLASSES} />
       </span>
@@ -308,7 +343,7 @@ export function MarkdownPathAnchor({
   }
 
   if (!target || !open) {
-    return <a href={href} {...anchorProps}>{children}</a>;
+    return <a href={href} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
   }
   if (!usable) {
     // A verifier rejected the target (missing or outside the workspace): keep
@@ -326,7 +361,7 @@ export function MarkdownPathAnchor({
         open(target);
       }}
     >
-      {children}
+      <MarkdownLinkText>{children}</MarkdownLinkText>
     </a>
   );
 }

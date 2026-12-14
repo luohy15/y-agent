@@ -13,7 +13,7 @@ import { parseChatHref } from "../../utils/chatLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
-import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
+import { MarkdownFencedBlock, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -337,9 +337,9 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
               if (parseChatHref(rawHref)) return <MarkdownPathAnchor href={rawHref} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
               const fileRef = resolveFileReference?.(rawHref);
               if (fileRef && onOpenFile) {
-                return <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}>{children}</a>;
+                return <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
               }
-              return <a href={href} {...anchorProps}>{children}</a>;
+              return <a href={href} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
             },
             code({ children, className, ...codeProps }: { children?: ReactNode; className?: string; [key: string]: unknown }) {
               // The remark plugin marks a recognised inline-code chat id with

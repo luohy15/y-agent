@@ -5,7 +5,8 @@
 //
 // - an inline-code span whose whole text is exactly such an id
 //   (`` `f74409` ``) or carries a `chat:` / `chat id:` / `chat_id:` / `#`
-//   prefix (`` `chat:f74409` ``), or
+//   prefix, with or without the colon (`` `chat:f74409` ``, `` `chat f74409` ``),
+//   or
 // - prose of the form `chat f74409` / `chat_id: f74409` / `会话 f74409`.
 //
 // Wrapping the id in inline code is the author's explicit reference marker, so
@@ -40,9 +41,14 @@ export function parseChatHref(href?: string | null): string | null {
   return isChatId(id) ? id : null;
 }
 
+/** Zero-width padding a copied id can carry (space, ZWNJ, ZWJ, BOM). Stripped
+ * before matching so a span that picked one up still resolves (todo 4730). */
+const ZERO_WIDTH_RE = /[\u200b-\u200d\ufeff]/g;
+
 /** Prefix carried by the inline-code span itself. Uppercase hex is rejected by
- * `isChatId`, so `chat:F74409` stays plain text. */
-const CHAT_CODE_PREFIX_RE = /^(?:chat(?:\s+id)?|chat_id|会话)\s*[:：]\s*([0-9a-f]{6})$|^#([0-9a-f]{6})$/i;
+ * `isChatId`, so `chat:F74409` stays plain text; the separator is optional so
+ * the span keeps the same keyword forms as prose (`chat f74409`). */
+const CHAT_CODE_PREFIX_RE = /^(?:chat(?:\s+id)?|chat_id|会话)\s*[:：]?\s*([0-9a-f]{6})$|^#([0-9a-f]{6})$/i;
 
 /** `chat:f74409` / `chat id: f74409` / `#f74409` → `f74409`. A bare id is not
  * this form; the caller accepts it directly as an exact inline-code id. */
@@ -53,6 +59,20 @@ export function parseChatCodeReference(raw: string): string | null {
   if (!match) return null;
   const id = match[1] ?? match[2] ?? "";
   return isChatId(id) ? id : null;
+}
+
+/** The one inline-code rule (todo 4730): the whole span is a chat id, either
+ * bare (`` `f74409` ``) or with the same keyword prefix prose accepts
+ * (`` `chat f74409` ``). Zero-width padding is removed first. The remark plugin
+ * and the shared leaf both call this, so the rule exists once: the plugin marks
+ * a span, and a leaf whose marker went missing re-derives the same answer from
+ * the raw text. Fenced blocks and link text are the caller's gate, not this
+ * function's. */
+export function chatIdFromInlineCode(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const text = raw.replace(ZERO_WIDTH_RE, "").trim();
+  if (!text) return null;
+  return parseChatCodeReference(text) ?? (isChatId(text) ? text : null);
 }
 
 /** Prose form. The leading `(^|[^A-Za-z0-9_])` guard and the trailing

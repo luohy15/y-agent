@@ -8,7 +8,7 @@
 // - Prose becomes a `chat://<id>` link; `MarkdownPathAnchor` owns that branch.
 // - Fenced code (`code`), link text (`link` / `linkReference`) and raw html are
 //   never scanned, so ids inside a block or a link stay plain text.
-import { isChatId, parseChatCodeReference, splitChatReferences } from "./chatLinks";
+import { chatIdFromInlineCode, splitChatReferences } from "./chatLinks";
 
 interface MdastNode {
   type: string;
@@ -22,14 +22,6 @@ interface MdastNode {
  * inline code (inline code is matched itself, not recursed into). */
 const NEVER_SCAN = new Set(["code", "link", "linkReference", "image", "imageReference", "html", "inlineCode"]);
 
-function inlineCodeChatId(node: MdastNode): string | null {
-  if (typeof node.value !== "string") return null;
-  const prefixed = parseChatCodeReference(node.value);
-  if (prefixed) return prefixed;
-  const trimmed = node.value.trim();
-  return isChatId(trimmed) ? trimmed : null;
-}
-
 function chatLinkNode(id: string): MdastNode {
   return { type: "link", url: `chat://${id}`, children: [{ type: "text", value: id }] };
 }
@@ -39,7 +31,7 @@ function walk(parent: MdastNode): void {
   const output: MdastNode[] = [];
   for (const child of parent.children) {
     if (child.type === "inlineCode") {
-      const id = inlineCodeChatId(child);
+      const id = chatIdFromInlineCode(child.value);
       if (id) {
         child.data = { ...(child.data ?? {}), hProperties: { ...(child.data?.hProperties ?? {}), "data-chat-id": id } };
       }

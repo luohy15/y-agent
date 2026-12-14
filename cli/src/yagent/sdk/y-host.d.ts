@@ -551,10 +551,15 @@ declare module "@y/host" {
   // and Markdown-link paths render through it in the chat bubble and the
   // markdown preview; resolution and the open action stay caller-supplied, so a
   // module can add existence validation without its own copy of the
-  // click/keyboard/hover/copy behavior. A chat id reaches it as `chatId`
-  // (marked inline code) or as a `chat://<id>` href, and becomes clickable only
-  // when both `onOpenChat` and `verifyChat` are present and the verification
-  // passes; every other case keeps plain text (no unverified link can render).
+  // click/keyboard/hover/copy behavior. A chat id reaches it as `chatId`, as a
+  // `chat://<id>` href, or from the inline code's own text: when the remark
+  // marker never arrives the leaf re-derives the id with the plugin's rule, so
+  // `chatId: undefined` means "not marked" and `chatId: null` means the caller
+  // forbids it (link text, a surface without chat access). It becomes clickable
+  // only when both `onOpenChat` and `verifyChat` are present and the
+  // verification passes; every other case keeps plain text (no unverified link
+  // can render). A leaf-rendered anchor also marks its own children as link
+  // text, so an inline code inside it stays plain.
   export type MarkdownPathResolver = (
     raw?: string | null,
     options?: { allowRelative?: boolean },
@@ -571,7 +576,8 @@ declare module "@y/host" {
     resolver?: MarkdownPathResolver;
     open?: (target: LocalFileReference) => void;
     verify?: MarkdownPathVerifier;
-    chatId?: string;
+    /** Recognised chat id; `null` = do not derive one here (todo 4730). */
+    chatId?: string | null;
     onOpenChat?: (chatId: string) => void;
     verifyChat?: MarkdownChatVerifier;
     copyable?: boolean;
