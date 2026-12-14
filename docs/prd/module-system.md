@@ -688,9 +688,22 @@ opener files use, keyed `link:<link_id>`: one click takes over the italic
 preview slot, a second pins it, and both the open tab and its preview state
 survive reload through the workspace payload. A payload without a link id (an
 older module build, or a row that only knows its activity id) keeps the legacy
-path: latch the `link` intent, then open `ui:link`. No new `@y/host` export or
-contract version is involved; the detail mount keeps the existing
-`detailContext` channel (contract v8).
+path: latch the `link` intent, then open `ui:link`; that intent is set after
+the tab opens, so the aggregate tab still shows the one record. No new
+`@y/host` export or contract version is involved; the detail mount keeps the
+existing `detailContext` channel (contract v8).
+
+The aggregate `ui:link` tab is the link browser list, not a record view. The
+host latches `{ kind: "link-list" }` whenever it opens that tab, so every entry
+point (sidebar icon, Modules row, "open full view", the mobile bar, and a
+restored tab) shows the full-width searchable, sortable list. Nothing reads or
+writes the legacy `selectedLink*` localStorage keys any more: a reload no
+longer restores a selection on the aggregate tab, and a restored `ui:link` tab
+is the list. Record tabs are the durable per-record form. The list's sort order
+is server-owned: `GET /api/link/list` accepts `order=asc|desc` (default
+`desc`) for the plain library list, while a feed/source list keeps its X-thread
+grouping; the module persists the choice and the host supplies the
+`link.panel.*` labels.
 
 The tab label is the title the payload carried (whitespace-collapsed, capped at
 64 characters with an ellipsis), else the link id. Two open tabs whose labels
@@ -702,11 +715,9 @@ paints titles before the server workspace read; the URL rides along as a ctrl+P
 search keyword.
 
 The detail mount receives `{ linkId, activityId, contentKey, active, title, url }`
-as `detailContext`, which a module prefers over its own latched intent. A
-restored `ui:link` tab is migrated once into `link:<id>` from the legacy
-`selectedLink*` keys, and dropped when those carry no link id. Record tabs are
-dropped with the usual dead-tab fallback when the `link` module is disabled or
-unpublished.
+as `detailContext`, which a module prefers over its own latched intent. Record
+tabs are dropped with the usual dead-tab fallback when the `link` module is
+disabled or unpublished.
 
 ### The host surface: a kernel, not a data layer
 

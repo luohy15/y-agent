@@ -43,6 +43,7 @@ def list_links(
     query: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    order: str = "desc",
     link_ids: Optional[List[str]] = None,
     activity_ids: Optional[List[str]] = None,
     downloaded: Optional[bool] = None,
@@ -121,7 +122,12 @@ def list_links(
                 LinkActivityEntity.id.desc(),
             )
         else:
-            q = q.order_by(LinkActivityEntity.timestamp.desc())
+            # Only the plain library list honors `order`; a feed/source list
+            # keeps its X-thread grouping (todo 4774 D6).
+            if order == "asc":
+                q = q.order_by(LinkActivityEntity.timestamp.asc())
+            else:
+                q = q.order_by(LinkActivityEntity.timestamp.desc())
         # Fetch extra rows to account for dedup filtering
         q = q.offset(offset)
         results: List[LinkActivity] = []

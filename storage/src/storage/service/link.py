@@ -118,6 +118,7 @@ def list_links(
     query: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    order: str = "desc",
     link_ids: Optional[List[str]] = None,
     activity_ids: Optional[List[str]] = None,
     downloaded: Optional[bool] = None,
@@ -138,6 +139,7 @@ def list_links(
     return link_repo.list_links(
         user_id, query=query,
         limit=limit, offset=offset, link_ids=link_ids,
+        order=order,
         activity_ids=activity_ids, downloaded=downloaded,
         source_feed_id=source_feed_id,
         source=source,

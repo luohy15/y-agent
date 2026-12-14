@@ -19,7 +19,7 @@ import TerminalView from "./components/TerminalView";
 import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { handleEnglishOpen } from "./utils/englishNavigate";
-import { handleLinkOpen, storedLinkTabTarget, type LinkTabTarget } from "./utils/linkNavigate";
+import { handleLinkOpen, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
 import { navigateTag, type TagResultItem } from "./utils/tagNavigate";
 import {
@@ -646,30 +646,12 @@ export default function App() {
       isPersistableTab,
     );
     workspaceReconciledRef.current = true;
-    // Todo 4774 D2: a restored aggregate `ui:link` tab migrates once into a
-    // `link:<id>` record tab when the legacy selection still carries a link id,
-    // and is dropped otherwise.
-    const legacy = artifactTabKey("link");
-    let snapshot = result.snapshot;
-    let migratedMeta: LinkTabMeta | null = null;
-    if (snapshot.openTabs.includes(legacy)) {
-      const target = storedLinkTabTarget();
-      const replacement = target ? linkTabKey(target.linkId) : null;
-      const openTabs = replacement && !snapshot.openTabs.includes(replacement)
-        ? snapshot.openTabs.map((key) => (key === legacy ? replacement : key))
-        : snapshot.openTabs.filter((key) => key !== legacy);
-      snapshot = {
-        ...snapshot,
-        openTabs,
-        active: snapshot.active === legacy ? (replacement ?? openTabs[0] ?? null) : snapshot.active,
-        preview: snapshot.preview === legacy ? replacement : snapshot.preview,
-      };
-      if (target) migratedMeta = linkTabMetaFromTarget(target);
-    }
+    // A restored aggregate `ui:link` tab is the link list (todo 4774 D2); the
+    // per-record form is a `link:<id>` tab, so nothing is migrated here.
+    const snapshot = result.snapshot;
     const meta = capLinkTabMeta({ ...(result.source === "server"
       ? linkTabMetaFromPayload(fileWorkspacePref.serverValue)
       : linkTabMeta) });
-    if (migratedMeta) meta[linkTabKey(migratedMeta.id)] = migratedMeta;
     const payload = serializeFileWorkspace(
       snapshot,
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
@@ -685,7 +667,6 @@ export default function App() {
       setFileTabs(snapshot.files);
       setLinkTabMeta(meta);
     } else if (result.shouldPersist) {
-      if (migratedMeta) setLinkTabMeta(meta);
       fileWorkspacePref.setValue(payload);
     }
     setWorkspaceVisible(true);
@@ -745,6 +726,13 @@ export default function App() {
     const p = path.replace(/^\.\//, "");
     // Ordinary files are host tabs; the aggregate ui:file tab is never opened.
     if (p === FILE_AGGREGATE_TAB) return;
+    // Todo 4774 D3: `ui:link` is the link browser list. Every entry point
+    // (sidebar icon, Modules row, "open full view", mobile bar, a restored
+    // tab) reaches it through here, so this is the one place that latches the
+    // list intent; a record open latches its detail intent after this call.
+    if (p === artifactTabKey("link")) {
+      setArtifactIntent("link", { kind: "link-list", nonce: Date.now() } satisfies LinkListIntent);
+    }
     setOpenFiles((files) => applyHostWorkspaceOpen(files, p) ?? files);
     setActiveFile(p);
     // Pin preview if this file is the current preview (opened via non-preview action)

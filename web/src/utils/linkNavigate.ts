@@ -1,23 +1,25 @@
-// Host-side navigation into the Link module (todo 3708 A2).
-// One live authority: a latched `{ kind: "link", activityId, linkId,
-// contentKey, nonce }` intent. Both module surfaces consume it; the three
-// `selectedLink*` keys stay the reload fallback (existing legacy behavior).
+// Host-side navigation into the Link module (todo 3708 A2, todo 4774).
+// One live authority: a latched intent. `link` means "show this one record";
+// `link-list` means "show the link list" (the aggregate `ui:link` tab).
 // Todo 4774: a payload carrying a `linkId` opens a record tab (`link:<id>`,
-// `utils/linkTab.ts`) instead of the aggregate `ui:link` tab; the legacy latch
-// stays only for payloads without a link id (older module build, entity links).
+// `utils/linkTab.ts`); any other payload keeps the aggregate tab but still
+// shows that one record through the detail intent. The module no longer falls
+// back to a localStorage selection, so nothing is written there.
 import { artifactTabKey } from "../host/artifacts";
 import { setArtifactIntent } from "../host/intents";
 import { linkTabKey, parseLinkTab } from "./linkTab";
-
-export const SELECTED_LINK_ID_KEY = "selectedLinkId";
-export const SELECTED_LINK_LINK_ID_KEY = "selectedLinkLinkId";
-export const SELECTED_LINK_CONTENT_KEY_KEY = "selectedLinkContentKey";
 
 export interface LinkIntent {
   kind: "link";
   activityId: string | null;
   linkId: string | null;
   contentKey: string | null;
+  nonce: number;
+}
+
+/** Focus intent for the link browser list (todo 4774 D3). */
+export interface LinkListIntent {
+  kind: "link-list";
   nonce: number;
 }
 
@@ -76,21 +78,17 @@ export function linkTabTargetFromPayload(payload: LinkPayload): LinkTabTarget | 
   };
 }
 
-/** Persist the three reload-fallback keys, latch the intent, then open `ui:link`. */
+/** Latch this record's detail intent, then open the aggregate `ui:link` tab.
+ * Order is the semantics (todo 4774 D3): opening the tab first latches the
+ * `link-list` intent, and the detail intent set afterwards is what a payload
+ * without a link id shows. */
 export function openLink(
   payload: LinkPayload,
   handleOpenFile: (path: string) => void,
 ): void {
   const { activityId, linkId, contentKey } = payload;
   if (!activityId && !linkId) return;
-  try {
-    if (activityId) localStorage.setItem(SELECTED_LINK_ID_KEY, activityId);
-    else localStorage.removeItem(SELECTED_LINK_ID_KEY);
-    if (linkId) localStorage.setItem(SELECTED_LINK_LINK_ID_KEY, linkId);
-    else localStorage.removeItem(SELECTED_LINK_LINK_ID_KEY);
-    if (contentKey) localStorage.setItem(SELECTED_LINK_CONTENT_KEY_KEY, contentKey);
-    else localStorage.removeItem(SELECTED_LINK_CONTENT_KEY_KEY);
-  } catch { /* private mode / quota — the latched intent still navigates */ }
+  handleOpenFile(artifactTabKey("link"));
   setArtifactIntent("link", {
     kind: "link",
     activityId,
@@ -98,25 +96,6 @@ export function openLink(
     contentKey,
     nonce: Date.now(),
   } satisfies LinkIntent);
-  handleOpenFile(artifactTabKey("link"));
-}
-
-/** The last legacy `ui:link` selection, as a record-tab target (todo 4774 D2
- * restore migration). Null when that legacy surface had no link id. */
-export function storedLinkTabTarget(): LinkTabTarget | null {
-  try {
-    const linkId = localStorage.getItem(SELECTED_LINK_LINK_ID_KEY)?.trim() ?? "";
-    if (!linkId) return null;
-    const activityId = localStorage.getItem(SELECTED_LINK_ID_KEY)?.trim() ?? "";
-    const contentKey = localStorage.getItem(SELECTED_LINK_CONTENT_KEY_KEY)?.trim() ?? "";
-    return linkTabTargetFromPayload({
-      activityId: activityId || null,
-      linkId,
-      contentKey: contentKey || null,
-    });
-  } catch {
-    return null;
-  }
 }
 
 /** `link.open` body. Invalid payloads are ignored; the tab is not opened.

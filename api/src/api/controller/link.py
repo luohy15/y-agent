@@ -1,7 +1,7 @@
 import asyncio
 import os
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -190,6 +190,7 @@ async def list_links(
     query: Optional[str] = Query(None),
     limit: int = Query(50),
     offset: int = Query(0),
+    order: Literal["asc", "desc"] = Query("desc"),
     todo_id: Optional[str] = Query(None),
     entity_id: Optional[str] = Query(None),
     downloaded: Optional[bool] = Query(None),
@@ -222,6 +223,7 @@ async def list_links(
     links = link_service.list_links(
         user_id, query=query,
         limit=limit, offset=offset, activity_ids=activity_ids,
+        order=order,
         downloaded=downloaded,
         source_feed_id=source_feed_id,
         source=source,
