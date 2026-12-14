@@ -24,6 +24,12 @@ def utc_to_local(utc_str: str) -> str:
     return local_dt.strftime("%Y-%m-%d %H:%M")
 
 
+def ms_to_local(ms) -> str:
+    """Convert epoch milliseconds to a local datetime string."""
+    dt = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+    return dt.astimezone(_get_configured_tz()).strftime("%Y-%m-%d %H:%M")
+
+
 def utc_to_tz(utc_str: str, tz_name: str) -> str:
     """Convert UTC ISO 8601 string to a wall-clock string in tz_name."""
     from dateutil import tz as dateutil_tz

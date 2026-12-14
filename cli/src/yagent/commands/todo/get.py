@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import click
 import httpx
 from .sla_text import sla_label
-from yagent.time_util import utc_to_local
+from yagent.time_util import ms_to_local, utc_to_local
 from yagent.api_client import api_request
 from yagent.commands.todo.wakeup_text import release_slot_label, wakeup_label
 
@@ -36,6 +36,58 @@ def _incoming_share_id(todo_id: str) -> str:
         if (row.get("share_id") or "").strip() == token or (row.get("global_id") or "").strip() == token:
             return (row.get("share_id") or "").strip()
     return ""
+
+
+_SIZE_UNITS = ("B", "KB", "MB", "GB", "TB")
+
+
+def _size_label(size_bytes):
+    """Human-readable size for an associated path: `48 KB`, `1.2 MB`."""
+    if size_bytes is None:
+        return None
+    value = float(size_bytes)
+    unit = 0
+    # Promote at 1024 and also when one decimal would round up to 1024.
+    while unit < len(_SIZE_UNITS) - 1 and (value >= 1024 or f"{value:.1f}" == "1024.0"):
+        value /= 1024
+        unit += 1
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
+    return f"{text} {_SIZE_UNITS[unit]}"
+
+
+def _file_kind(content_key):
+    """Type label from the path suffix: `png`, or `file` when there is none."""
+    name = (content_key or "").rstrip("/").rsplit("/", 1)[-1]
+    if "." not in name[1:]:
+        return "file"
+    return name.rsplit(".", 1)[-1].lower() or "file"
+
+
+def _asset_suffix(note):
+    """Locator suffix for an associated non-Markdown path, empty for `.md` rows.
+
+    Payloads without file metadata (an older API) and Markdown rows keep their
+    line unchanged; a row whose stat failed shows `(unavailable)`.
+    """
+    content_key = note.get("content_key") or ""
+    if content_key.lower().endswith(".md"):
+        return ""
+    if not any(key in note for key in ("kind", "exists", "unavailable")):
+        return ""
+    if note.get("unavailable") or note.get("exists") is None:
+        return "  (unavailable)"
+    if note.get("exists") is False:
+        return "  (missing)"
+    size = _size_label(note.get("size_bytes"))
+    mtime = note.get("mtime")
+    when = ms_to_local(mtime) if mtime is not None else None
+    if note.get("kind") == "dir":
+        parts = ("dir", f"{note.get('file_count') or 0} files", size, when)
+    elif note.get("kind") == "file":
+        parts = (_file_kind(content_key), size, when)
+    else:
+        return ""
+    return "  (" + " · ".join(part for part in parts if part) + ")"
 
 
 @click.command('get')
@@ -96,4 +148,4 @@ def todo_get(todo_id):
             tags = ""
             if n.get("front_matter") and n["front_matter"].get("tags"):
                 tags = f" [{', '.join(n['front_matter']['tags'])}]"
-            click.echo(f"  {n['note_id']}{tags}: {n['content_key']}")
+            click.echo(f"  {n['note_id']}{tags}: {n['content_key']}{_asset_suffix(n)}")
