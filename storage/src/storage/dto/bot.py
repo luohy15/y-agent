@@ -1,15 +1,8 @@
 import hashlib
 import math
-import re
 from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
-
-DEFAULT_OPENROUTER_CONFIG = {
-    "provider": {
-        "sort": "throughput"
-    }
-}
 
 @dataclass
 class BotConfig:
@@ -325,189 +318,36 @@ def effective_effort_levels(config) -> List[str]:
     return config.effort_levels or []
 
 
-def _is_openrouter_routed(bot_config) -> bool:
-    """Whether a bot's requests are ultimately routed to OpenRouter.
-
-    Covers both the stock OpenRouter endpoint and the Cloudflare AI Gateway
-    passthrough (base_url ending in `/openrouter`, api_key `sk-or-...`).
-    """
-    base_url = (getattr(bot_config, "base_url", None) or "").strip().rstrip("/")
-    api_key = (getattr(bot_config, "api_key", None) or "").strip()
-    return base_url.endswith("/openrouter") or api_key.startswith("sk-or-")
-
-
-def effective_openrouter_config(bot_config) -> Optional[Dict]:
-    """The bot's explicit openrouter_config, else the throughput default for
-    OpenRouter-routed bots (so every OpenRouter bot defaults to throughput while
-    keeping a per-bot override). Returns None when neither applies."""
-    explicit = getattr(bot_config, "openrouter_config", None)
-    if explicit:
-        return explicit
-    if _is_openrouter_routed(bot_config):
-        return DEFAULT_OPENROUTER_CONFIG
-    return None
-
-
-# Provider prefs and service tier a launch may inject (todo 4752). The stored
-# shape is `{"provider": {...}, "service_tier": "<tier>"}`; writes are strict
-# and reads are lenient, so a malformed row never fails a launch.
-OPENROUTER_PROVIDER_KEYS = frozenset({
-    "order", "only", "ignore", "allow_fallbacks", "sort", "require_parameters",
-})
-OPENROUTER_PROVIDER_LIST_KEYS = ("order", "only", "ignore")
-OPENROUTER_PROVIDER_SORTS = frozenset({"price", "throughput", "latency"})
-OPENROUTER_SERVICE_TIERS = frozenset({"default", "flex", "priority", "fast", "ultrafast"})
-OPENROUTER_CONFIG_KEYS = frozenset({"provider", "service_tier"})
-OPENROUTER_MAX_SLUGS = 16
-OPENROUTER_MAX_SLUG_LENGTH = 64
-_OPENROUTER_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$")
-
-
-def _openrouter_slug_list(value, key: str) -> List[str]:
-    if not isinstance(value, list) or not 1 <= len(value) <= OPENROUTER_MAX_SLUGS:
-        raise ValueError(
-            f"openrouter_config.provider.{key} must be a list of 1-{OPENROUTER_MAX_SLUGS} provider slugs"
-        )
-    slugs: List[str] = []
-    for slug in value:
-        if (not isinstance(slug, str) or len(slug) > OPENROUTER_MAX_SLUG_LENGTH
-                or not _OPENROUTER_SLUG_RE.match(slug)):
-            raise ValueError(f"openrouter_config.provider.{key}: invalid provider slug {slug!r}")
-        slugs.append(slug)
-    return list(dict.fromkeys(slugs))
-
-
-def _lenient_slug_list(value) -> Optional[List[str]]:
-    if not isinstance(value, list) or not 1 <= len(value) <= OPENROUTER_MAX_SLUGS:
-        return None
-    slugs = [
-        slug for slug in value
-        if isinstance(slug, str) and len(slug) <= OPENROUTER_MAX_SLUG_LENGTH
-        and _OPENROUTER_SLUG_RE.match(slug)
-    ]
-    return list(dict.fromkeys(slugs)) or None
-
-
 def normalize_openrouter_config(value: Optional[Dict]) -> Optional[Dict]:
-    """Validate and canonicalize one stored `openrouter_config` (strict).
+    """Refuse every write of the retired `openrouter_config` row (todo 4762).
 
-    Only `provider` (the closed routing subset) and top-level `service_tier`
-    are accepted; any other key, a malformed slug list or an unknown tier
-    raises `ValueError`, which the bot write paths surface as a 422. An absent
-    or empty object normalizes to `None` so "no config" has one spelling.
+    OpenRouter provider routing, the service tier and generation parameters
+    live in an OpenRouter preset, which the model string references as
+    `<vendor>/<model>@preset/<slug>`; they are not bot-table data any more.
+    The function stays as the write funnel's single entry point so the bot
+    write path keeps turning this rejection into its existing 422, and a row
+    stored before the retirement is still readable through `BotConfig`.
     """
-    if value is None:
+    if value is None or value == {}:
         return None
-    if not isinstance(value, dict):
-        raise ValueError("openrouter_config must be a JSON object")
-    unknown = sorted(set(value) - OPENROUTER_CONFIG_KEYS)
-    if unknown:
-        raise ValueError(f"openrouter_config keys not allowed: {', '.join(unknown)}")
-    result: Dict = {}
-    provider = value.get("provider")
-    if provider is not None:
-        if not isinstance(provider, dict):
-            raise ValueError("openrouter_config.provider must be a JSON object")
-        unknown = sorted(set(provider) - OPENROUTER_PROVIDER_KEYS)
-        if unknown:
-            raise ValueError(f"openrouter_config.provider keys not allowed: {', '.join(unknown)}")
-        clean: Dict = {}
-        for key in OPENROUTER_PROVIDER_LIST_KEYS:
-            if key in provider:
-                clean[key] = _openrouter_slug_list(provider[key], key)
-        for key in ("allow_fallbacks", "require_parameters"):
-            if key in provider:
-                if not isinstance(provider[key], bool):
-                    raise ValueError(f"openrouter_config.provider.{key} must be a boolean")
-                clean[key] = provider[key]
-        if "sort" in provider:
-            if provider["sort"] not in OPENROUTER_PROVIDER_SORTS:
-                raise ValueError(
-                    "openrouter_config.provider.sort must be price, throughput or latency"
-                )
-            clean["sort"] = provider["sort"]
-        if clean:
-            result["provider"] = clean
-    if "service_tier" in value:
-        tier = value["service_tier"]
-        if tier is not None:
-            if tier not in OPENROUTER_SERVICE_TIERS:
-                raise ValueError(
-                    "openrouter_config.service_tier must be one of "
-                    + ", ".join(sorted(OPENROUTER_SERVICE_TIERS))
-                )
-            result["service_tier"] = tier
-    return result or None
-
-
-def _explicit_openrouter_config(bot_config) -> Optional[Dict]:
-    value = getattr(bot_config, "openrouter_config", None)
-    return value if isinstance(value, dict) else None
-
-
-def provider_prefs(bot_config) -> Optional[Dict]:
-    """The bot's explicit `provider` prefs, validated leniently.
-
-    Deliberately ignores the throughput default from
-    `effective_openrouter_config`: only an explicit row injects routing, so a
-    launch stays byte-identical when the user configured nothing (todo 4752).
-    A malformed row yields `None` instead of raising.
-    """
-    config = _explicit_openrouter_config(bot_config)
-    provider = (config or {}).get("provider")
-    if not isinstance(provider, dict):
-        return None
-    clean: Dict = {}
-    for key in OPENROUTER_PROVIDER_LIST_KEYS:
-        slugs = _lenient_slug_list(provider.get(key)) if key in provider else None
-        if slugs:
-            clean[key] = slugs
-    for key in ("allow_fallbacks", "require_parameters"):
-        if isinstance(provider.get(key), bool):
-            clean[key] = provider[key]
-    if provider.get("sort") in OPENROUTER_PROVIDER_SORTS:
-        clean["sort"] = provider["sort"]
-    return clean or None
-
-
-def service_tier_pref(bot_config) -> Optional[str]:
-    """The bot's explicit top-level `service_tier`, or None when unset/bad."""
-    config = _explicit_openrouter_config(bot_config)
-    tier = (config or {}).get("service_tier")
-    return tier if tier in OPENROUTER_SERVICE_TIERS else None
+    raise ValueError(
+        "openrouter_config is no longer writable: keep provider routing, "
+        "service_tier and generation parameters in an OpenRouter preset and "
+        "reference it from the model string as <vendor>/<model>@preset/<slug>"
+    )
 
 
 def strip_nitro(model: Optional[str]) -> str:
-    """The model without OpenRouter's `:nitro` throughput variant suffix."""
+    """The model without OpenRouter's `:nitro` routing variant suffix.
+
+    Model-string compatibility only (todo 4762): no launch path adds or drops
+    the suffix by itself any more. `storage.service.model_pricing`'s
+    `strip_routing_suffix` is the read helper for model identity, covering
+    `:nitro` and `@preset/` together.
+    """
     if not isinstance(model, str):
         return ""
     return model[:-len(":nitro")] if model.endswith(":nitro") else model
-
-
-def routing_pinned(bot_config) -> bool:
-    """Whether provider routing or a service tier was explicitly pinned."""
-    prefs = provider_prefs(bot_config) or {}
-    return bool(prefs.get("only") or prefs.get("order") or service_tier_pref(bot_config))
-
-
-def dsh_openrouter_routing(bot_config, model: Optional[str], openrouter: bool):
-    """The (provider prefs, service tier, model) an OpenRouter dsh launch uses.
-
-    No explicit config keeps `(None, None, model)` so the patch and request
-    bytes do not change. A pin on `only`/`order` or a `service_tier` conflicts
-    with the `:nitro` variant (it sorts by throughput and admits priority
-    endpoints), so the suffix is dropped; a lone `provider.sort` keeps the
-    caller's model string untouched.
-    """
-    if not openrouter:
-        return None, None, model
-    prefs = provider_prefs(bot_config)
-    tier = service_tier_pref(bot_config)
-    if prefs is None and tier is None:
-        return None, None, model
-    if (prefs or {}).get("only") or (prefs or {}).get("order") or tier is not None:
-        model = strip_nitro(model)
-    return prefs, tier, model
 
 
 # Known providers ignore the stored path. An empty mount means the bare origin.
@@ -572,14 +412,3 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
     if (api_key or "").strip().startswith("cr_"):
         return "relay"
     return None
-
-
-def _throughput_enabled(bot_config) -> bool:
-    """True when the effective OpenRouter config selects providers by throughput."""
-    config = effective_openrouter_config(bot_config)
-    if not config:
-        return False
-    provider = config.get("provider", config)
-    if not isinstance(provider, dict):
-        return False
-    return provider.get("sort") == "throughput"

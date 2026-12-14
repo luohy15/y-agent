@@ -5,7 +5,7 @@ from typing import Callable, Iterable, Optional
 import httpx
 
 from storage.dto.bot import provider_base_url
-from storage.entity.dto import Message, effective_openrouter_config
+from storage.entity.dto import Message
 from storage.util import generate_message_id, get_unix_timestamp, get_utc_iso8601_timestamp
 
 
@@ -24,13 +24,6 @@ def resolve_model(model: Optional[str]) -> str:
 
 def _api_path(bot_config) -> str:
     return (getattr(bot_config, "custom_api_path", None) or "/chat/completions").lstrip("/")
-
-
-def _provider_payload(bot_config):
-    config = effective_openrouter_config(bot_config)
-    if not config:
-        return None
-    return config.get("provider", config)
 
 
 def _assistant_message(content: str, model: str) -> Message:
@@ -72,9 +65,6 @@ async def openai_chat_completion(
     token_limit = max_tokens if max_tokens is not None else getattr(bot_config, "max_tokens", None)
     if token_limit:
         payload["max_tokens"] = token_limit
-    provider = _provider_payload(bot_config)
-    if provider:
-        payload["provider"] = provider
     if extra_payload:
         payload.update(extra_payload)
 

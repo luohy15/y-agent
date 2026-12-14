@@ -1750,29 +1750,10 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
             raise ValueError(
                 f"model {model} has no image input; dsh cannot read the attached image"
             )
-    # Provider routing and the service tier ride the OpenRouter route only
-    # (todo 4752): the host renders them into the usage normalizer's plugin
-    # config, which rewrites the outbound Messages body. Only an explicit
-    # `openrouter_config` injects anything, and a pin on `only`/`order` or a
-    # tier conflicts with the `:nitro` throughput variant, so the patch's
-    # request model loses that suffix. A malformed stored row is logged once
-    # and ignored rather than failing the turn.
+    # Provider routing and the service tier are OpenRouter preset data carried
+    # by the model string, not bot rows (todo 4762), so the launch's request
+    # model is the bot's model unchanged.
     patch_model = model
-    patch_provider_prefs = None
-    patch_service_tier = None
-    if patch_openrouter:
-        from storage.dto.bot import dsh_openrouter_routing
-
-        prefs, tier, routed_model = dsh_openrouter_routing(bot_config, model, True)
-        patch_provider_prefs, patch_service_tier, patch_model = (
-            prefs, tier, routed_model,
-        )
-        explicit = getattr(bot_config, "openrouter_config", None)
-        if explicit and prefs is None and tier is None:
-            logger.warning(
-                "dsh openrouter routing ignored: malformed openrouter_config bot={}",
-                getattr(bot_config, "name", None),
-            )
     # The overrides bundle is resolved once per launch (cached per owner), so
     # the next turn after a publish renders the module's bytes without a
     # worker redeploy (plan D6); an unavailable module yields the host-generated
@@ -1796,8 +1777,6 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "patch_model": patch_model, "patch_effort": reasoning_effort,
         "patch_openrouter": patch_openrouter,
         "patch_image_input": patch_image_input,
-        "patch_provider_prefs": patch_provider_prefs,
-        "patch_service_tier": patch_service_tier,
         "patch_overrides": overrides,
         "patch_context_window": dev_context_window,
         "patch_started_at": patch_started_at,
@@ -1998,8 +1977,6 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             image_input=bool(params.get("patch_image_input")),
             context_window=params.get("patch_context_window"),
             started_at=params.get("patch_started_at"),
-            provider_prefs=params.get("patch_provider_prefs"),
-            service_tier=params.get("patch_service_tier"),
         )
     else:
         from agent.claude_code import start_detached_ssh

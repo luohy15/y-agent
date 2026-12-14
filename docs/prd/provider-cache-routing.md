@@ -52,16 +52,23 @@ Three joined pieces, none of which changes a routing default:
    computed from the same rows. A read-only OpenRouter Analytics pull
    reconciles one day without writing any usage window.
 
-3. **Exclude** providers through the bot module's allowlisted
-   `openrouter_config.provider.ignore`, behind a dry run, a three-provider
-   floor, a 14-day review deadline, an append-only audit trail and a one-line
-   restore. The recommendation is a proposal the owner confirms; nothing
-   enables an exclusion by itself.
+3. **Exclude** providers through a routing edit on the OpenRouter preset the
+   bot's model string pins (`<vendor>/<model>@preset/<slug>`), behind a dry run,
+   a three-provider floor, a 14-day review deadline, an append-only audit trail
+   and a one-line restore. The recommendation is a proposal the owner confirms;
+   nothing enables an exclusion by itself.
+
+The bot table's `openrouter_config` column is retired (todo 4762) and is not a
+write target: provider routing, `service_tier` and generation parameters are
+maintained in the preset, so one model string routes the same way on every
+backend and skin. Until the preset write path lands, `exclude`/`clear` refuse
+rather than writing the retired column.
 
 Session affinity and `service_tier` changes are deliberately out of this round:
 the shape says per-chat affinity is affordable (low concurrency, one long burst
 per chat), but its gain cannot be separated from the provider effect until
-request-level provider data exists.
+request-level provider data exists. A `service_tier` is preset data, so this
+feature never chooses one.
 
 ## User Stories
 
@@ -111,9 +118,9 @@ request-level provider data exists.
 
 ### Routing and exclusion
 
-14. As the owner, I want the exclusion list to use the bot's existing
-    `openrouter_config.provider.ignore`, so that enabling or clearing it needs
-    no schema change, host contract change or launch change.
+14. As the owner, I want the exclusion list to live in the OpenRouter preset the
+    model string already pins, so that the exclusion reaches every backend and
+    API skin through one pointer rather than a bot row only dsh can read.
 15. As the owner, I want `exclude --dry-run` to show the exact resulting config
     and provider count before anything is written, so that a routing change is
     previewable.
@@ -129,9 +136,9 @@ request-level provider data exists.
 19. As the owner, I want `clear` to restore the list that stood before the
     current exclude series, refusing when the list changed outside the module,
     so that rollback cannot overwrite a manual list.
-20. As the owner, I want a warning when an explicit config would replace a
-    non-dsh OpenRouter path's implicit throughput default, so that enabling an
-    exclusion on such a bot is an informed choice.
+20. As the owner, I want a bot that pins no preset to be refused by
+    `exclude`/`clear` instead of silently written elsewhere, so that an
+    exclusion never lands in a place a launch ignores.
 
 ### Acceptance
 
@@ -267,10 +274,11 @@ the only aggregation input.
 
 The bot module owns the write surface (`y bot provider status|exclude|clear`,
 plus `GET /provider`, `POST /provider/exclude`, `POST /provider/clear` in the
-module API). It edits only the bot's existing `openrouter_config.provider.ignore`
-through the host's `bot_config.add_config` funnel, so the existing strict
-validator applies and no host contract, schema or launch byte changes for a bot
-without a config. `dry-run` returns the composed plan without writing.
+module API). Its write target is the OpenRouter preset referenced by the bot's
+model string, not the bot row: the retired `bot_config.openrouter_config`
+column rejects every write with a 422 (todo 4762), and a bot whose model string
+pins no `@preset/<slug>` is refused because there is no routing object to edit.
+`dry-run` returns the composed plan without writing.
 `status` reports the current ignore list, the catalog's provider families and
 the audit rows, and a catalog pull failure degrades to `catalog.status =
 unavailable` instead of failing the status read.
@@ -295,22 +303,19 @@ out to `y usage provider --review --json`; its candidates are proposals and a
 named `exclude` is still required.
 
 Enabling an exclusion on a production bot is the owner's explicit action. The
-module never applies one on its own, and the default bot behavior is unchanged
-by this feature. A bot that also opens the OpenRouter path through a non-dsh
-backend loses that path's implicit throughput default when an explicit config
-is written; `exclude` warns about it, and the trade-off is documented in the
-module README.
+module never applies one on its own, and no default routing changes: the preset
+keeps every field the exclusion does not touch, including its `provider.sort`.
 
 ### What routing does not change this round
 
-The launch patch and request bytes for an OpenRouter bot without an explicit
-`openrouter_config` remain as they were: observation adds one request header,
-not a route row, sort, service tier or fallback policy. Session affinity, a
-single-upstream pin and `service_tier` changes are not implemented. The first
-two need the provider-attributed round-boundary data this feature produces;
-`service_tier` interacts with `:nitro` and priority capacity and is a separate
-routing decision. The only production routing edit this feature enables is a
-confirmed `provider.ignore`, and it is reversible with `clear`.
+Observation adds one request header, not a route row, sort, service tier or
+fallback policy, and no launch path reads or renders bot-table routing any more
+(todo 4762): the patch and request bytes of every bot are the same with the
+column set or empty. Session affinity and a single-upstream pin are not
+implemented; both need the provider-attributed round-boundary data this feature
+produces. A `service_tier` is preset data, so it is not a launch input. The only
+production routing edit this feature enables is a confirmed provider exclusion
+on the preset, and it is reversible with `clear`.
 
 ## Acceptance
 
@@ -325,7 +330,7 @@ are explicitly marked.
 | C3 | After deployment, `y usage provider --days 1 --json` and `y usage provider --chat <id>` | provider appears in the aggregation; the chat's dsh rows carry a provider at 95% or better |
 | C4 | One completed day: `y usage provider --day <d>` against `--analytics` | total requests within 5%, each provider share within 3 percentage points, dsh coverage printed |
 | C5 | Bot module: `--dry-run` leaving one provider must exit non-zero; a four-provider apply writes an audit row; `clear` restores and appends a clear row | as stated; no production bot config changes |
-| C6 | Diff a staged launch patch for a bot with no explicit config against the pre-change patch; `y bot get deepseek` | route/config bytes unchanged; OpenRouter config still N/A |
+| C6 | Diff a staged launch patch for a bot with no explicit config against the pre-change patch; write `openrouter_config` on a bot | route/config bytes unchanged; the write is refused with a 422 naming the preset; `y bot get deepseek` stays N/A |
 | C7 | `GET /api/usage/daily` before and after deployment on the same day | tokens and requests agree within the sync jitter; no new provider dimension row |
 | C8 | `information_schema.columns` for the new column; `uv run ruff check` on changed Python | column nullable, no default; ruff passes |
 

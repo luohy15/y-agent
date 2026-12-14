@@ -826,9 +826,7 @@ def _plugin_name(role_id: str, chat_id: Optional[str]) -> str:
 def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, str],
                    section: str, effort: Optional[str] = None,
                    context_window: Optional[int] = None,
-                   started_at: Optional[int] = None,
-                   provider_prefs: Optional[Dict[str, Any]] = None,
-                   service_tier: Optional[str] = None) -> Dict[str, str]:
+                   started_at: Optional[int] = None) -> Dict[str, str]:
     """The host-decided config of one wired plugin row."""
     if role_id == "y-agent-steer":
         return {"dir": spool_dir(chat_id)}
@@ -839,10 +837,8 @@ def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, s
         # thinking policy is host-rendered too (todo 4616): the route row
         # cannot express an adaptive block or the two finer effort levels, so
         # the plugin rewrites the outbound body from these two values.
-        # Provider routing and the service tier (todo 4752) are the same kind
-        # of host data: rendered as JSON text (the YAML value is a JSON string,
-        # so a dict is dumped twice) and only when the bot explicitly pinned
-        # them, which keeps every unconfigured launch byte-identical.
+        # Provider routing and the service tier are OpenRouter preset data in
+        # the model string (todo 4762), never plugin config.
         cid = chat_id or ""
         config: Dict[str, str] = {
             "session_id": json.dumps(cid),
@@ -850,10 +846,6 @@ def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, s
             "thinking": json.dumps(OPENROUTER_THINKING),
             "effort": json.dumps(effort or DEFAULT_THINKING_EFFORT),
         }
-        if provider_prefs:
-            config["provider_prefs"] = json.dumps(json.dumps(provider_prefs))
-        if service_tier:
-            config["service_tier"] = json.dumps(json.dumps(service_tier))
         return config
     if role_id == "y-agent-prompt":
         # The section prose rides the patch as the plugin's `text` config, so
@@ -1025,8 +1017,6 @@ def render(
     image_input: bool = False,
     context_window: Optional[int] = None,
     started_at: Optional[int] = None,
-    provider_prefs: Optional[Dict[str, Any]] = None,
-    service_tier: Optional[str] = None,
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
@@ -1047,12 +1037,6 @@ def render(
     a window, and passes neither otherwise; the prompt plugin then carries no
     `context_window` and registers no snapshot, so every other launch's patch
     stays byte-identical.
-
-    `provider_prefs` and `service_tier` are the bot's explicitly pinned
-    OpenRouter routing values (todo 4752), rendered into the usage normalizer's
-    config as JSON text. Both stay absent for a bot without an explicit
-    `openrouter_config`, so the patch bytes do not change for every existing
-    bot.
 
     An invalid bundle never fails the launch. Its prose (banner, section) is
     skipped, and every plugin is kept only when it passes on its own, so a bad
@@ -1132,9 +1116,7 @@ def render(
         lines.append(f"      name: {_plugin_name(role_id, chat_id)}")
         config = _plugin_config(role_id, chat_id, directives, section, effort,
                                 context_window=context_window,
-                                started_at=started_at,
-                                provider_prefs=provider_prefs,
-                                service_tier=service_tier)
+                                started_at=started_at)
         if config:
             lines.append("      config:")
             for key, value in config.items():

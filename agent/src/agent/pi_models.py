@@ -1,24 +1,15 @@
 """Build and atomically merge pi provider metadata; credentials stay in launch env."""
 
 import json
-from dataclasses import replace
 
 from agent.claude_code import _shell_quote, _ssh_exec
-from storage.dto.bot import provider_base_url, _throughput_enabled, routing_pinned, strip_nitro
+from storage.dto.bot import provider_base_url
 
 
 def build_pi_provider(bot, entry, model, context_window=None):
     base_url = provider_base_url((entry or {}).get("base_url") or bot.base_url, "pi", bot.api_key)
     if not base_url or not (bot.api_key or "").strip() or not model:
         raise ValueError("pi requires base_url, api_key and model (no host config fallback)")
-    effective = replace(bot, base_url=base_url)
-    # An explicit provider pin or service tier (todo 4752) conflicts with the
-    # `:nitro` throughput variant, so it is dropped rather than appended; a
-    # bot without one keeps the existing throughput default.
-    if routing_pinned(effective):
-        model = strip_nitro(model)
-    elif _throughput_enabled(effective) and not model.endswith(":nitro"):
-        model += ":nitro"
     definition = {
         "id": model, "name": model, "reasoning": False, "input": ["text", "image"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},

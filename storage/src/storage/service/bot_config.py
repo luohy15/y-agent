@@ -23,9 +23,10 @@ def add_config(user_id: int, config: BotConfig) -> BotConfig:
         subscription_tiers_of,
     )
 
-    # One strict funnel for the provider/service_tier routing row (todo 4752):
-    # a malformed shape raises here and the bot write path turns it into a 422,
-    # so no launch ever reads an unvalidated row it must guess at.
+    # The retired provider/service_tier row (todo 4762) has one funnel left:
+    # any non-empty value raises here and the bot write path turns it into a
+    # 422 pointing at an OpenRouter preset, so the column can no longer be
+    # written. A row stored before the retirement stays readable.
     config.openrouter_config = normalize_openrouter_config(config.openrouter_config)
     stored, preferred, base_url, model = normalize_backends(
         config.backends, backend=config.backend, api_type=config.api_type,

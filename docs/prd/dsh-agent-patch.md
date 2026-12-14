@@ -222,57 +222,26 @@ On the stream side, dsh's `thinking` event becomes reasoning content on the
 next committed message (the answer text or the tool call it precedes) rather
 than an empty assistant message, so the web chat shows no blank bubbles.
 
-## Provider routing and service tier (todo 4752)
+## Provider routing and service tier (todo 4762)
 
-The DeepSeek Messages adapter sends neither a `provider` object nor a
-top-level `service_tier`, so a dsh bot could not pin its endpoint pool or ask
-for priority capacity. Both now ride the same host-rendered plugin config as
-the thinking policy, from a bot's explicit `openrouter_config` row (the free
-JSON column, no migration):
+Provider routing, the service tier and generation parameters are OpenRouter
+preset data, not bot-table data. The preset is pinned from the model string as
+`<vendor>/<model>@preset/<slug>`, so one model string carries the same routing
+on every backend and every API skin (`chat/completions`, `messages`,
+`responses`). The launch patch and the request body therefore carry no
+`provider` object and no `service_tier`: the host renders neither, and the
+`dsh-openrouter-usage` plugin rewrites only the thinking policy, the session
+header, the cost spool and the served-provider observation.
 
-```json
-{"provider": {"only": ["baseten/fast", "together/fast"]}, "service_tier": "priority"}
-```
-
-Writes are strict and reads are lenient. `storage/dto/bot.py`
-`normalize_openrouter_config` is the one funnel (`bot_config.add_config`), and
-it rejects an unknown top-level key, an unknown `provider` key, a slug list
-outside 1-16 entries, a slug that is not
-`^[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)*$` (≤64 chars), a `sort` outside
-`price|throughput|latency`, a non-boolean `allow_fallbacks` /
-`require_parameters`, and a `service_tier` outside
-`default|flex|priority|fast|ultrafast`. The allowed `provider` keys are
-`order` / `only` / `ignore` / `allow_fallbacks` / `sort` /
-`require_parameters`. The bot write path already turns `ValueError` into a
-422, so a bad value never reaches storage. A malformed stored row reads as "no
-config" (`provider_prefs` / `service_tier_pref` return none, the worker logs
-one line), never as a launch failure.
-
-Only an explicit row injects anything. The readers deliberately ignore
-`effective_openrouter_config`'s throughput default, so no existing OpenRouter
-bot starts sending `provider.sort`, and an unconfigured launch's patch and
-request bytes stay unchanged.
-
-Injection points: the worker's `_build_dsh_params` resolves the prefs, the
-tier and the request model (`dsh_openrouter_routing`) on the OpenRouter route
-only, and passes them to `start_detached_dsh_ssh` →
-`dsh_overrides.render(..., provider_prefs=, service_tier=)`, which renders
-them into the `dsh-openrouter-usage` config as JSON text (`provider_prefs`) and
-a bare string (`service_tier`). The plugin parses and re-sanitizes both, then
-writes `payload.provider` and `payload.service_tier` on each Messages POST.
-Each field is validated on its own, an invalid one is skipped, and with
-nothing valid the original init is returned, so a host/plugin version mix
-degrades to no injection. The `dsh_patch_render` contract keeps its v44
-parameter set; these are launch facts the worker resolves, not module inputs.
-
-`only` / `order` and a `service_tier` conflict with the `:nitro` variant (it
-sorts by throughput and admits priority endpoints), so such a pin drops the
-suffix from the launch's request model. A lone `provider.sort` leaves the
-model string alone. The same rule applies to the pi provider definition.
-
-Rollback is clearing the bot's `openrouter_config` (or just the field being
-turned off): with no explicit row the patch and request body return to their
-pre-change bytes.
+The former `bot_config.openrouter_config` JSON column is retired. `bot_config`
+still reads a row stored before the retirement, but the write funnel
+(`normalize_openrouter_config` in `storage/dto/bot.py`, called by
+`bot_config.add_config`) rejects every non-empty value, which the bot write
+path surfaces as its existing 422 naming the preset alternative. Provider
+pins and tiers must not be reintroduced as launch inputs: a request-level
+`provider` object replaces the preset's own `provider` wholesale, so injecting
+one would silently downgrade the preset to a fallback. See
+`provider-cache-routing.md` for the exclusion list, which moves to the preset.
 
 ## Image input (todo 4590)
 

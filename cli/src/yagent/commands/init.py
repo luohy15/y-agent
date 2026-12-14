@@ -16,7 +16,6 @@ def print_config_info():
     click.echo(f"- {click.style('model:', fg='yellow')} The model to use for chat")
     click.echo(f"- {click.style('base_url:', fg='yellow')} OpenRouter API base URL")
     click.echo(f"- {click.style('description:', fg='yellow')} Bot configuration description")
-    click.echo(f"- {click.style('openrouter_config:', fg='yellow')} OpenRouter configuration settings")
     click.echo(f"- {click.style('max_tokens:', fg='yellow')} Maximum number of tokens in response")
     click.echo(f"- {click.style('custom_api_path:', fg='yellow')} Custom path for chat completion API request")
 
