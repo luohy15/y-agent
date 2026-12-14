@@ -1,7 +1,11 @@
 import click
 
 from yagent.api_client import api_request
-from yagent.commands.note.import_note import import_single as import_note_single, resolve_content_path
+from yagent.commands.note.import_note import (
+    _compute_content_key,
+    import_single as import_note_single,
+    resolve_content_path,
+)
 from yagent.commands.entity.import_entity import import_single as import_entity_single
 from yagent.commands.link._resolve import looks_like_url, normalize_url, resolve_url_ref
 
@@ -40,15 +44,39 @@ def _resolve_activity_id(id_value):
     return id_value
 
 
-def _resolve_note_id(id_value):
-    """If id_value looks like a file path, import it as a note and return the note_id.
-    Otherwise return id_value as-is."""
-    if '/' in id_value or id_value.endswith('.md'):
-        _content_key, note_id = import_note_single(id_value)
-        if not note_id:
-            raise SystemExit(1)
-        return note_id
-    return id_value
+def _local_path(value):
+    """Resolve a note reference to a local path, or None when it is a bare note id.
+
+    A reference is a path when it contains '/', ends with '.md', or names an
+    existing entry at the $Y_AGENT_HOME root (so a bare directory name still
+    resolves)."""
+    path = resolve_content_path(value)
+    if '/' in value or value.endswith('.md') or path.exists():
+        return path
+    return None
+
+
+def _kind_suffix(path):
+    """CLI locator suffix for a non-markdown assoc target: ' (dir)', ' (png)', ' (file)'."""
+    if path is None:
+        return ''
+    if path.is_dir():
+        return ' (dir)'
+    suffix = path.suffix.lstrip('.').lower()
+    if suffix == 'md':
+        return ''
+    return f' ({suffix or "file"})'
+
+
+def _resolve_note_ref(value, allow_dir=False):
+    """Resolve a note reference to (note_id, path); path is None for a bare note id."""
+    path = _local_path(value)
+    if path is None:
+        return value, None
+    _content_key, note_id = import_note_single(value, allow_dir=allow_dir)
+    if not note_id:
+        raise SystemExit(1)
+    return note_id, path
 
 
 def _resolve_entity_id(id_value):
@@ -68,23 +96,35 @@ def assoc_group():
     pass
 
 
-@assoc_group.command("note")
-@click.argument("ids", nargs=-1, required=True)
-@click.option("--todo", "-t", required=True, help="Todo ID or global ID to associate with")
-def assoc_note(ids, todo):
-    """Associate notes with a todo. Local paths are relative to $Y_AGENT_HOME; worktree paths use the main repo."""
+def _assoc_note_paths(ids, todo):
     failures = []
     for id_value in ids:
         try:
-            note_id = _resolve_note_id(id_value)
+            note_id, path = _resolve_note_ref(id_value, allow_dir=True)
             api_request("POST", "/api/module/note/todo", json={"note_id": note_id, "todo_id": todo})
-            click.echo(f"Linked note {note_id} to todo {todo}")
+            click.echo(f"Linked note {note_id} to todo {todo}{_kind_suffix(path)}")
         except (SystemExit, Exception) as e:
             failures.append(id_value)
             click.echo(f"  ! {id_value}: {e}", err=True)
 
     if failures:
         raise click.ClickException(f"Failed to associate {len(failures)} note(s)")
+
+
+@assoc_group.command("file")
+@click.argument("ids", nargs=-1, required=True)
+@click.option("--todo", "-t", required=True, help="Todo ID or global ID to associate with")
+def assoc_file(ids, todo):
+    """Associate files or directories with a todo. Local paths are relative to $Y_AGENT_HOME; worktree paths use the main repo."""
+    _assoc_note_paths(ids, todo)
+
+
+@assoc_group.command("note")
+@click.argument("ids", nargs=-1, required=True)
+@click.option("--todo", "-t", required=True, help="Todo ID or global ID to associate with")
+def assoc_note(ids, todo):
+    """Alias of `assoc file`, kept for existing skills and docs."""
+    _assoc_note_paths(ids, todo)
 
 
 @assoc_group.command("entity")
@@ -142,6 +182,32 @@ def assoc_link(ids, todo):
 def unassoc_group():
     """Remove resource associations from a todo."""
     pass
+
+
+def _note_id_at_path(value):
+    """Return the note_id whose content_key exactly equals the path's key.
+
+    `/api/module/note/at-path` also returns notes under the path prefix, so the
+    exact match is picked here."""
+    content_key = _compute_content_key(value)
+    resp = api_request("GET", "/api/module/note/at-path", params={"content_key": content_key})
+    for row in resp.json():
+        if row.get("content_key") == content_key:
+            return row["note_id"]
+    raise click.ClickException(f"Note not found for path: {content_key}")
+
+
+@unassoc_group.command("file")
+@click.argument("path_or_note_id")
+@click.option("--todo", "-t", required=True, help="Todo ID or global ID to disassociate from")
+def unassoc_file(path_or_note_id, todo):
+    """Remove association between a file/directory path (or note ID) and a todo."""
+    if _local_path(path_or_note_id) is not None:
+        note_id = _note_id_at_path(path_or_note_id)
+    else:
+        note_id = path_or_note_id
+    api_request("POST", "/api/module/note/todo/delete", json={"note_id": note_id, "todo_id": todo})
+    click.echo(f"Removed link between note {note_id} and todo {todo}")
 
 
 @unassoc_group.command("note")

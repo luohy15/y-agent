@@ -105,14 +105,18 @@ def _compute_content_key(filepath):
     return content_key
 
 
-def import_single(filepath):
-    """Import a single file as a note. Returns (content_key, note_id)."""
+def import_single(filepath, allow_dir=False):
+    """Import a single path as a note. Returns (content_key, note_id).
+
+    `allow_dir` lets `y assoc file` register a directory as a path; plain
+    `y note import` stays file-only.
+    """
     resolved_path = resolve_content_path(filepath)
-    if not resolved_path.is_file():
+    if not resolved_path.exists() or (not allow_dir and not resolved_path.is_file()):
         click.echo(f"File not found: {resolved_path}", err=True)
         return None, None
     content_key = _compute_content_key(resolved_path)
-    front_matter = _parse_front_matter(resolved_path)
+    front_matter = _parse_front_matter(resolved_path) if resolved_path.is_file() else None
     payload = {"content_key": content_key}
     if front_matter:
         payload["front_matter"] = front_matter
