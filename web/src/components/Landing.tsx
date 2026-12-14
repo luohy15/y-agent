@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { GoogleIntentButton, MAIN_DOMAIN, useAuth, type AccessState } from "../hooks/useAuth";
+import { MAIN_DOMAIN, useAuth, type AccessState } from "../hooks/useAuth";
 import { useTheme } from "../hooks/useTheme";
 import { prefersDark, resolveTheme } from "../utils/theme";
 import YovyMark from "./YovyMark";
+import GoogleSignInButton from "./GoogleSignInButton";
 import { useI18n } from "../i18n";
 
 const GITHUB_URL = "https://github.com/luohy15/y-agent";
@@ -51,20 +52,21 @@ function AccessActions({ compact = false }: { compact?: boolean }) {
   const signInHref = `https://${MAIN_DOMAIN}?auth_redirect=${previewBack}`;
   const requestHref = `https://${MAIN_DOMAIN}?access=request&auth_redirect=${previewBack}`;
   const primary = compact
-    ? "rounded bg-sol-blue px-2 py-1 text-[11px] font-semibold text-sol-base03 disabled:opacity-50"
-    : "yovy-btn-primary rounded bg-sol-blue px-4 py-[9px] text-[13px] font-semibold text-sol-base03 disabled:opacity-50";
+    ? "rounded border border-sol-blue bg-sol-blue px-2 py-1 text-[11px] font-semibold text-sol-base03 disabled:opacity-50"
+    : "yovy-btn-primary rounded border border-sol-blue bg-sol-blue px-4 py-[9px] text-[13px] font-semibold text-sol-base03 disabled:opacity-50";
   const secondary = compact
     ? "rounded border border-sol-base01 bg-transparent px-2 py-1 text-[11px] text-sol-base1 disabled:opacity-50"
     : "rounded border border-sol-base01 bg-sol-base02 px-4 py-[9px] text-[13px] font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue disabled:opacity-50";
   const showRecheck = accessState === "pending" || accessState === "requested" || accessState === "already";
   const replayCredential = hasCredential && accessState !== "required" && accessState !== "error";
   const signLabel = showRecheck ? t("login.checkAgain") : t("login.signIn");
+  const requestLabel = t("login.requestAccess");
 
   if (isPreview) {
     return (
       <>
-        <a href={signInHref} className={primary}>{t("login.signIn")}</a>
-        <a href={requestHref} className={secondary}>{t("login.requestAccess")}</a>
+        <GoogleSignInButton href={signInHref} label={t("login.signIn")} className={primary} compact={compact} />
+        <GoogleSignInButton href={requestHref} label={requestLabel} className={secondary} compact={compact} />
       </>
     );
   }
@@ -72,20 +74,16 @@ function AccessActions({ compact = false }: { compact?: boolean }) {
   if (replayCredential) {
     return (
       <>
-        <button type="button" className={primary} onClick={showRecheck ? recheck : beginSignIn}>
-          {signLabel}
-        </button>
-        <button type="button" className={secondary} onClick={beginRequestAccess}>
-          {t("login.requestAccess")}
-        </button>
+        <GoogleSignInButton onClick={showRecheck ? recheck : beginSignIn} label={signLabel} className={primary} compact={compact} />
+        <GoogleSignInButton onClick={beginRequestAccess} label={requestLabel} className={secondary} compact={compact} />
       </>
     );
   }
 
   return (
     <>
-      <GoogleIntentButton intent="sign-in" label={signLabel} compact={compact} className={primary} />
-      <GoogleIntentButton intent="request" label={t("login.requestAccess")} compact={compact} className={secondary} />
+      <GoogleSignInButton intent="sign-in" label={signLabel} className={primary} compact={compact} />
+      <GoogleSignInButton intent="request" label={requestLabel} className={secondary} compact={compact} />
     </>
   );
 }
