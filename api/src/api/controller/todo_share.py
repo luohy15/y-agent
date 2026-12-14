@@ -60,6 +60,12 @@ def _validate_content_key(content_key: str) -> None:
 
 async def _read_note_bytes(user_id: int, content_key: str) -> bytes:
     _validate_content_key(content_key)
+    # A directory has no body to seal: ``cat`` on one does not fail (its exit
+    # code is discarded), so the guard has to stat first. Only a positively
+    # detected directory is rejected; an unreachable node keeps prior behavior.
+    from api.note_file_meta import ensure_not_directory
+
+    await ensure_not_directory(user_id, content_key)
     try:
         text = await run_vm_command(user_id, ["cat", content_key], timeout=30)
     except Exception as exc:
@@ -221,6 +227,13 @@ async def create_share(req: ShareTodoRequest, request: Request):
         req.links,
         req.clear_items,
     )
+    if "all" in (req.notes or []):
+        # ``--note all`` means every related note, so one directory must not
+        # fail the whole share: drop it from the expansion instead. A note
+        # named explicitly still hits the 422 in ``_read_note_bytes``.
+        from api.note_file_meta import drop_directory_notes
+
+        prepared["items"] = await drop_directory_notes(user_id, prepared["items"])
     bodies = {}
     for item in prepared["items"]:
         if item["kind"] == "note":

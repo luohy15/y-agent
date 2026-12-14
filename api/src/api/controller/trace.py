@@ -319,6 +319,14 @@ async def create_share(req: CreateShareRequest, request: Request):
     except TodoShareError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail) from exc
 
+    if "all" in (req.note_ids or []):
+        # An ``all`` expansion drops directory notes instead of failing; an
+        # explicitly named note stays a 422 in ``_read_note_bytes``. A plain
+        # dynamic ``all`` share has no items here and is filtered on read.
+        from api.note_file_meta import drop_directory_notes
+
+        prepared["items"] = await drop_directory_notes(user_id, prepared["items"])
+
     bodies = {}
     for item in prepared["items"]:
         if item["kind"] == "note":
@@ -504,9 +512,21 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
     )
     notes = []
     if note_ids:
-        for note in get_notes_by_ids(user_id, note_ids):
-            note_data = note.to_dict()
-            note_data["openable"] = bool(item_keys.get(note.note_id)) or note.note_id in legacy_note_shares
+        note_rows = [note.to_dict() for note in get_notes_by_ids(user_id, note_ids)]
+        # Directories are the one row kind a public payload drops (todo 4778):
+        # they have no body, so their row is only a path. Non-Markdown files
+        # keep their existing share behavior, and .md rows are never statted.
+        from api.note_file_meta import directory_keys, is_markdown, without_directories
+
+        note_dirs = await directory_keys(
+            user_id,
+            [row["content_key"] for row in note_rows if not is_markdown(row.get("content_key"))],
+        )
+        for note_data in without_directories(note_rows, note_dirs):
+            note_data["openable"] = (
+                bool(item_keys.get(note_data["note_id"]))
+                or note_data["note_id"] in legacy_note_shares
+            )
             notes.append(note_data)
 
     # Fetch associated calendar events (calendar_event.todo_id = trace_id)
@@ -562,6 +582,14 @@ async def get_share_note(
     note = get_note(user_id, note_id)
     if note is None:
         raise HTTPException(status_code=404, detail="Note not found")
+    # A directory has no body to read, and the payload already drops those
+    # rows (todo 4778); a direct read reports not-found instead of serving an
+    # empty snapshot.
+    from api.note_file_meta import ensure_not_directory
+
+    await ensure_not_directory(
+        user_id, note.content_key, status_code=404, detail="Note not found",
+    )
 
     content = read_snapshot(key)
     if content is None:

@@ -154,6 +154,66 @@ async def batch_note_meta(user_id: int, keys) -> dict:
     }
 
 
+async def directory_keys(user_id: int, keys) -> set:
+    """Keys that currently resolve to a directory on the owner's node.
+
+    Share guards use this to keep directories out of snapshots and public
+    payloads. Advisory: a failed batch returns an empty set, so a node blip
+    keeps the existing share behavior instead of blocking the request.
+    """
+    unique = [key for key in keys if isinstance(key, str) and key]
+    if not unique:
+        return set()
+    try:
+        metas = await batch_note_meta(user_id, unique)
+    except Exception:
+        return set()
+    return {key for key, meta in metas.items() if meta.get("kind") == "dir"}
+
+
+async def ensure_not_directory(
+    user_id: int,
+    content_key,
+    *,
+    status_code: int = 422,
+    detail: str = "Note content is a directory",
+) -> None:
+    """Reject a shared path that currently resolves to a directory.
+
+    Share creation uses the 422 default; a public read route passes 404 so it
+    does not reveal what the path actually is. Advisory like
+    ``directory_keys``: an unreachable node keeps the pre-4778 behavior.
+    """
+    from fastapi import HTTPException
+
+    if not content_key:
+        return
+    if content_key in await directory_keys(user_id, [content_key]):
+        raise HTTPException(status_code=status_code, detail=detail)
+
+
+def without_directories(rows, dir_keys):
+    """Drop note rows whose ``content_key`` is a directory; others pass through.
+
+    ``all`` expansions and the public payload both drop directories instead of
+    failing, because neither is a closed allowlist the caller typed out. Chat
+    and link rows carry no ``content_key`` and are never dropped.
+    """
+    return [row for row in rows if row.get("content_key") not in dir_keys]
+
+
+async def drop_directory_notes(user_id: int, items) -> list:
+    """Drop the note items of a share selection that resolve to a directory.
+
+    Only an ``all`` expansion uses this: one directory among every related note
+    must not fail the whole share. An explicitly named note stays a 422.
+    """
+    dirs = await directory_keys(
+        user_id, [item["content_key"] for item in items if item["kind"] == "note"],
+    )
+    return without_directories(items, dirs)
+
+
 async def attach_note_file_meta(user_id: int, notes) -> None:
     """Add read-time metadata to the non-Markdown rows of ``notes`` in place."""
     targets = [note for note in notes if not is_markdown(note.get("content_key"))]

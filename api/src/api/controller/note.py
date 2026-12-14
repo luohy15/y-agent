@@ -53,6 +53,11 @@ def _share_snapshot_key(share) -> str:
 
 async def _read_note_content(user_id: int, content_key: str) -> bytes:
     _validate_content_key(content_key)
+    # A directory has no shareable body; ``cat`` on one silently yields an
+    # empty or error snapshot, so reject it before sealing (todo 4778).
+    from api.note_file_meta import ensure_not_directory
+
+    await ensure_not_directory(user_id, content_key)
     try:
         content = await _exec(user_id, ["cat", content_key], timeout=30)
     except Exception as exc:
@@ -196,6 +201,13 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
     note = note_service.get_note(share.user_id, share.note_id)
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
+    # Same guard as the create path: a path that is now a directory must not
+    # serve a stale or empty snapshot through the direct read (todo 4778).
+    from api.note_file_meta import ensure_not_directory
+
+    await ensure_not_directory(
+        share.user_id, note.content_key, status_code=404, detail="Note not found",
+    )
 
     data = note.to_dict()
     from api.share_snapshot import read_snapshot
