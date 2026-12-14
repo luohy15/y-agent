@@ -440,21 +440,10 @@ declare module "@y/host" {
     request: () => Promise<unknown>,
   ): Promise<void>;
 
-  // ArtifactView.tsx / @pierre/diffs / ImageLightbox.tsx (contract v5, R2) —
-  // host-owned megabyte leaves (mermaid, vega-lite, DOMPurify, highlight.js,
-  // @pierre/diffs, react-zoom-pan-pinch). The module owns fence dispatch —
-  // deciding a fence's `ArtifactType` and `ArtifactMode` — but renders through
-  // these leaves rather than bundling the underlying libraries itself.
-  export type ArtifactType = "mermaid" | "vega-lite" | "artifact-svg";
-  export type ArtifactMode = "preview" | "raw";
-  export function ArtifactView(props: {
-    type: ArtifactType;
-    spec: string;
-    mode: ArtifactMode;
-    onModeChange: (mode: ArtifactMode) => void;
-    onOpenInTab?: () => void;
-    variant: "inline" | "tab";
-  }): any;
+  // @pierre/diffs / ImageLightbox.tsx (contract v5, R2) — host-owned megabyte
+  // leaves (@pierre/diffs, react-zoom-pan-pinch) reached through @y/host rather
+  // than bundled. Contract v43 removed the inline chart leaf (mermaid /
+  // vega-lite / sanitized-svg renderer).
   export function PatchDiff(props: { patch: string; options?: Record<string, unknown> }): any;
   export function ImageLightbox(props: {
     images: string[];
@@ -668,7 +657,6 @@ declare module "@y/host" {
     onShowSources?: (links: Array<string | { url: string; title?: string }>) => void;
     onSelectChat?: (chatId: string) => void;
     onSelectTrace?: (traceId: string) => void;
-    onOpenArtifact?: (type: ArtifactType, spec: string) => void;
     resolveFileReference?: (href?: string | null, options?: { allowRelative?: boolean }) => { path: string; line?: number } | null;
     /** Chat-id existence check for rendered `chat://<id>` references; absent
      * means no chat-id linkification (contract v41, todo 4730). */
@@ -710,7 +698,6 @@ declare module "@y/host" {
     onShowSources?: (links: Array<string | { url: string; title?: string; snippet?: string; last_updated?: string }>, messageIndex?: number) => void;
     onSelectChat?: (chatId: string) => void;
     onSelectTrace?: (traceId: string) => void;
-    onOpenArtifact?: (type: ArtifactType, spec: string) => void;
     onLoadFullContent?: LoadPresentedContent;
     getFullContent?: GetPresentedContent;
     /** Chat-id existence check forwarded to every bubble (contract v41). */

@@ -106,7 +106,6 @@ import { usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useI18n } from "./i18n";
-import type { ArtifactType } from "./components/ArtifactView";
 import ArtifactMount from "./host/ArtifactMount";
 import { loadArtifact } from "./host/loader";
 import { installHostRegistry } from "./host/registry";
@@ -177,7 +176,6 @@ const RETIRED_TABS = new Set(["bot.md", "calendar.md", "todo.md", "trace.md", "e
 // Right categories: Chat, Notes, Links, Files, and host-owned Diff.
 // Links is its own category (todo 4153), not folded into Notes.
 type RightPanel = "diff" | `artifact:${string}`;
-type ArtifactTab = { type: ArtifactType; spec: string };
 
 const RIGHT_DIFF_ITEM: PanelItem<"diff"> = { key: "diff", label: "Diff", icon: <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><line x1="6" y1="9" x2="6" y2="21" /></svg> };
 
@@ -371,7 +369,6 @@ export default function App() {
     vmName: null,
     workDir: null,
   });
-  const [artifactTabs, setArtifactTabs] = useState<Record<string, ArtifactTab>>({});
   const [sharedItemTabs, setSharedItemTabs] = useState<Record<string, { label: string; nonce: number }>>({});
   // Which mounted artifacts actually define a detail surface. Only known once
   // the module has loaded, so the "open full view" affordance appears with the
@@ -977,19 +974,6 @@ export default function App() {
     if (window.innerWidth < 768) applySurface({ type: "open", surface: "right" });
   }, [applySurface]);
 
-  const handleOpenArtifact = useCallback((type: ArtifactType, spec: string) => {
-    touchWorkspace();
-    markViewSelectionLocal("centre");
-    const id = Math.random().toString(36).slice(2, 10);
-    const path = `artifact:${id}.${type}`;
-    setArtifactTabs((prev) => ({ ...prev, [path]: { type, spec } }));
-    setOpenFiles((files) => [...files, path]);
-    setActiveFile(path);
-    setPreviewFile(null);
-    setChatHide(true);
-    if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("artifact-open"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface]);
-
   const handleCloseFile = useCallback((path: string) => {
     if (fileDirtyRef.current[path]) {
       if (!window.confirm("Discard unsaved changes?")) return;
@@ -1042,9 +1026,6 @@ export default function App() {
         delete next[path];
         return next;
       });
-    }
-    if (path.startsWith("artifact:")) {
-      setArtifactTabs((prev) => { const next = { ...prev }; delete next[path]; return next; });
     }
     if (isSharedItemTabKey(path)) {
       setSharedItemTabs((prev) => {
@@ -1742,7 +1723,7 @@ export default function App() {
   // module-local (todo 3141), not a host command. Each remaining handler
   // mirrors the equivalent built-in ChatView prop/callback so the module shell
   // drives the same host state. Kept in its own effect (below handlePreviewFile
-  // / handleOpenArtifact / handleChatCreated) since those are declared after
+  // / handleChatCreated) since those are declared after
   // the control-plane effect above.
   useEffect(() => {
     const unregisterChatCreated = registerHostCommand("chat.created", (payload) => {
@@ -1771,12 +1752,6 @@ export default function App() {
       if (typeof path !== "string") return;
       handlePreviewFile(path, typeof line === "number" ? line : undefined);
     });
-    const unregisterOpenArtifact = registerHostCommand("chat.openArtifact", (payload) => {
-      if (!payload || typeof payload !== "object") return;
-      const { type, spec } = payload as { type?: unknown; spec?: unknown };
-      if (typeof type !== "string" || typeof spec !== "string") return;
-      handleOpenArtifact(type as ArtifactType, spec);
-    });
     // chat.openTrace is registered with todo.open / todo.openTrace in
     // registerTodoDetailEntryPoints (H2 seam); do not re-register here.
     return () => {
@@ -1784,9 +1759,8 @@ export default function App() {
       unregisterChatCleared();
       unregisterWorkDirChanged();
       unregisterOpenFile();
-      unregisterOpenArtifact();
     };
-  }, [handleChatCreated, handleOpenFile, handleOpenArtifact, handlePreviewFile, markViewSelectionLocal, recordChatSelection]);
+  }, [handleChatCreated, handleOpenFile, handlePreviewFile, markViewSelectionLocal, recordChatSelection]);
 
   // Tag module click-to-navigate: one type-dispatch callback covering all 10
   // tag carriers. The actual dispatch logic lives in utils/tagNavigate.ts; this
@@ -2123,7 +2097,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} artifactTabs={artifactTabs} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live

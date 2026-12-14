@@ -262,9 +262,9 @@ entity + controller + service + CLI slices, and most have a web panel.
   as text; a rejection or a music/audio upload gets one explicit reply and opens
   no turn. Non-manager sessions have no Telegram reply path. Their
   detail surface is web. Markdown → HTML
-  conversion, root-role callbacks short-circuited at the API layer. Web-only
-  artifact fences are stripped to `[chart]` / `[diagram]` / `[svg]`
-  placeholders before Telegram delivery. Proactive notices are not this path;
+  conversion, root-role callbacks short-circuited at the API layer. Fenced
+  blocks tagged `mermaid` / `vega-lite` / `artifact-svg` are stripped to
+  `[chart]` / `[diagram]` / `[svg]` placeholders before Telegram delivery. Proactive notices are not this path;
   they use the gateway. See
   [`docs/prd/telegram-delivery.md`](docs/prd/telegram-delivery.md).
 - **Gateway** — proactive text (routine alerts, todo awaiting and SLA
@@ -324,11 +324,12 @@ entity + controller + service + CLI slices, and most have a web panel.
   `migration/4496_wechat_per_user_account.sql` before enabling the multi-account
   routes and quote resolution.
   See `docs/prd/wechat-channel.md`.
-- **Artifacts** — assistant markdown fences tagged `mermaid`, `vega-lite`, or
-  `artifact-svg` render inline via lazy Mermaid / Vega-Lite / sanitized SVG rendering.
-  Plain `svg` fences remain code blocks. Fence dispatch lives in the chat module's
-  bubble (and in host `HostMessageView` on public/fallback paths); the renderer
-  itself is the host-owned `ArtifactView` / `ArtifactRenderer` leaf on `@y/host`.
+- **Chat markdown** — assistant and user messages render as markdown; no fence
+  type renders as a chart. Inline `mermaid`, `vega-lite`, and `artifact-svg`
+  rendering was removed in todo 4772 (browser contract v42 → v43), so those
+  fences and plain `svg` display as ordinary code blocks with Copy. Visualizations
+  are HTML. The channel placeholder rewrite above stays: it protects
+  Telegram/WeChat readability, not a renderer.
 - **Hot-loadable modules** — a user-owned, versioned domain with optional API/UI/
   CLI/data parts. Canonical source is only at fixed `code/y-module/<slug>/`
   (`/Users/roy/luohy15/code/y-module`, standalone, independent of `Y_AGENT_HOME`):

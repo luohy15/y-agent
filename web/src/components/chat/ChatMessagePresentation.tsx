@@ -2,8 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../../i18n";
-import type { ArtifactMode, ArtifactType } from "../ArtifactView";
-import { LazyArtifactView as ArtifactView } from "../lazyHeavy";
 import { ChatImage, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
 import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
@@ -68,7 +66,6 @@ export interface ChatMessagePresentationProps {
   onShowSources?: (links: PresentedCitationLink[]) => void;
   onSelectChat?: (chatId: string) => void;
   onSelectTrace?: (traceId: string) => void;
-  onOpenArtifact?: (type: ArtifactType, spec: string) => void;
   resolveFileReference?: ResolveFileReference;
   /**
    * Existence check for a chat-id reference before it becomes clickable
@@ -145,28 +142,9 @@ function CitationChip({ citationIndices, citationLinks, fallback }: { citationIn
   );
 }
 
-function classNameString(className?: string | string[]): string {
-  return Array.isArray(className) ? className.join(" ") : className ?? "";
-}
-
-function artifactTypeFromClassName(className?: string): ArtifactType | null {
-  if (!className) return null;
-  if (/\blanguage-mermaid\b/.test(className)) return "mermaid";
-  if (/\blanguage-vega-lite\b/.test(className)) return "vega-lite";
-  if (/\blanguage-artifact-svg\b/.test(className)) return "artifact-svg";
-  return null;
-}
-
 function hastText(node: HastNode): string {
   if (typeof node.value === "string") return node.value;
   return node.children?.map(hastText).join("") ?? "";
-}
-
-function artifactFromPreNode(node?: HastNode): { type: ArtifactType; spec: string } | null {
-  const codeNode = node?.children?.find((child) => child.type === "element" && child.tagName === "code");
-  const type = artifactTypeFromClassName(classNameString(codeNode?.properties?.className));
-  if (!type || !codeNode) return null;
-  return { type, spec: hastText(codeNode).replace(/\n$/, "") };
 }
 
 // Raw fenced-block text from the parsed tree, so the per-block copy action never
@@ -176,21 +154,6 @@ function codeTextFromPreNode(node?: HastNode): string | null {
   const codeNode = node?.children?.find((child) => child.type === "element" && child.tagName === "code");
   if (!codeNode) return null;
   return hastText(codeNode).replace(/\n$/, "");
-}
-
-function artifactFromPreChildren(children: ReactNode): { type: ArtifactType; spec: string } | null {
-  const items: ReactNode[] = Array.isArray(children) ? children : [children];
-  const child = items.find((item) => Boolean(item) && typeof item === "object" && (item as { type?: unknown }).type === "code") as { props?: { className?: string; children?: ReactNode } } | undefined;
-  const type = artifactTypeFromClassName(child?.props?.className);
-  if (!type) return null;
-  return { type, spec: nodeText(child?.props?.children).replace(/\n$/, "") };
-}
-
-function artifactKey(type: ArtifactType, spec: string): string {
-  const input = spec.slice(0, 200);
-  let hash = 0;
-  for (let i = 0; i < input.length; i += 1) hash = ((hash << 5) - hash + input.charCodeAt(i)) | 0;
-  return `${type}:${Math.abs(hash).toString(36)}`;
 }
 
 const USER_MSG_MAX_LINES = 3;
@@ -262,9 +225,8 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
   const {
     role, content, images, files, voice, links, toolName, arguments: args, timestamp, dimmed, toolCallId,
     contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
-    onSelectChat, onSelectTrace, onOpenArtifact, resolveFileReference, verifyChat, voiceControl,
+    onSelectChat, onSelectTrace, resolveFileReference, verifyChat, voiceControl,
   } = props;
-  const [artifactMode, setArtifactMode] = useState<Record<string, ArtifactMode>>({});
   const { t } = useI18n();
   if (role === "system") return <div data-testid="message-system" className="self-center text-sol-base01 y-chat-system-text py-1">{content}</div>;
   if (role === "tool_pending" || role === "tool_result" || role === "tool_denied") {
@@ -307,27 +269,13 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
           components={{
             img: ChatImage,
             pre({ children, node }: { children?: ReactNode; node?: HastNode }) {
-              const artifact = artifactFromPreNode(node) ?? artifactFromPreChildren(children);
-              if (!artifact) {
-                const code = codeTextFromPreNode(node) ?? nodeText(children).replace(/\n$/, "");
-                if (!code) return <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>;
-                return (
-                  <div className="group/code relative">
-                    <CopyButton text={code} label={t("chat.copy.code")} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/code:opacity-100 pointer-coarse:opacity-100" />
-                    <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>
-                  </div>
-                );
-              }
-              const key = artifactKey(artifact.type, artifact.spec);
+              const code = codeTextFromPreNode(node) ?? nodeText(children).replace(/\n$/, "");
+              if (!code) return <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>;
               return (
-                <ArtifactView
-                  type={artifact.type}
-                  spec={artifact.spec}
-                  mode={artifactMode[key] ?? "preview"}
-                  onModeChange={(mode: ArtifactMode) => setArtifactMode((prev) => ({ ...prev, [key]: mode }))}
-                  onOpenInTab={onOpenArtifact ? () => onOpenArtifact(artifact.type, artifact.spec) : undefined}
-                  variant="inline"
-                />
+                <div className="group/code relative">
+                  <CopyButton text={code} label={t("chat.copy.code")} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/code:opacity-100 pointer-coarse:opacity-100" />
+                  <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>
+                </div>
               );
             },
             a({ href, children, node, ...anchorProps }: { href?: string; children?: ReactNode; node?: { url?: string }; [key: string]: unknown }) {

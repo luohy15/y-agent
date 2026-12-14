@@ -53,11 +53,11 @@ export function artifactSlugFromTab(path: string): string | null {
   return path.startsWith("ui:") ? path.slice("ui:".length) : null;
 }
 
-// `artifact:` (inline chat chart) tabs hold their content only in an
-// in-memory map, so a restored tab would be dead; `ui:` tabs are fully
-// reconstructible from their slug, so they are safe to persist.
+// `ui:` tabs are fully reconstructible from their slug, so they are safe to
+// persist; a shared-item tab holds only an in-memory label, so a restored one
+// would be dead.
 export function isPersistableTab(path: string): boolean {
-  return !path.startsWith("artifact:") && !isSharedItemTabKey(path);
+  return !isSharedItemTabKey(path);
 }
 
 export function artifactLabel(artifact: MountableModule): string {

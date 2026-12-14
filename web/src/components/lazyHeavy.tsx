@@ -1,13 +1,11 @@
 import { lazy, Suspense, type ComponentProps, type ComponentType } from "react";
 import type { PatchDiffProps } from "@pierre/diffs/react";
-import type ArtifactView from "./ArtifactView";
 import type CodeEditor from "./CodeEditor";
 import type DiffViewer from "./DiffViewer";
 import type HtmlPreview from "./HtmlPreview";
 import type ImageLightbox from "./ImageLightbox";
 import type TraceView from "./TraceView";
 
-const LazyArtifactViewInner = lazy(() => import("./ArtifactView"));
 const LazyCodeEditorInner = lazy(() => import("./CodeEditor"));
 const LazyDiffViewerInner = lazy(() => import("./DiffViewer"));
 const LazyHtmlPreviewInner = lazy(() => import("./HtmlPreview"));
@@ -20,16 +18,6 @@ const LazyPatchDiffInner = lazy(() =>
 const LazyTraceViewInner = lazy(() => import("./TraceView"));
 
 const paneFallback = <div className="p-3 text-xs text-sol-base01 italic">Loading…</div>;
-
-export const ARTIFACT_VIEW_PENDING_ATTR = "data-artifact-view-pending";
-
-export function LazyArtifactView(props: ComponentProps<typeof ArtifactView>) {
-  return (
-    <Suspense fallback={<div {...{ [ARTIFACT_VIEW_PENDING_ATTR]: "" }} />}>
-      <LazyArtifactViewInner {...props} />
-    </Suspense>
-  );
-}
 
 export function LazyCodeEditor(props: ComponentProps<typeof CodeEditor>) {
   return (

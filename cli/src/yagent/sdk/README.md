@@ -58,7 +58,7 @@ None of the three receives props. Host state reaches a surface through
 `useArtifactIntent`, and a surface asks the host to act through `runHostCommand`.
 A `shell` module owns everything that decides what the centre column looks like;
 the host keeps the leaves whose dependencies are measured in megabytes
-(`ArtifactView`, `PatchDiff`, `ImageLightbox`, `CodeEditor`, `exportElementToPng`)
+(`PatchDiff`, `ImageLightbox`, `CodeEditor`, `exportElementToPng`)
 plus the visibility-gated chat image leaves (`ChatImageScope`, `ChatImage`,
 `ChatMessageImages`; contract v15) and exports them on `@y/host`. Contract v16
 adds no new export. It adds the host-owned activity-bar visibility bridge:
@@ -115,6 +115,14 @@ href back to the bare id and returns null for anything else. Existence
 validation and the open action stay caller-supplied, so a module passes
 `verifyChat` and `onOpenChat` (or `onSelectChat`) itself; a module that mounts
 the plugin sets `min_host_version: 42`.
+Contract v43 (todo 4772) is a breaking removal: the inline chart leaf export
+(its component, type union and mode union) and the `onOpenArtifact` capability on
+`ChatMessagePresentationProps` / `ChatTurnListProps` are gone, because the host
+no longer renders inline mermaid, vega-lite or sanitized-SVG fences. A chat
+module that still passes `onOpenArtifact` or imports the removed names must
+publish after host v43 and drop them in the same version; retyping the props
+merely removes dead calls, since an unregistered `chat.openArtifact` command is
+a silent no-op.
 See `docs/prd/module-system.md`, *The `shell`
 surface and the renderer seam*, before bundling anything heavy into a module.
 

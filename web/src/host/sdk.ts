@@ -44,7 +44,6 @@ import {
 } from "../i18n";
 import { optimisticListMutate } from "../utils/optimisticMutate";
 import {
-  LazyArtifactView as ArtifactView,
   LazyCodeEditor as CodeEditor,
   LazyHtmlPreview as HtmlPreview,
   LazyImageLightbox as ImageLightbox,
@@ -177,9 +176,8 @@ export const hostSdk = {
   // optimisticMutate.ts (contract v4) — shared list optimistic patcher
   optimisticListMutate,
 
-  // ArtifactView.tsx / @pierre/diffs / ImageLightbox.tsx (contract v5, R2) —
-  // host-owned megabyte leaves reached through @y/host instead of bundled.
-  ArtifactView,
+  // @pierre/diffs / ImageLightbox.tsx (contract v5, R2) — host-owned megabyte
+  // leaves reached through @y/host instead of bundled.
   PatchDiff,
   ImageLightbox,
 
@@ -329,7 +327,6 @@ export type {
   UseUserPreferenceOptions,
   UseUserPreferenceResult,
 } from "../hooks/useUserPreference";
-export type { ArtifactType, ArtifactMode } from "../components/ArtifactView";
 export type {
   TraceViewProps,
   TraceChatsResponse,

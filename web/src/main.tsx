@@ -9,8 +9,8 @@ import { localStorageProvider } from "./utils/swrPersistedCache";
 import { applyPrefs, loadPrefs } from "./utils/theme";
 import { API, getToken } from "./api";
 import { preloadStartupPreferences } from "./hooks/userPreferenceBatch";
-// Global highlight.js theme for every `.hljs` block (ArtifactView raw specs
-// and module code views). Loaded here so it no longer depends on which host
+// Global highlight.js theme for every `.hljs` block (module code views and
+// markdown export). Loaded here so it no longer depends on which host
 // component happens to import highlight.js (todo 3708).
 import "highlight.js/styles/base16/solarized-dark.min.css";
 

@@ -2,9 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { API } from "../api";
 import { useI18n } from "../i18n";
 import type { TraceChatsResponse, TraceNote } from "./TraceView";
-import type { ArtifactMode, ArtifactType } from "./ArtifactView";
 import {
-  LazyArtifactView as ArtifactView,
   LazyDiffViewer as DiffViewer,
   LazyTraceView as TraceView,
 } from "./lazyHeavy";
@@ -42,7 +40,6 @@ interface FileViewerProps {
   // session's effective work dir.
   diffWorkDirs?: DiffWorkDirs;
   onOpenDiffList?: () => void;
-  artifactTabs?: Record<string, { type: ArtifactType; spec: string }>;
   sharedItemTabs?: Record<string, { label: string; nonce: number }>;
   fileTabs?: Record<string, OrdinaryFileTab>;
   fileDirty?: Record<string, boolean>;
@@ -77,10 +74,6 @@ const PUBLIC_TRACE_TAB = "trace.md";
 function getFileName(path: string): string {
   const slash = path.lastIndexOf("/");
   return slash >= 0 ? path.slice(slash + 1) : path;
-}
-
-function inlineArtifactLabel(path: string, artifactTabs?: Record<string, { type: ArtifactType; spec: string }>): string {
-  return artifactTabs?.[path]?.type ?? "artifact";
 }
 
 interface PublicNoteCache {
@@ -195,21 +188,19 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, artifactTabs, sharedItemTabs = {}, fileTabs = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
-  const [mdPreview, setMdPreview] = useState<Record<string, boolean>>({});
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
   // tab key, not slug: every open tab stays mounted while hidden, so a refresh
   // must reach exactly the active tab's subtree.
   const tabRefreshChrome = useTabRefreshChrome(openFiles);
   const isDiff = isDiffTab(activeFile);
-  const isArtifact = !!activeFile?.startsWith("artifact:");
   const isUiArtifact = !!activeFile?.startsWith("ui:");
   const isSharedItem = !!(activeFile && parseSharedItemTab(activeFile));
   // C1: host FileViewer no longer fetches ordinary files; only special tabs remain.
 
-  const hostRefreshable = !!activeFile && !isArtifact && !isUiArtifact && !isSharedItem && !fileTabs[activeFile];
+  const hostRefreshable = !!activeFile && !isUiArtifact && !isSharedItem && !fileTabs[activeFile];
   const showRefresh = tabRefreshVisible(hostRefreshable, isUiArtifact);
   const refreshing = !!activeFile && tabRefreshChrome.isRefreshing(activeFile);
 
@@ -256,8 +247,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       key: filePath,
       label: shared ?? (fileTabs[filePath]
         ? getFileName(fileTabs[filePath].path)
-        : filePath.startsWith("artifact:")
-        ? inlineArtifactLabel(filePath, artifactTabs)
         : filePath.startsWith("ui:")
         ? uiTabLabel(filePath)
         : isDiffTab(filePath)
@@ -303,9 +292,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   ) : undefined;
 
   const breadcrumbPath = activeFile
-    ? isArtifact
-      ? inlineArtifactLabel(activeFile, artifactTabs)
-      : isUiArtifact
+    ? isUiArtifact
       ? uiTabLabel(activeFile)
       : isDiff
       ? diffTabPath(activeFile)
@@ -336,7 +323,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                     onClick={onRefreshClick}
                   />
                 )}
-                {!isArtifact && !isUiArtifact && !isSharedItem && <button
+                {!isUiArtifact && !isSharedItem && <button
                   onClick={() => navigator.clipboard.writeText(activeFile.replace(/^\.\//, ""))}
                   className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5 ml-1 shrink-0"
                   title={t("file.copyPath")}
@@ -356,7 +343,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
         {openFiles.map((filePath) => {
           const ordinaryTab = fileTabs[filePath];
           const fileDiff = isDiffTab(filePath);
-          const fileArtifact = filePath.startsWith("artifact:");
           const fileUiArtifactSlug = artifactSlugFromTab(filePath);
           const fileUiArtifact = fileUiArtifactSlug ? uiArtifacts.find((artifact) => artifact.slug === fileUiArtifactSlug) : undefined;
           const fileModule = ordinaryTab
@@ -368,7 +354,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
           return (
             <div
               key={filePath}
-              className={`absolute inset-0 ${ordinaryTab || fileArtifact || fileUiArtifactSlug || fileDiff || sharedItem ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
+              className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
             >
               {ordinaryTab && fileModule ? (
                 <div className="h-full overflow-hidden" data-ui-artifact-route="file" data-file-tab={ordinaryTab.id}>
@@ -410,14 +396,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                     UI artifact &quot;{fileUiArtifactSlug}&quot; is unavailable.
                   </div>
                 ) : null
-              ) : fileArtifact && artifactTabs?.[filePath] ? (
-                <ArtifactView
-                  type={artifactTabs[filePath].type}
-                  spec={artifactTabs[filePath].spec}
-                  mode={(mdPreview[filePath] !== false ? "preview" : "raw") as ArtifactMode}
-                  onModeChange={(mode) => setMdPreview((prev) => ({ ...prev, [filePath]: mode === "preview" }))}
-                  variant="tab"
-                />
               ) : sharedItem ? (
                 <SharedItemPane
                   kind={sharedItem.kind}

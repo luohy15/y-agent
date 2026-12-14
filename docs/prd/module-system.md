@@ -1683,8 +1683,9 @@ than mounting a fallback that would open a wasted SSE; an enabled claimant
 mounts; otherwise the host renders `ChatFallbackView`. Like the other surfaces it
 receives **no props**: what the shell module needs from the app arrives through
 the existing intent channel, and what it needs the app to do goes out through
-`runHostCommand` (the host registers ten for chat, e.g. `chat.open`, `chat.historyStep`,
-`chat.setTraceFilter`, `chat.openFile`, `chat.openArtifact`, `chat.openTrace`).
+`runHostCommand` (the host registers nine for chat, e.g. `chat.open`, `chat.historyStep`,
+`chat.setTraceFilter`, `chat.openFile`, `chat.openTrace`; `chat.openArtifact` was
+retired with the inline renderer in todo 4772).
 
 **The renderer seam is the shared presenter, not a second bubble.** Todo 3892
 supersedes the todo 3042/3061 choice to keep public bubble presentation
@@ -1727,12 +1728,20 @@ publishing a chat version with `min_host_version` 30.
 
 The host still owns every leaf whose dependency is measured in megabytes and
 hands them to the module as component values on `@y/host`:
-`ArtifactView` / `ArtifactRenderer` (mermaid, vega, DOMPurify, highlight.js),
 `PatchDiff` (`@pierre/diffs/react`), `ImageLightbox`, the PNG capture
 primitive, (since todo 3068 / contract v7) `CodeEditor` (CodeMirror with
 host-lazy language grammars), and (since todo 3179 / contract v10) `TraceView`
 (the authoritative authenticated todo detail / public-trace leaf, including
-waterfall and share). Browser contract **v16 → v17** (todo 3674) added
+waterfall and share). Browser contract **v42 → v43** (todo 4772) is a breaking
+removal: the inline chart leaf (`ArtifactView` with `ArtifactType` /
+`ArtifactMode`) and `onOpenArtifact` on `ChatMessagePresentationProps` /
+`ChatTurnListProps` are gone, because `mermaid` / `vega-lite` / `artifact-svg`
+fences now render as ordinary code blocks. A module that still passes
+`onOpenArtifact` keeps mounting: the host no longer registers
+`chat.openArtifact`, and `runHostCommand` treats an unregistered name as a
+silent no-op. Removing the prop is cleanup, not a load-time requirement, so no
+`min_host_version` bump is implied; a module that imports the removed names
+must publish after host v43. Browser contract **v16 → v17** (todo 3674) added
 `useTabRefresh(handler, { title })`, a per-module registration for the
 centre-tab refresh control. **v17 → v18** (same todo) supersedes it: tab refresh
 is now generic host logic that every module detail tab gets unconditionally, so
@@ -1807,9 +1816,11 @@ Chat's shipped v5 UI is ~170 KB against a stated 250 KB ceiling.
 externals list since contract v4 added `swr/infinite`, and it is free in the
 dimension that list was protecting: both are already eager in the host's main chunk and stay there,
 because the host's own renderer still uses them, so the main chunk gains 0 bytes.
-mermaid, vega, cytoscape, and katex remain **not** externals: they are already
-lazily split chunks reached from inside host code, and making them externals
-would move their cost from first-artifact-render to before-shell-mount. That is
+mermaid, vega, cytoscape, and katex remained **not** externals at that point:
+they were lazily split chunks reached from inside host code, and making them
+externals would have moved their cost from first-artifact-render to
+before-shell-mount. Mermaid and vega were later deleted outright with the inline
+renderer (todo 4772). That is
 the content of the `@y/host` **v4 → v5** bump, together with the exported leaf set
 and a default parsing set the module may use as-is or replace.
 

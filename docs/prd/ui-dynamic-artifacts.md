@@ -529,8 +529,9 @@ Test the observable contract, not the loader's internals.
 - **Sandboxed execution for untrusted third-party artifacts.** If artifacts ever
   come from authors other than the owner, the isolation model must be revisited;
   v1 assumes owner-authored code.
-- **Chat-inline dynamic widgets.** The existing artifact fence system already
-  covers Mermaid, Vega-Lite, and sanitized SVG in messages.
+- **Chat-inline dynamic widgets.** The artifact fence renderer was removed in
+  todo 4772: `mermaid`, `vega-lite`, and `artifact-svg` fences are ordinary code
+  blocks, and chat visualizations use HTML.
 - **Replacing built-in panels wholesale.** The universal core stays compiled;
   only optional and personal screens migrate.
 - **Server-side or headless rendering of artifacts.**

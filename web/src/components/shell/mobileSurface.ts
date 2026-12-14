@@ -41,7 +41,6 @@ export type HostNavigationKind =
   | "todo-open"
   | "tag-navigate"
   | "file-preview"
-  | "artifact-open"
   | "ordinary-file"
   | "chat-select"
   | "diff-file";

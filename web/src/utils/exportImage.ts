@@ -1,7 +1,6 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { CHAT_IMAGE_PENDING_ATTR } from "../components/ChatImage";
-import { ARTIFACT_VIEW_PENDING_ATTR } from "../components/lazyHeavy";
 import { buildExportFilename, pickImageDelivery } from "./messageExport";
 
 function nextFrame(): Promise<void> {
@@ -37,23 +36,6 @@ async function waitForImages(root: HTMLElement, timeoutMs = 5000): Promise<void>
     ),
     delay(remaining),
   ]);
-}
-
-// Wait until lazily-rendered artifacts (mermaid SVG, vega-lite chart) have painted.
-// First wait out any lazy `ArtifactView` Suspense fallback markers, then wait until
-// every `.artifact-renderer` has populated its SVG. Bounded by `timeoutMs` so a
-// failed render degrades gracefully.
-async function waitForArtifacts(root: HTMLElement, timeoutMs = 4000): Promise<void> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs && root.querySelector(`[${ARTIFACT_VIEW_PENDING_ATTR}]`)) {
-    await delay(50);
-  }
-  while (Date.now() - start < timeoutMs) {
-    const containers = Array.from(root.querySelectorAll<HTMLElement>(".artifact-renderer"));
-    if (containers.length === 0) return;
-    if (containers.every((c) => c.childElementCount > 0)) break;
-    await delay(100);
-  }
 }
 
 // Decode the encoder's `data:` URL into a Blob without a network primitive.
@@ -97,7 +79,6 @@ export async function exportElementToPng(
     await nextFrame();
     await waitForImages(host);
     if (document.fonts?.ready) await document.fonts.ready;
-    await waitForArtifacts(host);
     await nextFrame();
 
     const target = host.firstElementChild as HTMLElement;

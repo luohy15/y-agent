@@ -63,7 +63,7 @@ const inlineIconCache = new Map<string, ReactNode>();
 
 function sanitizeModuleIcon(svg: string): string {
   // No custom ALLOWED_URI_REGEXP: DOMPurify would then reject path `d` and
-  // viewBox the same way ArtifactRenderer's mermaid sanitizer had to avoid.
+  // viewBox the same way the retired chart sanitizer had to avoid.
   return DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true },
     FORBID_TAGS: ["script", "iframe", "object", "embed", "foreignObject"],
