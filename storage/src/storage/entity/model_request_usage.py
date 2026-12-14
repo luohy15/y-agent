@@ -41,3 +41,8 @@ class ModelRequestUsageEntity(Base):
     duration_ms = Column(Integer, nullable=True)
     cost_usd = Column(Numeric(20, 10), nullable=True)
     cost_basis = Column(String, nullable=True)
+    # Upstream provider observed on the request itself (todo 4758): the
+    # OpenRouter endpoint tag when the response metadata carried one, else the
+    # provider name. NULL when the source cannot observe a provider (every
+    # non-dsh path, and a dsh turn whose response had no metadata).
+    provider = Column(String, nullable=True)

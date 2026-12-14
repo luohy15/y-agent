@@ -25,6 +25,24 @@ SOURCE_AGY = "agy"
 SOURCE_INLINE = "inline"
 SOURCE_UNKNOWN = "unknown"
 
+# An observed endpoint tag or provider name; anything longer is not one.
+MAX_PROVIDER_LENGTH = 64
+
+
+def _provider(value):
+    """The provider label to record, or None when `value` is not one.
+
+    The write path stores what the source observed (the endpoint tag when it
+    carried one, else the provider name). A malformed label is dropped to NULL
+    rather than truncated, so an aggregation never groups on a mangled name.
+    """
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or len(value) > MAX_PROVIDER_LENGTH:
+        return None
+    return value
+
 
 def _parse_occurred(value) -> datetime | None:
     if isinstance(value, datetime):
@@ -56,7 +74,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
               model: str, request_id: str, chat_id: str | None = None,
               input_tokens=None, output_tokens=None, cache_read_tokens=None,
               cache_write_tokens=None, duration_ms=None, estimate: bool = True,
-              reported_cost_usd=None, catalog: dict | None = None,
+              reported_cost_usd=None, provider=None, catalog: dict | None = None,
               aliases: dict | None = None) -> dict | None:
     """One normalized ledger row, or None when required identity is unusable.
 
@@ -66,6 +84,8 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
     the bare catalog id before pricing. `duration_ms` is a locally derived
     per-request duration when the source can derive one (todo 4577).
+    `provider` is the upstream provider observed on the request itself (todo
+    4758); None when the source cannot see one.
     """
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
@@ -111,6 +131,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
         "duration_ms": _counter(duration_ms),
         "cost_usd": cost_usd,
         "cost_basis": cost_basis,
+        "provider": _provider(provider),
     }
 
 
@@ -270,7 +291,8 @@ def _apportion_cost(total: float, steps: list[dict]) -> list[float]:
 
 def record_steps(user_id: int, chat_id: str, backend: str, model: str,
                  requested_at, started_at, steps: list[dict],
-                 reported_cost_usd: float | None = None) -> int:
+                 reported_cost_usd: float | None = None,
+                 step_providers: list | None = None) -> int:
     """One ledger row per dsh step (todo 4579).
 
     dsh reports usage per step, so the step is the request: each row carries
@@ -280,6 +302,9 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
     `reported_cost_usd` is the provider-reported turn total (todo 4597): each
     row's cost becomes real, apportioned by billable tokens, instead of a
     catalog estimate. Without it, costs stay estimates.
+
+    `step_providers` is the provider observed for each step, positionally
+    aligned with `steps` (todo 4758); a step without one records NULL.
     """
     public = _public_user_id(user_id)
     if not public:
@@ -287,11 +312,18 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
     source = _source_for_chat(user_id, chat_id)
     catalog = model_pricing.fetch_catalog()
     aliases = used_aliases(catalog)
-    valid = [step for step in steps or () if isinstance(step, dict)]
+    raw_steps = steps if isinstance(steps, list) else []
+    observed = step_providers if isinstance(step_providers, list) else []
+    pairs = [
+        (step, observed[index] if index < len(observed) else None)
+        for index, step in enumerate(raw_steps)
+        if isinstance(step, dict)
+    ]
+    valid = [step for step, _ in pairs]
     shares = (_apportion_cost(reported_cost_usd, valid)
               if reported_cost_usd is not None else [None] * len(valid))
     rows = []
-    for step, share in zip(valid, shares, strict=True):
+    for (step, provider), share in zip(pairs, shares, strict=True):
         usage = step.get("usage") if isinstance(step.get("usage"), dict) else {}
         turn = step.get("turn")
         index = step.get("step")
@@ -310,6 +342,7 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
             cache_write_tokens=usage.get("cache_creation_tokens"),
             duration_ms=step.get("duration_ms"),
             reported_cost_usd=share,
+            provider=provider,
             catalog=catalog,
             aliases=aliases,
         ))

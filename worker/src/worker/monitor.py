@@ -936,16 +936,24 @@ def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
     leaves the stored badge alone. `step_usages` is carried so the ledger can
     write one row per step instead of a turn-level row.
 
-    `reported_cost_usd` is read from the node's per-chat cost spool, where the
-    OpenRouter usage plugin appends each billed request (todo 4597); None when
-    the route reported no cost and the ledger keeps its catalog estimate.
+    `reported_cost_usd` is read from the node's per-chat observation spool,
+    where the OpenRouter usage plugin appends each billed request (todo 4597);
+    None when the route reported no cost and the ledger keeps its catalog
+    estimate. `step_providers` is the served-provider observation paired to
+    each step (todo 4758): the plugin also appends the provider endpoint the
+    response metadata selected, and each line is attributed to the step whose
+    time window contains it.
     """
     if not (result.get("has_usable_output") or proc.get("has_usable_output")):
         return None
     try:
         from datetime import datetime, timezone
         from agent.dsh import sum_step_usage
-        from agent.dsh_openrouter import read_reported_cost
+        from agent.dsh_openrouter import (
+            providers_for_steps,
+            read_spool_entries,
+            reported_cost_from_entries,
+        )
         from storage.service import bot_config
 
         # A hard timeout with no tail view carries the last segment's step usage
@@ -981,13 +989,16 @@ def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
             request_usage = None
         # The spool is truncated at every launch, so its lines belong to this
         # turn; the launch instant is only a clock-skew-tolerant backstop.
-        reported_cost = read_reported_cost(
+        entries = read_spool_entries(
             client, chat_id, since_ms=int(started_at * 1000) - 60_000,
         )
+        reported_cost = reported_cost_from_entries(entries)
+        step_providers = providers_for_steps(steps, entries)
         return {
             "delta": delta,
             "request_usage": request_usage,
             "step_usages": steps,
+            "step_providers": step_providers,
             "reported_cost_usd": reported_cost,
             "usage_state": delta.get("usage_state", "missing"),
             "session_id": session_id,
@@ -1025,6 +1036,7 @@ def _record_dsh_turn_usage(user_id: int, chat, dsh_turn):
             user_id, chat.id, "dsh", dsh_turn["model"],
             dsh_turn["requested_at"], dsh_turn["started_at"], dsh_turn["step_usages"],
             reported_cost_usd=dsh_turn.get("reported_cost_usd"),
+            step_providers=dsh_turn.get("step_providers"),
         )
     except Exception as exc:
         logger.warning("dsh usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)

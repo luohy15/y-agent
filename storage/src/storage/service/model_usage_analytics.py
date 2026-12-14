@@ -19,7 +19,7 @@ that source only when this adapter produced no rows (see
 """
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 from loguru import logger
@@ -308,6 +308,123 @@ def _session_totals() -> dict:
         "cache_read_tokens": 0,
         "cache_creation_tokens": 0,
         "cost_usd": 0.0,
+    }
+
+
+# Provider-dimension reconciliation (todo 4758). Read-only: the ledger's own
+# `provider` column is the stored observation; this pull only says what the
+# provider itself attributed for the same window, so a caller can compare the
+# two without a second writer or a new window row.
+PROVIDER_DIMENSION_METRICS = [
+    "request_count",
+    "tokens_prompt",
+    "cached_tokens",
+    "cache_write_tokens",
+    "uncached_input_tokens",
+]
+
+
+def _provider_query(client: httpx.Client, key: str, start: datetime, end: datetime) -> list[dict]:
+    body = {
+        "metrics": PROVIDER_DIMENSION_METRICS,
+        "dimensions": ["provider"],
+        "granularity": windows.GRAIN_HOUR,
+        "time_range": _time_range(start, end),
+        "limit": MAX_ROWS,
+    }
+    return _post(client, key, body)
+
+
+def fold_provider_rows(rows: list[dict]) -> list[dict]:
+    """Sum provider-dimension rows per provider over the queried window.
+
+    Field map is the same one the model fold uses: `uncached_input_tokens` is
+    the provider's own uncached split (falling back to prompt - cached), and
+    the share denominator is uncached + cached + cache write, so both sides of
+    the reconciliation compute one metric.
+    """
+    totals: dict[str, dict] = {}
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        provider = item.get("provider")
+        if not isinstance(provider, str) or not provider.strip():
+            continue
+        name = provider.strip()
+        bucket = totals.setdefault(name, {
+            "requests": 0, "input_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0,
+        })
+        prompt = _int(item.get("tokens_prompt"))
+        cached = _int(item.get("cached_tokens"))
+        uncached = item.get("uncached_input_tokens")
+        input_tokens = _int(uncached) if uncached is not None else max(0, prompt - cached)
+        bucket["requests"] += _int(item.get("request_count"))
+        bucket["input_tokens"] += input_tokens
+        bucket["cache_read_tokens"] += cached
+        bucket["cache_write_tokens"] += _int(item.get("cache_write_tokens"))
+    out = []
+    for name, total in sorted(totals.items()):
+        prompt = total["input_tokens"] + total["cache_read_tokens"] + total["cache_write_tokens"]
+        out.append({
+            "provider": name,
+            **total,
+            "prompt_tokens": prompt,
+            "cache_share": round(total["cache_read_tokens"] / prompt, 4) if prompt > 0 else None,
+        })
+    return out
+
+
+def provider_dimension_totals(days: int = 1, day: str | None = None,
+                              *, client: httpx.Client | None = None) -> dict:
+    """One read-only provider-dimension pull for a local day or a day span.
+
+    `day` (`YYYY-MM-DD`) narrows the window to one local day, else the last
+    `days` local days including today. Hour granularity is pulled and folded
+    locally because the provider's own day bucket is UTC, which would
+    misattribute a local day. Nothing is written; a missing key or a
+    transport/parse failure returns a bounded status with no rows.
+    """
+    key = _management_key()
+    if not key:
+        return {"status": "unavailable", "reason": "no_management_key",
+                "window": day or f"{days}d", "rows": []}
+    if day:
+        local_date = date.fromisoformat(day)
+        first = local_date
+        span = 1
+    else:
+        span = max(1, int(days))
+        last = local_today()
+        first = last - timedelta(days=span - 1)
+    start = windows.day_start_utc(first)
+    end = windows.day_start_utc(first + timedelta(days=span))
+
+    owns_client = client is None
+    client = client or httpx.Client()
+    try:
+        rows = _provider_query(client, key, start, end)
+    except Exception as exc:  # noqa: BLE001 - surfaces as a bounded code, never a raise
+        logger.warning("openrouter provider dimensions pull failed: {}", type(exc).__name__)
+        reason = "transport_error" if isinstance(exc, (httpx.HTTPError, OSError)) else "bad_payload"
+        return {"status": "error", "reason": reason, "window": day or f"{days}d", "rows": []}
+    finally:
+        if owns_client:
+            client.close()
+    folded = fold_provider_rows(rows)
+    total = {
+        "requests": sum(row["requests"] for row in folded),
+        "input_tokens": sum(row["input_tokens"] for row in folded),
+        "cache_read_tokens": sum(row["cache_read_tokens"] for row in folded),
+        "cache_write_tokens": sum(row["cache_write_tokens"] for row in folded),
+    }
+    prompt = total["input_tokens"] + total["cache_read_tokens"] + total["cache_write_tokens"]
+    return {
+        "status": "ok",
+        "window": {"start": start.isoformat(), "end": end.isoformat(),
+                   "label": day or f"{first.isoformat()}..{(first + timedelta(days=span - 1)).isoformat()}"},
+        "rows": folded,
+        "totals": {**total, "prompt_tokens": prompt,
+                   "cache_share": round(total["cache_read_tokens"] / prompt, 4) if prompt > 0 else None},
     }
 
 

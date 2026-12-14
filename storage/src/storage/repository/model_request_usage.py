@@ -30,6 +30,7 @@ _COLUMNS = (
     "duration_ms",
     "cost_usd",
     "cost_basis",
+    "provider",
 )
 
 
@@ -83,3 +84,39 @@ def count_between(user_id: str, start: datetime, end: datetime) -> int:
                 )
             ).scalar_one()
         )
+
+
+# Columns the provider aggregation reads. Selecting only these skips ORM
+# entity hydration on a window that can hold tens of thousands of rows.
+_PROVIDER_COLUMNS = (
+    ModelRequestUsageEntity.occurred_at,
+    ModelRequestUsageEntity.chat_id,
+    ModelRequestUsageEntity.source,
+    ModelRequestUsageEntity.backend,
+    ModelRequestUsageEntity.model,
+    ModelRequestUsageEntity.provider,
+    ModelRequestUsageEntity.input_tokens,
+    ModelRequestUsageEntity.cache_read_tokens,
+    ModelRequestUsageEntity.cache_write_tokens,
+)
+
+
+def list_provider_columns(user_id: str, start: datetime | None = None,
+                          end: datetime | None = None,
+                          chat_id: str | None = None) -> list:
+    """Bounded column rows for read-time provider aggregation (todo 4758).
+
+    `start` / `end` are optional so one chat can be read across the whole
+    retention window; every windowed caller passes both.
+    """
+    with get_db() as session:
+        query = select(*_PROVIDER_COLUMNS).where(
+            ModelRequestUsageEntity.user_id == user_id,
+        )
+        if start is not None:
+            query = query.where(ModelRequestUsageEntity.occurred_at >= start)
+        if end is not None:
+            query = query.where(ModelRequestUsageEntity.occurred_at < end)
+        if chat_id:
+            query = query.where(ModelRequestUsageEntity.chat_id == chat_id)
+        return [tuple(row) for row in session.execute(query).all()]

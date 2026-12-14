@@ -51,6 +51,18 @@
  *    validated on its own: an invalid one is skipped and the rest of the body
  *    is still rewritten.
  *
+ * 6. Served provider (todo 4758). The request carries
+ *    `X-OpenRouter-Metadata: enabled`, which makes the final streamed event
+ *    (`message_stop`) describe the endpoint OpenRouter actually used:
+ *    `openrouter_metadata.endpoints.available[]` with exactly one entry marked
+ *    `selected`. That entry's `tag` (an endpoint slug like `morph/fp8`) when
+ *    present, else its `provider` name, is appended to the same spool as
+ *    `{"at": <epoch_ms>, "provider": <name>, "generation_id": <id|null>}`.
+ *    The response header `X-Generation-Id` supplies the id. The cost row keeps
+ *    its shape, so the cost reader skips these rows; nothing else about the
+ *    request or the route changes. A stream that reports no selection (or a
+ *    host that renders no `cost_file`) appends nothing.
+ *
  * Everything else, including the model, passes through unchanged. An older
  * host that renders no plugin config (todo 4598 contract) gets the todo-4583
  * normalization alone. Items 4 and 5 share one body read: the request body is
@@ -74,6 +86,11 @@ const GATEWAY_HOST = 'gateway.ai.cloudflare.com'
 const GATEWAY_SUFFIX = '/openrouter'
 const MESSAGES_PATH = '/v1/messages'
 const SESSION_HEADER = 'x-session-id'
+// Asking for the routing metadata changes no route: the response just gains
+// the selected endpoint in its terminal event (todo 4758).
+const METADATA_HEADER = 'X-OpenRouter-Metadata'
+const METADATA_VALUE = 'enabled'
+const GENERATION_HEADER = 'x-generation-id'
 const ADAPTIVE_THINKING = 'adaptive'
 const EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 const PROVIDER_LIST_KEYS = ['order', 'only', 'ignore']
@@ -117,16 +134,18 @@ function isEventStream(response) {
 }
 
 /**
- * The request init with `x-session-id` added, preserving the adapter's headers.
- * A Request input keeps its own headers unless the init replaces them, which is
- * the precedence fetch itself applies.
+ * The request init with the metadata header, plus `x-session-id` when a chat
+ * id is known, preserving the adapter's headers. A Request input keeps its own
+ * headers unless the init replaces them, which is the precedence fetch itself
+ * applies.
  */
-function withSessionHeader(input, init, sessionId) {
+function withOutboundHeaders(input, init, sessionId) {
   const base = init !== undefined && init !== null && init.headers !== undefined
     ? init.headers
     : input instanceof Request ? input.headers : undefined
   const headers = new Headers(base)
-  headers.set(SESSION_HEADER, sessionId)
+  headers.set(METADATA_HEADER, METADATA_VALUE)
+  if (sessionId !== '') headers.set(SESSION_HEADER, sessionId)
   return { ...(init ?? {}), headers }
 }
 
@@ -266,8 +285,44 @@ function reportedCost(usage) {
   return cost
 }
 
-/** Append one reported cost, if this SSE line is a `message_delta` carrying one. */
-function captureCost(line, costFile) {
+/**
+ * The endpoint this stream was served from (todo 4758), or null when the event
+ * reports no selection. OpenRouter marks exactly one entry of
+ * `openrouter_metadata.endpoints.available` with `selected: true`; its `tag`
+ * is the most specific label (an endpoint slug), so it wins over the plain
+ * provider name when present.
+ */
+function selectedProvider(event) {
+  const metadata = event.openrouter_metadata
+  if (metadata === null || typeof metadata !== 'object') return null
+  const endpoints = metadata.endpoints
+  if (endpoints === null || typeof endpoints !== 'object') return null
+  if (!Array.isArray(endpoints.available)) return null
+  for (const endpoint of endpoints.available) {
+    if (endpoint === null || typeof endpoint !== 'object' || endpoint.selected !== true) continue
+    for (const key of ['tag', 'provider']) {
+      const value = endpoint[key]
+      if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    }
+  }
+  return null
+}
+
+/** Append one JSON row to the spool; a failed write never breaks the stream. */
+function appendSpoolRow(costFile, row) {
+  try {
+    appendFileSync(costFile, `${JSON.stringify(row)}\n`)
+  } catch {
+    // Observation is best effort, like cost capture.
+  }
+}
+
+/**
+ * Append the reported cost and/or the served provider from this SSE line, if
+ * it carries either. The cost row keeps its todo-4597 shape; the provider row
+ * is a separate row shape the cost reader skips (todo 4758).
+ */
+function captureLine(line, costFile, generationId) {
   if (costFile === '' || !line.startsWith('data:')) return
   let event
   try {
@@ -275,14 +330,15 @@ function captureCost(line, costFile) {
   } catch {
     return
   }
-  if (event === null || typeof event !== 'object' || event.type !== 'message_delta') return
-  const cost = reportedCost(event.usage)
-  if (cost === null) return
-  try {
-    appendFileSync(costFile, `${JSON.stringify({ at: Date.now(), cost })}\n`)
-  } catch {
-    // Cost capture is best effort: a failed write must never break the stream
-    // the model output arrives on.
+  if (event === null || typeof event !== 'object') return
+  if (event.type === 'message_delta') {
+    const cost = reportedCost(event.usage)
+    if (cost !== null) appendSpoolRow(costFile, { at: Date.now(), cost })
+  }
+  const provider = selectedProvider(event)
+  if (provider !== null) {
+    const generation = generationId === '' ? null : generationId
+    appendSpoolRow(costFile, { at: Date.now(), provider, generation_id: generation })
   }
 }
 
@@ -293,7 +349,7 @@ function normalize(line) {
 }
 
 /** Rewrite complete SSE lines so a split chunk can never touch a half key. */
-function rewriteBody(body, costFile) {
+function rewriteBody(body, costFile, generationId) {
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   let buffer = ''
@@ -303,7 +359,7 @@ function rewriteBody(body, costFile) {
       let index
       while ((index = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, index + 1)
-        captureCost(line, costFile)
+        captureLine(line, costFile, generationId)
         controller.enqueue(encoder.encode(normalize(line)))
         buffer = buffer.slice(index + 1)
       }
@@ -311,7 +367,7 @@ function rewriteBody(body, costFile) {
     flush(controller) {
       buffer += decoder.decode()
       if (buffer !== '') {
-        captureCost(buffer, costFile)
+        captureLine(buffer, costFile, generationId)
         controller.enqueue(encoder.encode(normalize(buffer)))
       }
     },
@@ -336,15 +392,18 @@ export function apply(ctx, config = {}) {
         thinking, effort, provider, serviceTier,
       })
     }
-    const response = await original(input, onMount && sessionId !== ''
-      ? withSessionHeader(input, requestInit, sessionId)
+    const response = await original(input, onMount
+      ? withOutboundHeaders(input, requestInit, sessionId)
       : requestInit)
     if (!onMount || response.body === null || !isEventStream(response)) return response
+    // The header names the exact response the metadata belongs to; it is a
+    // diagnostic field only, never a routing input (todo 4758).
+    const generationId = response.headers.get(GENERATION_HEADER) ?? ''
     // A reconstructed response must not carry the original framing headers.
     const headers = new Headers(response.headers)
     headers.delete('content-encoding')
     headers.delete('content-length')
-    return new Response(rewriteBody(response.body, costFile), {
+    return new Response(rewriteBody(response.body, costFile, generationId), {
       status: response.status,
       statusText: response.statusText,
       headers,
