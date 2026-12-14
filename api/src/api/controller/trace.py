@@ -215,6 +215,10 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             if share:
                 note_data.update(share)
             notes.append(note_data)
+        # Read-time file metadata for non-.md rows (todo 4778); .md rows are
+        # returned untouched.
+        from api.note_file_meta import attach_note_file_meta
+        await attach_note_file_meta(user_id, notes)
 
     # Fetch associated calendar events (calendar_event.todo_id = trace_id)
     from storage.repository.calendar_event import list_events as list_calendar_events
