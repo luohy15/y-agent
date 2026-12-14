@@ -314,8 +314,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       ? uiTabLabel(activeFile)
       : isDiff
       ? diffTabPath(activeFile)
-      : isLinkTab
-      ? activeLinkId!
       : activeFile
     : "";
 
@@ -330,7 +328,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
         leading={tabHistoryNav}
         closeHint={closeTabShortcutLabel()}
         onDoubleClick={(filePath) => { if (filePath === previewFile && onPinFile) onPinFile(filePath); }}
-        breadcrumb={activeFile && !fileTabs[activeFile] && !isSharedItem ? (
+        breadcrumb={activeFile && !fileTabs[activeFile] && !isSharedItem && !isLinkTab ? (
           <FileBreadcrumb
             path={breadcrumbPath}
             leading={isDiff ? <span className="text-sol-yellow font-semibold mr-1 shrink-0">DIFF</span> : undefined}
@@ -344,7 +342,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                   />
                 )}
                 {!isUiArtifact && !isSharedItem && <button
-                  onClick={() => navigator.clipboard.writeText(isLinkTab ? activeLinkId! : activeFile.replace(/^\.\//, ""))}
+                  onClick={() => navigator.clipboard.writeText(activeFile.replace(/^\.\//, ""))}
                   className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5 ml-1 shrink-0"
                   title={t("file.copyPath")}
                 >
