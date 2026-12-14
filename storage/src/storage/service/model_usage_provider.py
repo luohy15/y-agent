@@ -18,6 +18,7 @@ from loguru import logger
 
 from storage.repository import model_request_usage as ledger_repo
 from storage.service import model_usage_window as windows
+from storage.service.user import get_live_public_user_id
 from storage.util import local_today
 
 # Providers with at least this many requests in the window are eligible to be
@@ -125,7 +126,7 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
     response carried no metadata) are counted in the coverage block, not in a
     provider bucket: an unknown upstream is not one provider.
     """
-    public = windows._public_user_id(user_id)
+    public = get_live_public_user_id(user_id)
     start, end, label = _window_bounds(days, day)
     if not public:
         return {"window": label, "rows": [], "totals": {}, "coverage": _coverage([])}
@@ -176,7 +177,7 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
 
 def provider_for_chat(user_id: int, chat_id: str) -> dict:
     """Per-provider requests and share for one chat, with its dsh coverage."""
-    public = windows._public_user_id(user_id)
+    public = get_live_public_user_id(user_id)
     if not public:
         return {"chat_id": chat_id, "rows": [], "coverage": _coverage([])}
     try:

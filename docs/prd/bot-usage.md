@@ -875,7 +875,10 @@ later delivery.
   `basis` (`transcript_request` / `result_turn` / `local_http`), `backend`,
   `model`, `request_id`, nullable input / output / cache-read / cache-write
   counters, `duration_ms` (a locally derived per-request value when the source
-  can derive one, todo 4577), `cost_usd`, `cost_basis`. `(source,
+  can derive one, todo 4577), `cost_usd`, `cost_basis`, nullable `provider`
+  (the OpenRouter endpoint tag or provider name observed on that dsh request,
+  todo 4758; NULL when the source cannot see the upstream, and never
+  backfilled). `(source,
   request_id)` is unique and writes are `ON CONFLICT DO NOTHING`: a repeated
   ingest is a no-op, never an overwrite. Counters are NULL when the source did
   not measure them, never a fabricated zero. Rows stay meaningful after an

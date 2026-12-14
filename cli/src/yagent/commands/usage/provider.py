@@ -13,6 +13,7 @@ import json
 from datetime import date
 
 import click
+from click.core import ParameterSource
 
 from storage.service import model_usage_provider as provider_service
 from storage.service.user import get_cli_user_id
@@ -145,9 +146,12 @@ def _print_analytics(payload: dict, ledger_rows: list[dict]) -> None:
 @click.option("--analytics", "do_analytics", is_flag=True,
               help="Reconcile --day against the OpenRouter Analytics provider dimension")
 @click.option("--json", "as_json", is_flag=True, help="Print the raw JSON envelope")
-def provider(days: int, day: str | None, chat_id: str | None, do_review: bool,
+@click.pass_context
+def provider(ctx, days: int, day: str | None, chat_id: str | None, do_review: bool,
              do_analytics: bool, as_json: bool):
     """Show request-level upstream providers and their cache share."""
+    if day is not None and ctx.get_parameter_source("days") is ParameterSource.COMMANDLINE:
+        raise click.UsageError("--days and --day are mutually exclusive")
     if do_analytics and (not day or chat_id):
         raise click.BadParameter("--analytics requires --day and no --chat")
     user_id = get_cli_user_id()

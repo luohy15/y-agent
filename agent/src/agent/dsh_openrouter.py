@@ -24,8 +24,13 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-# A spool line is written while its step is running, so one clock stamps both
-# and this only absorbs a late write or a missing step duration.
+# A spool line is stamped by the node's clock (`Date.now()`), while a step start
+# is stamped by the worker when it reads `step_start`, on another machine's
+# near-true clock. Both are NTP-synced, so this absorbs the residual skew plus a
+# late write or a missing step duration. The window only extends toward the
+# step's end: a step start read later than the line drops that line (or leaves
+# it on the previous step), so skew can under-cover but never attribute a line
+# to a farther step.
 PROVIDER_MATCH_TOLERANCE_MS = 2_000
 
 
@@ -118,9 +123,11 @@ def reported_cost_from_entries(entries) -> Optional[float]:
 def read_reported_cost(client, chat_id: str, since_ms: int = 0) -> Optional[float]:
     """Sum the costs the plugin reported for this chat, or None when there are none.
 
-    Kept as the narrow read for callers that only need the cost; a read
-    failure and an empty spool both return None so closeout keeps the catalog
-    estimate.
+    The narrow cost-only read, kept for focused verification of the plugin's
+    cost lines and for a caller that does not need the per-step providers.
+    Closeout itself reads the spool once for both cost and providers, so this
+    is not on the production closeout path. A read failure and an empty spool
+    both return None so the catalog estimate is kept.
     """
     return reported_cost_from_entries(read_spool_entries(client, chat_id, since_ms))
 
@@ -153,10 +160,13 @@ def providers_for_steps(steps, entries) -> list:
     so the caller can pass it straight to a per-step write. A provider line is
     attributed to the step that was running when it was written: the step with
     the latest start at or before the line's clock, as long as the line falls
-    inside that step's own span plus `PROVIDER_MATCH_TOLERANCE_MS`. Within one
-    step the last line wins, so a retried request records the upstream that
-    finally served it. A line outside every step's span is ignored rather than
-    guessed onto a neighbour.
+    inside that step's own span plus `PROVIDER_MATCH_TOLERANCE_MS`. The line's
+    `at` is the node clock and a step start is the worker's clock, so the two
+    are compared as near-true time; the tolerance extends only past the step's
+    end, so clock skew can miss a line but never moves it to a later step.
+    Within one step the last line wins, so a retried request records the
+    upstream that finally served it. A line outside every step's span is
+    ignored rather than guessed onto a neighbour.
     """
     raw = steps if isinstance(steps, list) else []
     result: list = [None] * len(raw)
