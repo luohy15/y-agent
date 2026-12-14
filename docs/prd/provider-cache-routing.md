@@ -346,17 +346,19 @@ are explicitly marked.
 | C2 | One real launch, then read the node's `/tmp/cc-<chat>-openrouter-cost.jsonl` | every request has a non-empty provider line; if metadata is absent, stop and report the observed shape |
 | C3 | After deployment, `y usage provider --days 1 --json` and `y usage provider --chat <id>` | provider appears in the aggregation; the chat's dsh rows carry a provider at 95% or better |
 | C4 | One completed day: `y usage provider --day <d>` against `--analytics` | total requests within 5%, each provider share within 3 percentage points, dsh coverage printed |
-| C5 | Bot module: `--dry-run` leaving one provider must exit non-zero; a four-provider apply writes an audit row; `clear` restores and appends a clear row | as stated; no production bot config changes |
+| C5 | Bot module, deferred to S4: `--dry-run` leaving one provider must exit non-zero; a four-provider apply writes an audit row; `clear` restores and appends a clear row | deferred until the preset write path exists; today `exclude`/`clear` refuse with a 409 and nothing is written |
 | C6 | Diff a staged launch patch for a bot with no explicit config against the pre-change patch; write `openrouter_config` on a bot | route/config bytes unchanged; the write is refused with a 422 naming the preset; `y bot get deepseek` stays N/A |
 | C7 | `GET /api/usage/daily` before and after deployment on the same day | tokens and requests agree within the sync jitter; no new provider dimension row |
 | C8 | `information_schema.columns` for the new column; `uv run ruff check` on changed Python | column nullable, no default; ruff passes |
 
-C1 and C8 are green in the implementation round. C5 is green up to the
-module's write path and floor tests; its deployed e2e waits for the module
-publish. C2, the second half of C3, the per-provider part of C4, C6 and C7 are
-post-deployment checks: C2 needs the agent module published, C3/C4 need one
-deployed day of traffic, and C6/C7 verify the no-change claims against the
-deployed build. None of them is a substitute for the others; a green replayed
+C1 and C8 are green in the implementation round. C5 is deferred to S4: the
+preset write path does not exist yet, so every write route refuses with a 409
+and there is nothing to apply, audit or clear; only the read (preset pointer,
+preset `provider.ignore`, catalog health, review history) is testable now, plus
+the planner's floor tests. C2, the second half of C3, the per-provider part of
+C4, C6 and C7 are post-deployment checks: C2 needs the agent module published,
+C3/C4 need one deployed day of traffic, and C6/C7 verify the no-change claims
+against the deployed build. None of them is a substitute for the others; a green replayed
 stream does not prove a green live launch.
 
 ## Out of Scope
