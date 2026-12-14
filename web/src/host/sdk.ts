@@ -64,6 +64,8 @@ import {
   formatResolvedInstantRange,
 } from "../utils/resolvedRange";
 import remarkStripComments from "../utils/remarkStripComments";
+import remarkChatReferences from "../utils/remarkChatReferences";
+import { parseChatHref } from "../utils/chatLinks";
 import { isAbsoluteHttpHref, isFileLikePath, isRelativeLocalHref, parseLocalFileReference, resolveRelativeFilePath } from "../utils/localFileLinks";
 import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode, markdownPathTargetLabel } from "../components/shell/MarkdownPathLink";
 import { HANDOFF_MARKER_TOKENS, splitHandoffMarkers } from "../utils/handoffMarker";
@@ -277,6 +279,14 @@ export const hostSdk = {
   normalizeLinks,
   citationDomain,
   citationHostname,
+
+  // remarkChatReferences.ts / chatLinks.ts (contract v42, todo 4730) — the
+  // chat-id recognition rules and the remark plugin that marks them. Exported
+  // so a module's markdown surface reuses the same rules as the chat bubble
+  // instead of a second copy; existence validation and the open action stay
+  // with the caller (the shared MarkdownPathLink leaf does the rendering).
+  remarkChatReferences,
+  parseChatHref,
 
   // utils/handoffMarker.ts (contract v38, todo 4673) — display-only split of
   // the stored `[context-handoff-reminder]` / `[context-handoff-turn]` head into

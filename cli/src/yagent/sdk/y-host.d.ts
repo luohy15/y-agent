@@ -921,6 +921,18 @@ declare module "@y/host" {
   export function citationDomain(url: string): string;
   export function citationHostname(url: string): string;
 
+  // remarkChatReferences.ts / chatLinks.ts (contract v42, todo 4730) — the
+  // chat-id recognition rules and the remark plugin that marks them, so a
+  // module markdown surface reuses the chat bubble's rules instead of a second
+  // copy. Recognised inline code carries `data-chat-id` (forward it to
+  // `MarkdownPathCode.chatId`), a prose `chat <id>` reference becomes a
+  // `chat://<id>` link, and `parseChatHref` turns that href back into the id
+  // (null for another scheme, uppercase, or a wrong length). Existence
+  // validation and the open action stay caller-supplied, exactly like the
+  // file-path branch.
+  export function remarkChatReferences(): (tree: unknown) => void;
+  export function parseChatHref(href?: string | null): string | null;
+
   // exportImage.ts / messageExport.ts (contract v5, R2 + V2b) — PNG capture
   // primitive and its pure helpers; the caller supplies the React element to
   // render offscreen, so a module-rendered conversation exports module bubbles.

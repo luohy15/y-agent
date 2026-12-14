@@ -104,6 +104,17 @@ and `voiceControl` on `ChatTurnListProps`. The host renders the control only whe
 a module supplies it, so public/share/fallback views stay text-only. Deploy host
 v35 before publishing a chat module that renders a voice play control or calls
 `useUserPreference`; that module sets `min_host_version: 35`.
+Contract v42 (todo 4730) adds two `@y/host` exports, `remarkChatReferences` and
+`parseChatHref`, so a module markdown surface recognizes chat-id references with
+the same rules as the chat bubble. `remarkChatReferences` is a remark plugin:
+recognized inline code gains `data-chat-id` (forward it to
+`MarkdownPathCode.chatId`) and a prose `chat <id>` reference becomes a
+`chat://<id>` link that `MarkdownPathAnchor` owns, while fenced blocks, link text
+and uppercase or 5/7-character hex stay plain text. `parseChatHref` maps that
+href back to the bare id and returns null for anything else. Existence
+validation and the open action stay caller-supplied, so a module passes
+`verifyChat` and `onOpenChat` (or `onSelectChat`) itself; a module that mounts
+the plugin sets `min_host_version: 42`.
 See `docs/prd/module-system.md`, *The `shell`
 surface and the renderer seam*, before bundling anything heavy into a module.
 
