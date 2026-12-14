@@ -58,11 +58,12 @@ Three joined pieces, none of which changes a routing default:
    and a one-line restore. The recommendation is a proposal the owner confirms;
    nothing enables an exclusion by itself.
 
-The bot table's `openrouter_config` column is retired (todo 4762) and is not a
-write target: provider routing, `service_tier` and generation parameters are
+The bot table's `openrouter_config` column is dropped (todo 4762,
+`migration/4762_drop_bot_openrouter_config.sql`) and is not a write target:
+provider routing, `service_tier` and generation parameters are
 maintained in the preset, so one model string routes the same way on every
 backend and skin. Until the preset write path lands, `exclude`/`clear` refuse
-rather than writing the retired column.
+rather than writing a routing object.
 
 Session affinity and `service_tier` changes are deliberately out of this round:
 the shape says per-chat affinity is affordable (low concurrency, one long burst
@@ -275,9 +276,10 @@ the only aggregation input.
 The bot module owns the write surface (`y bot provider status|exclude|clear`,
 plus `GET /provider`, `POST /provider/exclude`, `POST /provider/clear` in the
 module API). Its write target is the OpenRouter preset referenced by the bot's
-model string, not the bot row: the retired `bot_config.openrouter_config`
-column rejects every write with a 422 (todo 4762), and a bot whose model string
-pins no `@preset/<slug>` is refused because there is no routing object to edit.
+model string, not the bot row: the bot module refuses the retired bot-row field
+with a 422 (todo 4762) and the `bot_config.openrouter_config` column itself is
+dropped. A bot whose model string pins no `@preset/<slug>` is refused because
+there is no routing object to edit.
 `dry-run` returns the composed plan without writing.
 `status` reports the current ignore list, the catalog's provider families and
 the audit rows, and a catalog pull failure degrades to `catalog.status =

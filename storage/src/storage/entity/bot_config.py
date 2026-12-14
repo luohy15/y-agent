@@ -17,7 +17,6 @@ class BotConfigEntity(Base, BaseEntity):
     routes = Column(JSON, nullable=True)
     model = Column(String, nullable=False, default="")
     description = Column(Text, nullable=True)
-    openrouter_config = Column(JSON, nullable=True)
     prompts = Column(JSON, nullable=True)
     max_tokens = Column(Integer, nullable=True)
     resume_context_limit = Column(Integer, nullable=True)

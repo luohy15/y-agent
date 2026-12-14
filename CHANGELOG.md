@@ -28,6 +28,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 ### Removed
 
+- **`bot_config.openrouter_config` is gone (4762)**: the retired JSON column left the `BotConfigEntity` mapping, the `BotConfig` DTO and its dictionary round-trip, the bot-config repository, the tenant-encryption field list and the `storage.dto` exports, taking `normalize_openrouter_config` and the caller-free `strip_nitro` helper with it. `migration/4762_drop_bot_openrouter_config.sql` drops the physical column by hand and must be applied only after this release is deployed; it is destructive, and no production bot row carried a value, so no routing configuration is lost. The bot module keeps refusing the retired write field with a 422 naming the preset.
+
 ## [0.5.38] - 2026-12-13
 
 ### Added

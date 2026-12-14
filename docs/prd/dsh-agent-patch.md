@@ -233,11 +233,12 @@ on every backend and every API skin (`chat/completions`, `messages`,
 `dsh-openrouter-usage` plugin rewrites only the thinking policy, the session
 header, the cost spool and the served-provider observation.
 
-The former `bot_config.openrouter_config` JSON column is retired. `bot_config`
-still reads a row stored before the retirement, but the write funnel
-(`normalize_openrouter_config` in `storage/dto/bot.py`, called by
-`bot_config.add_config`) rejects every non-empty value, which the bot write
-path surfaces as its existing 422 naming the preset alternative. Provider
+The former `bot_config.openrouter_config` JSON column is gone. One release
+earlier it stopped being read or written, and this one removed it from the
+entity, the `BotConfig` DTO, the repository round-trip, the tenant-encryption
+field list and the `storage.dto` exports; `migration/4762_drop_bot_openrouter_config.sql`
+drops the physical column by hand, after that release is deployed (every
+production row held no value, so nothing was lost). Provider
 pins and tiers must not be reintroduced as launch inputs: a request-level
 `provider` object replaces the preset's own `provider` wholesale, so injecting
 one would silently downgrade the preset to a fallback. See

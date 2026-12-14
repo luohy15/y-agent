@@ -17,7 +17,6 @@ class BotConfig:
     routes: Optional[List[Dict]] = None
     model: str = ""
     description: Optional[str] = None
-    openrouter_config: Optional[Dict] = None
     prompts: Optional[List[str]] = None
     max_tokens: Optional[int] = None
     resume_context_limit: Optional[int] = None
@@ -316,38 +315,6 @@ def effective_effort_levels(config) -> List[str]:
     if config.effort_binding != effort_binding(config):
         return []
     return config.effort_levels or []
-
-
-def normalize_openrouter_config(value: Optional[Dict]) -> Optional[Dict]:
-    """Refuse every write of the retired `openrouter_config` row (todo 4762).
-
-    OpenRouter provider routing, the service tier and generation parameters
-    live in an OpenRouter preset, which the model string references as
-    `<vendor>/<model>@preset/<slug>`; they are not bot-table data any more.
-    The function stays as the write funnel's single entry point so the bot
-    write path keeps turning this rejection into its existing 422, and a row
-    stored before the retirement is still readable through `BotConfig`.
-    """
-    if value is None or value == {}:
-        return None
-    raise ValueError(
-        "openrouter_config is no longer writable: keep provider routing, "
-        "service_tier and generation parameters in an OpenRouter preset and "
-        "reference it from the model string as <vendor>/<model>@preset/<slug>"
-    )
-
-
-def strip_nitro(model: Optional[str]) -> str:
-    """The model without OpenRouter's `:nitro` routing variant suffix.
-
-    Model-string compatibility only (todo 4762): no launch path adds or drops
-    the suffix by itself any more. `storage.service.model_pricing`'s
-    `strip_routing_suffix` is the read helper for model identity, covering
-    `:nitro` and `@preset/` together.
-    """
-    if not isinstance(model, str):
-        return ""
-    return model[:-len(":nitro")] if model.endswith(":nitro") else model
 
 
 # Known providers ignore the stored path. An empty mount means the bare origin.

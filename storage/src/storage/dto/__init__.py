@@ -1,10 +1,6 @@
 """Data Transfer Objects (dataclass DTOs) split by domain."""
 
-from storage.dto.bot import (
-    BotConfig,
-    normalize_openrouter_config,
-    strip_nitro,
-)
+from storage.dto.bot import BotConfig
 from storage.dto.vm import VmConfig
 from storage.dto.chat import ContentPart, Message, Chat, trailing_user_messages
 from storage.dto.todo import TodoHistoryEntry, Todo
@@ -21,7 +17,7 @@ from storage.dto.english_correction import EnglishCorrection
 from storage.dto.english_word import EnglishWord
 
 __all__ = [
-    "BotConfig", "normalize_openrouter_config", "strip_nitro",
+    "BotConfig",
     "VmConfig",
     "ContentPart", "Message", "Chat", "trailing_user_messages",
     "TodoHistoryEntry", "Todo",
