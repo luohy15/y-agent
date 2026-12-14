@@ -8,7 +8,8 @@ import TraceSection from "./TraceSection";
 import SharePopover, { type ExistingShare } from "./SharePopover";
 import TodoSharePanel, { type OutgoingGrant } from "./TodoSharePanel";
 import TraceTodoDetail, { type TodoInfo, type TodoPatch } from "./TraceTodoDetail";
-import { formatDate, formatDateTime, formatTime, useI18n, type Language } from "../i18n";
+import { formatDate, formatDateTime, formatTime, useI18n, type Language, type TFunction } from "../i18n";
+import { formatSize } from "../utils/formatSize";
 
 export type { TraceChat } from "./WaterfallChart";
 export type { TodoInfo, TodoPatch } from "./TraceTodoDetail";
@@ -53,6 +54,17 @@ export interface TraceLink {
   content_key?: string | null;
 }
 
+/** One direct child of an associated directory (todo 4778). */
+export interface TraceNoteEntry {
+  /** Path relative to the agent home, usable as a FileViewer target. */
+  path: string;
+  name: string;
+  kind: "file" | "dir";
+  size_bytes?: number | null;
+  /** Milliseconds since epoch. */
+  mtime?: number | null;
+}
+
 export interface TraceNote {
   note_id: string;
   content_key: string;
@@ -62,6 +74,19 @@ export interface TraceNote {
   has_password?: boolean;
   /** Public projection: the share can serve this note's sealed body. */
   openable?: boolean;
+  // Read-time metadata for non-Markdown paths (todo 4778). A `.md` row omits
+  // all of it, so its payload and rendering stay unchanged.
+  kind?: "file" | "dir" | null;
+  exists?: boolean | null;
+  size_bytes?: number | null;
+  /** File mtime in milliseconds since epoch. */
+  mtime?: number | null;
+  /** The node could not be asked; `kind`/`exists` are unknown. */
+  unavailable?: boolean;
+  file_count?: number;
+  dir_count?: number;
+  truncated?: boolean;
+  entries?: TraceNoteEntry[];
 }
 
 export interface TraceCalendarEvent {
@@ -179,6 +204,69 @@ function formatEventTime(ev: TraceCalendarEvent, language: Language): string {
   return `${startStr} – ${endStr}`;
 }
 
+// --- Associated path rows (todo 4778) -------------------------------------
+// Non-Markdown notes carry read-time metadata; `.md` rows omit it and keep the
+// plain note row. Metadata comes from the payload's batch `stat`, so a row is
+// only described, never probed by the browser.
+
+function noteExtension(contentKey: string): string {
+  const name = contentKey.replace(/\/+$/, "").split("/").pop() ?? "";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "heic"]);
+
+function noteIcon(note: TraceNote): string {
+  if (note.kind === "dir") return "📁";
+  if (IMAGE_EXTENSIONS.has(noteExtension(note.content_key))) return "🖼";
+  return "📄";
+}
+
+function joinNoteMeta(parts: Array<string | null>): string {
+  return parts.filter((part): part is string => !!part).join(" · ");
+}
+
+function fileCountLabel(t: TFunction, count: number): string {
+  return count === 1 ? t("trace.assetOneFile") : t("trace.assetFiles", { count });
+}
+
+function dirCountLabel(t: TFunction, count: number): string {
+  return count === 1 ? t("trace.assetOneDir") : t("trace.assetDirs", { count });
+}
+
+/** Right-aligned descriptor: `dir · 3 files · 1 dirs · 1.2 MB · time`, a file's
+ * `png · 48 KB · time`, or a degraded `(missing)` / `(unavailable)`. */
+function noteMetaLabel(note: TraceNote, t: TFunction, language: Language): string {
+  if (note.unavailable) return `(${t("trace.assetUnavailable")})`;
+  if (note.exists === false) return `(${t("trace.assetMissing")})`;
+  if (note.kind === "dir") {
+    return joinNoteMeta([
+      typeof note.file_count === "number" ? fileCountLabel(t, note.file_count) : null,
+      note.dir_count ? dirCountLabel(t, note.dir_count) : null,
+      typeof note.size_bytes === "number" ? formatSize(note.size_bytes) : null,
+      note.mtime != null ? formatDateTime(note.mtime, language) : null,
+    ]);
+  }
+  if (note.kind === "file") {
+    return joinNoteMeta([
+      noteExtension(note.content_key) || t("trace.assetFile"),
+      typeof note.size_bytes === "number" ? formatSize(note.size_bytes) : null,
+      note.mtime != null ? formatDateTime(note.mtime, language) : null,
+    ]);
+  }
+  return "";
+}
+
+/** A directory child is a file with size/time, or a subdirectory labelled `dir`. */
+function entryMetaLabel(entry: TraceNoteEntry, t: TFunction, language: Language): string {
+  if (entry.kind === "dir") return t("trace.assetDir");
+  return joinNoteMeta([
+    formatSize(entry.size_bytes),
+    entry.mtime != null ? formatTime(entry.mtime, language) : null,
+  ]);
+}
+
 function NoteShareButton({ noteId, existingShare, mutateTrace }: { noteId: string; existingShare: ExistingShare | null; mutateTrace: () => Promise<TraceChatsResponse | undefined> }) {
   const createNoteShare = async (opts: { password?: string; generate_password?: boolean }) => {
     const res = await authFetch(`${API}/api/note/share`, {
@@ -271,6 +359,9 @@ export default function TraceView({
   const traceLinks = publicMode ? injectedData?.links : (authedTraceData?.links ?? []);
   const traceNotes = publicMode ? injectedData?.notes : (authedTraceData?.notes ?? []);
   const traceEvents = publicMode ? injectedData?.calendar_events : (authedTraceData?.calendar_events ?? []);
+  // A degraded batch (node unreachable) is explained once above the list; the
+  // individual rows still carry their `(unavailable)` tag.
+  const hasUnavailableNote = !publicMode && (traceNotes ?? []).some((note) => note.unavailable);
   const hasValidTodo = !!(todoInfo && typeof todoInfo.todo_id === "string" && todoInfo.todo_id);
   // A soft-deleted todo is gone for selection purposes even though the trace
   // endpoint still returns its row: never render its title or detail (todo 4468).
@@ -290,6 +381,9 @@ export default function TraceView({
   const [notesOpen, setNotesOpen] = useState(true);
   const [eventsOpen, setEventsOpen] = useState(true);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Expanded associated directories, keyed by note id. Collapsed again when the
+  // viewer switches todo so one trace's expansion never leaks into another.
+  const [expandedNotes, setExpandedNotes] = useState<Set<string>>(() => new Set());
   // Latch onUnavailable once per selectedTraceId while unavailable holds, so an
   // inline module closure identity change cannot re-fire it every render.
   const unavailableNotifiedForRef = useRef<string | null>(null);
@@ -308,6 +402,10 @@ export default function TraceView({
       if (todoIdCopiedTimerRef.current !== null) window.clearTimeout(todoIdCopiedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setExpandedNotes(new Set());
+  }, [selectedTraceId]);
 
   // Module detail: a required todo that resolved missing/malformed/deleted is
   // unavailable. Transient fetch failures never fire this (parent keeps the
@@ -351,6 +449,15 @@ export default function TraceView({
     mutateMyShare();
   };
   const buildTraceShareUrl = (shareId: string) => `${window.location.origin}/t/${shareId}`;
+
+  const toggleNoteExpanded = (noteId: string) => {
+    setExpandedNotes((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
 
   const headerBack = onBack ? (
     <button
@@ -435,7 +542,8 @@ export default function TraceView({
                   <TodoSharePanel todoId={selectedTraceId!} publicShare={myShare} grants={grants}
                     options={{
                       chat: (traceChats ?? []).map(chat => ({ id: chat.chat_id, label: chat.title || chat.chat_id })),
-                      note: (traceNotes ?? []).map(note => ({ id: note.note_id, label: note.content_key })),
+                      // Directories cannot be snapshotted into a share (todo 4778).
+                      note: (traceNotes ?? []).filter(note => note.kind !== "dir").map(note => ({ id: note.note_id, label: note.content_key })),
                       link: (traceLinks ?? []).flatMap(link => link.activity_id
                         ? [{ id: link.activity_id, label: link.title || link.base_url }] : []),
                     }}
@@ -579,15 +687,38 @@ export default function TraceView({
                 </button>
                 {notesOpen && (
                   <div className="px-2 pb-2 space-y-1">
+                    {hasUnavailableNote && (
+                      <div className="rounded border border-dashed border-sol-base02 px-2 py-1 text-[0.65rem] text-sol-base01">
+                        {t("trace.assetUnavailableHint")}
+                      </div>
+                    )}
                     {traceNotes.map((note) => {
+                      const isDirectory = note.kind === "dir";
+                      const unavailable = !!note.unavailable;
+                      const missing = note.exists === false;
+                      // Unknown or absent metadata keeps the row inert: there is
+                      // no confirmed path to open and no directory to expand.
+                      const degraded = unavailable || missing;
                       // Public mode: only notes the share can serve (item snapshot or
                       // legacy note_share snapshot) are openable as FileViewer tabs.
-                      const openable = publicMode ? !!note.openable : !!onOpenFile;
+                      const publicOpenable = !!note.openable;
+                      const openable = isDirectory
+                        ? !degraded
+                        : (publicMode ? publicOpenable : !!onOpenFile) && !degraded;
+                      const expanded = isDirectory && expandedNotes.has(note.note_id);
+                      const meta = noteMetaLabel(note, t, language);
                       return (
                       <div
                         key={note.note_id}
-                        className={`bg-sol-base02/50 rounded px-2 py-1 ${openable ? "cursor-pointer hover:bg-sol-base02" : ""}`}
+                        title={isDirectory ? t("trace.assetToggleDir") : undefined}
+                        className={`bg-sol-base02/50 rounded px-2 py-1 ${openable ? "cursor-pointer hover:bg-sol-base02" : ""} ${degraded ? "opacity-60" : ""}`}
                         onClick={() => {
+                          if (isDirectory) {
+                            // Expanding is the directory's only action: it never opens a tab.
+                            if (openable) toggleNoteExpanded(note.note_id);
+                            return;
+                          }
+                          if (!openable) return;
                           if (publicMode) {
                             if (note.openable) onOpenNote?.(note);
                           } else {
@@ -596,11 +727,16 @@ export default function TraceView({
                         }}
                       >
                         <div className="flex items-center gap-1.5">
+                          {isDirectory && (
+                            <span className="text-[0.55rem] text-sol-base01 shrink-0" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+                          )}
+                          <span className="text-[0.7rem] leading-none shrink-0" aria-hidden="true">{noteIcon(note)}</span>
                           <span className="text-[0.6rem] text-sol-base01 min-w-0 truncate">#{note.note_id}</span>
                           {note.front_matter?.tags?.map((tag: string) => (
                             <span key={tag} className="text-[0.55rem] bg-sol-base02 text-sol-base0 px-1 rounded shrink-0">{tag}</span>
                           ))}
-                          {!publicMode && (
+                          {/* Directories never get a share; files keep the existing one. */}
+                          {!publicMode && !isDirectory && (
                             <div className="ml-auto shrink-0" onClick={(event) => event.stopPropagation()}>
                               <NoteShareButton
                                 noteId={note.note_id}
@@ -610,7 +746,43 @@ export default function TraceView({
                             </div>
                           )}
                         </div>
-                        <p className="text-[0.7rem] text-sol-base1 whitespace-pre-wrap mt-0.5">{note.content_key}</p>
+                        <div className="flex items-baseline gap-2 mt-0.5">
+                          <p className={`text-[0.7rem] whitespace-pre-wrap min-w-0 break-words ${degraded ? "text-sol-base00" : "text-sol-base1"}`}>
+                            {note.content_key}{isDirectory ? "/" : ""}
+                          </p>
+                          {meta && <span className="ml-auto shrink-0 text-[0.6rem] font-mono text-sol-base01">{meta}</span>}
+                        </div>
+                        {isDirectory && expanded && (
+                          <div className="pl-4 pt-1 space-y-0.5">
+                            {(note.entries ?? []).map((entry) => {
+                              const entryOpenable = !publicMode && entry.kind === "file" && !!onOpenFile;
+                              return (
+                                <div
+                                  key={entry.path}
+                                  className={`flex items-center gap-2 ${entryOpenable ? "cursor-pointer hover:bg-sol-base02" : ""}`}
+                                  onClick={(event) => {
+                                    // A subdirectory row has no action; still keep
+                                    // the click from collapsing/expanding its parent.
+                                    event.stopPropagation();
+                                    if (!entryOpenable) return;
+                                    onOpenFile?.(defaultWorkDir ? `${defaultWorkDir}/${entry.path}` : entry.path);
+                                  }}
+                                >
+                                  <span className="text-[0.65rem] text-sol-base1 min-w-0 truncate">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                                  <span className="ml-auto shrink-0 text-[0.6rem] font-mono text-sol-base01">{entryMetaLabel(entry, t, language)}</span>
+                                </div>
+                              );
+                            })}
+                            {(note.entries ?? []).length === 0 && (
+                              <div className="text-[0.6rem] text-sol-base01 italic">{t("trace.assetEmptyDir")}</div>
+                            )}
+                            {note.truncated && (
+                              <div className="text-[0.6rem] text-sol-base01 italic">
+                                {t("trace.assetTruncated", { count: note.entries?.length ?? 0 })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
                       );
                     })}
