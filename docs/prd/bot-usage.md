@@ -61,9 +61,11 @@ holds the active metric's total, a hairline strip beneath it with the other
 range totals and an output-token-weighted Tok/s, a per-model table, Account
 balances, subscription limits, and a GitHub-style daily contribution heatmap)
 and Over-time (stacked per-period chart plus a per-model-by-period table with
-daily / weekly / monthly granularity), with a Tokens / Cost / Requests metric
-toggle for the additive surfaces and Tok/s added on Over-time as an
-output-token-weighted mean.
+daily / weekly / monthly granularity). The metric toggle is Tokens / Cost /
+Requests for the additive surfaces; Over-time adds Speed, the former Tok/s
+label over the same output-token-weighted mean, and Price, a blended
+tokens-per-dollar ratio charted together with its speed-normalized Price @100
+value and never summed.
 
 The Live mode also presents a current subscription-limit status section for
 GPT (Codex), Grok, and Gemini (agy), read **directly from each provider**
@@ -298,11 +300,12 @@ later delivery.
     720px container width, I want Model share → Account balances → Subscription
     limits → Today by hour → Models, with the per-model table full width below
     both columns on wide panels, and Over-time to
-    offer an `H` granularity clamped to 7 days, so that short-horizon activity
-    stays visible and daily / weekly / monthly views stay unchanged.
+    offer an `H` granularity capped at seven days, so that short-horizon
+    activity stays visible and daily / weekly / monthly views stay unchanged.
 37g. As a web user, I want the Over-time `H` granularity to replace the daily
-    contribution card with a seven-day grid of the last seven local calendar
-    dates (oldest at top, today at bottom) by 24 hour columns, driven by the
+    contribution card with an hourly grid of the selected range's local
+    calendar dates (oldest at top), capped at seven dates ending at the range
+    end or today, whichever is earlier, by 24 hour columns, driven by the
     same selected metric, summed across every model when the Filter models
     query is empty and across the matching models when it is not (story 66e),
     so that the short hourly window is readable hour by hour instead of as a
@@ -312,12 +315,12 @@ later delivery.
     to mark the in-progress hour from the server's `partial` flag, so that a
     gap in ingestion is never displayed as a quiet hour.
 37i. As a web user, I want the hourly grid readable without relying on color:
-    every hour label, seven unambiguous date labels, a state legend, and a
+    every hour label, an unambiguous date label per row, a state legend, and a
     hover/focus readout carrying the full date, hour range, timezone, value or
     state, and any partial marker, so that keyboard and assistive-technology
     use reads the same facts as hovering.
 37j. As a web user, I want an empty but successful hourly response to still
-    render the seven-day window as no-data / future cells rather than hiding
+    render the charted window as no-data / future cells rather than hiding
     the view, and loading and error states to stay visibly distinct from it,
     so that "nothing recorded" is never confused with "nothing fetched".
 37k. As a web user in Hangzhou or anywhere else, I want the hourly grid's
@@ -410,12 +413,13 @@ later delivery.
     metric (Tokens, Cost or Requests) per period, top seven models plus
     "Other", with daily / weekly / monthly granularity bucketed client-side, so
     that trends are visible at the grain I choose (the finance views stop at
-    weekly; usage goes down to daily). Tok/s charts one weighted-mean series
-    instead (58f).
+    weekly; usage goes down to daily). Speed charts one weighted-mean series
+    instead (58f), and Price one non-additive ratio chart (58g).
 54. As a web user, I want one metric charted at a time via a Tokens | Cost |
-    Requests toggle, so that the axis and stacking stay meaningful. Over-time
-    also offers Tok/s, whose single-series chart and weighted-mean totals are
-    defined by 58f.
+    Requests | Speed | Price toggle, so that the axis and stacking stay
+    meaningful. Over-time also offers Speed, whose single-series chart and
+    weighted-mean totals are defined by 58f, and Price, whose ratio chart and
+    blended totals are defined by 58g-58l.
 55. As a web user, I want a per-model-by-period table under the chart with a
     range-sum column and a per-column totals row consistent with the chart's
     per-period totals for the same model set, so that chart and table never
@@ -424,8 +428,8 @@ later delivery.
     legend click changes only the chart). A non-empty query lists every match
     in global rank order, with no Other row and no cap, and each column total
     equals that period's matched
-    chart total (story 66e). For Tok/s the same table shape carries weighted
-    means and a `Range mean` final column (58f).
+    chart total (story 66e). For Speed and Price the same table shape carries
+    weighted means and a `Range mean` final column (58f, 58k).
 56. As a web user, I want the over-time table to open scrolled to the most
     recent periods (and re-apply that on metric switch), with monthly headers
     rendered as month-plus-full-year, so that current data is what I see first.
@@ -459,15 +463,51 @@ later delivery.
 58e. As a web user, I want sources that record no duration (Codex and agy
     result turns, legacy `relay` rows) to show unavailable rather than zero or
     a guessed rate, so that a coverage hole stays visible.
-58f. As a web user, I want the Tok/s metric (58a-58e) to supersede the additive
-    over-time contract of stories 53, 54, 55, 59 and 66e rather than be
-    reinterpreted through it: the toggle gains a fourth Tok/s option, the chart
-    is one output-token-weighted mean series per period (not stacked, no
+58f. As a web user, I want the Speed option (the former Tok/s metric, same
+    values and measurement basis; 58a-58e) to supersede the additive over-time
+    contract of stories 53, 54, 55, 59 and 66e rather than be reinterpreted
+    through it: the toggle becomes Tokens | Cost | Requests | Speed | Price, the
+    chart is one output-token-weighted mean series per period (not stacked, no
     top-seven / "Other" fold, no legend), every model that reports a rate is
     listed in range-mean order, the table's per-period cells and its last
     column are weighted means with `Range mean` instead of `Range Σ`, untimed
     cells read `-`, and the contribution card and averages strip are hidden, so
     that a rate is never summed, stacked or ranked like an additive metric.
+
+### Price (todo 4759)
+
+58g. As a web user, I want a Price option after Speed in the Over-time metric
+    toggle, so that unit economics sit beside volume, spend, request count and
+    generation speed instead of in a separate view.
+58h. As a web user, I want Price to be tokens per dollar over the selected
+    window (`Σ all_tokens / Σ cost`) for a model, a period or the whole range,
+    so that it answers how many tokens one dollar buys for my mixed traffic
+    rather than quoting a catalog price. I want that figure to be a blended
+    ratio, never a sum and never a mean of per-period ratios, so that cheap
+    low-volume periods cannot be averaged into expensive high-volume ones.
+58i. As a web user, I want Price @100 on that same chart and under that same
+    metric, computed as the same blended tokens-per-dollar value times the same
+    selection's blended tok/s divided by 100, so that a slow and a fast offer
+    are compared at one common speed: 100 tok/s reproduces the raw Price value
+    and a faster model scales up linearly. Its unit is tokens per dollar at a
+    100 tok/s reference, `M tok @ 100 tok/s per $1`; there is no separate
+    Price @100 metric option.
+58j. As a web user, I want a missing input to leave a gap rather than plot
+    zero: no known cost (an unknown cost basis, no stored cost, or a free
+    known-cost row with no finite ratio) means no Price point, and no timed
+    throughput means no Price @100 point. Such a cell reads `-` and the line
+    breaks, so a coverage hole never reads as a free or infinitely fast model.
+58k. As a web user, I want the default Price chart to draw the five models with
+    the highest window token usage among the priced models (the speed factor
+    never changes which models are chosen), with a legend that isolates one
+    model, and I want the history table to keep every priced model in ratio
+    order with blended per-period values and a `Range mean` column, so that the
+    busiest traffic stays readable while the long tail remains inspectable.
+58l. As a web user, I want Price and Price @100 to hide the same additive
+    surfaces Speed hides (contribution card, hourly grid at `H`,
+    daily-averages strip) and to have no top-seven / "Other" stack, because a
+    ratio has no per-day contribution to chart and an "Other" fold has no
+    single model to attribute a ratio to.
 
 ### Over-time legend and chart filter
 
@@ -475,8 +515,8 @@ later delivery.
     additive metrics) listing the top five models by the selected metric plus
     an "Other" bucket, each with the
     color swatch used for its stack segments, so that I can tell which color is
-    which model without hovering every bar. The Tok/s single-series chart has
-    no legend (58f).
+    which model without hovering every bar. The Speed single-series chart has
+    no legend (58f); the Price chart keeps a model legend of its own (58k).
 60. As a web user, I want clicking a legend entry to filter the chart down to
     just that model's per-period values, and clicking the same entry again to
     clear the filter, so that I can read one model's trend without the other
@@ -509,13 +549,14 @@ later delivery.
     chart-reading aid. It is not the section-wide model query: a non-empty
     Filter models query narrows every one of those surfaces together (story
     66e). An empty query still leaves them as the complete record of the range.
-66a. As a web user, I want a search beside the Tokens / Cost / Requests metric
-    tabs (one centered controls row above the Over-time surfaces, labelled
-    Filter models, placeholder Search models, not on the chart card and not in
-    the global filter row) whose text defines one model set for
-    the whole Over-time section, so that typing a substring such as claude
-    charts every matching model as its own series and the same set drives the
-    averages, the heatmap or hourly grid, and the history table (story 66e).
+66a. As a web user, I want a search beside the Tokens / Cost / Requests /
+    Speed / Price metric tabs (one centered controls row above the Over-time
+    surfaces, labelled Filter models, placeholder Search models, not on the
+    chart card and not in the global filter row) whose text defines one model
+    set for the whole Over-time section, so that typing a substring such as
+    claude charts every matching model as its own series and the same set
+    drives the averages, the heatmap or hourly grid, and the history table
+    (story 66e).
     Matching is a case-insensitive substring on the model name, over models
     with non-zero usage for the selected metric in the current range, kept in
     global rank order. An empty query leaves the default chart (the
@@ -562,8 +603,8 @@ later delivery.
     rather than on which models matched. The history table then lists each
     match as its own row in global rank order, with no Other row and no cap,
     and each column Total is the sum of those rows for the additive metrics
-    (with Tok/s selected the table shows weighted means and a `Range mean`
-    instead; 58f). The heatmap applies that
+    (with Speed or Price selected the table shows weighted means and a
+    `Range mean` instead; 58f, 58k). The heatmap applies that
     same substring to its own window, including models absent from the current
     Over-time range. An empty query still paints from daily totals. An active
     query reads model-daily for the heatmap window once; editing the query
@@ -1066,6 +1107,63 @@ later delivery.
   carrying the stored nullable values; the aggregation is a write-side fold,
   not a read-time recompute.
 
+### Price ratio metrics (todo 4759)
+
+- **The toggle becomes Tokens | Cost | Requests | Speed | Price.** `Speed` is
+  the former `Tok/s` option renamed: same values, same measurement bases and
+  the same weighted-mean rules as 58a-58f. Only the option text, the card title
+  and the table heading change, and only in Over-time; Live keeps its `Tok/s`
+  column and its Model share strip label. `Price` is a second non-additive
+  option, defined below.
+- **Price is a blended tokens-per-dollar ratio.** `tok per $1` is
+  `Σ all_tokens / Σ cost` over the rows that carry a known cost, and the same
+  formula applies to a (model, period) cell, a model's range value and the
+  whole-range total. Like the tok/s mean it is a blended ratio, never a sum, a
+  mean or a maximum of per-period ratios, so a cheap low-volume period cannot
+  be averaged into an expensive high-volume one. `all_tokens` is the same
+  total the Tokens metric uses (input plus output plus cache read and write),
+  so the figure reflects cache hits and is not a catalog price. Cost basis
+  governs membership, not the formula: `real` and `estimated` rows count, and
+  `cost_basis='unknown'` rows are excluded whole, their tokens included, so an
+  unpriced model never enters the numerator or denominator.
+- **Price @100 is the speed-normalized form, on the same chart.**
+  `@100 = tok per $1 × mixed tok/s / 100`, where the tok/s factor is the
+  same output-token-weighted mean over the same rows (only rows that both count
+  for price and carry a timed duration feed it), so the price and the speed
+  factor always describe the same traffic. One Price metric draws both
+  quantities together; there is no separate `Price @100` option. Its unit is
+  tokens per dollar at a 100 tok/s reference, spelled `M tok @ 100 tok/s per
+  $1`, while the raw ratio is `tok per $1`; the chart card names the encoding
+  (`tok per $1` solid, `tok@100/$1` dashed) and the caption states that the
+  dashed value is `× mixed tok/s / 100` with 100 tok/s = 1x. Per-cell values
+  compress with `K` / `M` (`518.0K tok@100/$1`), and a value below 1M keeps the
+  `K` step rather than reading `0.00M`.
+- **No point, never zero.** A selection with no known cost has no Price value;
+  one with no timed throughput has no Price @100 value. Such a cell is null,
+  reads `-`, and breaks the line (`connectNulls` stays off); nothing is drawn
+  at 0. A known basis with `cost=0` has no finite ratio and is skipped the same
+  way, and negative cost credits are excluded.
+- **Five model pairs by volume, all priced models in the table.** The chart
+  draws the five models with the largest window `all_tokens` among the priced
+  models, each as a solid line for the raw ratio and a dashed companion for its
+  @100 form. The speed factor never changes which models are selected, so a
+  cheap model with little traffic stays out of the chart; the legend isolates
+  one model, a non-empty Filter models query charts every match instead, and
+  the table keeps every priced model in ratio order with blended per-period
+  values, a `Range mean` last column and `-` for missing values. Colors follow
+  the chart's token-usage order, so the paired lines stay on the first palette
+  slots rather than on their ratio rank.
+- **No additive surfaces.** Price and Price @100 hide the contribution card,
+  the hourly grid at `H` and the daily-averages strip like Speed, and never
+  fold a tail into "Other": a ratio has no per-day contribution to chart and an
+  "Other" bucket has no single model to attribute a ratio to.
+- **Both lines are derived, not stored.** The raw ratio and its @100 companion
+  come from one read-time fold over the returned rows: the same rows feed the
+  cost/token accumulators and the tokps accumulator, so the pair always
+  describes the same traffic. No per-metric column is written to the window
+  tables, and one small pairing module owns the dashed series key and the
+  per-model tooltip grouping so the encoding has a single source.
+
 ### History import (one-shot)
 
 - **One maintainer SQL migration.** `migration/4570_usage_ledger_window.sql`
@@ -1128,7 +1226,8 @@ later delivery.
   is absent; Models spans both columns below. Narrow DOM order is Model share,
   Account balances, Subscription limits, Today by hour, Models. Sections use
   canvas hairlines, not enclosing cards. Over-time gains an `H`
-  granularity that fetches `model-hourly` and clamps the range to 7 days; what
+  granularity that fetches `model-hourly`, caps the window at seven days and
+  charts the intersection of that cap with the selected range; what
   `H` renders below the stacked chart was later superseded by todo 3566 (next
   section). Active-hours analytics and per-key/per-bot hourly attribution stay
   out of scope; todo 3165's broader exclusion of any hourly grid holds except
@@ -1137,18 +1236,25 @@ later delivery.
 ### Seven-day hourly grid decisions (todo 3566)
 
 - **`H` swaps the card, it does not add one.** At `H` granularity the Over-time
-  tab mounts an hourly card of seven calendar-date rows by 24 hour columns
-  (00-23) *instead of* the daily contribution card, never both. Daily / weekly /
-  monthly keep the daily card unchanged, and `H` neither fetches daily totals
-  nor mounts the year-window heatmap.
+  tab mounts an hourly card of the charted window's calendar-date rows (at most
+  seven) by 24 hour columns (00-23) *instead of* the daily contribution card,
+  never both. Daily / weekly / monthly keep the daily card unchanged, and `H`
+  neither fetches daily totals nor mounts the year-window heatmap.
 - **One fetch, no synthesis.** The grid consumes the hourly rows the `H`
-  granularity already fetches and re-buckets (the `day-6 to day` window resolved
-  through `GET /api/usage/range`, with the existing one-date fetch padding).
+  granularity already fetches and re-buckets (the selected range resolved
+  through `GET /api/usage/range`, intersected with the seven-day cap, with the
+  existing one-date fetch padding).
   Hourly values are never derived from daily rows, and already-converted rows
   are not re-bucketed a second time.
-- **Seven local dates including today**, oldest at top and today at bottom, with
-  all 168 slots generated from the resolved window rather than from the dates
-  that happen to appear in the data.
+- **Seven-day cap, charted as the selected range's intersection.** The `H`
+  window is the last seven local dates ending at the range end or today,
+  whichever is earlier, so dates after today are never padded in. An unbounded
+  or wider range (month, all, empty) still draws the last seven days; an
+  explicit five-date range draws those five dates, `today` draws one, and a
+  window that ends before today draws its own most recent seven dates. Every
+  hour slot is generated from the resolved window rather than from the dates
+  that happen to appear in the data; the grid never pads a narrower window back
+  to seven rows with empty dates.
 - **All models, unless a model query is active.** With an empty Filter models
   query the grid sums the selected metric across every returned model, and the
   daily card does the same. The over-time legend's model / "Other" toggles
@@ -1178,16 +1284,16 @@ later delivery.
   gone. Value 0 keeps the todo-2980 gray and stays out of the quantile domain;
   missing / future / `partial` marks are unchanged.
 - **Readable without color.** Title is `Hourly tokens` / `Hourly cost` /
-  `Hourly requests`; every hour column and all seven dates are labelled, the
+  `Hourly requests`; every hour column and every window date is labelled, the
   state legend names recorded zero, missing and future, and focus exposes the
   same full readout as hover on a semantic grid with row and column headers.
 - **Compact, not redesigned.** Existing card tokens, rounded cells, quiet gaps
   and the fit-to-panel approach are retained with a wider date gutter; no new
   chart library, palette or dashboard control is introduced.
-- **Empty stays a seven-day window.** A successful but empty hourly response
-  renders the full 168-slot no-data / future grid (lower content keeps its empty
-  state) instead of hiding the view; loading and error states remain distinct
-  from it.
+- **Empty keeps the charted window.** A successful but empty hourly response
+  renders every slot of the charted window as no-data / future (lower content
+  keeps its empty state) instead of hiding the view; loading and error states
+  remain distinct from it.
 
 ### Subscription limit-window status
 
@@ -1838,19 +1944,26 @@ later delivery.
   zone: it exists so one panel never mixes two calendars.
 - **Metric selector.** One metric at a time (Tokens default, Cost, Requests),
   shared by the donut, heatmap, over-time chart, and tables' default sort.
-  Tokens means total tokens including cache. Over-time adds Tok/s as a fourth
-  option (todo 4614). Tok/s is a rate, not an additive metric: it does not
+  Tokens means total tokens including cache. Over-time escalates the same
+  toggle to Tokens | Cost | Requests | Speed | Price (todos 4614, 4759).
+  Speed is the former Tok/s option under its new label: same values, same
+  measurement bases (58a-58e), with only the option text, card title and table
+  heading changed, and only here; Live keeps its Tok/s column and strip label.
+  Speed is a rate, not an additive metric: it does not
   drive the donut, heatmap, hourly strip or daily-averages strip. With it
   selected the over-time chart is one output-token-weighted mean per period
   (a single mean series, not a stack: no legend, no "Other" fold, and every
   model that reports a rate is listed in mean order), the table's period cells
   are weighted means, its last column is `Range mean` rather than `Range Σ`,
   untimed cells read `-`, and the contribution card and averages strip are
-  hidden because a rate has no per-day contribution to chart. Live keeps the
-  additive three options; a Tok/s selection made in Over-time renders Live as
-  Tokens. Live never uses Tok/s to drive the donut: its Model share strip shows
-  the weighted Tok/s beside the two inactive totals, and the table has its own
-  Tok/s column (the weighted-mean Total cell).
+  hidden because a rate has no per-day contribution to chart. Price is the
+  second non-additive option: one chart of a model's blended tokens-per-dollar
+  line and its dashed speed-normalized @100 companion, with the same no-stack,
+  no-fold, `Range mean` and hidden-averages treatment (58g-58l). Live keeps the
+  additive three options; a Speed or Price selection made in Over-time renders
+  Live as Tokens. Live never uses either rate to drive the donut: its Model
+  share strip shows the weighted Tok/s beside the two inactive totals, and the
+  table has its own Tok/s column (the weighted-mean Total cell).
 - **Top-N convention: two folds that coexist.** The *series* fold is top seven
   models by the selected metric over the range, descending, remainder into
   "Other". The donut and the Live table always use it. The over-time stack
@@ -2019,8 +2132,9 @@ later delivery.
   recorded span is prefixed `~`. Zero recorded days render `-` with `needs one
   recorded day`. The chart legend click does not apply. The model query does.
   D / W / M print the
-  same numbers on one `requestedTime`; H must not, because it clamps to
-  `day-6 to day` and has no daily fallback.
+  same numbers on one `requestedTime`; H must not, because it caps the charted
+  window at seven days intersected with the requested range and has no daily
+  fallback.
 - **State persistence.** View toggle, mode, granularity, and the two
   independent time inputs (Live and Over-time) persist in local storage under
   stable keys; renames keep old key strings so persisted values survive.
@@ -2400,6 +2514,14 @@ as decisions.
   construction (chart per-period totals equal table column totals because both
   derive from the same seven-plus-Other fold when the model query is empty, and
   from the same matched set when it is not).
+- **Ratio metrics are checked on the fold, not on the chart.** Speed, Price and
+  its @100 companion are asserted through their pure per-period fold: a
+  period's blended tokens-per-dollar is `Σ all_tokens / Σ cost`, and the @100
+  value equals the raw value at exactly 100 tok/s and scales with the measured
+  speed, unknown-cost, free and missing-throughput rows produce a null cell
+  rather than 0, the chart's line set is the top five by window tokens among
+  priced models, and a speed factor never adds a model to it. Chart and table
+  agree by construction because both read the same fold.
 - **The two folds are checked by their reconciliation contracts, not their
   internals:** the six legend entries' per-period values sum to that period's
   total (the legend partitions the period), a legend-Other filtered bar equals
