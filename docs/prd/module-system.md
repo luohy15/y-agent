@@ -679,6 +679,35 @@ UI-byte delivery for the public demo routes; those routes and the publish flag
 were removed, and the column is kept only to avoid a migration. There is no
 anonymous module delivery and no anonymous backend dispatch.
 
+### Link record tabs
+
+Todo 4774 opens one workspace tab per saved link instead of the aggregate
+`ui:link` detail. `link.open` accepts `{ activityId, linkId, title, url,
+contentKey }`. A payload carrying a valid `linkId` routes to the same preview
+opener files use, keyed `link:<link_id>`: one click takes over the italic
+preview slot, a second pins it, and both the open tab and its preview state
+survive reload through the workspace payload. A payload without a link id (an
+older module build, or a row that only knows its activity id) keeps the legacy
+path: latch the `link` intent, then open `ui:link`. No new `@y/host` export or
+contract version is involved; the detail mount keeps the existing
+`detailContext` channel (contract v8).
+
+The tab label is the title the payload carried (whitespace-collapsed, capped at
+64 characters with an ellipsis), else the link id. Two open tabs whose labels
+render the same each get ` · <id>` appended, and the tab tooltip is
+`<title> · <id>`. A title refreshes only when that link is opened again.
+Label metadata is persisted inside the workspace payload (`linkTabs`, capped at
+200 entries, oldest dropped first) and mirrored to `localStorage` so a reload
+paints titles before the server workspace read; the URL rides along as a ctrl+P
+search keyword.
+
+The detail mount receives `{ linkId, activityId, contentKey, active, title, url }`
+as `detailContext`, which a module prefers over its own latched intent. A
+restored `ui:link` tab is migrated once into `link:<id>` from the legacy
+`selectedLink*` keys, and dropped when those carry no link id. Record tabs are
+dropped with the usual dead-tab fallback when the `link` module is disabled or
+unpublished.
+
 ### The host surface: a kernel, not a data layer
 
 The host keeps only what is genuinely shared infrastructure. Everything that

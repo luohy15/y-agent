@@ -1,7 +1,7 @@
 import { Fragment, useState, useEffect, useRef, useCallback } from "react";
 import { API, authFetch } from "../api";
 import { runHostCommand } from "../host/commands";
-import { buildPaletteEntries, type PaletteEntry, type PaletteModule } from "../utils/paletteEntries";
+import { buildPaletteEntries, type PaletteEntry, type PaletteModule, type PaletteTabMeta } from "../utils/paletteEntries";
 
 interface FileSearchDialogProps {
   open: boolean;
@@ -11,10 +11,11 @@ interface FileSearchDialogProps {
   workDir?: string;
   openFiles?: string[];
   modules?: PaletteModule[];
+  tabMeta?: Record<string, PaletteTabMeta>;
   onCloseAll?: () => void;
 }
 
-export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], onCloseAll }: FileSearchDialogProps) {
+export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onCloseAll }: FileSearchDialogProps) {
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
@@ -75,7 +76,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
 
   const displayList: PaletteEntry[] = searched
     ? results.map((path) => ({ kind: "tab", path, label: path }))
-    : buildPaletteEntries(openFiles, modules, query);
+    : buildPaletteEntries(openFiles, modules, query, tabMeta);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

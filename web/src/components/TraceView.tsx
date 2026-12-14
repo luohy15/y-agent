@@ -149,14 +149,23 @@ export function linkRowLabel(link: Pick<TraceLink, "title" | "base_url">): strin
   return link.title || getDomain(link.base_url);
 }
 
-/** Canonical `link.open` body. Null when the row has no activity to open. */
+/** Canonical `link.open` body. Null when the row has neither a link id nor an
+ * activity to open. Todo 4774: the link id and title ride along so the host
+ * opens a labelled record tab instead of the aggregate `ui:link` tab. */
 export function openLinkCommand(
-  link: Pick<TraceLink, "activity_id" | "content_key">,
-): { activityId: string; contentKey?: string } | null {
+  link: Pick<TraceLink, "activity_id" | "content_key" | "link_id" | "title">,
+): { activityId?: string; linkId?: string; contentKey?: string; title?: string } | null {
   const activityId = typeof link.activity_id === "string" ? link.activity_id.trim() : "";
-  if (!activityId) return null;
+  const linkId = typeof link.link_id === "string" ? link.link_id.trim() : "";
+  if (!activityId && !linkId) return null;
   const contentKey = typeof link.content_key === "string" ? link.content_key.trim() : "";
-  return contentKey ? { activityId, contentKey } : { activityId };
+  const title = typeof link.title === "string" ? link.title.trim() : "";
+  return {
+    ...(activityId ? { activityId } : {}),
+    ...(linkId ? { linkId } : {}),
+    ...(contentKey ? { contentKey } : {}),
+    ...(title ? { title } : {}),
+  };
 }
 
 function formatEventTime(ev: TraceCalendarEvent, language: Language): string {

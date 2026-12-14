@@ -3,6 +3,7 @@
 // without mounting App.
 
 import { isOrdinaryFilePath } from "./fileHost";
+import type { LinkTabMeta } from "./linkTab";
 
 /** Side table of ordinary-file descriptors keyed by opaque tab id. */
 export const HOST_FILE_DESCRIPTORS_KEY = "host.fileDescriptors.v1";
@@ -56,6 +57,10 @@ export interface FileWorkspacePayload {
   active: string | null;
   preview: string | null;
   files: OrdinaryFileTab[];
+  /** Per-link record-tab metadata (todo 4774): title, url and the ids the
+   * Link module detail needs. Optional so a payload written before the field
+   * existed still restores. */
+  linkTabs?: LinkTabMeta[];
 }
 
 export interface FileWorkspaceReconciliation {
@@ -105,6 +110,7 @@ export function serializeFileWorkspace(
   snapshot: HostWorkspaceSnapshot,
   isHostSpecialTab?: (path: string) => boolean,
   isPersistable?: (path: string) => boolean,
+  linkTabs?: LinkTabMeta[],
 ): FileWorkspacePayload {
   const normalized = isHostSpecialTab && isPersistable
     ? restoreHostWorkspace(
@@ -122,6 +128,7 @@ export function serializeFileWorkspace(
     active: normalized.active,
     preview: normalized.preview,
     files: Object.values(normalized.files),
+    ...(linkTabs && linkTabs.length > 0 ? { linkTabs } : {}),
   };
 }
 
@@ -190,7 +197,11 @@ export function restoreHostWorkspace(
     .filter((key) => isHostSpecialTab(key) || !!files[key]);
   const keptFiles = filesFromTabs(openTabs.map((key) => files[key]).filter(Boolean) as OrdinaryFileTab[]);
   const active = activeRaw && openTabs.includes(activeRaw) ? activeRaw : openTabs[0] ?? null;
-  const preview = previewRaw && openTabs.includes(previewRaw) && keptFiles[previewRaw] ? previewRaw : null;
+  // A special host tab (a `link:<id>` record tab, todo 4774) has no ordinary
+  // descriptor, so preview state must not require one.
+  const preview = previewRaw && openTabs.includes(previewRaw) && (keptFiles[previewRaw] || isHostSpecialTab(previewRaw))
+    ? previewRaw
+    : null;
   return { openTabs, active, preview, files: keptFiles };
 }
 

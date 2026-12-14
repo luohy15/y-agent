@@ -24,6 +24,7 @@ import MarkdownPreview from "./shell/MarkdownPreview";
 import { SharedItemPane } from "./SharedItemTabs";
 import { parseSharedItemTab, sharedItemLabel } from "../utils/sharedItemTabs";
 import { diffTabPath, isDiffTab, type DiffWorkDirs } from "../utils/diffTab";
+import { linkTabLabel, linkTabTitle, parseLinkTab, type LinkTabMeta, type LinkTabSibling } from "../utils/linkTab";
 
 
 interface FileViewerProps {
@@ -42,6 +43,9 @@ interface FileViewerProps {
   onOpenDiffList?: () => void;
   sharedItemTabs?: Record<string, { label: string; nonce: number }>;
   fileTabs?: Record<string, OrdinaryFileTab>;
+  // Per-link record-tab metadata (title / url / ids), keyed `link:<id>`
+  // (todo 4774).
+  linkTabMeta?: Record<string, LinkTabMeta>;
   fileDirty?: Record<string, boolean>;
   fileFocus?: Record<string, FocusRequest>;
   uiArtifacts?: MountableModule[];
@@ -188,7 +192,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
@@ -198,9 +202,11 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   const isDiff = isDiffTab(activeFile);
   const isUiArtifact = !!activeFile?.startsWith("ui:");
   const isSharedItem = !!(activeFile && parseSharedItemTab(activeFile));
+  const activeLinkId = activeFile ? parseLinkTab(activeFile) : null;
+  const isLinkTab = activeLinkId != null;
   // C1: host FileViewer no longer fetches ordinary files; only special tabs remain.
 
-  const hostRefreshable = !!activeFile && !isUiArtifact && !isSharedItem && !fileTabs[activeFile];
+  const hostRefreshable = !!activeFile && !isUiArtifact && !isSharedItem && !isLinkTab && !fileTabs[activeFile];
   const showRefresh = tabRefreshVisible(hostRefreshable, isUiArtifact);
   const refreshing = !!activeFile && tabRefreshChrome.isRefreshing(activeFile);
 
@@ -241,8 +247,14 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
     if (!parsed) return null;
     return sharedItemTabs[filePath]?.label || sharedItemLabel("", parsed.kind);
   };
+  const linkTabSiblings: LinkTabSibling[] = openFiles.flatMap((key) => {
+    const id = parseLinkTab(key);
+    return id ? [{ id, title: linkTabMeta[key]?.title ?? null }] : [];
+  });
   const tabs = openFiles.map((filePath) => {
     const shared = sharedTabLabel(filePath);
+    const linkId = parseLinkTab(filePath);
+    const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
     return {
       key: filePath,
       label: shared ?? (fileTabs[filePath]
@@ -251,8 +263,14 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
         ? uiTabLabel(filePath)
         : isDiffTab(filePath)
         ? `${getFileName(diffTabPath(filePath))} (diff)`
+        : linkId
+        ? linkTabLabel(linkId, linkMeta?.title, linkTabSiblings)
         : getFileName(filePath)),
-      title: shared ?? (filePath.startsWith("ui:") ? uiTabLabel(filePath) : (fileTabs[filePath]?.path ?? filePath)),
+      title: shared ?? (filePath.startsWith("ui:")
+        ? uiTabLabel(filePath)
+        : linkId
+        ? linkTabTitle(linkId, linkMeta?.title)
+        : (fileTabs[filePath]?.path ?? filePath)),
       dirty: !!fileDirty[filePath],
       italic: filePath === previewFile,
     };
@@ -296,6 +314,8 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       ? uiTabLabel(activeFile)
       : isDiff
       ? diffTabPath(activeFile)
+      : isLinkTab
+      ? activeLinkId!
       : activeFile
     : "";
 
@@ -324,7 +344,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                   />
                 )}
                 {!isUiArtifact && !isSharedItem && <button
-                  onClick={() => navigator.clipboard.writeText(activeFile.replace(/^\.\//, ""))}
+                  onClick={() => navigator.clipboard.writeText(isLinkTab ? activeLinkId! : activeFile.replace(/^\.\//, ""))}
                   className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5 ml-1 shrink-0"
                   title={t("file.copyPath")}
                 >
@@ -350,11 +370,14 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
             : undefined;
           const fileName = diffTabPath(filePath);
           const sharedItem = parseSharedItemTab(filePath);
+          const linkId = parseLinkTab(filePath);
+          const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
+          const linkModule = linkId ? uiArtifacts.find((artifact) => artifact.slug === "link") : undefined;
           const isActive = filePath === activeFile;
           return (
             <div
               key={filePath}
-              className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
+              className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem || linkId ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
             >
               {ordinaryTab && fileModule ? (
                 <div className="h-full overflow-hidden" data-ui-artifact-route="file" data-file-tab={ordinaryTab.id}>
@@ -376,6 +399,31 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                 ) : null
               ) : fileDiff ? (
                 <DiffViewer key={tabRefreshChrome.nonceFor(filePath)} filePath={fileName} vmName={vmName} workDir={diffWorkDirs?.[filePath] ?? workDir} onOpenDiffList={onOpenDiffList} />
+              ) : linkId ? (
+                linkModule ? (
+                  <div className="h-full overflow-hidden" data-ui-artifact-route="link" data-link-tab={linkId}>
+                    <ArtifactMount
+                      slug={linkModule.slug}
+                      artifactId={linkModule.module_id}
+                      version={linkModule.active_version}
+                      label={uiArtifactLabel(linkModule)}
+                      surface="detail"
+                      detailContext={{
+                        active: isActive,
+                        linkId,
+                        activityId: linkMeta?.activityId ?? null,
+                        contentKey: linkMeta?.contentKey ?? null,
+                        title: linkMeta?.title ?? null,
+                        url: linkMeta?.url ?? null,
+                      }}
+                      onRolledBack={onUiArtifactRolledBack}
+                    />
+                  </div>
+                ) : uiArtifactsLoaded ? (
+                  <div className="flex h-full items-center justify-center p-4 text-sm text-sol-base01">
+                    Link module is unavailable.
+                  </div>
+                ) : null
               ) : fileUiArtifact ? (
                 <div className="h-full overflow-auto" data-ui-artifact-route={fileUiArtifact.slug}>
                   <ArtifactMount

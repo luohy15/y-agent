@@ -19,9 +19,22 @@ import TerminalView from "./components/TerminalView";
 import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { handleEnglishOpen } from "./utils/englishNavigate";
-import { handleLinkOpen } from "./utils/linkNavigate";
+import { handleLinkOpen, storedLinkTabTarget, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
 import { navigateTag, type TagResultItem } from "./utils/tagNavigate";
+import {
+  capLinkTabMeta,
+  linkTabKey,
+  linkTabLabel,
+  linkTabMetaFromPayload,
+  linkTabMetaFromTarget,
+  parseLinkTab,
+  readStoredLinkTabMeta,
+  serializeLinkTabMeta,
+  writeStoredLinkTabMeta,
+  type LinkTabMeta,
+} from "./utils/linkTab";
+import type { PaletteTabMeta } from "./utils/paletteEntries";
 import { runModuleOpenRecord, type ModuleCatalogRow } from "./utils/moduleOpenRecord";
 import {
   applyTodoDeepLink,
@@ -346,6 +359,30 @@ export default function App() {
   const [activeFile, setActiveFile] = useState<string | null>(() => initialWorkspace.active);
   const [previewFile, setPreviewFile] = useState<string | null>(() => initialWorkspace.preview);
   const [fileTabs, setFileTabs] = useState<Record<string, OrdinaryFileTab>>(() => initialWorkspace.files);
+  // Per-link record-tab metadata (todo 4774): tab label (title), URL for the
+  // ctrl+P index, and the ids the Link module detail mounts with.
+  const [linkTabMeta, setLinkTabMeta] = useState<Record<string, LinkTabMeta>>(() =>
+    initialWorkspaceOwnerMatches ? readStoredLinkTabMeta(localStorage) : {},
+  );
+  // Tab entries contributed to the ctrl+P index: the link title as the label,
+  // the URL and link id as searchable keywords (todo 4774).
+  const paletteTabMeta = useMemo<Record<string, PaletteTabMeta>>(() => {
+    const siblings = openFiles.flatMap((key) => {
+      const id = parseLinkTab(key);
+      return id ? [{ id, title: linkTabMeta[key]?.title ?? null }] : [];
+    });
+    const out: Record<string, PaletteTabMeta> = {};
+    for (const key of openFiles) {
+      const id = parseLinkTab(key);
+      if (!id) continue;
+      const meta = linkTabMeta[key];
+      out[key] = {
+        label: linkTabLabel(id, meta?.title, siblings),
+        keywords: [id, meta?.url ?? ""].filter(Boolean),
+      };
+    }
+    return out;
+  }, [openFiles, linkTabMeta]);
   // Also catches tabs restored by the later server preference reconciliation.
   useEffect(() => {
     const snapshot = { openTabs: openFiles, active: activeFile, preview: previewFile };
@@ -501,6 +538,11 @@ export default function App() {
       localStorage.setItem("host.fileDescriptors.v1", JSON.stringify(Object.values(fileTabs)));
     } catch { /* quota — leave prior descriptors */ }
   }, [fileTabs]);
+  // Mirror the link-tab metadata beside the workspace cache so a reload paints
+  // titles before the server workspace GET; only open tabs are written.
+  useEffect(() => {
+    writeStoredLinkTabMeta(localStorage, linkTabMeta, openFiles);
+  }, [linkTabMeta, openFiles]);
   // Attribute the browser-local workspace to its account (todo 4468), so the
   // restore path above only paints a cache written by this same user. A
   // signed-out page that still carries another account's tag (a session that
@@ -558,6 +600,7 @@ export default function App() {
         setActiveFile(null);
         setPreviewFile(null);
         setFileTabs({});
+        setLinkTabMeta({});
         setDiffWorkDirs({});
         setViewSelectionReady(true);
         // The reset returns the rendered selection to defaults; align the
@@ -603,19 +646,46 @@ export default function App() {
       isPersistableTab,
     );
     workspaceReconciledRef.current = true;
+    // Todo 4774 D2: a restored aggregate `ui:link` tab migrates once into a
+    // `link:<id>` record tab when the legacy selection still carries a link id,
+    // and is dropped otherwise.
+    const legacy = artifactTabKey("link");
+    let snapshot = result.snapshot;
+    let migratedMeta: LinkTabMeta | null = null;
+    if (snapshot.openTabs.includes(legacy)) {
+      const target = storedLinkTabTarget();
+      const replacement = target ? linkTabKey(target.linkId) : null;
+      const openTabs = replacement && !snapshot.openTabs.includes(replacement)
+        ? snapshot.openTabs.map((key) => (key === legacy ? replacement : key))
+        : snapshot.openTabs.filter((key) => key !== legacy);
+      snapshot = {
+        ...snapshot,
+        openTabs,
+        active: snapshot.active === legacy ? (replacement ?? openTabs[0] ?? null) : snapshot.active,
+        preview: snapshot.preview === legacy ? replacement : snapshot.preview,
+      };
+      if (target) migratedMeta = linkTabMetaFromTarget(target);
+    }
+    const meta = capLinkTabMeta({ ...(result.source === "server"
+      ? linkTabMetaFromPayload(fileWorkspacePref.serverValue)
+      : linkTabMeta) });
+    if (migratedMeta) meta[linkTabKey(migratedMeta.id)] = migratedMeta;
     const payload = serializeFileWorkspace(
-      result.snapshot,
+      snapshot,
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
       isPersistableTab,
+      serializeLinkTabMeta(meta, snapshot.openTabs),
     );
     lastWorkspacePayloadRef.current = JSON.stringify(payload);
     if (result.source === "server") {
-      persistHostWorkspace(localStorage, result.snapshot, auth.email);
-      setOpenFiles(result.snapshot.openTabs);
-      setActiveFile(result.snapshot.active);
-      setPreviewFile(result.snapshot.preview);
-      setFileTabs(result.snapshot.files);
+      persistHostWorkspace(localStorage, snapshot, auth.email);
+      setOpenFiles(snapshot.openTabs);
+      setActiveFile(snapshot.active);
+      setPreviewFile(snapshot.preview);
+      setFileTabs(snapshot.files);
+      setLinkTabMeta(meta);
     } else if (result.shouldPersist) {
+      if (migratedMeta) setLinkTabMeta(meta);
       fileWorkspacePref.setValue(payload);
     }
     setWorkspaceVisible(true);
@@ -635,12 +705,13 @@ export default function App() {
       snapshot,
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
       isPersistableTab,
+      serializeLinkTabMeta(linkTabMeta, openFiles),
     );
     const serialized = JSON.stringify(payload);
     if (serialized === lastWorkspacePayloadRef.current) return;
     lastWorkspacePayloadRef.current = serialized;
     fileWorkspacePref.setValue(payload);
-  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, fileWorkspacePref.setValue]);
+  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, linkTabMeta, fileWorkspacePref.setValue]);
 
   // A restored `ui:<slug>` tab whose module is disabled or no longer listed is
   // dropped instead of rendering "unavailable": fall back to the next valid
@@ -649,6 +720,9 @@ export default function App() {
     if (!auth.isLoggedIn || uiArtifactsLoading || !Array.isArray(moduleListResponse)) return;
     const available = new Set(mountedUiArtifacts.map((artifact) => artifact.slug));
     const drop = openFiles.filter((key) => {
+      // A record tab needs its module too (todo 4774); drop it with the same
+      // fallback instead of leaving a dead tab.
+      if (parseLinkTab(key)) return !available.has("link");
       const slug = artifactSlugFromTab(key);
       return slug != null && !available.has(slug);
     });
@@ -803,12 +877,8 @@ export default function App() {
     });
     // Todo 3179 H1: narrow adapters for the exported TraceView module leaf.
     // chat.open / file.open already cover chat + note/file callbacks; these three
-    // fill the remaining link / calendar / deep-link-back gaps without aliases.
-    // The link module owns navigation (todo 3708); the built-in `link.md`
-    // tab is retired.
-    const unregisterLinkOpen = registerHostCommand("link.open", (payload) => {
-      handleLinkOpen(payload, handleOpenFile);
-    });
+    // fill the remaining calendar / deep-link-back gaps without aliases.
+    // `link.open` lives beside the preview opener below (todo 4774).
     const unregisterCalendarFocus = registerHostCommand("calendar.focusDate", (payload) => {
       if (!payload || typeof payload !== "object") return;
       const { date } = payload as { date?: unknown };
@@ -839,7 +909,6 @@ export default function App() {
       unregisterChatHistoryStep();
       unregisterChatSetTraceFilter();
       unregisterChatSetRoutineFilter();
-      unregisterLinkOpen();
       unregisterCalendarFocus();
       unregisterTraceClearRoute();
       unregisterEntityOpen();
@@ -928,6 +997,14 @@ export default function App() {
       const newFiles = [...files];
       newFiles[idx] = p;
       setOpenFiles(newFiles);
+      if (parseLinkTab(currentPreview)) {
+        setLinkTabMeta((prev) => {
+          if (!(currentPreview in prev)) return prev;
+          const next = { ...prev };
+          delete next[currentPreview];
+          return next;
+        });
+      }
       if (fileTabsRef.current[currentPreview]) {
         setFileTabs((prev) => {
           if (!prev[currentPreview]) return prev;
@@ -952,6 +1029,38 @@ export default function App() {
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("file-preview"));
   }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface]);
+
+  // Todo 4774: a `link.open` payload with a link id opens a record tab keyed
+  // `link:<id>` through the file preview opener (single click takes over the
+  // preview slot, double click pins, preview state persists). Its metadata is
+  // what labels the tab and feeds the ctrl+P index.
+  const openLinkRecordTab = useCallback((target: LinkTabTarget) => {
+    const key = linkTabKey(target.linkId);
+    setLinkTabMeta((prev) => {
+      // Re-insert so the cap drops the oldest entry, and refresh the title /
+      // url from the latest payload. A payload that carries no title or url
+      // (in-page link resolve reopens the same id) keeps what the tab had.
+      const prior = prev[key];
+      const incoming = linkTabMetaFromTarget(target);
+      const next: Record<string, LinkTabMeta> = { ...prev };
+      delete next[key];
+      next[key] = {
+        ...incoming,
+        title: incoming.title ?? prior?.title ?? null,
+        url: incoming.url ?? prior?.url ?? null,
+        activityId: incoming.activityId ?? prior?.activityId ?? null,
+        contentKey: incoming.contentKey ?? prior?.contentKey ?? null,
+      };
+      return capLinkTabMeta(next);
+    });
+    handlePreviewFile(key);
+  }, [handlePreviewFile]);
+
+  useEffect(() => {
+    return registerHostCommand("link.open", (payload) => {
+      handleLinkOpen(payload, handleOpenFile, openLinkRecordTab);
+    });
+  }, [handleOpenFile, openLinkRecordTab]);
 
   const handlePinFile = useCallback((path: string) => {
     touchWorkspace();
@@ -1035,6 +1144,14 @@ export default function App() {
         return next;
       });
     }
+    if (parseLinkTab(path)) {
+      setLinkTabMeta((prev) => {
+        if (!(path in prev)) return prev;
+        const next = { ...prev };
+        delete next[path];
+        return next;
+      });
+    }
   }, [touchWorkspace]);
 
   const handleCloseAllFiles = useCallback(() => {
@@ -1050,6 +1167,7 @@ export default function App() {
     setFileDirty({});
     setFileFocus({});
     setSharedItemTabs({});
+    setLinkTabMeta({});
     setDiffWorkDirs({});
   }, [touchWorkspace]);
 
@@ -2097,7 +2215,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
@@ -2217,6 +2335,7 @@ export default function App() {
         workDir={fileSearchContext.workDir ?? undefined}
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}
         modules={paletteModules}
+        tabMeta={paletteTabMeta}
         onCloseAll={handleCloseAllFiles}
       />
     </div>
