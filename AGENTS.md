@@ -886,8 +886,12 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `chat.handoff_dispatch_at` keeps it to one per chat.
 - **Tools** — `agent/tools/` holds shims for `bash`, `file_read/write/edit`, `local_exec`,
   `ssh_exec`. These are surfaced to Claude Code as JSON tool descriptors.
-- **Skills** — discovered from `~/.agents/skills/`; each skill is a directory with
-  `SKILL.md`. Host `agent/agents_publish.py` and built-in `y skills publish|check`
+- **Skills** — each skill is a directory with `SKILL.md` under the canonical agents
+  root `Y_AGENTS_ROOT`, which is the workspace's `$Y_AGENT_WORKSPACE/.agents`
+  (`~/.agents` is only an alias). The worker resolves that root once per launch:
+  a fresh skill preamble names the absolute `<agents root>/skills/<name>/SKILL.md`
+  (never `~`) and dsh sets `DSH_AGENTS_HOME` to the same root, so Linux host and
+  Mac nodes load the same path. Host `agent/agents_publish.py` and built-in `y skills publish|check`
   deliver the EC2 tree with the existing tar/manifest receiver format (todo 4240).
   `publish` defaults to dry-run and node `mac`; explicit nodes use SSH-config aliases
   and scope from `/api/vm-config/list`. Only selected namespaces are built/uploaded.

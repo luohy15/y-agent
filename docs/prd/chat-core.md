@@ -330,7 +330,11 @@ mode (`-i`) serves a human at a terminal.
      receiving end (todo 3597 / A5). This is a caller-local preflight, not
      proof of remote capability: it does not validate an omitted skill,
      role-inferred skill selection, project/plugin skills, or an
-     unsynchronized remote installation.
+     unsynchronized remote installation. Model-visible skill paths use the
+     absolute canonical agents root `Y_AGENTS_ROOT` (the workspace's
+     `$Y_AGENT_WORKSPACE/.agents`), never `~`: the worker injects that absolute
+     `<agents root>/skills/<name>/SKILL.md` into every fresh skill preamble and
+     dsh sets `DSH_AGENTS_HOME` to the same root (todo 4820).
 
 36c. A dispatcher may repeat `y chat --new -m ... --env KEY=VALUE` to set
      per-chat launch environment variables, including `CODEX_HOME` and package
@@ -610,7 +614,12 @@ mode (`-i`) serves a human at a terminal.
   scan rather than calling into one. It is a caller-local preflight, not
   proof that the receiving process can actually load the skill: an omitted
   `--skill`, role-inferred skill selection, project/plugin skills, and an
-  unsynchronized remote installation remain unverified.
+  unsynchronized remote installation remain unverified. The worker's
+  model-visible skill root is separate and canonical (todo 4820): a fresh skill
+  preamble names the absolute `<agents root>/skills/<name>/SKILL.md` under
+  `Y_AGENTS_ROOT` (the workspace's `$Y_AGENT_WORKSPACE/.agents`, never `~`),
+  and dsh's `DSH_AGENTS_HOME` is set to that same root so its native skill
+  discovery and the preamble agree on Linux and Mac nodes.
 - **Trace/role dispatch env precedence, confined to the `-m` dispatch path
   (todo 3597 / A1).** `--trace-id`, `--from-role`, and the pre-existing
   `--from-chat-id` all resolve as nonempty explicit flag > nonempty
