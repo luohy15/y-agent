@@ -469,7 +469,7 @@
   "link.dashboard.kpi.feeds": "Active feeds",
   "link.dashboard.kpi.feedsSub": "{active} of {total} · {attention} need attention",
   "link.dashboard.trend.title": "Links added trend",
-  "link.dashboard.trend.sub": "By created time; click a bar to drill down to the list",
+  "link.dashboard.trend.sub": "By content time; click a bar to drill down to the list",
   "link.dashboard.trend.empty": "No data in the selected range",
   "link.dashboard.trend.seriesRss": "RSS",
   "link.dashboard.trend.seriesBrowser": "Browser",

@@ -469,7 +469,7 @@
   "link.dashboard.kpi.feeds": "活跃订阅源",
   "link.dashboard.kpi.feedsSub": "{active} / {total} · {attention} 个需关注",
   "link.dashboard.trend.title": "新增链接趋势",
-  "link.dashboard.trend.sub": "按入库时间，点击柱子下钻到列表",
+  "link.dashboard.trend.sub": "按内容时间，点击柱子下钻到列表",
   "link.dashboard.trend.empty": "所选范围内没有数据",
   "link.dashboard.trend.seriesRss": "RSS",
   "link.dashboard.trend.seriesBrowser": "浏览器",
