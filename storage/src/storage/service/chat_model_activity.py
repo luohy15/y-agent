@@ -25,10 +25,11 @@ FACT_VERSION = 2
 SYNC_OVERLAP_MS = 5 * 60 * 1000
 
 
-def usage_model_id(chat_model: str, aliases: dict | None = None) -> str:
+def usage_model_id(chat_model: str, aliases: dict | None = None,
+                   provider_aliases: dict | None = None) -> str:
     """The usage model id: static chat aliases, then the catalog canonicalizer."""
     resolved = CHAT_MODEL_ALIASES.get(chat_model, chat_model)
-    return model_pricing.canonical_usage_model(resolved, aliases)
+    return model_pricing.canonical_usage_model(resolved, aliases, provider_aliases)
 
 
 def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, int] | None:
@@ -55,7 +56,8 @@ def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, in
 
 
 def attribute_messages(messages: list[dict], tz_name: str | None = None,
-                       aliases: dict | None = None) -> list[dict]:
+                       aliases: dict | None = None,
+                       provider_aliases: dict | None = None) -> list[dict]:
     """Fold one transcript into `(usage_date, usage_hour, model)` fact rows.
 
     Every attributed assistant message is one observed Request on its local
@@ -90,7 +92,8 @@ def attribute_messages(messages: list[dict], tz_name: str | None = None,
             continue
         usage_date, usage_hour = bucket
 
-        key = (usage_date, usage_hour, usage_model_id(model.strip(), aliases))
+        key = (usage_date, usage_hour,
+               usage_model_id(model.strip(), aliases, provider_aliases))
         fact = facts.setdefault(key, {"turns": 0, "requests": 0})
         fact["requests"] += 1
         if pending_prompt:
@@ -127,8 +130,9 @@ def recompute_for_chat(
     *,
     tz_name: str | None = None,
     aliases: dict | None = None,
+    provider_aliases: dict | None = None,
 ) -> int:
-    rows = attribute_messages(_messages(json_content), tz_name, aliases)
+    rows = attribute_messages(_messages(json_content), tz_name, aliases, provider_aliases)
     return repo.recompute_for_chat(user_id, chat_id, rows)
 
 
@@ -145,7 +149,8 @@ def _stored_fact_version(user_id: int) -> int:
 
 
 def _recompute_if_stale(user_id: int, tz_name: str | None = None,
-                        aliases: dict | None = None) -> dict:
+                        aliases: dict | None = None,
+                        provider_aliases: dict | None = None) -> dict:
     """Rebuild the agy chats once after a fact-shape change, then stamp it.
 
     Derived from stored messages, so the pass is idempotent; the version stamp
@@ -157,7 +162,8 @@ def _recompute_if_stale(user_id: int, tz_name: str | None = None,
     result = repo.recompute_backend_chats(
         user_id,
         "agy",
-        lambda json_content: attribute_messages(_messages(json_content), tz_name, aliases),
+        lambda json_content: attribute_messages(
+            _messages(json_content), tz_name, aliases, provider_aliases),
     )
     user_pref_service.upsert_preference(
         user_id, FACT_VERSION_KEY, {"version": FACT_VERSION},
@@ -170,14 +176,17 @@ def _recompute_if_stale(user_id: int, tz_name: str | None = None,
 
 
 def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None,
-         aliases: dict | None = None) -> dict:
+         aliases: dict | None = None,
+         provider_aliases: dict | None = None) -> dict:
     """Incrementally recompute changed chats, then sweep deleted-chat facts.
 
     A new installation starts from the current revision rather than treating an
     incidental oldest chat as complete history. Historical coverage is created
     only by the explicit backfill command.
     """
-    fact_recompute = _recompute_if_stale(user_id, tz_name, aliases)
+    if provider_aliases is None:
+        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
+    fact_recompute = _recompute_if_stale(user_id, tz_name, aliases, provider_aliases)
     through_unix = get_unix_timestamp()
     stored_watermark = _watermark(user_id)
     initialized = stored_watermark > 0 or since_unix is not None
@@ -193,7 +202,8 @@ def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None
             user_id,
             scan_from,
             through_unix,
-            lambda json_content: attribute_messages(_messages(json_content), tz_name, aliases),
+            lambda json_content: attribute_messages(
+                _messages(json_content), tz_name, aliases, provider_aliases),
         )
     except Exception as exc:
         logger.warning("chat_model_activity: incremental sync failed: {}", exc)
@@ -215,17 +225,21 @@ def backfill(
     *,
     tz_name: str | None = None,
     aliases: dict | None = None,
+    provider_aliases: dict | None = None,
 ) -> dict:
     """Recompute every chat, retaining only facts in an inclusive date window."""
     if to_date < from_date:
         raise ValueError("to_date must be on or after from_date")
+    if provider_aliases is None:
+        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
     chats = 0
     rows = 0
     after_id = 0
     while batch := repo.list_chat_batch(user_id, after_id):
         for row_id, chat_id, json_content in batch:
             activity = [
-                row for row in attribute_messages(_messages(json_content), tz_name, aliases)
+                row for row in attribute_messages(
+                    _messages(json_content), tz_name, aliases, provider_aliases)
                 if from_date <= row["usage_date"] <= to_date
             ]
             rows += repo.recompute_for_chat(
@@ -258,7 +272,8 @@ def backfill(
 
 
 def backfill_days(user_id: int, days: int, *, tz_name: str | None = None,
-                  aliases: dict | None = None) -> dict:
+                  aliases: dict | None = None,
+                  provider_aliases: dict | None = None) -> dict:
     if days < 1:
         raise ValueError("days must be at least 1")
     to_date = local_today(tz_name)
@@ -268,6 +283,7 @@ def backfill_days(user_id: int, days: int, *, tz_name: str | None = None,
         to_date,
         tz_name=tz_name,
         aliases=aliases,
+        provider_aliases=provider_aliases,
     )
 
 

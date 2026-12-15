@@ -75,22 +75,24 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
               input_tokens=None, output_tokens=None, cache_read_tokens=None,
               cache_write_tokens=None, duration_ms=None, estimate: bool = True,
               reported_cost_usd=None, provider=None, catalog: dict | None = None,
-              aliases: dict | None = None) -> dict | None:
+              aliases: dict | None = None, provider_aliases: dict | None = None,
+              provider_prices: dict | None = None) -> dict | None:
     """One normalized ledger row, or None when required identity is unusable.
 
     A NULL counter stays NULL. `reported_cost_usd` is a provider-reported cost
     (todo 4597): it is recorded verbatim with `cost_basis='real'`, replacing
     the catalog estimate. `estimate=False` records cost `unknown` without
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
-    the bare catalog id before pricing. `duration_ms` is a locally derived
-    per-request duration when the source can derive one (todo 4577).
-    `provider` is the upstream provider observed on the request itself (todo
-    4758); None when the source cannot see one.
+    the bare catalog id before pricing; `provider_aliases` and
+    `provider_prices` are the owner's `model_pricing` overrides (todo 4785).
+    `duration_ms` is a locally derived per-request duration when the source can
+    derive one (todo 4577). `provider` is the upstream provider observed on the
+    request itself (todo 4758); None when the source cannot see one.
     """
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
         return None
-    model = model_pricing.canonical_usage_model(model, aliases)
+    model = model_pricing.canonical_usage_model(model, aliases, provider_aliases)
     counters = {
         "input_tokens": _counter(input_tokens),
         "output_tokens": _counter(output_tokens),
@@ -111,6 +113,8 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
             counters["cache_write_tokens"],
             catalog=catalog,
             source=source,
+            provider_aliases=provider_aliases,
+            provider_prices=provider_prices,
         )
         if cost_usd is not None:
             cost_basis = "estimated"
@@ -188,11 +192,14 @@ def record_rows(rows: list[dict]) -> int:
 
 
 def record_transcript_rows(user_id: int, kept: list[dict],
-                           aliases: dict | None = None) -> int:
+                           aliases: dict | None = None,
+                           provider_aliases: dict | None = None,
+                           provider_prices: dict | None = None) -> int:
     """Ledger rows for transcript-upload rows that passed attribution.
 
-    The caller may pass the alias map it already built for the same upload so
-    the catalog lookup runs once; omitted, it is built here.
+    The caller may pass the alias map and `model_pricing` overrides it already
+    loaded for the same upload so each reads once; omitted, they are loaded
+    here.
     """
     public = _public_user_id(user_id)
     if not public:
@@ -200,6 +207,10 @@ def record_transcript_rows(user_id: int, kept: list[dict],
     catalog = model_pricing.fetch_catalog()
     if aliases is None:
         aliases = used_aliases(catalog)
+    if provider_aliases is None and provider_prices is None:
+        overrides = model_pricing.load_overrides(user_id)
+        provider_aliases = overrides["aliases"]
+        provider_prices = overrides["provider_prices"]
     rows = []
     for row in kept:
         rows.append(build_row(
@@ -218,6 +229,8 @@ def record_transcript_rows(user_id: int, kept: list[dict],
             duration_ms=row.get("duration_ms"),
             catalog=catalog,
             aliases=aliases,
+            provider_aliases=provider_aliases,
+            provider_prices=provider_prices,
         ))
     return record_rows(rows)
 
@@ -235,6 +248,7 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         source = _source_for_chat(user_id, chat_id)
         estimate = True
     catalog = model_pricing.fetch_catalog()
+    overrides = model_pricing.load_overrides(user_id)
     row = build_row(
         user_id=public,
         occurred_at=requested_at,
@@ -251,6 +265,8 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         estimate=estimate,
         catalog=catalog,
         aliases=used_aliases(catalog),
+        provider_aliases=overrides["aliases"],
+        provider_prices=overrides["provider_prices"],
     )
     return record_rows([row])
 
@@ -312,6 +328,9 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
     source = _source_for_chat(user_id, chat_id)
     catalog = model_pricing.fetch_catalog()
     aliases = used_aliases(catalog)
+    overrides = model_pricing.load_overrides(user_id)
+    provider_aliases = overrides["aliases"]
+    provider_prices = overrides["provider_prices"]
     raw_steps = steps if isinstance(steps, list) else []
     observed = step_providers if isinstance(step_providers, list) else []
     pairs = [
@@ -345,6 +364,8 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
             provider=provider,
             catalog=catalog,
             aliases=aliases,
+            provider_aliases=provider_aliases,
+            provider_prices=provider_prices,
         ))
     return record_rows(rows)
 
@@ -374,6 +395,7 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
     counters = _inline_counters(usage)
     occurred = datetime.now(timezone.utc)
     catalog = model_pricing.fetch_catalog()
+    overrides = model_pricing.load_overrides(user_id)
     row = build_row(
         user_id=public,
         occurred_at=occurred,
@@ -390,5 +412,7 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
         duration_ms=duration_ms,
         catalog=catalog,
         aliases=used_aliases(catalog),
+        provider_aliases=overrides["aliases"],
+        provider_prices=overrides["provider_prices"],
     )
     return record_rows([row])

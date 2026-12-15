@@ -445,7 +445,8 @@ def _openrouter_falls_back(analytics_skipped: bool, status: str | None,
 
 def sync(user_id: int, source: str | None = None,
          if_stale_seconds: int | None = None,
-         *, activity_synced: bool = False) -> dict:
+         *, activity_synced: bool = False,
+         provider_aliases: dict | None = None) -> dict:
     """Run the enabled source writers.
 
     OpenRouter Analytics owns `openrouter`; the request-ledger rollup owns
@@ -458,6 +459,10 @@ def sync(user_id: int, source: str | None = None,
     estimate.
     """
     del activity_synced  # activity no longer feeds the rollup; kept for callers
+    if provider_aliases is None:
+        from storage.service import model_pricing
+
+        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
     synced_at = get_utc_iso8601_timestamp()
     stored_last = _stored_last_synced_at(user_id)
     last_synced_at = stored_last
@@ -479,7 +484,8 @@ def sync(user_id: int, source: str | None = None,
                 user_id, SYNC_STATE_KEY, {"last_synced_at": synced_at},
             )
             last_synced_at = synced_at
-            result = analytics.sync_analytics(user_id, synced_at=synced_at)
+            result = analytics.sync_analytics(
+                user_id, synced_at=synced_at, provider_aliases=provider_aliases)
             results.append(result)
             analytics_rows = int(result.get("rows") or 0)
             analytics_status = result.get("status")

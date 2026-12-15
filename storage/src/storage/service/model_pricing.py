@@ -6,6 +6,7 @@ never a fabricated zero. The catalog is cached at module level for ten
 minutes, mirroring the bot module's display-only pricing helper.
 """
 
+import math
 import time
 
 import httpx
@@ -14,6 +15,13 @@ from loguru import logger
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 CATALOG_TTL_SECONDS = 600
+
+# Owner-configured aliases and routed-provider prices live in one
+# `user_preference` row (todo 4785), validated on write and ignored with a
+# warning on read so a malformed row never breaks a usage write.
+PRICING_PREFERENCE_KEY = "model_pricing"
+_PRICE_KEYS = ("prompt", "completion", "cache_read", "cache_write")
+_OVERRIDE_KEYS = ("aliases", "provider_prices")
 
 _catalog_cache: dict | None = None
 _catalog_cached_at = 0.0
@@ -69,9 +77,6 @@ PROVIDER_MODEL_ALIASES = {
     # identity (todo 4727).
     "deepseek-v4p1-flash-1017-ultrafast": "deepseek/deepseek-v4.1-flash-1017",
     "deepseek-v4p1-flash-1017": "deepseek/deepseek-v4.1-flash-1017",
-    # Fireworks serves the 1214 refresh under the same path slugs (todo 4785).
-    "deepseek-v4p1-flash-1214-ultrafast": "deepseek/deepseek-v4.1-flash-1214",
-    "deepseek-v4p1-flash-1214": "deepseek/deepseek-v4.1-flash-1214",
 }
 
 # Fireworks addresses a model by path (`accounts/fireworks/routers/<slug>`,
@@ -110,21 +115,146 @@ PROVIDER_PRICES = {
         "prompt": 1.20e-6, "completion": 4.80e-6,
         "cache_read": 0.024e-6, "cache_write": 1.20e-6,
     },
-    # Fireworks has not published 1214 Ultra-fast pricing yet; provisional
-    # values are half the 1017 Ultra-fast rate (todo 4785), to be corrected
-    # against the first Fireworks bill.
-    ("fireworks", "deepseek-v4.1-flash-1214"): {
-        "prompt": 0.60e-6, "completion": 2.40e-6,
-        "cache_read": 0.012e-6, "cache_write": 0.60e-6,
-    },
 }
 
 
-def provider_prices_for(source: str | None, model: str) -> dict | None:
+def _validate_price_entry(entry, where: str) -> dict:
+    if not isinstance(entry, dict):
+        raise ValueError(f"{where} must be an object")
+    if set(entry) != set(_PRICE_KEYS):
+        raise ValueError(f"{where} must have exactly the keys {', '.join(_PRICE_KEYS)}")
+    prices = {}
+    for key in _PRICE_KEYS:
+        value = entry[key]
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{where}.{key} must be a number")
+        price = float(value)
+        if not math.isfinite(price) or price < 0:
+            raise ValueError(f"{where}.{key} must be a finite non-negative number")
+        prices[key] = price
+    return prices
+
+
+def validate_overrides(value) -> dict:
+    """Validate and normalize the `model_pricing` preference payload.
+
+    Raises ValueError on anything malformed; the write path refuses the value
+    instead of storing config that usage writes would have to ignore.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("model_pricing must be a JSON object")
+    unknown = set(value) - set(_OVERRIDE_KEYS)
+    if unknown:
+        raise ValueError(f"model_pricing has unknown keys: {', '.join(sorted(unknown))}")
+    raw_aliases = value.get("aliases", {})
+    if raw_aliases is None:
+        raw_aliases = {}
+    if not isinstance(raw_aliases, dict):
+        raise ValueError("aliases must be an object")
+    aliases = {}
+    for provider_id, canonical in raw_aliases.items():
+        if not isinstance(provider_id, str) or not provider_id.strip():
+            raise ValueError("aliases keys must be nonempty strings")
+        if not isinstance(canonical, str) or not canonical.strip():
+            raise ValueError(f"aliases.{provider_id} must be a nonempty canonical model id")
+        aliases[provider_id.strip()] = canonical.strip()
+    raw_prices = value.get("provider_prices", {})
+    if raw_prices is None:
+        raw_prices = {}
+    if not isinstance(raw_prices, dict):
+        raise ValueError("provider_prices must be an object")
+    provider_prices = {}
+    for source, models in raw_prices.items():
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("provider_prices keys must be nonempty source names")
+        if not isinstance(models, dict):
+            raise ValueError(f"provider_prices.{source} must be an object")
+        entries = {}
+        for model, price in models.items():
+            if not isinstance(model, str) or not model.strip():
+                raise ValueError(f"provider_prices.{source} model keys must be nonempty strings")
+            entries[model.strip()] = _validate_price_entry(
+                price, f"provider_prices.{source}.{model}")
+        provider_prices[source.strip()] = entries
+    return {"aliases": aliases, "provider_prices": provider_prices}
+
+
+def _empty_overrides() -> dict:
+    return {"aliases": {}, "provider_prices": {}}
+
+
+def load_overrides(user_id: int) -> dict:
+    """Read and validate the owner's `model_pricing` row; bad config is ignored."""
+    try:
+        from storage.service import user_preference as pref_service
+
+        row = pref_service.get_preference(user_id, PRICING_PREFERENCE_KEY)
+        if row is None or row.value is None:
+            return _empty_overrides()
+        return validate_overrides(row.value)
+    except Exception as exc:  # noqa: BLE001 - bad config must never break usage writes
+        logger.warning("model pricing overrides ignored: {}", exc)
+        return _empty_overrides()
+
+
+def _lowered_aliases(provider_aliases) -> dict[str, str]:
+    if not isinstance(provider_aliases, dict):
+        return {}
+    out = {}
+    for key, canonical in provider_aliases.items():
+        if isinstance(key, str) and isinstance(canonical, str) and key and canonical:
+            out[key.lower()] = canonical
+    return out
+
+
+def _provider_alias_for(base: str, slug: str | None, provider_aliases) -> str | None:
+    table = _lowered_aliases(provider_aliases)
+    if not table:
+        return None
+    candidates = [base.lower()]
+    if "/" in base:
+        bare = base.rsplit("/", 1)[1]
+        if bare:
+            candidates.append(bare.lower())
+    if slug:
+        candidates.append(slug.lower())
+    for candidate in candidates:
+        if candidate in table:
+            return table[candidate]
+    return None
+
+
+def _configured_provider_price(provider_prices, source: str, model: str) -> dict | None:
+    if not isinstance(provider_prices, dict):
+        return None
+    models = provider_prices.get(source)
+    if not isinstance(models, dict):
+        return None
+    entry = models.get(model)
+    if entry is None:
+        lowered = model.lower()
+        for key, value in models.items():
+            if isinstance(key, str) and key.lower() == lowered:
+                entry = value
+                break
+    if not isinstance(entry, dict):
+        return None
+    prices = {key: _per_token(entry.get(key)) for key in _PRICE_KEYS}
+    if all(value is None for value in prices.values()):
+        return None
+    return prices
+
+
+def provider_prices_for(source: str | None, model: str, provider_prices=None,
+                        provider_aliases=None) -> dict | None:
     """The routed provider's per-token prices, or None for an unpriced route."""
     if not source or not model:
         return None
-    return PROVIDER_PRICES.get((source, canonical_usage_model(model)))
+    canonical = canonical_usage_model(model, provider_aliases=provider_aliases)
+    configured = _configured_provider_price(provider_prices, source, canonical)
+    if configured is not None:
+        return configured
+    return PROVIDER_PRICES.get((source, canonical))
 
 
 def strip_routing_suffix(model: str) -> str:
@@ -170,24 +300,30 @@ def alias_map(catalog: dict | None) -> dict[str, str]:
     }
 
 
-def canonical_usage_model(model: str, aliases: dict | None = None) -> str:
+def canonical_usage_model(model: str, aliases: dict | None = None,
+                           provider_aliases: dict | None = None) -> str:
     """The model id a usage row records.
 
     Routing preset/suffix first (`@preset/<slug>`, `:nitro` / `:floor` /
-    `:online` / `:free`), then a static provider-native alias (Baseten's or
-    Fireworks' own id for a catalog model, matched on the full id or on the
-    trailing slug of a Fireworks path), then the catalog alias map, then the
-    vendor prefix (`vendor/name` -> `name`). `:batch` / `:tee` keep their
+    `:online` / `:free`), then an owner-configured provider alias (matched on
+    the full id, the vendor-less id, or the trailing slug of a Fireworks path,
+    case-insensitively), then the static provider-native alias (Baseten's or
+    Fireworks' own id for a catalog model), then the catalog alias map, then
+    the vendor prefix (`vendor/name` -> `name`). `:batch` / `:tee` keep their
     suffix. `*`, `unknown`, an id without `/`, and a `~` moving alias pass
     through.
     """
     if not isinstance(model, str) or not model:
         return model
     base = strip_routing_suffix(model)
-    base = PROVIDER_MODEL_ALIASES.get(base.lower(), base)
     slug = fireworks_model_slug(base)
-    if slug is not None:
-        base = PROVIDER_MODEL_ALIASES.get(slug.lower(), base)
+    configured = _provider_alias_for(base, slug, provider_aliases)
+    if configured is not None:
+        base = configured
+    else:
+        base = PROVIDER_MODEL_ALIASES.get(base.lower(), base)
+        if slug is not None:
+            base = PROVIDER_MODEL_ALIASES.get(slug.lower(), base)
     if base in ("*", "unknown") or "/" not in base or base.startswith("~"):
         return base
     resolved = aliases.get(base, base) if aliases else base
@@ -295,15 +431,21 @@ def prices_for(model: str, catalog: dict | None = None) -> dict | None:
 def estimate_cost_usd(model: str, input_tokens, output_tokens,
                       cache_read_tokens, cache_write_tokens,
                       catalog: dict | None = None,
-                      source: str | None = None) -> float | None:
+                      source: str | None = None,
+                      provider_aliases: dict | None = None,
+                      provider_prices: dict | None = None) -> float | None:
     """Estimated USD for one request, or None when the model has no price.
 
     A NULL counter contributes nothing. The result is `estimated`, never a
     measured figure. `source` is the ledger pipe: a routed provider is priced
-    from `PROVIDER_PRICES` before the OpenRouter catalog, because the catalog
-    price is the model list price, not the provider's fast-tier price.
+    from configured `model_pricing` prices, then built-in `PROVIDER_PRICES`,
+    before the OpenRouter catalog, because the catalog price is the model list
+    price, not the provider's fast-tier price.
     """
-    prices = provider_prices_for(source, model) or prices_for(model, catalog)
+    prices = provider_prices_for(
+        source, model, provider_prices=provider_prices,
+        provider_aliases=provider_aliases,
+    ) or prices_for(model, catalog)
     if prices is None:
         return None
     total = 0.0

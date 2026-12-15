@@ -549,12 +549,16 @@ entity + controller + service + CLI slices, and most have a web panel.
   segment, and Fireworks'
   `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
   path ids, matched by full id or trailing slug, merge into
-  `deepseek/deepseek-v4.1-flash-1017`; todo 4785 adds the 1214 Fireworks
-  `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1214[-ultrafast]`
-  path ids and slugs into `deepseek/deepseek-v4.1-flash-1214`, with a
-  provisional Fireworks price), so one model is
+  `deepseek/deepseek-v4.1-flash-1017`), so one model is
   one row; stored
-  historical rows are never rewritten. The five-minute worker sync, `y usage
+  historical rows are never rewritten. Owner overrides live in the
+  `model_pricing` preference (todo 4785: `aliases` and `provider_prices`,
+  managed by `y usage pricing show|set|clear`): a configured alias is matched
+  case-insensitively on the full id, vendor-less id, or Fireworks slug and
+  wins over the built-in `PROVIDER_MODEL_ALIASES` table, and a configured
+  price overrides the built-in `PROVIDER_PRICES` entry for the same `(source,
+  canonical model)` before the OpenRouter catalog. Malformed config is ignored
+  with a warning on read and rejected on write. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage
   backfill [--days]` pulls OpenRouter history. Live's run rate is window-derived
   in the host: `GET /api/usage/rate` / `y usage rate [--json]` sum the current

@@ -165,13 +165,14 @@ def _mean(totals: dict, metric: str) -> float | None:
     return None
 
 
-def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict]:
+def _fold(rows: list[dict], tz, aliases: dict | None = None,
+          provider_aliases: dict | None = None) -> dict[tuple, dict]:
     """(grain, window_start, model) -> summed totals, re-bucketed local.
 
     The provider reports its catalog `canonical_slug` (a dated snapshot id), so
     `aliases` rewrites it to the bare catalog id before bucketing. `aliases is
     None` means the catalog could not be read: the provider id is written
-    unchanged.
+    unchanged unless owner `model_pricing` aliases apply.
 
     Hour rows keep the provider's p50 as reported for that hour. A day row is
     folded from the hour rows instead of retaining one arbitrary hour: its
@@ -187,8 +188,9 @@ def _fold(rows: list[dict], tz, aliases: dict | None = None) -> dict[tuple, dict
         model = item.get("model")
         if when is None or not isinstance(model, str) or not model:
             continue
-        if aliases is not None:
-            model = model_pricing.canonical_usage_model(model, aliases)
+        if aliases is not None or provider_aliases:
+            model = model_pricing.canonical_usage_model(
+                model, aliases, provider_aliases)
         local = when.astimezone(tz)
         output = _int(item.get("tokens_completion"))
         prompt = _int(item.get("tokens_prompt"))
@@ -505,7 +507,8 @@ def openrouter_session_totals(chat_ids, start: datetime, end: datetime,
 
 def sync_analytics(user_id: int, days: int | None = None,
                    synced_at: str | None = None,
-                   *, client: httpx.Client | None = None) -> dict:
+                   *, client: httpx.Client | None = None,
+                   provider_aliases: dict | None = None) -> dict:
     """Pull real OpenRouter usage into both grains over `days` local days.
 
     Defaults to the go-forward two-day window (yesterday + today) so the
@@ -542,10 +545,13 @@ def sync_analytics(user_id: int, days: int | None = None,
             client.close()
 
     tz = windows._tz()
-    # One catalog fetch per sync; a failed fetch leaves provider ids unchanged.
+    # One catalog fetch per sync; a failed fetch leaves provider ids unchanged
+    # except for owner `model_pricing` aliases.
     catalog = model_pricing.fetch_catalog()
     aliases = model_pricing.alias_map(catalog) if catalog else None
-    out = _rows_for(_fold(rows, tz, aliases))
+    if provider_aliases is None:
+        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
+    out = _rows_for(_fold(rows, tz, aliases, provider_aliases))
     # This source is exclusively ours, so a successful pull is authoritative
     # for the window: delete then insert, which also drops a model that lost
     # all traffic. An empty success clears the window truthfully.

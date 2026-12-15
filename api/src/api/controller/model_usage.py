@@ -213,9 +213,13 @@ async def sync(
     (`analytics_skipped`). Every envelope carries `last_synced_at`.
     """
     user_id = request.state.user_id
+    from storage.service import model_pricing
+
+    provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
     try:
         activity = activity_service.sync(
-            user_id, aliases=ledger_service.used_aliases())
+            user_id, aliases=ledger_service.used_aliases(),
+            provider_aliases=provider_aliases)
         activity_ok = True
     except Exception as exc:
         logger.opt(exception=exc).error(
@@ -227,7 +231,7 @@ async def sync(
         activity_ok = False
     envelope = usage_service.sync(
         user_id, source=source, if_stale_seconds=if_stale_seconds,
-        activity_synced=activity_ok,
+        activity_synced=activity_ok, provider_aliases=provider_aliases,
     )
     envelope["activity"] = activity
     return envelope

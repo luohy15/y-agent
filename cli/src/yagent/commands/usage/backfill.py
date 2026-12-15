@@ -2,6 +2,7 @@ import json
 
 import click
 
+from storage.service import model_pricing as pricing_service
 from storage.service import model_usage_analytics as analytics_service
 from storage.service import model_usage_backend as ledger_service
 from storage.service.user import get_cli_user_id
@@ -20,7 +21,9 @@ def backfill(days: int, user_id: int | None, as_json: bool):
     recurring worker only spans yesterday + today.
     """
     target_user_id = user_id or get_cli_user_id()
-    result = analytics_service.sync_analytics(target_user_id, days=days)
+    provider_aliases = pricing_service.load_overrides(target_user_id)["aliases"]
+    result = analytics_service.sync_analytics(
+        target_user_id, days=days, provider_aliases=provider_aliases)
     result["ledger"] = ledger_service.sync_backend(target_user_id)
     if as_json:
         click.echo(json.dumps(result, indent=2))

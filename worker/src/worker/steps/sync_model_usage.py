@@ -16,6 +16,7 @@ from datetime import timedelta
 from loguru import logger
 
 from storage.service import chat_model_activity as activity_service
+from storage.service import model_pricing as pricing_service
 from storage.service import model_request_usage as ledger_service
 from storage.service import model_usage_window as usage_service
 from storage.service import pipeline_lock as pipeline_lock_service
@@ -73,11 +74,14 @@ async def handle_sync_model_usage() -> dict:
         results = []
         mismatches = []
         for user in list_users():
+            # One model_pricing read per user feeds both syncs below.
+            provider_aliases = pricing_service.load_overrides(user.id)["aliases"]
             # Activity first so the model-activity panel is current before the
             # usage pull folds the ledger.
             try:
                 activity = activity_service.sync(
-                    user.id, aliases=ledger_service.used_aliases())
+                    user.id, aliases=ledger_service.used_aliases(),
+                    provider_aliases=provider_aliases)
                 activity_ok = True
             except Exception as exc:
                 logger.opt(exception=exc).error(
@@ -88,7 +92,9 @@ async def handle_sync_model_usage() -> dict:
                 activity = {"status": "error", "rows": 0}
                 activity_ok = False
             # Full sync envelope: daily + hourly results.
-            envelope = usage_service.sync(user.id, activity_synced=activity_ok)
+            envelope = usage_service.sync(
+                user.id, activity_synced=activity_ok,
+                provider_aliases=provider_aliases)
             envelope["activity"] = activity
             try:
                 user_mismatches = _counter_mismatches(user.id)

@@ -935,15 +935,28 @@ later delivery.
   Fireworks' `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
   path ids and the prefix-truncated spellings past writes kept, are the same
   weights as `deepseek/deepseek-v4.1-flash-1017`, matched case-insensitively;
-  a Fireworks path is resolved by its trailing slug; todo 4785 adds the 1214
-  refresh's Fireworks `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1214[-ultrafast]`
-  path ids and slugs, which map to `deepseek/deepseek-v4.1-flash-1214`),
+  a Fireworks path is resolved by its trailing slug),
   resolve the dated `canonical_slug` through the catalog map, then drop the
   vendor segment. `:batch` / `:tee` are
   variant identities and keep their suffix; `*`, `unknown`, an id without `/`
-  (unless the static alias table names it) and a `~` moving alias pass through. One model is therefore one row across
-  the ledger and the window. `derive_provider` keeps its bare-id prefix
-  fallbacks, so the provider shown does not change.
+  (unless the static alias table names it) and a `~` moving alias pass through.
+  One model is therefore one row across the ledger and the window.
+  `derive_provider` keeps its bare-id prefix fallbacks, so the provider shown
+  does not change.
+- **Configurable aliases and prices (todo 4785).** The owner's
+  `user_preference` row keyed `model_pricing` holds
+  `{"aliases": {"<provider id>": "<canonical model>"}, "provider_prices":
+  {"<source>": {"<bare canonical model>": {"prompt": n, "completion": n,
+  "cache_read": n, "cache_write": n}}}}` (USD per token). A configured alias
+  matches case-insensitively on the full id, the vendor-less id, or a
+  Fireworks trailing slug, and takes priority over the built-in
+  `PROVIDER_MODEL_ALIASES` table. A configured price overrides the built-in
+  `PROVIDER_PRICES` entry for the same `(source, canonical model)`, before the
+  OpenRouter catalog fallback. Usage writes and syncs load the row once and
+  thread it through the record and sync callers; malformed config is ignored
+  with a warning on read (usage writes continue), and rejected on write.
+  `y usage pricing show|set|clear` manages it over the existing
+  `/api/user-preference` route.
 - **Cost estimation.** `estimated` comes from the public OpenRouter catalog
   (`GET https://openrouter.ai/api/v1/models`; per-token
   `pricing.prompt/completion/input_cache_read/input_cache_write` as strings),
@@ -953,13 +966,12 @@ later delivery.
   prefixed catalog entry; an ambiguous suffix is unresolved. An unresolved
   model, or a subscription turn with no per-token price (agy), stores
   `cost_usd NULL` with `cost_basis='unknown'`; never a fabricated zero. A
-  routed provider is priced from the static `PROVIDER_PRICES` table before the
-  catalog, because the catalog lists the list price, not the provider's
-  fast-tier price: Baseten and Fireworks `deepseek-v4.1-flash-1017` keep their
-  measured rates, and Fireworks `deepseek-v4.1-flash-1214` carries a
-  provisional estimate (half the 1017 Ultra-fast rate, todo 4785) until its
-  first bill is reconciled. The cost vocabulary is `real` / `estimated` /
-  `unknown`.
+  routed provider is priced from configured `model_pricing.provider_prices`,
+  then the static `PROVIDER_PRICES` table, before the catalog, because the
+  catalog lists the list price, not the provider's fast-tier price: Baseten
+  and Fireworks `deepseek-v4.1-flash-1017` keep their measured rates, and
+  newer models are priced from the owner config without a code change. The
+  cost vocabulary is `real` / `estimated` / `unknown`.
 - **Merged window grain.** One `model_usage_window` row per
   `(user_id, grain, window_start, source, model)`; `grain` is `hour` or `day`
   and `window_start` is a timestamptz holding the local bucket start in UTC, so
@@ -1006,7 +1018,8 @@ later delivery.
   (`PROVIDER_MODEL_ALIASES`, an id the catalog does not list under this name,
   in the vendor-prefixed, the transcript's vendor-less, and Fireworks'
   path/slug spellings; `fireworks_model_slug` reduces a Fireworks path to its
-  trailing slug before the same lookup), that map, and the vendor strip. The ledger applies it
+  trailing slug before the same lookup), owner `model_pricing.aliases` ahead
+  of that static table, that map, and the vendor strip. The ledger applies it
   at `build_row`; transcript uploads build the map once and use it for both the
   stored rows and the ledger, and `chat_model_activity` receives it so trace
   activity agrees. Relay and legacy passthrough ids are absent from the catalog
