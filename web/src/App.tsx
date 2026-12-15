@@ -19,7 +19,7 @@ import TerminalView from "./components/TerminalView";
 import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { handleEnglishOpen } from "./utils/englishNavigate";
-import { handleLinkOpen, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
+import { defaultLinkListIntent, handleLinkOpen, handleLinkOpenList, linkListIntentFrom, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
 import { navigateTag, type TagResultItem } from "./utils/tagNavigate";
 import {
@@ -136,7 +136,7 @@ import {
   shellClaimant,
   type Module,
 } from "./host/artifacts";
-import { migrateFoodTabs } from "./host/moduleSlugMigration";
+import { migrateFoodTabs, migrateRssTabs } from "./host/moduleSlugMigration";
 import { registerHostCommand, runHostCommand } from "./host/commands";
 import { getArtifactIntent, registerArtifactDetailOpener, setArtifactIntent } from "./host/intents";
 import { ReaderLayoutProvider } from "./host/readerLayout";
@@ -393,6 +393,23 @@ export default function App() {
     setActiveFile(migrated.active);
     setPreviewFile(migrated.preview);
   }, [uiArtifacts, openFiles, activeFile, previewFile]);
+  // Todo 4797: a restored legacy `ui:rss` tab redirects to the unified
+  // `ui:link` list with the RSS source filter and the moved notice latched.
+  useEffect(() => {
+    const snapshot = { openTabs: openFiles, active: activeFile, preview: previewFile };
+    const { snapshot: migrated, migrated: hadRssTab } = migrateRssTabs(snapshot);
+    if (!hadRssTab) return;
+    setArtifactIntent("link", {
+      kind: "link-list",
+      source: "rss",
+      authorId: null,
+      notice: "rss-moved",
+      nonce: Date.now(),
+    } satisfies LinkListIntent);
+    setOpenFiles(migrated.openTabs);
+    setActiveFile(migrated.active);
+    setPreviewFile(migrated.preview);
+  }, [openFiles, activeFile, previewFile]);
   // Session-scoped per-tab back/forward stacks (todo 3288); not persisted with
   // the fileWorkspace preference, dies with the tab and the page reload.
   const [fileHistory, setFileHistory] = useState<TabHistoryMap>({});
@@ -727,12 +744,16 @@ export default function App() {
     const p = path.replace(/^\.\//, "");
     // Ordinary files are host tabs; the aggregate ui:file tab is never opened.
     if (p === FILE_AGGREGATE_TAB) return;
-    // Todo 4774 D3: `ui:link` is the link browser list. Every entry point
-    // (sidebar icon, Modules row, "open full view", mobile bar, a restored
-    // tab) reaches it through here, so this is the one place that latches the
-    // list intent; a record open latches its detail intent after this call.
+    // Todo 4774 D3 / todo 4797: `ui:link` is the unified link browser list.
+    // Every generic entry point (sidebar icon, Modules row, "open full view",
+    // mobile bar) reaches it here. An existing `link-list` intent keeps its
+    // source / author filter and moved notice; a record intent or no intent
+    // latches the default all-links list instead. Record opens latch their
+    // detail intent after opening the tab (see `openLink`).
     if (p === artifactTabKey("link")) {
-      setArtifactIntent("link", { kind: "link-list", nonce: Date.now() } satisfies LinkListIntent);
+      if (!linkListIntentFrom(getArtifactIntent("link"))) {
+        setArtifactIntent("link", defaultLinkListIntent());
+      }
     }
     setOpenFiles((files) => applyHostWorkspaceOpen(files, p) ?? files);
     setActiveFile(p);
@@ -941,6 +962,11 @@ export default function App() {
   }, [handleOpenFile]);
 
   useEffect(() => {
+    // Todo 4797: the retired RSS sidebar lands on Links.
+    if (sidebarPanel === "artifact:rss") {
+      setSidebarPanel("artifact:link");
+      return;
+    }
     if (uiArtifactsLoading) return;
     const slug = artifactSlugFromPanel(sidebarPanel);
     const artifact = slug ? uiArtifactBySlug.get(slug) : undefined;
@@ -1050,6 +1076,14 @@ export default function App() {
       handleLinkOpen(payload, handleOpenFile, openLinkRecordTab);
     });
   }, [handleOpenFile, openLinkRecordTab]);
+
+  // Todo 4797 (browser contract v45): `link.openList` opens or activates the
+  // unified `ui:link` list with source / author filters and the moved notice.
+  useEffect(() => {
+    return registerHostCommand("link.openList", (payload) => {
+      handleLinkOpenList(payload, handleOpenFile);
+    });
+  }, [handleOpenFile]);
 
   const handlePinFile = useCallback((path: string) => {
     touchWorkspace();

@@ -659,7 +659,7 @@ or publishes a module.
 | Catalog row | Result |
 |---|---|
 | Enabled, with a UI bundle, aggregate detail (includes Chat's read-only browser, and the Modules module itself) | Open `ui:<slug>` in the existing workspace tab. A second activation reuses that tab. |
-| Enabled selection-only UI (`email`, `entity`, `link`, `mcp`, `rss`) | Open `ui:<slug>` and that module's sidebar, so a record can be picked. No record is invented. |
+| Enabled selection-only UI (`email`, `entity`, `link`, `mcp`) | Open `ui:<slug>` and that module's sidebar, so a record can be picked. No record is invented. |
 | Enabled panel-only UI (`note`, `reminder`, `routine`) | Open that module's sidebar. No centre tab. |
 | Enabled Files | Open the Files sidebar. Never `ui:file`. |
 | Disabled, unpublished, or no UI bundle | Open `ui:module` (version history) and latch `openView` on the `module` intent: `{ moduleId, slug, reason, explanation, nonce }`. `reason` is `disabled`, `unpublished`, or `api-only`. Other intent fields, including `activityBarVisibility`, stay. |
@@ -694,16 +694,18 @@ the tab opens, so the aggregate tab still shows the one record. No new
 existing `detailContext` channel (contract v8).
 
 The aggregate `ui:link` tab is the link browser list, not a record view. The
-host latches `{ kind: "link-list" }` whenever it opens that tab, so every entry
-point (sidebar icon, Modules row, "open full view", the mobile bar, and a
-restored tab) shows the full-width searchable, sortable list. Nothing reads or
-writes the legacy `selectedLink*` localStorage keys any more: a reload no
-longer restores a selection on the aggregate tab, and a restored `ui:link` tab
-is the list. Record tabs are the durable per-record form. The list's sort order
-is server-owned: `GET /api/link/list` accepts `order=asc|desc` (default
-`desc`) for the plain library list, while a feed/source list keeps its X-thread
-grouping; the module persists the choice and the host supplies the
-`link.panel.*` labels.
+host latches the default `{ kind: "link-list" }` when it opens that tab from a
+record intent or no intent, so every entry point (sidebar icon, Modules row,
+"open full view", the mobile bar, and a restored tab) shows the full-width
+searchable, sortable list. Todo 4797 extends the intent with source / author
+filters and the RSS moved notice; an existing `link-list` intent keeps those
+filters on a generic open. Nothing reads or writes the legacy `selectedLink*`
+localStorage keys any more: a reload no longer restores a selection on the
+aggregate tab, and a restored `ui:link` tab is the list. Record tabs are the
+durable per-record form. The list's sort order is server-owned:
+`GET /api/link/list` accepts `order=asc|desc` (default `desc`) for the plain
+library list, while a feed/source list keeps its X-thread grouping; the module
+persists the choice and the host supplies the `link.panel.*` labels.
 
 The tab label is the title the payload carried (whitespace-collapsed, capped at
 64 characters with an ellipsis), else the link id. Two open tabs whose labels
@@ -718,6 +720,46 @@ The detail mount receives `{ linkId, activityId, contentKey, active, title, url 
 as `detailContext`, which a module prefers over its own latched intent. Record
 tabs are dropped with the usual dead-tab fallback when the `link` module is
 disabled or unpublished.
+
+### Unified link list and RSS retirement
+
+Todo 4797 merges the standalone `rss` module into `link` (browser contract
+**v44 → v45**). The host adds the `link.openList` command and no new `@y/host`
+export; a module that calls it sets `min_host_version: 45`.
+
+`link.openList` accepts `{ source?, authorId?, notice?, reset? }`. `source` is
+`"rss"` or null/omitted; `authorId` is a nonempty feed id or null/omitted;
+`notice` is `"rss-moved"` or null/omitted; `reset` is a boolean. Any wrong
+type or other value makes the whole payload invalid and the command ignores
+it without opening a tab. A nonempty `authorId` forces `source: "rss"`.
+`reset: true` clears source, author and notice for the All links / Clear all
+default. The host latches `{ kind: "link-list", source, authorId, notice,
+nonce }` on the `link` intent and then opens or activates `ui:link`. `source`
+and `authorId` on that intent are authoritative for the list's source and
+author filters; date, Downloaded and search stay local to the list. The
+module closes the `rss-moved` notice per intent nonce.
+
+A generic `ui:link` open (sidebar icon/rail, Modules row, "open full view",
+mobile bar) preserves an existing `link-list` intent's source and author; from
+a `link` record intent or no intent it latches the default all-links list. A
+record open (`link.open`) still latches its detail intent after opening the
+tab, so a record intent is never preserved as a list filter. `link.openList`
+latches before opening the tab so the generic opener leaves the new intent
+untouched.
+
+Legacy RSS routes redirect instead of 404: `rss.open` and `rss_feed` tag
+navigation call the same list latch with `source: "rss"`, a real feed id as
+`authorId` (null for `__all_rss__` or null) and `notice: "rss-moved"`; a
+restored `ui:rss` workspace tab is renamed to `ui:link` with source RSS and the
+moved notice; saved `artifact:rss` sidebar keys and `APP_TO_PANEL.rss` map to
+`artifact:link`; a stored `rss` activity-bar pin migrates to `link` (the hook
+writes the normalized pin list back once). `module.openView` no longer lists
+`rss` among selection surfaces. The `rss` module itself is disabled (not
+deleted) after the merged `link` version is published, so v15 stays
+rollback-reachable. `GET /api/link/content?link_id=<id>` now also returns
+`source` and `source_feed_id`, so a record tab can show the feed author chip.
+The host i18n catalog carries the `link.panel.*` strings for the merged feed
+panel, unified filters and moved notice.
 
 ### The host surface: a kernel, not a data layer
 
@@ -1812,6 +1854,14 @@ published `file` intent carries `reveal.location` so a Files panel consumes only
 the reveal for its own location. A module that sends either optional field sets
 `min_host_version: 44`; an older host ignores the extra fields and treats the
 payload as a left reveal. Host deployment precedes publication. Browser contract
+**v44 → v45** (todo 4797) adds the `link.openList` host command (no new `@y/host`
+export) and retires the standalone `rss` module into `link`: source/author
+filters and the `rss-moved` notice on the `link-list` intent, legacy
+`rss.open` / `rss_feed` tag / restored `ui:rss` / `artifact:rss` / `rss` pin
+redirects, and removal of `rss` from the selection-only module surfaces. A
+module that calls `link.openList` sets `min_host_version: 45`; deploy this host
+before publishing the merged `link` version and disabling `rss`. See *Unified
+link list and RSS retirement*. Browser contract
 **v16 → v17** (todo 3674) added
 `useTabRefresh(handler, { title })`, a per-module registration for the
 centre-tab refresh control. **v17 → v18** (same todo) supersedes it: tab refresh

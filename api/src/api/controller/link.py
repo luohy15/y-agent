@@ -407,6 +407,8 @@ async def get_link_content(
         "download_status": link.download_status,
         "content_key": link.content_key,
         "summary_content_key": link.summary_content_key,
+        "source": link.source,
+        "source_feed_id": link.source_feed_id,
     }
 
     content, content_status = await _read_link_content(user_id, result.get("content_key"))

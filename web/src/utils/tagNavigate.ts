@@ -6,8 +6,7 @@ import { artifactPanelKey } from "../host/artifacts";
 import { openCalendarFocusDate } from "./calendarNavigate";
 import { openEmailThread } from "./emailNavigate";
 import { openEntity } from "./entityNavigate";
-import { openLink } from "./linkNavigate";
-import { openRss } from "./rssNavigate";
+import { openLink, openLinkList } from "./linkNavigate";
 import { openTodoDetail } from "./todoDetailNavigate";
 import { latchModuleOpenRecord, resolveTagOpenRecord, type ModuleCatalogRow } from "./moduleOpenRecord";
 
@@ -85,7 +84,9 @@ export function navigateTag(entityType: string, item: TagResultItem, deps: TagNa
       openLink({ activityId: item.id, linkId: null, contentKey: null }, deps.handleOpenFile);
       break;
     case "rss_feed":
-      openRss({ feedId: item.id, label: item.title || item.id }, deps.handleOpenFile);
+      // Todo 4797: the RSS detail tab is retired; open the unified link list
+      // filtered to this feed as author with the RSS source and moved notice.
+      openLinkList({ source: "rss", authorId: item.id, notice: "rss-moved", reset: false }, deps.handleOpenFile);
       break;
     case "calendar_event":
       authFetch(`${API}/api/calendar/detail?event_id=${encodeURIComponent(item.id)}`)

@@ -1,24 +1,16 @@
-// Host-side navigation into the RSS module (todo 3708 A2).
-// One live authority: a latched `{ kind: "feed", feedId, label, nonce }`
-// intent. Selection is not persisted (legacy `selectedFeedId` is plain
-// useState, so a reload shows "No feed selected" — kept as-is).
-// `feedId: null` is the Clear action; it keeps today's semantics of an
-// unfiltered LinkList. `__all_rss__` (ALL_RSS_FEEDS_ID) passes through
-// verbatim.
-import { artifactTabKey } from "../host/artifacts";
-import { setArtifactIntent } from "../host/intents";
-
-export interface RssIntent {
-  kind: "feed";
-  feedId: string | null;
-  label: string | null;
-  nonce: number;
-}
+// Host-side navigation into RSS (todo 3708 A2). Todo 4797 retired the
+// standalone RSS detail tab: `rss.open` now redirects to the unified link
+// list (`link.openList`) with the RSS source filter, the requested feed as
+// author (omitted for `__all_rss__` / null) and the `rss-moved` notice.
+import { openLinkList, type LinkListPayload } from "./linkNavigate";
 
 export interface RssPayload {
   feedId: string | null;
   label: string | null;
 }
+
+/** The legacy "All feeds" sentinel the retired RSS module sent. */
+export const ALL_RSS_FEEDS_ID = "__all_rss__";
 
 /** `{feedId?, label?}` from a host-command payload. `feedId` may be a
  * nonempty string or `null` (Clear); any other shape is invalid. */
@@ -32,26 +24,20 @@ export function rssPayloadFromPayload(payload: unknown): RssPayload | null {
   return { feedId: f, label: l || null };
 }
 
-/** Latch the intent then open `ui:rss`. Selection is not persisted. */
-export function openRss(
-  payload: RssPayload,
-  handleOpenFile: (path: string) => void,
-): void {
-  setArtifactIntent("rss", {
-    kind: "feed",
-    feedId: payload.feedId,
-    label: payload.label,
-    nonce: Date.now(),
-  } satisfies RssIntent);
-  handleOpenFile(artifactTabKey("rss"));
-}
-
-/** `rss.open` body. An invalid payload is ignored; the tab is not opened. */
+/** Redirect a legacy `rss.open` payload to the unified link list. An invalid
+ * payload is ignored; no tab is opened. */
 export function handleRssOpen(
   payload: unknown,
   handleOpenFile: (path: string) => void,
 ): void {
   const parsed = rssPayloadFromPayload(payload);
   if (!parsed) return;
-  openRss(parsed, handleOpenFile);
+  const authorId = parsed.feedId && parsed.feedId !== ALL_RSS_FEEDS_ID ? parsed.feedId : null;
+  const target: LinkListPayload = {
+    source: "rss",
+    authorId,
+    notice: "rss-moved",
+    reset: false,
+  };
+  openLinkList(target, handleOpenFile);
 }

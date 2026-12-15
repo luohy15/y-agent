@@ -4,6 +4,7 @@ import { API, authFetch, getToken } from "../api";
 import { dropPreloadedPreference, fetchUserPreference } from "./userPreferenceBatch";
 import {
   ACTIVITY_BAR_PINNED_MODULES_KEY,
+  hasLegacyPinnedSlugs,
   normalizePinnedSlugs,
   samePinnedSlugs,
   withSlugPinned,
@@ -27,12 +28,14 @@ function preferenceKey(identity: string): string {
   return `activityBarPinnedModules:${identity}`;
 }
 
-async function fetchPinnedSlugs(): Promise<string[]> {
+async function fetchPinnedSlugs(): Promise<unknown[]> {
   const res = await fetchUserPreference(ACTIVITY_BAR_PINNED_MODULES_KEY);
   if (!res.ok) {
     throw new Error(`activity bar visibility load failed (${res.status})`);
   }
-  return normalizePinnedSlugs(res.data?.value);
+  // Keep the raw stored list so the hook can persist the todo 4797 rss -> link
+  // pin rename once; readers still normalize through `normalizePinnedSlugs`.
+  return Array.isArray(res.data?.value) ? res.data.value : [];
 }
 
 /**
@@ -59,7 +62,7 @@ export function useActivityBarVisibility(identity: string | null): ActivityBarVi
   const identityRef = useRef(identity);
   identityRef.current = identity;
 
-  const swr = useSWR<string[]>(key, fetchPinnedSlugs, {
+  const swr = useSWR<unknown[]>(key, fetchPinnedSlugs, {
     revalidateOnFocus: true,
     revalidateOnReconnect: true,
     revalidateIfStale: true,
@@ -125,6 +128,16 @@ export function useActivityBarVisibility(identity: string | null): ActivityBarVi
       if (identityRef.current === forIdentity) setSaving(false);
     }
   }, [key, mutate]);
+
+  // Todo 4797: the rss module merged into link. Once a stored preference loads
+  // with the retired `rss` slug, persist the normalized `link` name through
+  // the same serialized write path so the server copy migrates once.
+  useEffect(() => {
+    if (!enabled || !identity || !loaded || saving) return;
+    if (!hasLegacyPinnedSlugs(swr.data)) return;
+    if (pendingRef.current !== null || inFlightRef.current) return;
+    void write(confirmedRef.current, identity);
+  }, [enabled, identity, loaded, saving, swr.data, write]);
 
   const setSlugVisible = useCallback((slug: string, visible: boolean) => {
     if (!enabled || !identity || !loadedRef.current || savingRef.current) return;

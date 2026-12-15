@@ -60,8 +60,9 @@ const APP_TO_PANEL: Record<string, SidebarPanel | null> = {
   english: "artifact:english",
   "english.md": "artifact:english",
   // Todo 3708 batch 4: built-in Links / RSS panels become UI modules.
+  // Todo 4797: RSS merged into Links, so the old rss panel key lands on link.
   links: "artifact:link",
-  rss: "artifact:rss",
+  rss: "artifact:link",
   chats: "artifact:chat",
   // C1: fixed left module-backed entries become artifact panel keys.
   notes: "artifact:note",
@@ -73,9 +74,11 @@ const APP_TO_PANEL: Record<string, SidebarPanel | null> = {
   routine: "artifact:routine",
 };
 
-/** Map a persisted activity-bar key through the one-shot APP_TO_PANEL renames. */
+/** Map a persisted activity-bar key through the one-shot APP_TO_PANEL renames
+ * and the todo 4797 `artifact:rss` → `artifact:link` alias. */
 export function migrateActivityPanelKey(key: string): SidebarPanel {
-  return (APP_TO_PANEL[key] ?? key) as SidebarPanel;
+  const mapped = APP_TO_PANEL[key] ?? key;
+  return (mapped === "artifact:rss" ? "artifact:link" : mapped) as SidebarPanel;
 }
 
 function mergeWithDefaults(parsed: unknown, defaults: SidebarPanel[]): SidebarPanel[] {
