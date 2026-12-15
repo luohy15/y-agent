@@ -146,6 +146,7 @@ import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
 import { applyHostWorkspaceOpen, applyModuleOpenView, mergeModuleOpenViewIntent, resolveModuleOpenView } from "./utils/moduleOpenView";
 import { CONTENT_DRAWER_BODY_CLASS, LeftContentDrawer, mobileContentSurface, RightContentDrawer, useContentDrawerLifecycle, useViewportWidth } from "./components/shell/mobileDrawers";
 import { reconcileMobileSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
+import { startPanelResize } from "./components/shell/panelResize";
 
 if (!globalThis.__Y_HOST__) {
   installHostRegistry();
@@ -1757,70 +1758,41 @@ export default function App() {
   }, [sidebarWidth]);
 
   const handleResizeStart = useCallback((e: React.PointerEvent) => {
-    e.preventDefault();
-    resizingRef.current = true;
-    const startX = e.clientX;
-    const startWidth = sidebarWidth;
-
-    const onMove = (ev: PointerEvent) => {
-      const newWidth = Math.max(200, Math.min(600, startWidth + ev.clientX - startX));
-      setSidebarWidth(newWidth);
-    };
-    const onUp = () => {
-      resizingRef.current = false;
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
+    startPanelResize(e, {
+      axis: "x",
+      min: 200,
+      max: 600,
+      start: sidebarWidth,
+      onResize: setSidebarWidth,
+      onStart: () => { resizingRef.current = true; },
+      onEnd: () => { resizingRef.current = false; },
+    });
   }, [sidebarWidth]);
 
   const handleRightPanelResizeStart = useCallback((e: React.PointerEvent) => {
-    e.preventDefault();
-    rightPanelResizingRef.current = true;
-    const startX = e.clientX;
-    const startWidth = rightPanelWidth;
-    const onMove = (ev: PointerEvent) => {
-      const newWidth = Math.max(150, Math.min(400, startWidth - (ev.clientX - startX)));
-      setRightPanelWidth(newWidth);
-    };
-    const onUp = () => {
-      rightPanelResizingRef.current = false;
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
+    startPanelResize(e, {
+      axis: "x",
+      sign: -1,
+      min: 150,
+      max: 400,
+      start: rightPanelWidth,
+      onResize: setRightPanelWidth,
+      onStart: () => { rightPanelResizingRef.current = true; },
+      onEnd: () => { rightPanelResizingRef.current = false; },
+    });
   }, [rightPanelWidth]);
 
   const handleBottomPanelResizeStart = useCallback((e: React.PointerEvent) => {
-    e.preventDefault();
-    bottomPanelResizingRef.current = true;
-    const startY = e.clientY;
-    const startHeight = bottomPanelHeight;
-    const onMove = (ev: PointerEvent) => {
-      const newHeight = Math.max(100, Math.min(500, startHeight - (ev.clientY - startY)));
-      setBottomPanelHeight(newHeight);
-    };
-    const onUp = () => {
-      bottomPanelResizingRef.current = false;
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-    };
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", onUp);
-    document.body.style.cursor = "row-resize";
-    document.body.style.userSelect = "none";
+    startPanelResize(e, {
+      axis: "y",
+      sign: -1,
+      min: 100,
+      max: 500,
+      start: bottomPanelHeight,
+      onResize: setBottomPanelHeight,
+      onStart: () => { bottomPanelResizingRef.current = true; },
+      onEnd: () => { bottomPanelResizingRef.current = false; },
+    });
   }, [bottomPanelHeight]);
 
   const handleChatCreated = useCallback((chatId: string) => {

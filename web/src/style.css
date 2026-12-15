@@ -16,6 +16,12 @@ html {
   font-size: 110%;
 }
 
+/* Host panel drag (todo 4793): keep iframes from swallowing pointermove/up
+ * while a separator is dragged over them. Removed on pointerup/cancel/blur. */
+body.y-panel-resizing iframe {
+  pointer-events: none;
+}
+
 /* Shared host TOC also renders inside module @scope styles. Do not use
  * generic display utilities here: a module's scoped .hidden can override
  * host responsive utilities that the module no longer generates. */
