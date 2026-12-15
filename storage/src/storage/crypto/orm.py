@@ -86,6 +86,7 @@ def _model(name: str):
     import storage.entity.entity_tag as entity_tag
     import storage.entity.gateway_delivery as gateway_delivery
     import storage.entity.link as link
+    import storage.entity.link_download_task as link_download_task
     import storage.entity.mcp as mcp
     import storage.entity.note as note
     import storage.entity.reminder as reminder
@@ -100,7 +101,7 @@ def _model(name: str):
 
     modules = (
         gateway_delivery, wechat, chat, chat_wakeup, todo, entity_tag, tag_vocabulary, calendar_event, reminder,
-        routine, email, email_account, english_correction, entity, note, link, rss_feed,
+        routine, email, email_account, english_correction, entity, note, link, link_download_task, rss_feed,
         bot_config, vm_config, user_preference, upload_job, chat_context, mcp,
     )
     for module in modules:

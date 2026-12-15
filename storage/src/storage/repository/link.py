@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from loguru import logger
 
 from storage.entity.link import LinkEntity, LinkActivityEntity
+from storage.entity.link_download_task import LinkDownloadTaskEntity
 from storage.entity.entity_tag import EntityTagEntity
 from storage.entity.rss_feed import RssFeedEntity
 from storage.entity.dto import LinkActivity, LinkSummary
@@ -1605,13 +1606,18 @@ def update_link_activity_summary_content_key(activity_id: str, key: str):
 
 
 def upsert_link_for_download(url: str, user_id: Optional[int] = None) -> dict:
-    """Upsert a link by base_url. Enabled tenants get their own row, not a shared plaintext one."""
+    """Upsert a link by base_url. Enabled tenants get their own row, not a shared plaintext one.
+
+    Explicit downloads reset `crawl_fail_count` so a link that failed past the
+    batch threshold can be picked again instead of staying pending forever.
+    """
     url = url.split("#")[0]
     base_url = _strip_query(url)
     is_activity_level = (url != base_url)
     with get_db() as session:
         entity = _upsert_link(session, url, None, user_id=user_id)
         activity_id = None
+        target_activity = None
         if is_activity_level:
             activities = session.query(LinkActivityEntity).filter(
                 match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url)
@@ -1621,16 +1627,26 @@ def upsert_link_for_download(url: str, user_id: Optional[int] = None) -> dict:
                 activities = activities.filter(LinkActivityEntity.user_id == user_id)
             for act in activities.all():
                 act.download_status = "pending"
-                if activity_id is None:
+                if target_activity is None:
+                    target_activity = act
                     activity_id = act.activity_id
         else:
             entity.download_status = "pending"
+        entity.crawl_fail_count = 0
+        raw_source = (target_activity.source if target_activity else None) or entity.source
+        source_feed_id = (
+            (target_activity.source_feed_id if target_activity else None)
+            or entity.source_feed_id
+        )
         return {
             'link_id': entity.link_id,
             'base_url': entity.base_url,
             'download_status': 'pending',
             'is_activity_level': is_activity_level,
             'activity_id': activity_id,
+            'title': (target_activity.title if target_activity else None) or entity.title,
+            'source': 'rss' if raw_source == 'rss' else 'manual',
+            'source_feed_id': source_feed_id,
         }
 
 
@@ -1682,14 +1698,32 @@ def list_pending_downloads(limit: int, max_fails: int = 5) -> List[dict]:
     The link-level NULL path covers RSS auto-ingest; the 'pending' path covers
     explicit user-triggered downloads. Link-level `user_id` is resolved via the
     earliest activity per link; orphan links with no activity are skipped.
+    A unit whose current task is `canceled` is excluded even when its link or
+    activity status is still NULL/pending.
 
-    Returns list of dicts: {user_id, link_id, base_url, url, activity_id, source_feed_id}.
-    `activity_id` is None for link-level items. `source_feed_id` is set only on
-    link-level rows (the link's own feed); activity-level rows always carry None.
+    Returns list of dicts: {user_id, link_id, base_url, url, activity_id,
+    title, source, source_feed_id}. `activity_id` is None for link-level items.
     """
     results: list[dict] = []
 
     with get_db() as session:
+        link_owner_id = (
+            session.query(func.min(LinkActivityEntity.user_id))
+            .filter(LinkActivityEntity.link_id == LinkEntity.id)
+            .scalar_subquery()
+        )
+        canceled_link_task = session.query(LinkDownloadTaskEntity).filter(
+            LinkDownloadTaskEntity.user_id == link_owner_id,
+            LinkDownloadTaskEntity.link_id == LinkEntity.link_id,
+            LinkDownloadTaskEntity.activity_id.is_(None),
+            LinkDownloadTaskEntity.status == 'canceled',
+        ).exists()
+        canceled_activity_task = session.query(LinkDownloadTaskEntity).filter(
+            LinkDownloadTaskEntity.user_id == LinkActivityEntity.user_id,
+            LinkDownloadTaskEntity.link_id == LinkEntity.link_id,
+            LinkDownloadTaskEntity.activity_id == LinkActivityEntity.activity_id,
+            LinkDownloadTaskEntity.status == 'canceled',
+        ).exists()
         # --- Link-level pending ---
         link_rows = (
             session.query(LinkEntity)
@@ -1703,6 +1737,7 @@ def list_pending_downloads(limit: int, max_fails: int = 5) -> List[dict]:
                 ),
                 (LinkEntity.crawl_fail_count.is_(None))
                 | (LinkEntity.crawl_fail_count <= max_fails),
+                ~canceled_link_task,
             )
             .order_by(
                 LinkEntity.published_at.desc().nullslast(),
@@ -1733,6 +1768,8 @@ def list_pending_downloads(limit: int, max_fails: int = 5) -> List[dict]:
                     'base_url': lnk.base_url,
                     'url': lnk.base_url,
                     'activity_id': None,
+                    'title': lnk.title,
+                    'source': 'rss' if lnk.source == 'rss' else 'manual',
                     'source_feed_id': lnk.source_feed_id,
                 })
 
@@ -1746,6 +1783,7 @@ def list_pending_downloads(limit: int, max_fails: int = 5) -> List[dict]:
                     LinkActivityEntity.download_status == 'pending',
                     (LinkEntity.crawl_fail_count.is_(None))
                     | (LinkEntity.crawl_fail_count <= max_fails),
+                    ~canceled_activity_task,
                 )
                 .order_by(
                     LinkEntity.published_at.desc().nullslast(),
@@ -1755,13 +1793,16 @@ def list_pending_downloads(limit: int, max_fails: int = 5) -> List[dict]:
                 .all()
             )
             for act, lnk in act_rows:
+                raw_source = act.source or lnk.source
                 results.append({
                     'user_id': act.user_id,
                     'link_id': lnk.link_id,
                     'base_url': lnk.base_url,
                     'url': act.url,
                     'activity_id': act.activity_id,
-                    'source_feed_id': None,
+                    'title': act.title or lnk.title,
+                    'source': 'rss' if raw_source == 'rss' else 'manual',
+                    'source_feed_id': act.source_feed_id or lnk.source_feed_id,
                 })
 
     return results

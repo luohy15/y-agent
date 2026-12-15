@@ -73,12 +73,16 @@ def add_link_rss(
     a blank-source visit is not relabeled. The reused row keeps its source_feed_id.
     `thread_id` / `post_order` are X thread metadata and overwrite when provided.
     """
-    return link_repo.save_link_rss(
+    dto, created = link_repo.save_link_rss(
         user_id, url, title, timestamp,
         published_at=published_at, source_feed_id=source_feed_id,
         reuse_link_id=reuse_link_id,
         thread_id=thread_id, post_order=post_order,
     )
+    if created and dto.download_status is None:
+        from storage.service import link_download as link_download_service
+        link_download_service.enqueue_rss_task(user_id, dto)
+    return dto, created
 
 
 def find_rss_links_by_host_slug(base_url: str, user_id: Optional[int] = None):
@@ -235,12 +239,20 @@ def delete_link(user_id: int, activity_id: str) -> bool:
 
 
 def request_downloads(urls: List[str], user_id: Optional[int] = None) -> List[dict]:
-    """For each URL: upsert LinkEntity if needed, set download_status='pending'.
-    Returns list of {link_id, base_url, url, download_status, is_activity_level}."""
+    """For each URL: upsert LinkEntity if needed, set download_status='pending',
+    reset crawl_fail_count, and create/reuse the queued download task.
+    Returns list of {link_id, base_url, url, download_status, is_activity_level, task_id}."""
+    from storage.service import link_download as link_download_service
+
     results = []
     for url in urls:
         info = link_repo.upsert_link_for_download(url, user_id=user_id)
         info['url'] = url
+        if user_id is not None:
+            task = link_download_service.enqueue_request_task(user_id, info)
+            info['task_id'] = task['task_id'] if task else None
+        else:
+            info['task_id'] = None
         results.append(info)
     return results
 

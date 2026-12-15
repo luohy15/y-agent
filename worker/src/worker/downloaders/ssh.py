@@ -29,6 +29,7 @@ def _parse_fetch_output(output: str, method_used: str) -> dict:
         "path": result.get("path"),
         "method_used": method_used,
         "error": result.get("error") if status != "done" else None,
+        "error_code": result.get("error_code") if status != "done" else None,
     }
 
 

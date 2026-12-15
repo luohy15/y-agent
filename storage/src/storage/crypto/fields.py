@@ -80,6 +80,9 @@ SPECS = {
     "LinkActivityEntity": _spec(
         "link_activity", "activity_id", ("url", "title"), bidx=(("url", "url_bidx", "url"),),
     ),
+    "LinkDownloadTaskEntity": _spec(
+        "link_download_task", "task_id", ("url", "title", "error_message"),
+    ),
     "RssFeedEntity": _spec(
         "rss_feed", "rss_feed_id", ("url", "title", "scrape_config"), bidx=(("url", "url_bidx", "url"),),
     ),

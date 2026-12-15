@@ -57,6 +57,19 @@ def _done_payload(title: str | None, meta: dict) -> dict:
         "s3_uri": s3_uri,
         "path": s3_uri,
         "error": None,
+        "error_code": None,
+    }
+
+
+def _error_payload(error: str) -> dict:
+    from storage.service.link_download import normalize_download_error
+    error_code, _detail = normalize_download_error(error)
+    return {
+        "status": "failed",
+        "title": None,
+        "path": None,
+        "error": error,
+        "error_code": error_code,
     }
 
 
@@ -458,12 +471,7 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
         if not link_id:
             error = "--markdown-stdin requires --link-id"
             if json_output:
-                click.echo(json.dumps({
-                    "status": "failed",
-                    "title": None,
-                    "path": None,
-                    "error": error,
-                }))
+                click.echo(json.dumps(_error_payload(error)))
                 return
             raise click.ClickException(error)
         try:
@@ -474,12 +482,7 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             meta = _upload_content(url, title, content)
         except Exception as e:
             if json_output:
-                click.echo(json.dumps({
-                    "status": "failed",
-                    "title": None,
-                    "path": None,
-                    "error": str(e),
-                }))
+                click.echo(json.dumps(_error_payload(str(e))))
                 return
             raise click.ClickException(str(e)) from e
         if json_output:
@@ -491,12 +494,9 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
     if _detect_source(url) not in ('youtube', 'twitter'):
         if not os.environ.get('OXYLABS_USERNAME') or not os.environ.get('OXYLABS_PASSWORD'):
             if json_output:
-                click.echo(json.dumps({
-                    "status": "failed",
-                    "title": None,
-                    "path": None,
-                    "error": "OXYLABS_USERNAME and OXYLABS_PASSWORD must be set",
-                }))
+                click.echo(json.dumps(_error_payload(
+                    "OXYLABS_USERNAME and OXYLABS_PASSWORD must be set",
+                )))
                 return
             raise click.ClickException("OXYLABS_USERNAME and OXYLABS_PASSWORD must be set")
 
@@ -518,12 +518,7 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
         meta = _upload_content(url, title, content)
     except Exception as e:
         if json_output:
-            click.echo(json.dumps({
-                "status": "failed",
-                "title": None,
-                "path": None,
-                "error": str(e),
-            }))
+            click.echo(json.dumps(_error_payload(str(e))))
             return
         raise click.ClickException(str(e)) from e
 

@@ -761,6 +761,43 @@ rollback-reachable. `GET /api/link/content?link_id=<id>` now also returns
 The host i18n catalog carries the `link.panel.*` strings for the merged feed
 panel, unified filters and moved notice.
 
+### Link download tasks
+
+Todo 4807 adds a host-owned download task view to `ui:link`. The additive table
+`link_download_task` (migration/4807_link_download_task.sql, applied manually
+before deploy) keeps the current task row per unit: one link-level row or one
+query-URL activity-level row, unique on `(user_id, link_id,
+COALESCE(activity_id, ''))`. A row stores status
+(`queued|downloading|done|failed|canceled`), `attempts`, the normalized
+`error_code` plus a raw `error_message` capped at 300 characters, and
+timestamps. Retry reuses the row and increments `attempts`. `link.download_status`
+and `link_activity.download_status` stay the only source for list icons and the
+dashboard; workers keep both in sync.
+
+`GET /api/link/download/tasks?status=&page=&page_size=` returns the paginated
+envelope `{total, page, page_size, total_pages, items, counts}` scoped to the
+logged-in user; `items` are ordered newest first and each item carries title,
+URL, source/feed, content key, timestamps, attempts and failure fields. `status`
+accepts `all`, `active` (`queued` + `downloading`), `queued`, `downloading`,
+`failed`, `done` or `canceled`. `POST /api/link/download/tasks/{task_id}/cancel`
+marks queued or downloading tasks canceled and restores the link status (`done`
+when content exists, else NULL; an RSS auto-download link becomes `canceled` so
+it is not re-picked). `POST /api/link/download/tasks/{task_id}/retry` re-queues a
+failed or canceled row, resets `crawl_fail_count`, and nudges the batch worker.
+`POST /api/link/download/tasks/clear` deletes only terminal (`done`, `canceled`)
+rows without touching link status. `POST /api/link/download` stays compatible,
+resets `crawl_fail_count`, creates or reuses the queued task and returns
+`task_id`.
+
+The batch worker writes task lifecycle transitions, persists normalized error
+codes (`timeout|http|auth|blocked|parse|too_large|source_api|network|interrupted|unknown`
+from `storage.service.link_download.normalize_download_error`), checks
+cancellation before each attempt and before terminal writes, and at the start of
+each run fails `downloading` tasks past the 900-second lease as
+`failed/interrupted`. `y link fetch --json` includes `error_code`. The host
+i18n catalog carries `link.downloads.*` (including every error-code label) and
+`link.list.tabDownloads`.
+
 ### The host surface: a kernel, not a data layer
 
 The host keeps only what is genuinely shared infrastructure. Everything that

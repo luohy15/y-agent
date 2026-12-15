@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from storage.repository import link as link_repo
-from storage.service import link as link_service
+from storage.service import link_download as link_download_service
 from storage.service import pipeline_lock as pipeline_lock_service
 
 from worker.downloaders.router import route_and_download
@@ -119,7 +119,13 @@ async def _download_attempt(
             "batch_download_links attempt {}/{} crashed for link={} url={}: {}",
             attempt, DOWNLOAD_ATTEMPTS, link_id, url, e,
         )
-        return None
+        return {
+            "status": "failed",
+            "title": None,
+            "content": None,
+            "method_used": None,
+            "error": str(e),
+        }
 
 
 async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = None) -> str:
@@ -132,11 +138,40 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
     """
     link_id = item["link_id"]
     url = item["url"]
-    link_service.update_download_status(link_id, "downloading", url=url)
+    user_id = item["user_id"]
+    task = link_download_service.mark_downloading(user_id, item)
+    if task is None:
+        logger.info("batch_download_links skipped canceled task link={} url={}", link_id, url)
+        return "canceled"
+    task_id = task["task_id"]
+    started_at = task.get("started_at")
+    if not link_download_service.is_run_active(user_id, task_id, started_at):
+        logger.info("batch_download_links skipped canceled task={} link={}", task_id, link_id)
+        return "canceled"
 
+    last_error = None
+    last_error_code = None
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        if not link_download_service.is_run_active(user_id, task_id, started_at):
+            logger.info(
+                "batch_download_links canceled before attempt {}/{} task={} link={}",
+                attempt, DOWNLOAD_ATTEMPTS, task_id, link_id,
+            )
+            return "canceled"
         result = await _download_attempt(item, url, timeout, feed_indexes, attempt)
         if result is not None and result.get("status") == "done":
+            if not link_download_service.is_run_active(user_id, task_id, started_at):
+                logger.info(
+                    "batch_download_links discarded result for canceled task={} link={} url={}",
+                    task_id, link_id, url,
+                )
+                return "canceled"
+            if not link_download_service.mark_done(user_id, task_id, started_at=started_at):
+                logger.info(
+                    "batch_download_links canceled before done write task={} link={} url={}",
+                    task_id, link_id, url,
+                )
+                return "canceled"
             logger.info(
                 "batch_download_links ok link={} url={} method={} path={} title={!r} attempt={}/{}",
                 link_id, url, result.get("method_used"), result.get("path"),
@@ -145,13 +180,23 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
             return "success"
         method = None if result is None else result.get("method_used")
         reason = "crashed" if result is None else result.get("error")
+        last_error = reason
+        last_error_code = None if result is None else result.get("error_code")
         logger.warning(
             "batch_download_links attempt {}/{} failed link={} url={} method={}: {}",
             attempt, DOWNLOAD_ATTEMPTS, link_id, url, method, reason,
         )
 
-    link_repo.increment_crawl_fail_count(link_id)
-    link_service.update_download_status(link_id, "failed", url=url)
+    recorded = link_download_service.mark_failed(
+        user_id, task_id, detail=last_error, error_code=last_error_code,
+        started_at=started_at,
+    )
+    if not recorded:
+        logger.info(
+            "batch_download_links canceled before failure write task={} link={} url={}",
+            task_id, link_id, url,
+        )
+        return "canceled"
     return "error"
 
 
@@ -186,6 +231,12 @@ async def handle_batch_download_links() -> dict:
     timeout = int(os.environ.get("CRAWLER_TIMEOUT", DEFAULT_DOWNLOAD_TIMEOUT))
 
     try:
+        stale_recovered = link_download_service.recover_stale_tasks()
+        if stale_recovered:
+            logger.info(
+                "batch_download_links recovered {} stale downloading task(s)",
+                stale_recovered,
+            )
         pending = link_repo.list_pending_downloads(batch_size, max_fails=max_fails)
         logger.info(
             "batch_download_links: picked {} (batch={}, max_fails={}, rate_limit={})",

@@ -12,6 +12,7 @@ from agent.vm_command import run_vm_command as _exec
 from api.controller.inline import INLINE_BOT_NAME
 from storage.service import bot_config as bot_service
 from storage.service import link as link_service
+from storage.service import link_download as link_download_service
 
 
 router = APIRouter(prefix="/link")
@@ -328,6 +329,52 @@ async def download_links(req: DownloadLinksRequest, request: Request):
     if any(item['download_status'] == 'pending' for item in results):
         link_service.trigger_batch_download()
     return results
+
+
+@router.get("/download/tasks")
+async def list_download_tasks(
+    request: Request,
+    status: Optional[str] = Query(None),
+    page: int = Query(1),
+    page_size: int = Query(25),
+):
+    user_id = _get_user_id(request)
+    try:
+        return link_download_service.list_tasks(
+            user_id, status=status, page=page, page_size=page_size,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/download/tasks/clear")
+async def clear_download_tasks(request: Request):
+    user_id = _get_user_id(request)
+    return {"deleted": link_download_service.clear_finished_tasks(user_id)}
+
+
+@router.post("/download/tasks/{task_id}/cancel")
+async def cancel_download_task(task_id: str, request: Request):
+    user_id = _get_user_id(request)
+    try:
+        return link_download_service.cancel_task(user_id, task_id)
+    except link_download_service.TaskNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Download task not found") from exc
+    except link_download_service.TaskStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/download/tasks/{task_id}/retry")
+async def retry_download_task(task_id: str, request: Request):
+    user_id = _get_user_id(request)
+    try:
+        task = link_download_service.retry_task(user_id, task_id)
+    except link_download_service.TaskNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Download task not found") from exc
+    except link_download_service.TaskStateError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    link_service.trigger_batch_download()
+    return task
 
 
 @router.post("/from-page")
