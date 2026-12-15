@@ -179,6 +179,23 @@ def resolve_analytics_range(
     }
 
 
+def fixed_tz_offset_ms(tz_name: str) -> Optional[int]:
+    """Constant UTC offset in ms for a no-DST zone (modern era), else None."""
+    from zoneinfo import ZoneInfo
+    try:
+        zone = ZoneInfo(tz_name)
+    except Exception:
+        return None
+    offsets = set()
+    for year in range(1992, 2101):
+        for month in (1, 4, 7, 10):
+            offsets.add(datetime(year, month, 1, tzinfo=timezone.utc).astimezone(zone).utcoffset())
+            if len(offsets) > 1:
+                return None
+    offset = next(iter(offsets))
+    return int(offset.total_seconds() * 1000)
+
+
 def bucket_key(ts_ms: int, tz_name: str, granularity: str) -> str:
     """Local day or ISO-week (Monday) bucket key for a unix-ms instant."""
     day = _local_timestamp_date(ts_ms, tz_name)
@@ -281,6 +298,58 @@ def _filter_download_status(q, download_status: str):
     ))
 
 
+def _needs_link_filters(query, link_ids, downloaded, download_status) -> bool:
+    return bool(query) or link_ids is not None or downloaded is not None or download_status is not None
+
+
+def _apply_activity_filters(
+    session,
+    q,
+    user_id: int,
+    *,
+    activity_ids: Optional[List[str]] = None,
+    source_feed_id: Optional[str] = None,
+    source: Optional[str] = None,
+    on: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    created_on: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    updated_on: Optional[str] = None,
+    updated_from: Optional[str] = None,
+    updated_to: Optional[str] = None,
+    tag: Optional[str] = None,
+    tz: Optional[str] = None,
+):
+    if activity_ids is not None:
+        q = q.filter(LinkActivityEntity.activity_id.in_(activity_ids))
+    if tag is not None:
+        tagged_activity_ids = session.query(EntityTagEntity.entity_id).filter(
+            EntityTagEntity.user_id == user_id,
+            EntityTagEntity.entity_type == "link",
+            match_bidx(
+                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+        )
+        q = q.filter(LinkActivityEntity.activity_id.in_(tagged_activity_ids))
+    if source_feed_id is not None:
+        q = q.filter(LinkActivityEntity.source_feed_id == source_feed_id)
+    if source is not None:
+        if source == "sync":
+            # Browser-sync records store source=NULL (not the literal 'sync'),
+            # so '--source sync' must also match legacy NULL rows.
+            q = q.filter(or_(
+                LinkActivityEntity.source.is_(None),
+                LinkActivityEntity.source == "sync",
+            ))
+        else:
+            q = q.filter(LinkActivityEntity.source == source)
+    q = apply_time_filter(q, LinkActivityEntity.timestamp, on=on, from_=from_, to=to, field_type="unix_ms", tz=tz)
+    q = apply_time_filter(q, LinkActivityEntity.created_at_unix, on=created_on, from_=created_from, to=created_to, field_type="unix_ms", tz=tz)
+    q = apply_time_filter(q, LinkActivityEntity.updated_at, on=updated_on, from_=updated_from, to=updated_to, tz=tz)
+    return q
+
+
 def _link_filter_query(
     session,
     user_id: int,
@@ -309,6 +378,14 @@ def _link_filter_query(
         .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
         .filter(LinkActivityEntity.user_id == user_id)
     )
+    q = _apply_activity_filters(
+        session, q, user_id,
+        activity_ids=activity_ids, source_feed_id=source_feed_id, source=source,
+        on=on, from_=from_, to=to,
+        created_on=created_on, created_from=created_from, created_to=created_to,
+        updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+        tag=tag, tz=tz,
+    )
     if downloaded is True:
         q = q.filter(or_(
             LinkEntity.download_status == "done",
@@ -321,33 +398,8 @@ def _link_filter_query(
         )
     if link_ids is not None:
         q = q.filter(LinkEntity.link_id.in_(link_ids))
-    if activity_ids is not None:
-        q = q.filter(LinkActivityEntity.activity_id.in_(activity_ids))
     if download_status is not None:
         q = _filter_download_status(q, download_status)
-    if tag is not None:
-        tagged_activity_ids = session.query(EntityTagEntity.entity_id).filter(
-            EntityTagEntity.user_id == user_id,
-            EntityTagEntity.entity_type == "link",
-            match_bidx(
-                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
-        )
-        q = q.filter(LinkActivityEntity.activity_id.in_(tagged_activity_ids))
-    if source_feed_id is not None:
-        q = q.filter(LinkActivityEntity.source_feed_id == source_feed_id)
-    if source is not None:
-        if source == "sync":
-            # Browser-sync records store source=NULL (not the literal 'sync'),
-            # so '--source sync' must also match legacy NULL rows.
-            q = q.filter(or_(
-                LinkActivityEntity.source.is_(None),
-                LinkActivityEntity.source == "sync",
-            ))
-        else:
-            q = q.filter(LinkActivityEntity.source == source)
-    q = apply_time_filter(q, LinkActivityEntity.timestamp, on=on, from_=from_, to=to, field_type="unix_ms", tz=tz)
-    q = apply_time_filter(q, LinkActivityEntity.created_at_unix, on=created_on, from_=created_from, to=created_to, field_type="unix_ms", tz=tz)
-    q = apply_time_filter(q, LinkActivityEntity.updated_at, on=updated_on, from_=updated_from, to=updated_to, tz=tz)
     if query:
         q = _apply_link_text_query(session, q, user_id, query)
     return q
@@ -442,21 +494,53 @@ def list_links_page(
     tag: Optional[str] = None,
     tz: Optional[str] = None,
 ) -> dict:
-    """Paginated list; count and items share one filtered query and matched set."""
+    """Paginated list; count and items share one filter definition and matched set."""
     _validate_page(page, page_size)
     with get_db() as session:
-        base = _link_filter_query(
-            session, user_id,
-            query=query, link_ids=link_ids, activity_ids=activity_ids,
-            downloaded=downloaded, download_status=download_status,
-            source_feed_id=source_feed_id, source=source,
-            on=on, from_=from_, to=to,
-            created_on=created_on, created_from=created_from, created_to=created_to,
-            updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
-            tag=tag, tz=tz,
-        )
-        total = int(base.with_entities(func.count(LinkActivityEntity.id)).scalar() or 0)
-        ordered = _order_link_query(base, order, source_feed_id is not None or source is not None)
+        needs_link = _needs_link_filters(query, link_ids, downloaded, download_status)
+        if needs_link:
+            base = _link_filter_query(
+                session, user_id,
+                query=query, link_ids=link_ids, activity_ids=activity_ids,
+                downloaded=downloaded, download_status=download_status,
+                source_feed_id=source_feed_id, source=source,
+                on=on, from_=from_, to=to,
+                created_on=created_on, created_from=created_from, created_to=created_to,
+                updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+                tag=tag, tz=tz,
+            )
+            total = int(base.with_entities(func.count(LinkActivityEntity.id)).scalar() or 0)
+            items_base = base
+        else:
+            count_q = (
+                session.query(func.count())
+                .select_from(LinkActivityEntity)
+                .filter(LinkActivityEntity.user_id == user_id)
+            )
+            count_q = _apply_activity_filters(
+                session, count_q, user_id,
+                activity_ids=activity_ids, source_feed_id=source_feed_id, source=source,
+                on=on, from_=from_, to=to,
+                created_on=created_on, created_from=created_from, created_to=created_to,
+                updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+                tag=tag, tz=tz,
+            )
+            total = int(count_q.scalar() or 0)
+            items_base = None
+        if (page - 1) * page_size >= total:
+            return build_page_envelope(total, page, page_size, [])
+        if items_base is None:
+            items_base = _link_filter_query(
+                session, user_id,
+                query=query, link_ids=link_ids, activity_ids=activity_ids,
+                downloaded=downloaded, download_status=download_status,
+                source_feed_id=source_feed_id, source=source,
+                on=on, from_=from_, to=to,
+                created_on=created_on, created_from=created_from, created_to=created_to,
+                updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+                tag=tag, tz=tz,
+            )
+        ordered = _order_link_query(items_base, order, source_feed_id is not None or source is not None)
         rows = ordered.offset((page - 1) * page_size).limit(page_size).all()
         items = [_row_to_dto(act, lnk) for act, lnk in rows]
         return build_page_envelope(total, page, page_size, items)
@@ -516,28 +600,27 @@ def get_link_analytics(
             )
             links_added_prev = int(prev_q.scalar() or 0)
 
-        local_created = func.timezone(
-            tz_name,
-            func.to_timestamp(cast(LinkActivityEntity.created_at_unix, Float) / 1000.0),
-        )
         if resolved["granularity"] is not None:
             granularity = resolved["granularity"]
             start_date = date.fromisoformat(resolved["from"])
             end_date = date.fromisoformat(resolved["to"])
         else:
-            min_ts, max_ts = apply_scope(
-                session.query(
-                    func.min(LinkActivityEntity.created_at_unix),
-                    func.max(LinkActivityEntity.created_at_unix),
-                ),
-                time_bounds=False,
-            ).one()
-            if min_ts is None or max_ts is None:
-                granularity = "day"
-                start_date = end_date = None
-            else:
-                start_date = _local_timestamp_date(int(min_ts), tz_name)
-                end_date = _local_timestamp_date(int(max_ts), tz_name)
+            granularity = "day"
+            start_date = end_date = None
+        trend_q = apply_scope(session.query(
+            LinkActivityEntity.created_at_unix,
+            LinkActivityEntity.source,
+            func.count(),
+        ))
+        raw_trend = trend_q.group_by(
+            LinkActivityEntity.created_at_unix,
+            LinkActivityEntity.source,
+        ).all()
+        if resolved["granularity"] is None:
+            stamps = [int(row[0]) for row in raw_trend if row[0] is not None]
+            if stamps:
+                start_date = _local_timestamp_date(min(stamps), tz_name)
+                end_date = _local_timestamp_date(max(stamps), tz_name)
                 span_days = (end_date - start_date).days + 1
                 granularity = "day" if span_days <= 92 else "week"
 
@@ -545,16 +628,17 @@ def get_link_analytics(
             trend = []
         else:
             buckets = bucket_dates(start_date, end_date, granularity)
-            bucket_expr = (
-                func.to_char(local_created, "YYYY-MM-DD")
-                if granularity == "day"
-                else func.to_char(func.date_trunc("week", local_created), "YYYY-MM-DD")
+            bucketed: dict = {}
+            for created_ms, raw_source, count in raw_trend:
+                if created_ms is None:
+                    continue
+                bucket = bucket_key(int(created_ms), tz_name, granularity)
+                key = (bucket, raw_source)
+                bucketed[key] = bucketed.get(key, 0) + int(count)
+            trend = build_trend(
+                [(bucket, raw_source, count) for (bucket, raw_source), count in bucketed.items()],
+                buckets,
             )
-            trend_q = apply_scope(
-                session.query(bucket_expr, LinkActivityEntity.source, func.count())
-            )
-            trend_rows = trend_q.group_by(bucket_expr, LinkActivityEntity.source).all()
-            trend = build_trend(trend_rows, buckets)
 
         feeds = session.query(RssFeedEntity).filter_by(user_id=user_id).all()
         feed_by_id = {feed.rss_feed_id: feed for feed in feeds}
@@ -600,13 +684,7 @@ def get_link_analytics(
         ))
 
         td_basis = source_kind or "browser"
-        local_timestamp = func.timezone(
-            tz_name,
-            func.to_timestamp(cast(LinkActivityEntity.timestamp, Float) / 1000.0),
-        )
-        dow_expr = func.extract("dow", local_timestamp)
-        hour_expr = func.extract("hour", local_timestamp)
-        td_q = session.query(dow_expr, hour_expr, func.count()).filter(
+        td_q = session.query(func.count()).select_from(LinkActivityEntity).filter(
             LinkActivityEntity.user_id == user_id,
             LinkActivityEntity.timestamp > 0,
         )
@@ -624,9 +702,29 @@ def get_link_analytics(
             td_q = td_q.filter(LinkActivityEntity.source == td_basis)
         weekday = [0] * 7
         hour = [0] * 24
-        for dow, hr, count in td_q.group_by(dow_expr, hour_expr).all():
-            weekday[int(dow)] += int(count)
-            hour[int(hr)] += int(count)
+        offset_ms = fixed_tz_offset_ms(tz_name)
+        if offset_ms is not None:
+            local_hour_expr = func.floor(
+                (cast(LinkActivityEntity.timestamp, Float) + offset_ms) / 3600000.0
+            )
+            hour_rows = td_q.with_entities(local_hour_expr, func.count()).group_by(local_hour_expr).all()
+            for local_hour, count in hour_rows:
+                local_hour = int(local_hour)
+                weekday[(local_hour // 24 + 4) % 7] += int(count)
+                hour[local_hour % 24] += int(count)
+        else:
+            local_timestamp = func.timezone(
+                tz_name,
+                func.to_timestamp(cast(LinkActivityEntity.timestamp, Float) / 1000.0),
+            )
+            dow_expr = func.extract("dow", local_timestamp)
+            hour_expr = func.extract("hour", local_timestamp)
+            hour_rows = td_q.with_entities(dow_expr, hour_expr, func.count()).group_by(
+                dow_expr, hour_expr,
+            ).all()
+            for dow, hr, count in hour_rows:
+                weekday[int(dow)] += int(count)
+                hour[int(hr)] += int(count)
 
         return {
             "range": {
