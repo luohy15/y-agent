@@ -830,6 +830,13 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 raise HTTPException(status_code=400, detail=f"work_dir mismatch: existing chat '{target.id}' has work_dir '{target.work_dir}', got '{resolved}'. Use --new to create a new chat with the new work_dir.")
             if not resolved:
                 resolved = target.work_dir
+        self_dispatch = chat_service.self_dispatch_error(target, req.from_chat_id)
+        if self_dispatch:
+            logger.warning(
+                "chat_self_dispatch_rejected chat_id={} trace_id={}",
+                target.id, req.trace_id,
+            )
+            raise HTTPException(status_code=400, detail=self_dispatch)
         try:
             delivered = await chat_service.deliver_dispatch(
                 user_id, target, req.prompt,

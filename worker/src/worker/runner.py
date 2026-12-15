@@ -113,6 +113,22 @@ def select_run_inputs(messages, continuation_from_id=None, handled_input_ids=Non
             if m.role == "user" and m.id and m.id not in handled]
 
 
+def dispatch_from_chat(messages) -> str | None:
+    """The `from_chat` of the newest dispatch prefix in these messages (todo 4810)."""
+    for message in reversed(messages or []):
+        if getattr(message, "role", None) != "user":
+            continue
+        content = getattr(message, "content", None)
+        if not isinstance(content, str):
+            continue
+        first_line = content.split("\n", 1)[0]
+        if not first_line.startswith("[trace:"):
+            continue
+        match = re.search(r"(?:^|\s)from_chat:([^\s\]]+)", first_line)
+        return match.group(1) if match else None
+    return None
+
+
 def with_codex_skill_preamble(prompt: str, skill: str = None, resume: bool = False) -> str:
     """Fresh Codex launches have no native skill flag. A resume keeps the thread's prompt."""
     if skill and not resume:
@@ -985,12 +1001,15 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
                               continuation_from_id: str = None,
                               handled_input_ids=None, measurement=None,
                               current_limit=None, pending_limit=None,
-                              limits_from_launch: bool = False, entry: dict = None) -> dict:
+                              limits_from_launch: bool = False, entry: dict = None,
+                              from_chat: str = None) -> dict:
     """Extract prompt, build cmd/env/cwd for claude-code. Returns dict with all params needed to run."""
     messages = list(chat.messages)
 
     selected_inputs = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     user_prompt, user_images = _prompt_from_inputs(selected_inputs)
+    if from_chat is None:
+        from_chat = dispatch_from_chat(messages)
     reasoning_effort = resolve_reasoning_effort(selected_inputs, "claude_code")
 
     from agent.chat_target import layout
@@ -1090,6 +1109,8 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
         env["Y_TOPIC"] = role  # transition mirror for old sessions/tools
     if last_message_id:
         env["Y_MESSAGE_ID"] = last_message_id
+    if from_chat:
+        env["Y_FROM_CHAT"] = from_chat
     env, unset_env = _apply_auth_mode(env, getattr(node, "auth_mode", None))
 
     return {
@@ -1229,7 +1250,7 @@ def apply_session_language(params: dict, language: str) -> None:
 
 def build_codex_env(bot_config, chat_id: str = None, trace_id: str = None,
                     role: str = None, last_message_id: str = None,
-                    api_key: str = None) -> dict:
+                    api_key: str = None, from_chat: str = None) -> dict:
     """Codex subprocess env. OPENAI_API_KEY is the relay credential, never an argv flag."""
     env = {
         "OPENAI_API_KEY": api_key if api_key is not None else bot_config.api_key,
@@ -1245,6 +1266,8 @@ def build_codex_env(bot_config, chat_id: str = None, trace_id: str = None,
         env["Y_TOPIC"] = role
     if last_message_id:
         env["Y_MESSAGE_ID"] = last_message_id
+    if from_chat:
+        env["Y_FROM_CHAT"] = from_chat
     return env
 
 
@@ -1282,6 +1305,7 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
     selected_inputs = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     user_prompt, user_images = _prompt_from_inputs(selected_inputs)
     reasoning_effort = resolve_reasoning_effort(selected_inputs, "codex")
+    from_chat = dispatch_from_chat(messages)
 
     from agent.chat_target import layout
     node = layout(user_id, getattr(chat, "execution_target", None))
@@ -1337,7 +1361,8 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
     user_prompt = with_codex_skill_preamble(user_prompt, chat.skill, resume)
 
     env.update(build_codex_env(bot_config, chat_id, trace_id, role, last_message_id,
-                               api_key=_entry_api_key(entry, bot_config)))
+                               api_key=_entry_api_key(entry, bot_config),
+                               from_chat=from_chat))
     return {
         "prompt": user_prompt,
         "images": user_images,
@@ -1377,8 +1402,10 @@ def build_pi_cmd(provider, session_id=None):
     return cmd
 
 
-def build_pi_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None):
-    env = build_codex_env(bot_config, chat_id, trace_id, role, last_message_id)
+def build_pi_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
+                 from_chat=None):
+    env = build_codex_env(bot_config, chat_id, trace_id, role, last_message_id,
+                          from_chat=from_chat)
     env["Y_PI_API_KEY"] = env.pop("OPENAI_API_KEY")
     return env
 
@@ -1394,6 +1421,7 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
     selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     prompt, images = _prompt_from_inputs(selected)
     resolve_reasoning_effort(selected, "pi")
+    from_chat = dispatch_from_chat(messages)
     node = layout(user_id, getattr(chat, "execution_target", None))
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
     session_id = pi_resume_session(chat.backend, chat.external_id, chat.work_dir == cwd)
@@ -1411,7 +1439,8 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
     cmd = build_pi_cmd(provider, session_id)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
-    env.update(build_pi_env(bot_config, chat_id, trace_id, role, last_message_id))
+    env.update(build_pi_env(bot_config, chat_id, trace_id, role, last_message_id,
+                            from_chat=from_chat))
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": images, "input_ids": [m.id for m in selected if m.id],
@@ -1429,7 +1458,8 @@ def agy_resume_conversation(stored_backend, external_id, work_dir_matches):
     return external_id if external_id and work_dir_matches else None
 
 
-def build_agy_env(chat_id=None, trace_id=None, role=None, last_message_id=None):
+def build_agy_env(chat_id=None, trace_id=None, role=None, last_message_id=None,
+                  from_chat=None):
     """agy credentials are the node's own login; the launch carries no API key."""
     env = {
         "TZ": os.getenv("Y_AGENT_TIMEZONE") or "Asia/Shanghai",
@@ -1444,6 +1474,8 @@ def build_agy_env(chat_id=None, trace_id=None, role=None, last_message_id=None):
         env["Y_TOPIC"] = role
     if last_message_id:
         env["Y_MESSAGE_ID"] = last_message_id
+    if from_chat:
+        env["Y_FROM_CHAT"] = from_chat
     return env
 
 
@@ -1466,6 +1498,7 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     if images:
         raise ValueError(IMAGE_UNSUPPORTED)
     reasoning_effort = resolve_reasoning_effort(selected, "agy")
+    from_chat = dispatch_from_chat(messages)
     node = layout(user_id, getattr(chat, "execution_target", None))
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
     session_id = agy_resume_conversation(chat.backend, chat.external_id, chat.work_dir == cwd)
@@ -1473,7 +1506,8 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     cmd = build_agy_argv(model, session_id, reasoning_effort, AGY_AGENT_NAME)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
-    env.update(build_agy_env(chat_id, trace_id, role, last_message_id))
+    env.update(build_agy_env(chat_id, trace_id, role, last_message_id,
+                             from_chat=from_chat))
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": [], "input_ids": [m.id for m in selected if m.id],
@@ -1632,7 +1666,7 @@ def load_dsh_overrides(user_id: int, now=None, getter=None):
 
 
 def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
-                  base_url=None, dsh_home=None, api_key=None):
+                  base_url=None, dsh_home=None, api_key=None, from_chat=None):
     """dsh launch env: DeepSeek credentials plus a per-launch DSH_HOME.
 
     The model and effort travel in the launch patch, not this env. dsh reads
@@ -1671,6 +1705,8 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
         env["Y_TOPIC"] = role
     if last_message_id:
         env["Y_MESSAGE_ID"] = last_message_id
+    if from_chat:
+        env["Y_FROM_CHAT"] = from_chat
     return env
 
 
@@ -1717,6 +1753,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     prompt, images = _prompt_from_inputs(selected)
     reasoning_effort = resolve_reasoning_effort(selected, "dsh")
+    from_chat = dispatch_from_chat(messages)
     node = layout(user_id, getattr(chat, "execution_target", None))
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
     session_id = dsh_resume_session(chat.backend, chat.external_id, chat.work_dir == cwd)
@@ -1728,7 +1765,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     env.update(build_dsh_env(
         bot_config, chat_id, trace_id, role, last_message_id,
         base_url=(entry or {}).get("base_url"), dsh_home=env.get("DSH_HOME"),
-        api_key=dsh_api_key,
+        api_key=dsh_api_key, from_chat=from_chat,
     ))
     # OpenRouter rejects the adapter's enabled thinking block (no budget_tokens),
     # so the launch patch disables thinking only on that pipe. Official

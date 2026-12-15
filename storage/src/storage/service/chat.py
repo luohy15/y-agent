@@ -774,6 +774,21 @@ def validate_dispatch_target(chat, *, role=None, force_new=False):
         raise ValueError("Root role 'manager' does not accept notify callbacks. Use --new to start a fresh manager session.")
 
 
+def self_dispatch_error(chat, from_chat_id) -> Optional[str]:
+    """Reject a callback sent by a running chat to itself (todo 4810).
+
+    Only a running chat would echo the dispatch back into its own live turn;
+    an idle self-send stays allowed for the deploy-time deferred wake-up.
+    """
+    if getattr(chat, "running", False) and from_chat_id == chat.id:
+        return (
+            f"self-dispatch rejected: chat '{chat.id}' is running and cannot send a "
+            "dispatch to itself. Use the dispatch prefix's from_chat (exported as "
+            "$Y_FROM_CHAT) as --chat-id instead of your own chat id."
+        )
+    return None
+
+
 def dispatch_content(content: str, to_chat_id: str, *, trace_id=None, from_role=None,
                      role=None, from_chat_id=None) -> str:
     fields = (("trace", trace_id), ("from", from_role), ("to", role),
