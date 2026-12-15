@@ -188,12 +188,15 @@ def _s3_uri(key: str) -> str:
 async def list_links(
     request: Request,
     query: Optional[str] = Query(None),
-    limit: int = Query(50),
-    offset: int = Query(0),
+    limit: Optional[int] = Query(None),
+    offset: Optional[int] = Query(None),
+    page: Optional[int] = Query(None),
+    page_size: Optional[int] = Query(None),
     order: Literal["asc", "desc"] = Query("desc"),
     todo_id: Optional[str] = Query(None),
     entity_id: Optional[str] = Query(None),
     downloaded: Optional[bool] = Query(None),
+    download_status: Optional[Literal["done", "failed", "pending", "not_downloaded"]] = Query(None),
     source_feed_id: Optional[str] = Query(None),
     source: Optional[str] = Query(None),
     tag: Optional[str] = Query(None),
@@ -209,22 +212,58 @@ async def list_links(
     tz: Optional[str] = Query(None),
 ):
     user_id = _get_user_id(request)
+    legacy = page is None and page_size is None and (limit is not None or offset is not None)
+    if not legacy and (page is not None or page_size is not None) and (limit is not None or offset is not None):
+        raise HTTPException(status_code=422, detail="page/page_size cannot be combined with limit/offset")
+    page_value = page if page is not None else 1
+    page_size_value = page_size if page_size is not None else 50
+    if not legacy and (page_value < 1 or page_size_value < 1 or page_size_value > 200):
+        raise HTTPException(status_code=422, detail="page must be >= 1 and page_size between 1 and 200")
+
     activity_ids = None
     if todo_id:
         from storage.service.link_todo_relation import list_by_todo
         activity_ids = list_by_todo(user_id, todo_id)
-        if not activity_ids:
-            return []
     elif entity_id:
         from storage.repository.entity_link_relation import list_by_entity
         activity_ids = list_by_entity(user_id, entity_id)
-        if not activity_ids:
+
+    if legacy:
+        if activity_ids is not None and not activity_ids:
             return []
-    links = link_service.list_links(
+        links = link_service.list_links(
+            user_id, query=query,
+            limit=limit if limit is not None else 50,
+            offset=offset if offset is not None else 0,
+            activity_ids=activity_ids,
+            order=order,
+            downloaded=downloaded,
+            download_status=download_status,
+            source_feed_id=source_feed_id,
+            source=source,
+            tag=tag,
+            on=on, from_=from_, to=to,
+            created_on=created_on, created_from=created_from, created_to=created_to,
+            updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+            tz=tz,
+        )
+        return [link.to_dict() for link in links]
+
+    if activity_ids is not None and not activity_ids:
+        return {
+            "total": 0,
+            "page": page_value,
+            "page_size": page_size_value,
+            "total_pages": 0,
+            "items": [],
+        }
+    envelope = link_service.list_links_page(
         user_id, query=query,
-        limit=limit, offset=offset, activity_ids=activity_ids,
+        page=page_value, page_size=page_size_value,
+        activity_ids=activity_ids,
         order=order,
         downloaded=downloaded,
+        download_status=download_status,
         source_feed_id=source_feed_id,
         source=source,
         tag=tag,
@@ -233,7 +272,30 @@ async def list_links(
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
         tz=tz,
     )
-    return [link.to_dict() for link in links]
+    return {
+        "total": envelope["total"],
+        "page": envelope["page"],
+        "page_size": envelope["page_size"],
+        "total_pages": envelope["total_pages"],
+        "items": [link.to_dict() for link in envelope["items"]],
+    }
+
+
+@router.get("/analytics")
+async def link_analytics(
+    request: Request,
+    from_: Optional[str] = Query(None, alias="from"),
+    to: Optional[str] = Query(None),
+    tz: Optional[str] = Query(None),
+    source: Optional[str] = Query(None),
+):
+    user_id = _get_user_id(request)
+    try:
+        return link_service.get_link_analytics(
+            user_id, from_=from_, to=to, tz=tz, source=source,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("")

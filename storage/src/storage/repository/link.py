@@ -1,15 +1,19 @@
 """Function-based link repository using SQLAlchemy sessions."""
 
+import os
+import time
 from collections import OrderedDict
-from typing import Callable, List, Optional, Set
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from typing import Callable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
-from sqlalchemy import and_, func, or_
+from sqlalchemy import Float, and_, cast, func, or_
 from sqlalchemy.exc import IntegrityError
 from loguru import logger
 
 from storage.entity.link import LinkEntity, LinkActivityEntity
 from storage.entity.entity_tag import EntityTagEntity
+from storage.entity.rss_feed import RssFeedEntity
 from storage.entity.dto import LinkActivity, LinkSummary
 from storage.database.base import get_db
 from storage.util import apply_time_filter, generate_id, generate_long_id, mint_link_ids
@@ -38,6 +42,340 @@ def _row_to_dto(activity: LinkActivityEntity, link: LinkEntity) -> LinkActivity:
     )
 
 
+REPEAT_WINDOW_MS = 5 * 60 * 1000
+PAGE_SIZE_DEFAULT = 50
+PAGE_SIZE_MAX = 200
+DOWNLOAD_STATUS_FILTERS = ("done", "failed", "pending", "not_downloaded")
+FEED_ATTENTION_STALE_DAYS = 14
+DAY_MS = 86400 * 1000
+
+
+def visit_key(user_id: int, url_bidx: Optional[str], url: str) -> Tuple[int, str]:
+    """Same-owner + same-URL key: blind index when encrypted, else plaintext URL."""
+    return (user_id, url_bidx if url_bidx is not None else url)
+
+
+def select_new_visits(
+    visits: List[dict],
+    existing: Optional[dict] = None,
+    window_ms: int = REPEAT_WINDOW_MS,
+) -> List[dict]:
+    """Keep the earliest visit of each same-user/same-URL burst.
+
+    `visits` items carry user_id, url_bidx (optional), url and timestamp.
+    `existing` maps a visit_key to stored timestamps. A visit is skipped when it
+    is within `window_ms` of a stored timestamp or of the previous visit in its
+    burst; input order is ignored (each key sorts by timestamp).
+    """
+    existing_map = existing or {}
+    grouped: dict = {}
+    for index, item in enumerate(visits):
+        key = visit_key(item["user_id"], item.get("url_bidx"), item["url"])
+        grouped.setdefault(key, []).append((item["timestamp"], index, item))
+    selected: List[dict] = []
+    for key in sorted(grouped):
+        stored = sorted(existing_map.get(key, ()))
+        candidates = sorted(grouped[key], key=lambda entry: (entry[0], entry[1]))
+        previous_ts: Optional[int] = None
+        for timestamp, _index, item in candidates:
+            near_stored = any(abs(timestamp - stored_ts) < window_ms for stored_ts in stored)
+            near_previous = previous_ts is not None and timestamp - previous_ts < window_ms
+            previous_ts = timestamp
+            if near_stored or near_previous:
+                continue
+            selected.append(item)
+    return selected
+
+
+def _validate_page(page: int, page_size: int) -> None:
+    if page < 1:
+        raise ValueError("page must be >= 1")
+    if page_size < 1 or page_size > PAGE_SIZE_MAX:
+        raise ValueError(f"page_size must be between 1 and {PAGE_SIZE_MAX}")
+
+
+def build_page_envelope(total: int, page: int, page_size: int, items: list) -> dict:
+    """Build the /api/link/list paginated envelope."""
+    _validate_page(page, page_size)
+    total_pages = (total + page_size - 1) // page_size if total else 0
+    return {
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "items": items,
+    }
+
+
+def normalize_download_status(value: Optional[str]) -> str:
+    """Map coalesce(activity, link) download_status to the four dashboard buckets."""
+    if value in ("done", "failed"):
+        return value
+    if value in ("pending", "downloading"):
+        return "pending"
+    return "not_downloaded"
+
+
+def resolve_tz_name(tz: Optional[str] = None) -> str:
+    """Resolve an IANA timezone name: request tz, configured tz, else UTC."""
+    from dateutil import tz as dateutil_tz
+    for candidate in (tz, os.getenv("Y_AGENT_TIMEZONE")):
+        if candidate and dateutil_tz.gettz(candidate) is not None:
+            return candidate
+    return "UTC"
+
+
+def _tzinfo(tz_name: str):
+    from dateutil import tz as dateutil_tz
+    return dateutil_tz.gettz(tz_name) or timezone.utc
+
+
+def _local_timestamp_date(ts_ms: int, tz_name: str) -> date:
+    return datetime.fromtimestamp(ts_ms / 1000, tz=_tzinfo(tz_name)).date()
+
+
+def resolve_analytics_range(
+    from_: Optional[str],
+    to: Optional[str],
+    tz_name: str,
+) -> dict:
+    """Resolve local-date bounds to UTC ms windows; both absent means All.
+
+    A local-date range is inclusive on both ends. `links_added_prev` uses the
+    equal-length window immediately before it. Granularity is `day` up to 92
+    calendar days, otherwise `week` (ISO weeks, Monday buckets).
+    """
+    if from_ is None and to is None:
+        return {
+            "from": None, "to": None, "tz": tz_name, "granularity": None,
+            "start_ms": None, "end_ms": None,
+            "prev_start_ms": None, "prev_end_ms": None,
+        }
+    if from_ is None or to is None:
+        raise ValueError("from and to must be provided together")
+    try:
+        from_date = date.fromisoformat(from_)
+        to_date = date.fromisoformat(to)
+    except ValueError as exc:
+        raise ValueError("from and to must be YYYY-MM-DD") from exc
+    if from_date > to_date:
+        raise ValueError("from must not be after to")
+    local_tz = _tzinfo(tz_name)
+    start_ms = int(datetime.combine(from_date, dt_time.min, tzinfo=local_tz)
+                   .astimezone(timezone.utc).timestamp() * 1000)
+    end_ms = int(datetime.combine(to_date + timedelta(days=1), dt_time.min, tzinfo=local_tz)
+                 .astimezone(timezone.utc).timestamp() * 1000)
+    span_ms = end_ms - start_ms
+    span_days = (to_date - from_date).days + 1
+    return {
+        "from": from_date.isoformat(),
+        "to": to_date.isoformat(),
+        "tz": tz_name,
+        "granularity": "day" if span_days <= 92 else "week",
+        "start_ms": start_ms,
+        "end_ms": end_ms,
+        "prev_start_ms": start_ms - span_ms,
+        "prev_end_ms": start_ms,
+    }
+
+
+def bucket_key(ts_ms: int, tz_name: str, granularity: str) -> str:
+    """Local day or ISO-week (Monday) bucket key for a unix-ms instant."""
+    day = _local_timestamp_date(ts_ms, tz_name)
+    if granularity == "week":
+        day = day - timedelta(days=day.weekday())
+    return day.isoformat()
+
+
+def bucket_dates(start_date: date, end_date: date, granularity: str) -> List[str]:
+    """Zero-filled bucket keys covering the inclusive local date span."""
+    if granularity == "week":
+        cursor = start_date - timedelta(days=start_date.weekday())
+        end_cursor = end_date - timedelta(days=end_date.weekday())
+        step = timedelta(days=7)
+    else:
+        cursor = start_date
+        end_cursor = end_date
+        step = timedelta(days=1)
+    buckets: List[str] = []
+    while cursor <= end_cursor:
+        buckets.append(cursor.isoformat())
+        cursor += step
+    return buckets
+
+
+def normalize_source_filter(source: Optional[str]) -> Optional[str]:
+    if source is None or source in ("", "all"):
+        return None
+    if source in ("sync", "browser"):
+        return "browser"
+    if source in ("rss", "fetch"):
+        return source
+    raise ValueError(f"Unsupported source filter: {source!r}")
+
+
+def source_filter_values(source: Optional[str]) -> Optional[Tuple[Optional[str], ...]]:
+    """SQL source values for an analytics/list source filter."""
+    kind = normalize_source_filter(source)
+    if kind is None:
+        return None
+    if kind == "browser":
+        return (None, "sync")
+    return (kind,)
+
+
+def source_bucket(source: Optional[str]) -> str:
+    """Trend bucket: NULL/sync are browser; rss and fetch stay distinct."""
+    if source in ("rss", "fetch"):
+        return source
+    return "browser"
+
+
+def build_trend(aggregates, buckets: List[str]) -> List[dict]:
+    counts = {bucket: {"rss": 0, "browser": 0, "fetch": 0} for bucket in buckets}
+    for bucket, source, count in aggregates:
+        if bucket in counts:
+            counts[bucket][source_bucket(source)] += int(count)
+    return [{"bucket": bucket, **counts[bucket]} for bucket in buckets]
+
+
+def feed_attention_state(
+    feed,
+    now_ms: int,
+    stale_days: int = FEED_ATTENTION_STALE_DAYS,
+) -> dict:
+    failures = int(getattr(feed, "fetch_failure_count", 0) or 0)
+    last_item_ts = getattr(feed, "last_item_ts", None)
+    stale_cutoff = now_ms - stale_days * DAY_MS
+    stale = last_item_ts is None or last_item_ts < stale_cutoff
+    failing = failures > 0
+    days_since = None
+    if last_item_ts is not None and last_item_ts > 0 and now_ms >= last_item_ts:
+        days_since = (now_ms - last_item_ts) // DAY_MS
+    if not stale and not failing:
+        return {"needs_attention": False, "reason": None, "days_since_item": days_since}
+    return {
+        "needs_attention": True,
+        "reason": "failing" if failing else "stale",
+        "days_since_item": days_since,
+    }
+
+
+def _download_status_column():
+    return func.coalesce(LinkActivityEntity.download_status, LinkEntity.download_status)
+
+
+def _filter_download_status(q, download_status: str):
+    if download_status not in DOWNLOAD_STATUS_FILTERS:
+        raise ValueError(f"Unsupported download_status: {download_status!r}")
+    column = _download_status_column()
+    if download_status == "done":
+        return q.filter(column == "done")
+    if download_status == "failed":
+        return q.filter(column == "failed")
+    if download_status == "pending":
+        return q.filter(column.in_(("pending", "downloading")))
+    return q.filter(or_(
+        column.is_(None),
+        column.notin_(("done", "failed", "pending", "downloading")),
+    ))
+
+
+def _link_filter_query(
+    session,
+    user_id: int,
+    *,
+    query: Optional[str] = None,
+    link_ids: Optional[List[str]] = None,
+    activity_ids: Optional[List[str]] = None,
+    downloaded: Optional[bool] = None,
+    download_status: Optional[str] = None,
+    source_feed_id: Optional[str] = None,
+    source: Optional[str] = None,
+    on: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    created_on: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    updated_on: Optional[str] = None,
+    updated_from: Optional[str] = None,
+    updated_to: Optional[str] = None,
+    tag: Optional[str] = None,
+    tz: Optional[str] = None,
+):
+    q = (
+        session.query(LinkActivityEntity, LinkEntity)
+        .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+        .filter(LinkActivityEntity.user_id == user_id)
+    )
+    if downloaded is True:
+        q = q.filter(or_(
+            LinkEntity.download_status == "done",
+            LinkActivityEntity.download_status == "done",
+        ))
+    elif downloaded is False:
+        q = q.filter(
+            or_(LinkEntity.download_status != "done", LinkEntity.download_status.is_(None)),
+            or_(LinkActivityEntity.download_status != "done", LinkActivityEntity.download_status.is_(None)),
+        )
+    if link_ids is not None:
+        q = q.filter(LinkEntity.link_id.in_(link_ids))
+    if activity_ids is not None:
+        q = q.filter(LinkActivityEntity.activity_id.in_(activity_ids))
+    if download_status is not None:
+        q = _filter_download_status(q, download_status)
+    if tag is not None:
+        tagged_activity_ids = session.query(EntityTagEntity.entity_id).filter(
+            EntityTagEntity.user_id == user_id,
+            EntityTagEntity.entity_type == "link",
+            match_bidx(
+                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+        )
+        q = q.filter(LinkActivityEntity.activity_id.in_(tagged_activity_ids))
+    if source_feed_id is not None:
+        q = q.filter(LinkActivityEntity.source_feed_id == source_feed_id)
+    if source is not None:
+        if source == "sync":
+            # Browser-sync records store source=NULL (not the literal 'sync'),
+            # so '--source sync' must also match legacy NULL rows.
+            q = q.filter(or_(
+                LinkActivityEntity.source.is_(None),
+                LinkActivityEntity.source == "sync",
+            ))
+        else:
+            q = q.filter(LinkActivityEntity.source == source)
+    q = apply_time_filter(q, LinkActivityEntity.timestamp, on=on, from_=from_, to=to, field_type="unix_ms", tz=tz)
+    q = apply_time_filter(q, LinkActivityEntity.created_at_unix, on=created_on, from_=created_from, to=created_to, field_type="unix_ms", tz=tz)
+    q = apply_time_filter(q, LinkActivityEntity.updated_at, on=updated_on, from_=updated_from, to=updated_to, tz=tz)
+    if query:
+        q = _apply_link_text_query(session, q, user_id, query)
+    return q
+
+
+def _order_link_query(q, order: str, group_threads: bool):
+    if group_threads:
+        # Feed/source lists keep an X thread contiguous: rows sharing a
+        # thread_id are ordered by post id inside the block, and blocks are
+        # ordered by the thread's earliest visible post. Rows without thread
+        # data are their own single-row thread.
+        thread_key = func.coalesce(LinkEntity.thread_id, LinkEntity.link_id)
+        row_time = func.coalesce(LinkEntity.published_at, LinkActivityEntity.timestamp)
+        thread_anchor = func.min(row_time).over(partition_by=thread_key)
+        return q.order_by(
+            thread_anchor.desc(),
+            thread_key,
+            LinkEntity.post_order.asc().nullslast(),
+            row_time.desc(),
+            LinkActivityEntity.id.desc(),
+        )
+    # Only the plain library list honors `order`; a feed/source list keeps its
+    # X-thread grouping (todo 4774 D6).
+    if order == "asc":
+        return q.order_by(LinkActivityEntity.timestamp.asc(), LinkActivityEntity.id.asc())
+    return q.order_by(LinkActivityEntity.timestamp.desc(), LinkActivityEntity.id.desc())
+
+
 def list_links(
     user_id: int,
     query: Optional[str] = None,
@@ -60,89 +398,262 @@ def list_links(
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
     tz: Optional[str] = None,
+    download_status: Optional[str] = None,
 ) -> List[LinkActivity]:
+    """Legacy offset/limit list (returns the bare array; no Python dedup)."""
     with get_db() as session:
-        q = (
-            session.query(LinkActivityEntity, LinkEntity)
-            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
-            .filter(LinkActivityEntity.user_id == user_id)
+        base = _link_filter_query(
+            session, user_id,
+            query=query, link_ids=link_ids, activity_ids=activity_ids,
+            downloaded=downloaded, download_status=download_status,
+            source_feed_id=source_feed_id, source=source,
+            on=on, from_=from_, to=to,
+            created_on=created_on, created_from=created_from, created_to=created_to,
+            updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+            tag=tag, tz=tz,
         )
-        if downloaded is True:
-            q = q.filter(or_(
-                LinkEntity.download_status == "done",
-                LinkActivityEntity.download_status == "done",
-            ))
-        elif downloaded is False:
-            q = q.filter(
-                or_(LinkEntity.download_status != "done", LinkEntity.download_status.is_(None)),
-                or_(LinkActivityEntity.download_status != "done", LinkActivityEntity.download_status.is_(None)),
+        q = _order_link_query(base, order, source_feed_id is not None or source is not None)
+        rows = q.offset(offset).limit(limit).all()
+        return [_row_to_dto(act, lnk) for act, lnk in rows]
+
+
+def list_links_page(
+    user_id: int,
+    *,
+    query: Optional[str] = None,
+    page: int = 1,
+    page_size: int = PAGE_SIZE_DEFAULT,
+    order: str = "desc",
+    link_ids: Optional[List[str]] = None,
+    activity_ids: Optional[List[str]] = None,
+    downloaded: Optional[bool] = None,
+    download_status: Optional[str] = None,
+    source_feed_id: Optional[str] = None,
+    source: Optional[str] = None,
+    on: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    created_on: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    updated_on: Optional[str] = None,
+    updated_from: Optional[str] = None,
+    updated_to: Optional[str] = None,
+    tag: Optional[str] = None,
+    tz: Optional[str] = None,
+) -> dict:
+    """Paginated list; count and items share one filtered query and matched set."""
+    _validate_page(page, page_size)
+    with get_db() as session:
+        base = _link_filter_query(
+            session, user_id,
+            query=query, link_ids=link_ids, activity_ids=activity_ids,
+            downloaded=downloaded, download_status=download_status,
+            source_feed_id=source_feed_id, source=source,
+            on=on, from_=from_, to=to,
+            created_on=created_on, created_from=created_from, created_to=created_to,
+            updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+            tag=tag, tz=tz,
+        )
+        total = int(base.with_entities(func.count(LinkActivityEntity.id)).scalar() or 0)
+        ordered = _order_link_query(base, order, source_feed_id is not None or source is not None)
+        rows = ordered.offset((page - 1) * page_size).limit(page_size).all()
+        items = [_row_to_dto(act, lnk) for act, lnk in rows]
+        return build_page_envelope(total, page, page_size, items)
+
+
+def get_link_analytics(
+    user_id: int,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    tz: Optional[str] = None,
+    source: Optional[str] = None,
+) -> dict:
+    """Aggregate the link dashboard payload for one owner."""
+    tz_name = resolve_tz_name(tz)
+    resolved = resolve_analytics_range(from_, to, tz_name)
+    source_kind = normalize_source_filter(source)
+    now_ms = int(time.time() * 1000)
+    start_ms = resolved["start_ms"]
+    end_ms = resolved["end_ms"]
+
+    with get_db() as session:
+        def apply_scope(q, *, time_bounds: bool = True, source_mode: Optional[str] = source_kind):
+            q = q.filter(LinkActivityEntity.user_id == user_id)
+            if time_bounds and start_ms is not None:
+                q = q.filter(
+                    LinkActivityEntity.created_at_unix >= start_ms,
+                    LinkActivityEntity.created_at_unix < end_ms,
+                )
+            if source_mode is not None:
+                if source_mode == "browser":
+                    q = q.filter(or_(
+                        LinkActivityEntity.source.is_(None),
+                        LinkActivityEntity.source == "sync",
+                    ))
+                else:
+                    q = q.filter(LinkActivityEntity.source == source_mode)
+            return q
+
+        status_column = func.coalesce(LinkActivityEntity.download_status, LinkEntity.download_status)
+        download_q = apply_scope(
+            session.query(status_column, func.count())
+            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+        )
+        download = {"done": 0, "failed": 0, "pending": 0, "not_downloaded": 0}
+        for status, count in download_q.group_by(status_column).all():
+            download[normalize_download_status(status)] += int(count)
+        links_added = sum(download.values())
+
+        links_added_prev = None
+        if resolved["prev_start_ms"] is not None:
+            prev_q = apply_scope(
+                session.query(func.count(LinkActivityEntity.id)),
+                time_bounds=False,
+            ).filter(
+                LinkActivityEntity.created_at_unix >= resolved["prev_start_ms"],
+                LinkActivityEntity.created_at_unix < resolved["prev_end_ms"],
             )
-        if link_ids is not None:
-            q = q.filter(LinkEntity.link_id.in_(link_ids))
-        if activity_ids is not None:
-            q = q.filter(LinkActivityEntity.activity_id.in_(activity_ids))
-        if tag is not None:
-            tagged_activity_ids = session.query(EntityTagEntity.entity_id).filter(
-                EntityTagEntity.user_id == user_id,
-                EntityTagEntity.entity_type == "link",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
-            )
-            q = q.filter(LinkActivityEntity.activity_id.in_(tagged_activity_ids))
-        if source_feed_id is not None:
-            q = q.filter(LinkActivityEntity.source_feed_id == source_feed_id)
-        if source is not None:
-            if source == "sync":
-                # Browser-sync records store source=NULL (not the literal 'sync'),
-                # so '--source sync' must also match legacy NULL rows.
-                q = q.filter(or_(
-                    LinkActivityEntity.source.is_(None),
-                    LinkActivityEntity.source == "sync",
-                ))
-            else:
-                q = q.filter(LinkActivityEntity.source == source)
-        q = apply_time_filter(q, LinkActivityEntity.timestamp, on=on, from_=from_, to=to, field_type="unix_ms", tz=tz)
-        q = apply_time_filter(q, LinkActivityEntity.created_at, on=created_on, from_=created_from, to=created_to, tz=tz)
-        q = apply_time_filter(q, LinkActivityEntity.updated_at, on=updated_on, from_=updated_from, to=updated_to, tz=tz)
-        if query:
-            q = _apply_link_text_query(session, q, user_id, query)
-        if source_feed_id is not None or source is not None:
-            # Feed/source lists keep an X thread contiguous: rows sharing a
-            # thread_id are ordered by post id inside the block, and blocks are
-            # ordered by the thread's earliest visible post. Rows without thread
-            # data are their own single-row thread.
-            thread_key = func.coalesce(LinkEntity.thread_id, LinkEntity.link_id)
-            row_time = func.coalesce(LinkEntity.published_at, LinkActivityEntity.timestamp)
-            thread_anchor = func.min(row_time).over(partition_by=thread_key)
-            q = q.order_by(
-                thread_anchor.desc(),
-                thread_key,
-                LinkEntity.post_order.asc().nullslast(),
-                row_time.desc(),
-                LinkActivityEntity.id.desc(),
-            )
+            links_added_prev = int(prev_q.scalar() or 0)
+
+        local_created = func.timezone(
+            tz_name,
+            func.to_timestamp(cast(LinkActivityEntity.created_at_unix, Float) / 1000.0),
+        )
+        if resolved["granularity"] is not None:
+            granularity = resolved["granularity"]
+            start_date = date.fromisoformat(resolved["from"])
+            end_date = date.fromisoformat(resolved["to"])
         else:
-            # Only the plain library list honors `order`; a feed/source list
-            # keeps its X-thread grouping (todo 4774 D6).
-            if order == "asc":
-                q = q.order_by(LinkActivityEntity.timestamp.asc())
+            min_ts, max_ts = apply_scope(
+                session.query(
+                    func.min(LinkActivityEntity.created_at_unix),
+                    func.max(LinkActivityEntity.created_at_unix),
+                ),
+                time_bounds=False,
+            ).one()
+            if min_ts is None or max_ts is None:
+                granularity = "day"
+                start_date = end_date = None
             else:
-                q = q.order_by(LinkActivityEntity.timestamp.desc())
-        # Fetch extra rows to account for dedup filtering
-        q = q.offset(offset)
-        results: List[LinkActivity] = []
-        # Skip repeat visits to the exact activity URL within 5 min, not other URLs sharing a base or title.
-        last_ts_url: dict[str, int] = {}
-        window_ms = 5 * 60 * 1000
-        for act, lnk in q.yield_per(200):
-            prev_url = last_ts_url.get(act.url)
-            if prev_url is not None and abs(prev_url - act.timestamp) < window_ms:
+                start_date = _local_timestamp_date(int(min_ts), tz_name)
+                end_date = _local_timestamp_date(int(max_ts), tz_name)
+                span_days = (end_date - start_date).days + 1
+                granularity = "day" if span_days <= 92 else "week"
+
+        if start_date is None:
+            trend = []
+        else:
+            buckets = bucket_dates(start_date, end_date, granularity)
+            bucket_expr = (
+                func.to_char(local_created, "YYYY-MM-DD")
+                if granularity == "day"
+                else func.to_char(func.date_trunc("week", local_created), "YYYY-MM-DD")
+            )
+            trend_q = apply_scope(
+                session.query(bucket_expr, LinkActivityEntity.source, func.count())
+            )
+            trend_rows = trend_q.group_by(bucket_expr, LinkActivityEntity.source).all()
+            trend = build_trend(trend_rows, buckets)
+
+        feeds = session.query(RssFeedEntity).filter_by(user_id=user_id).all()
+        feed_by_id = {feed.rss_feed_id: feed for feed in feeds}
+        live_feed_ids = {feed.rss_feed_id for feed in feeds if feed.deleted_at is None}
+        feed_count_q = apply_scope(
+            session.query(LinkActivityEntity.source_feed_id, func.count()),
+            source_mode=None,
+        ).filter(LinkActivityEntity.source_feed_id.isnot(None)).group_by(LinkActivityEntity.source_feed_id)
+        feed_counts = [(feed_id, int(count)) for feed_id, count in feed_count_q.all() if count]
+        feed_counts.sort(key=lambda row: (-row[1], row[0]))
+        active_feeds = sum(1 for feed_id, _count in feed_counts if feed_id in live_feed_ids)
+        feed_ranking = []
+        for feed_id, count in feed_counts[:8]:
+            feed = feed_by_id.get(feed_id)
+            feed_ranking.append({
+                "feed_id": feed_id,
+                "title": feed.title if feed else None,
+                "url": feed.url if feed else None,
+                "count": count,
+                "last_item_ts": feed.last_item_ts if feed else None,
+                "last_fetched_at": feed.last_fetched_at if feed else None,
+                "fetch_failure_count": int(feed.fetch_failure_count or 0) if feed else 0,
+                "deleted": bool(feed.deleted_at) if feed else False,
+            })
+        feeds_attention = []
+        for feed in feeds:
+            if feed.deleted_at is not None:
                 continue
-            last_ts_url[act.url] = act.timestamp
-            results.append(_row_to_dto(act, lnk))
-            if len(results) >= limit:
-                break
-        return results
+            state = feed_attention_state(feed, now_ms)
+            if not state["needs_attention"]:
+                continue
+            feeds_attention.append({
+                "feed_id": feed.rss_feed_id,
+                "title": feed.title,
+                "reason": state["reason"],
+                "days_since_item": state["days_since_item"],
+                "fetch_failure_count": int(feed.fetch_failure_count or 0),
+            })
+        feeds_attention.sort(key=lambda item: (
+            item["reason"] != "failing",
+            -(item["days_since_item"] or 0),
+            item["feed_id"],
+        ))
+
+        td_basis = source_kind or "browser"
+        local_timestamp = func.timezone(
+            tz_name,
+            func.to_timestamp(cast(LinkActivityEntity.timestamp, Float) / 1000.0),
+        )
+        dow_expr = func.extract("dow", local_timestamp)
+        hour_expr = func.extract("hour", local_timestamp)
+        td_q = session.query(dow_expr, hour_expr, func.count()).filter(
+            LinkActivityEntity.user_id == user_id,
+            LinkActivityEntity.timestamp > 0,
+        )
+        if start_ms is not None:
+            td_q = td_q.filter(
+                LinkActivityEntity.created_at_unix >= start_ms,
+                LinkActivityEntity.created_at_unix < end_ms,
+            )
+        if td_basis == "browser":
+            td_q = td_q.filter(or_(
+                LinkActivityEntity.source.is_(None),
+                LinkActivityEntity.source == "sync",
+            ))
+        else:
+            td_q = td_q.filter(LinkActivityEntity.source == td_basis)
+        weekday = [0] * 7
+        hour = [0] * 24
+        for dow, hr, count in td_q.group_by(dow_expr, hour_expr).all():
+            weekday[int(dow)] += int(count)
+            hour[int(hr)] += int(count)
+
+        return {
+            "range": {
+                "from": resolved["from"],
+                "to": resolved["to"],
+                "tz": tz_name,
+            },
+            "granularity": granularity,
+            "kpis": {
+                "links_added": links_added,
+                "links_added_prev": links_added_prev,
+                "download": download,
+                "feeds": {
+                    "total": len(live_feed_ids),
+                    "active": active_feeds,
+                    "attention": len(feeds_attention),
+                },
+            },
+            "trend": trend,
+            "feed_ranking": feed_ranking,
+            "feeds_attention": feeds_attention,
+            "time_distribution": {
+                "basis": td_basis,
+                "weekday": weekday,
+                "hour": hour,
+            },
+        }
 
 
 def list_link_summaries(
@@ -347,6 +858,43 @@ def create_link_entity_for_migration(
     return entity
 
 
+def _existing_visits_in_window(
+    session,
+    user_id: int,
+    link_id: int,
+    url: str,
+    timestamp: int,
+    window_ms: int = REPEAT_WINDOW_MS,
+) -> List[LinkActivityEntity]:
+    return (
+        session.query(LinkActivityEntity)
+        .filter(
+            LinkActivityEntity.user_id == user_id,
+            LinkActivityEntity.link_id == link_id,
+            LinkActivityEntity.timestamp > timestamp - window_ms,
+            LinkActivityEntity.timestamp < timestamp + window_ms,
+            match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url),
+        )
+        .order_by(LinkActivityEntity.timestamp.asc(), LinkActivityEntity.id.asc())
+        .all()
+    )
+
+
+def _visit_token(session, user_id: int, url: str) -> Optional[str]:
+    from storage.crypto.tenant import blind_for_user
+    return blind_for_user(session, user_id, "url", url)
+
+
+def _skip_repeat_visit(session, user_id: int, url: str, timestamp: int, existing_rows) -> bool:
+    """True when this visit falls inside an existing five-minute burst."""
+    if not existing_rows:
+        return False
+    token = _visit_token(session, user_id, url)
+    visit = {"user_id": user_id, "url_bidx": token, "url": url, "timestamp": timestamp}
+    existing = {visit_key(user_id, token, url): [row.timestamp for row in existing_rows]}
+    return not select_new_visits([visit], existing)
+
+
 def save_link(
     user_id: int,
     url: str,
@@ -354,18 +902,15 @@ def save_link(
     timestamp: int,
     published_at: Optional[int] = None,
 ) -> LinkActivity:
+    """Record a link visit, skipping repeats of the same URL within five minutes.
+
+    The earliest visit of a burst is kept; a skipped visit returns the kept row.
+    """
     with get_db() as session:
         link = _upsert_link(session, url, title, published_at=published_at, user_id=user_id)
-        # Dedup: same user, timestamp, link, and exact URL. A timestamp alone
-        # must never return another URL's activity.
-        existing = session.query(LinkActivityEntity).filter(
-            LinkActivityEntity.user_id == user_id,
-            LinkActivityEntity.timestamp == timestamp,
-            LinkActivityEntity.link_id == link.id,
-            match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url),
-        ).first()
-        if existing:
-            return _row_to_dto(existing, link)
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
+        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+            return _row_to_dto(existing_rows[0], link)
         activity = LinkActivityEntity(
             user_id=user_id,
             activity_id=generate_long_id(),
@@ -438,11 +983,12 @@ def save_link_rss(
     Upserts LinkEntity (title/published_at, and source on first sight). Reuses an
     activity only when it is already source='rss', regardless of source_feed_id.
     A blank-source visit is left unchanged and a new RSS activity is inserted
-    beside it. Another feed's RSS row for the same link is reused and keeps its
-    source_feed_id. Alias URL rewrite updates this owner's rss activities on the
+    beside it when it is outside the five-minute repeat window. Another feed's
+    RSS row for the same link is reused and keeps its source_feed_id. Alias URL rewrite updates this owner's rss activities on the
     link. `thread_id` / `post_order` are written when provided (X ingest and its
     backfill), overwriting older NULL or stale values. The bool indicates whether
-    a new activity row was created.
+    a new activity row was created; a same-URL visit within five minutes is
+    skipped and returns the kept row with False.
     """
     with get_db() as session:
         link = None
@@ -477,6 +1023,10 @@ def save_link_rss(
         if existing:
             session.flush()
             return _row_to_dto(existing, link), False
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
+        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+            session.flush()
+            return _row_to_dto(existing_rows[0], link), False
         activity = LinkActivityEntity(
             user_id=user_id,
             activity_id=generate_long_id(),
@@ -500,13 +1050,16 @@ def save_link_fetch(
 ) -> LinkActivity:
     """Record an interactive `y link fetch` visit.
 
-    Upserts the LinkEntity then always appends a LinkActivityEntity with
-    `source='fetch'` (activity-level only — link-level `source` drives RSS auto-download
-    and is deliberately left untouched). Unlike `save_link`, there is no
-    `(user_id, timestamp)` dedup: each interactive fetch is a genuine visit event.
+    Upserts the LinkEntity then appends a LinkActivityEntity with
+    `source='fetch'` (activity-level only: link-level `source` drives RSS
+    auto-download and is deliberately left untouched). A repeat of the same URL
+    within five minutes is skipped and the kept row returned.
     """
     with get_db() as session:
         link = _upsert_link(session, url, title, published_at=None, user_id=user_id)
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
+        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+            return _row_to_dto(existing_rows[0], link)
         activity = LinkActivityEntity(
             user_id=user_id,
             activity_id=generate_long_id(),
@@ -569,7 +1122,9 @@ def _mint_free_link_ids(n: int, taken_among: Callable[[List[str]], Set[str]]) ->
 def save_links_batch(user_id: int, links: List[dict]) -> int:
     """Batch upsert links and insert activities. Returns count of activities created.
 
-    New `link_id`s are minted against the ids already stored, so a batch no longer
+    Same-URL visits within five minutes are skipped, keeping the earliest visit
+    per burst (input order is ignored; each URL is sorted by timestamp). New
+    `link_id`s are minted against the ids already stored, so a batch no longer
     dies on `link_link_id_key`. A unique violation that still slips through (for
     example a concurrent writer) retries the whole batch once with fresh ids;
     the batch is atomic either way (todo 4630).
@@ -663,7 +1218,7 @@ def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
                 link_by_base_url[base_url] = entity
         session.flush()  # get IDs for new links
 
-        # 5. Bulk insert new activities (dedup within batch by timestamp too)
+        # 5. Bulk insert new activities (dedup by timestamp + five-minute URL burst)
         count = 0
         seen_ts: Set[int] = set()
         new_items: List[dict] = []
@@ -671,8 +1226,43 @@ def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
             if item['timestamp'] not in existing_ts and item['timestamp'] not in seen_ts:
                 seen_ts.add(item['timestamp'])
                 new_items.append(item)
-        activity_ids = _batch_generate_long_ids(len(new_items))
-        for i, item in enumerate(new_items):
+        if not new_items:
+            return 0
+        link_internal_ids = [entity.id for entity in link_by_base_url.values() if entity.id is not None]
+        existing_window: dict = {}
+        if link_internal_ids:
+            min_ts = min(item['timestamp'] for item in new_items)
+            max_ts = max(item['timestamp'] for item in new_items)
+            rows = session.query(
+                LinkActivityEntity.url,
+                LinkActivityEntity.url_bidx,
+                LinkActivityEntity.timestamp,
+            ).filter(
+                LinkActivityEntity.user_id == user_id,
+                LinkActivityEntity.link_id.in_(link_internal_ids),
+                LinkActivityEntity.timestamp >= min_ts - REPEAT_WINDOW_MS,
+                LinkActivityEntity.timestamp <= max_ts + REPEAT_WINDOW_MS,
+            ).all()
+            for row_url, row_bidx, row_ts in rows:
+                key = visit_key(user_id, row_bidx, row_url)
+                existing_window.setdefault(key, []).append(row_ts)
+        token_cache: dict = {}
+        visits = []
+        for item in new_items:
+            url = item['url']
+            if url not in token_cache:
+                token_cache[url] = _visit_token(session, user_id, url)
+            visits.append({
+                "user_id": user_id,
+                "url_bidx": token_cache[url],
+                "url": url,
+                "timestamp": item['timestamp'],
+                "_item": item,
+            })
+        selected = select_new_visits(visits, existing_window)
+        activity_ids = _batch_generate_long_ids(len(selected))
+        for i, visit in enumerate(selected):
+            item = visit["_item"]
             link_entity = link_by_base_url[item['_base_url']]
             activity = LinkActivityEntity(
                 user_id=user_id,

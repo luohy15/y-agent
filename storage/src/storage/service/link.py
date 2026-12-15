@@ -91,7 +91,7 @@ def add_link_fetch(
     title: Optional[str],
     timestamp: int,
 ) -> LinkActivity:
-    """Record an interactive `y link fetch` visit (source='fetch'). Always appends."""
+    """Record an interactive `y link fetch` visit (source='fetch'); five-minute repeats skip."""
     return link_repo.save_link_fetch(user_id, url, title, timestamp)
 
 
@@ -135,12 +135,14 @@ def list_links(
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
     tz: Optional[str] = None,
+    download_status: Optional[str] = None,
 ) -> List[LinkActivity]:
     return link_repo.list_links(
         user_id, query=query,
         limit=limit, offset=offset, link_ids=link_ids,
         order=order,
         activity_ids=activity_ids, downloaded=downloaded,
+        download_status=download_status,
         source_feed_id=source_feed_id,
         source=source,
         on=on, from_=from_, to=to,
@@ -149,6 +151,53 @@ def list_links(
         tag=tag,
         tz=tz,
     )
+
+
+def list_links_page(
+    user_id: int,
+    *,
+    query: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+    order: str = "desc",
+    link_ids: Optional[List[str]] = None,
+    activity_ids: Optional[List[str]] = None,
+    downloaded: Optional[bool] = None,
+    download_status: Optional[str] = None,
+    source_feed_id: Optional[str] = None,
+    source: Optional[str] = None,
+    on: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    created_on: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    updated_on: Optional[str] = None,
+    updated_from: Optional[str] = None,
+    updated_to: Optional[str] = None,
+    tag: Optional[str] = None,
+    tz: Optional[str] = None,
+) -> dict:
+    return link_repo.list_links_page(
+        user_id, query=query, page=page, page_size=page_size,
+        order=order, link_ids=link_ids, activity_ids=activity_ids,
+        downloaded=downloaded, download_status=download_status,
+        source_feed_id=source_feed_id, source=source,
+        on=on, from_=from_, to=to,
+        created_on=created_on, created_from=created_from, created_to=created_to,
+        updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+        tag=tag, tz=tz,
+    )
+
+
+def get_link_analytics(
+    user_id: int,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    tz: Optional[str] = None,
+    source: Optional[str] = None,
+) -> dict:
+    return link_repo.get_link_analytics(user_id, from_=from_, to=to, tz=tz, source=source)
 
 
 def list_link_summaries(
