@@ -23,8 +23,8 @@ from dotenv import load_dotenv
 
 from yagent.api_client import api_request
 
-from ._bilibili import _fetch_bilibili
-from ._mac_cookie_queue import fetch_bilibili_cookies
+from ._bilibili import BilibiliAuthError, _fetch_bilibili
+from ._cookie_cache import invalidate_bilibili_cookie_cache, resolve_bilibili_cookies
 from ._oxylabs import fetch_raw
 from ._resolve import normalize_url
 from ._youtube import CaptionError, extract_video_id, fetch_captions, parse_short_description
@@ -413,8 +413,15 @@ def _extract_title(md: str) -> str:
               help='Read Bilibili cookies from stdin as JSON. Bilibili only; '
                    'mutually exclusive with --markdown-stdin.')
 @click.option('--cookies-from-mac', is_flag=True,
-              help='Fetch Bilibili cookies from the Mac GUI watcher via ssh. Bilibili only.')
-def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool, cookies_stdin: bool, cookies_from_mac: bool):
+              help='Fetch Bilibili cookies from the Mac GUI watcher via ssh, using the host cookie '
+                   'cache when valid. Bilibili only.')
+@click.option('--refresh-cookies', is_flag=True,
+              help='Ignore the cached Bilibili cookies and fetch fresh ones from the Mac, '
+                   'overwriting the cache. Requires --cookies-from-mac and a Bilibili URL.')
+@click.option('--no-cookie-cache', is_flag=True,
+              help='Bypass the host Bilibili cookie cache (do not read, write, or delete it); '
+                   'still fetch from the Mac. Requires --cookies-from-mac and a Bilibili URL.')
+def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool, cookies_stdin: bool, cookies_from_mac: bool, refresh_cookies: bool, no_cookie_cache: bool):
     """Fetch URL content and save it as markdown in S3.
 
     The API stores `lifelog/link/<link_id>/content.md`. Nothing is written locally.
@@ -446,6 +453,19 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             json_output,
         )
         return
+    if refresh_cookies or no_cookie_cache:
+        error = None
+        if refresh_cookies and no_cookie_cache:
+            error = "--refresh-cookies and --no-cookie-cache are mutually exclusive"
+        elif markdown_stdin:
+            error = "--refresh-cookies and --no-cookie-cache cannot be combined with --markdown-stdin"
+        elif cookies_stdin:
+            error = "--refresh-cookies and --no-cookie-cache cannot be combined with --cookies-stdin"
+        elif not cookies_from_mac:
+            error = "--refresh-cookies and --no-cookie-cache require --cookies-from-mac"
+        if error:
+            _cli_error(error, json_output)
+            return
     if (cookies_stdin or cookies_from_mac) and _detect_source(url) != 'bilibili':
         _cli_error(
             "--cookies-stdin and --cookies-from-mac are only valid for Bilibili URLs",
@@ -500,11 +520,30 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             CURRENT_LINK_ID = visit["link_id"]
             CURRENT_ACTIVITY_ID = visit["activity_id"] if url != visit.get("base_url") else None
         cookies = None
+        cookie_source = None
         if cookies_stdin:
             cookies = _parse_cookies_stdin(click.get_text_stream('stdin').read())
         elif cookies_from_mac:
-            cookies = fetch_bilibili_cookies()
-        content = asyncio.run(_run(url, page, lang, captions=not no_captions, cookies=cookies))
+            resolution = resolve_bilibili_cookies(
+                refresh=refresh_cookies,
+                no_cache=no_cookie_cache,
+            )
+            cookies = resolution.cookies
+            cookie_source = resolution.source
+        try:
+            content = asyncio.run(_run(url, page, lang, captions=not no_captions, cookies=cookies))
+        except BilibiliAuthError as auth_error:
+            if not (cookies_from_mac and cookie_source == 'cache'):
+                raise
+            invalidate_bilibili_cookie_cache()
+            fresh = resolve_bilibili_cookies(refresh=True)
+            try:
+                content = asyncio.run(
+                    _run(url, page, lang, captions=not no_captions, cookies=fresh.cookies),
+                )
+            except BilibiliAuthError:
+                invalidate_bilibili_cookie_cache()
+                raise auth_error from None
         title = _extract_title(content) or None
         meta = _upload_content(url, title, content)
     except Exception as e:

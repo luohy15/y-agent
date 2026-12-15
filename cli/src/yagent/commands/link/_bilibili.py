@@ -27,6 +27,10 @@ class BilibiliCookieError(ValueError):
         self.code = code
 
 
+class BilibiliAuthError(Exception):
+    """Bilibili rejected the supplied login cookie on an authenticated API."""
+
+
 def bv2av(x: str) -> int:
     """Convert BV ID to AV number."""
     if not (x.startswith('BV1') or x.startswith('bv1')):
@@ -99,21 +103,24 @@ async def _bilibili_api_json(client: httpx.AsyncClient, url: str, cookies=None) 
     except httpx.HTTPStatusError as exc:
         response = getattr(exc, 'response', None)
         status = response.status_code if response is not None else None
-        if status in (400, 401, 403, 412):
-            raise Exception(
+        if cookies and status in (400, 401, 403, 412):
+            raise BilibiliAuthError(
                 f"Bilibili login cookie invalid or expired (HTTP {status}); "
                 "confirm Chrome on the Mac is signed in to Bilibili and retry",
             ) from exc
         raise Exception(f"Bilibili request failed with HTTP {status}") from exc
 
 
-def _check_bilibili_code(data: dict, label: str) -> None:
+def _check_bilibili_code(data: dict, label: str, *, cookie_auth: bool = False) -> None:
     code = data.get('code')
     if code == -101:
-        raise Exception(
+        message = (
             "Bilibili login cookie invalid or expired (API code -101); "
-            "confirm Chrome on the Mac is signed in to Bilibili and retry",
+            "confirm Chrome on the Mac is signed in to Bilibili and retry"
         )
+        if cookie_auth:
+            raise BilibiliAuthError(message)
+        raise Exception(message)
     if code != 0:
         raise Exception(f"{label} API error: {data.get('message')}")
 
@@ -132,7 +139,7 @@ async def _fetch_bilibili(
     info = await _bilibili_api_json(
         client, f"https://api.bilibili.com/x/web-interface/view?aid={aid}", cookies,
     )
-    _check_bilibili_code(info, 'Bilibili')
+    _check_bilibili_code(info, 'Bilibili', cookie_auth=True)
 
     pages = info['data']['pages']
     target = next((p for p in pages if p['page'] == page), None)
@@ -150,7 +157,7 @@ async def _fetch_bilibili(
         f"https://api.bilibili.com/x/player/wbi/v2?aid={aid}&cid={cid}",
         cookies,
     )
-    _check_bilibili_code(sub_info, 'Subtitle')
+    _check_bilibili_code(sub_info, 'Subtitle', cookie_auth=True)
     subtitles = sub_info.get('data', {}).get('subtitle', {}).get('subtitles', [])
 
     lines = [

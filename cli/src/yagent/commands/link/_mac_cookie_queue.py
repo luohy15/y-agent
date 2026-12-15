@@ -59,6 +59,10 @@ _RESULT_ERROR_MESSAGES = {
 class MacCookieQueueError(RuntimeError):
     """A clean, user-readable Mac cookie queue failure."""
 
+    def __init__(self, message: str, *, code: str | None = None):
+        super().__init__(message)
+        self.code = code or 'extract_failed'
+
 
 def _utc_iso(timestamp: float) -> str:
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(timestamp))
@@ -86,10 +90,12 @@ def _run_ssh(
     except subprocess.TimeoutExpired as exc:
         raise MacCookieQueueError(
             'mac_unavailable: ssh mac timed out while contacting the cookie watcher',
+            code='mac_unavailable',
         ) from exc
     except OSError as exc:
         raise MacCookieQueueError(
             'mac_unavailable: ssh mac could not be started',
+            code='mac_unavailable',
         ) from exc
 
 
@@ -127,16 +133,19 @@ def _check_heartbeat(
         raise MacCookieQueueError(
             'mac_unavailable: Mac cookie watcher heartbeat unavailable; '
             'ensure the Mac is awake and the LaunchAgent is loaded',
+            code='mac_unavailable',
         )
     updated = _heartbeat_timestamp(proc.stdout)
     if updated is None:
         raise MacCookieQueueError(
             'mac_unavailable: Mac cookie watcher heartbeat is unreadable',
+            code='mac_unavailable',
         )
     age = time.time() - updated
     if age > max_age:
         raise MacCookieQueueError(
             f'mac_unavailable: Mac cookie watcher heartbeat is stale ({int(age)}s old)',
+            code='mac_unavailable',
         )
 
 
@@ -158,6 +167,7 @@ def _deliver_request(
     if proc.returncode != 0:
         raise MacCookieQueueError(
             'mac_unavailable: could not deliver the cookie request to Mac',
+            code='mac_unavailable',
         )
 
 
@@ -184,10 +194,13 @@ def _cleanup(request_id: str, *, target: str, queue_root: str) -> None:
 def _result_error(request_id: str, error_code: object) -> MacCookieQueueError:
     code = error_code if isinstance(error_code, str) else 'extract_failed'
     message = _RESULT_ERROR_MESSAGES.get(code, _RESULT_ERROR_MESSAGES['extract_failed'])
-    return MacCookieQueueError(f'{message} [request {request_id[:8]}]')
+    return MacCookieQueueError(
+        f'{message} [request {request_id[:8]}]',
+        code=code,
+    )
 
 
-def _validate_result(payload: object, *, request_id: str) -> list[dict]:
+def _validate_result(payload: object, *, request_id: str) -> tuple[list[dict], float | None]:
     if not isinstance(payload, dict):
         raise _result_error(request_id, 'extract_failed')
     if payload.get('request_id') != request_id:
@@ -218,13 +231,20 @@ def _validate_result(payload: object, *, request_id: str) -> list[dict]:
     size = len(json.dumps(cleaned, ensure_ascii=False).encode('utf-8'))
     if size > BILIBILI_COOKIE_MAX_BYTES or size > BILIBILI_COOKIE_HARD_LIMIT:
         raise _result_error(request_id, 'cookie_too_large')
+    earliest_raw = payload.get('earliest_expiry_unix')
+    if earliest_raw is not None:
+        if isinstance(earliest_raw, bool) or not isinstance(earliest_raw, (int, float)):
+            raise _result_error(request_id, 'extract_failed')
+        earliest_expiry_unix: float | None = float(earliest_raw)
+    else:
+        earliest_expiry_unix = None
     try:
-        return validate_bilibili_cookies(cleaned)
+        return validate_bilibili_cookies(cleaned), earliest_expiry_unix
     except BilibiliCookieError as exc:
         raise _result_error(request_id, exc.code) from exc
 
 
-def fetch_bilibili_cookies(
+def fetch_bilibili_cookies_with_meta(
     *,
     target: str = SSH_TARGET,
     queue_root: str = QUEUE_ROOT,
@@ -232,12 +252,15 @@ def fetch_bilibili_cookies(
     heartbeat_max_age: float = HEARTBEAT_MAX_AGE_SECONDS,
     poll_interval: float = POLL_INTERVAL_SECONDS,
     request_ttl: int = REQUEST_TTL_SECONDS,
-) -> list[dict]:
-    """Request `.bilibili.com` cookies from the Mac watcher and return them in memory."""
+) -> tuple[list[dict], float | None]:
+    """Request `.bilibili.com` cookies and their earliest Chrome expiry from the Mac."""
     _check_heartbeat(target=target, queue_root=queue_root, max_age=heartbeat_max_age)
     request_id = secrets.token_hex(16)
     if not REQUEST_ID_RE.match(request_id):
-        raise MacCookieQueueError('extract_failed: could not generate a cookie request id')
+        raise MacCookieQueueError(
+            'extract_failed: could not generate a cookie request id',
+            code='extract_failed',
+        )
     now = time.time()
     request = {
         'version': 1,
@@ -274,11 +297,34 @@ def fetch_bilibili_cookies(
             if proc.returncode not in (0, 1):
                 raise MacCookieQueueError(
                     'mac_unavailable: could not read the cookie result from Mac',
+                    code='mac_unavailable',
                 )
             if time.monotonic() >= deadline:
                 raise MacCookieQueueError(
                     f'timeout: Mac cookie request timed out after {int(wait_timeout)}s',
+                    code='timeout',
                 )
             time.sleep(max(0.0, min(poll_interval, deadline - time.monotonic())))
     finally:
         _cleanup(request_id, target=target, queue_root=queue_root)
+
+
+def fetch_bilibili_cookies(
+    *,
+    target: str = SSH_TARGET,
+    queue_root: str = QUEUE_ROOT,
+    wait_timeout: float = WAIT_TIMEOUT_SECONDS,
+    heartbeat_max_age: float = HEARTBEAT_MAX_AGE_SECONDS,
+    poll_interval: float = POLL_INTERVAL_SECONDS,
+    request_ttl: int = REQUEST_TTL_SECONDS,
+) -> list[dict]:
+    """Request `.bilibili.com` cookies from the Mac watcher and return them in memory."""
+    cookies, _earliest = fetch_bilibili_cookies_with_meta(
+        target=target,
+        queue_root=queue_root,
+        wait_timeout=wait_timeout,
+        heartbeat_max_age=heartbeat_max_age,
+        poll_interval=poll_interval,
+        request_ttl=request_ttl,
+    )
+    return cookies

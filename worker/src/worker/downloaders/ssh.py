@@ -8,7 +8,7 @@ from loguru import logger
 from agent.config import resolve_vm_config
 from agent.vm_command import execute_vm_command
 
-BILIBILI_FETCH_MIN_TIMEOUT = 150
+BILIBILI_FETCH_MIN_TIMEOUT = 270
 
 
 def _is_bilibili_url(url: str) -> bool:
