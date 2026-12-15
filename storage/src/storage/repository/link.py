@@ -51,9 +51,9 @@ FEED_ATTENTION_STALE_DAYS = 14
 DAY_MS = 86400 * 1000
 
 
-def visit_key(user_id: int, url_bidx: Optional[str], url: str) -> Tuple[int, str]:
-    """Same-owner + same-URL key: blind index when encrypted, else plaintext URL."""
-    return (user_id, url_bidx if url_bidx is not None else url)
+def visit_key(user_id: int, link_id: int) -> Tuple[int, int]:
+    """Same-owner + same-link key: five-minute bursts collapse per link."""
+    return (user_id, link_id)
 
 
 def select_new_visits(
@@ -61,9 +61,9 @@ def select_new_visits(
     existing: Optional[dict] = None,
     window_ms: int = REPEAT_WINDOW_MS,
 ) -> List[dict]:
-    """Keep the earliest visit of each same-user/same-URL burst.
+    """Keep the earliest visit of each same-user/same-link burst.
 
-    `visits` items carry user_id, url_bidx (optional), url and timestamp.
+    `visits` items carry user_id, link_id and timestamp.
     `existing` maps a visit_key to stored timestamps. A visit is skipped when it
     is within `window_ms` of a stored timestamp or of the previous visit in its
     burst; input order is ignored (each key sorts by timestamp).
@@ -71,7 +71,7 @@ def select_new_visits(
     existing_map = existing or {}
     grouped: dict = {}
     for index, item in enumerate(visits):
-        key = visit_key(item["user_id"], item.get("url_bidx"), item["url"])
+        key = visit_key(item["user_id"], item["link_id"])
         grouped.setdefault(key, []).append((item["timestamp"], index, item))
     selected: List[dict] = []
     for key in sorted(grouped):
@@ -1023,7 +1023,6 @@ def _existing_visits_in_window(
     session,
     user_id: int,
     link_id: int,
-    url: str,
     timestamp: int,
     window_ms: int = REPEAT_WINDOW_MS,
 ) -> List[LinkActivityEntity]:
@@ -1034,25 +1033,18 @@ def _existing_visits_in_window(
             LinkActivityEntity.link_id == link_id,
             LinkActivityEntity.timestamp > timestamp - window_ms,
             LinkActivityEntity.timestamp < timestamp + window_ms,
-            match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url),
         )
         .order_by(LinkActivityEntity.timestamp.asc(), LinkActivityEntity.id.asc())
         .all()
     )
 
 
-def _visit_token(session, user_id: int, url: str) -> Optional[str]:
-    from storage.crypto.tenant import blind_for_user
-    return blind_for_user(session, user_id, "url", url)
-
-
-def _skip_repeat_visit(session, user_id: int, url: str, timestamp: int, existing_rows) -> bool:
-    """True when this visit falls inside an existing five-minute burst."""
+def _skip_repeat_visit(user_id: int, link_id: int, timestamp: int, existing_rows) -> bool:
+    """True when this visit falls inside an existing five-minute link burst."""
     if not existing_rows:
         return False
-    token = _visit_token(session, user_id, url)
-    visit = {"user_id": user_id, "url_bidx": token, "url": url, "timestamp": timestamp}
-    existing = {visit_key(user_id, token, url): [row.timestamp for row in existing_rows]}
+    visit = {"user_id": user_id, "link_id": link_id, "timestamp": timestamp}
+    existing = {visit_key(user_id, link_id): [row.timestamp for row in existing_rows]}
     return not select_new_visits([visit], existing)
 
 
@@ -1063,14 +1055,14 @@ def save_link(
     timestamp: int,
     published_at: Optional[int] = None,
 ) -> LinkActivity:
-    """Record a link visit, skipping repeats of the same URL within five minutes.
+    """Record a link visit, skipping repeats of the same link within five minutes.
 
     The earliest visit of a burst is kept; a skipped visit returns the kept row.
     """
     with get_db() as session:
         link = _upsert_link(session, url, title, published_at=published_at, user_id=user_id)
-        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
-        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, timestamp)
+        if _skip_repeat_visit(user_id, link.id, timestamp, existing_rows):
             return _row_to_dto(existing_rows[0], link)
         activity = LinkActivityEntity(
             user_id=user_id,
@@ -1148,7 +1140,7 @@ def save_link_rss(
     RSS row for the same link is reused and keeps its source_feed_id. Alias URL rewrite updates this owner's rss activities on the
     link. `thread_id` / `post_order` are written when provided (X ingest and its
     backfill), overwriting older NULL or stale values. The bool indicates whether
-    a new activity row was created; a same-URL visit within five minutes is
+    a new activity row was created; a same-link visit within five minutes is
     skipped and returns the kept row with False.
     """
     with get_db() as session:
@@ -1184,8 +1176,8 @@ def save_link_rss(
         if existing:
             session.flush()
             return _row_to_dto(existing, link), False
-        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
-        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, timestamp)
+        if _skip_repeat_visit(user_id, link.id, timestamp, existing_rows):
             session.flush()
             return _row_to_dto(existing_rows[0], link), False
         activity = LinkActivityEntity(
@@ -1213,13 +1205,13 @@ def save_link_fetch(
 
     Upserts the LinkEntity then appends a LinkActivityEntity with
     `source='fetch'` (activity-level only: link-level `source` drives RSS
-    auto-download and is deliberately left untouched). A repeat of the same URL
+    auto-download and is deliberately left untouched). A repeat of the same link
     within five minutes is skipped and the kept row returned.
     """
     with get_db() as session:
         link = _upsert_link(session, url, title, published_at=None, user_id=user_id)
-        existing_rows = _existing_visits_in_window(session, user_id, link.id, url, timestamp)
-        if _skip_repeat_visit(session, user_id, url, timestamp, existing_rows):
+        existing_rows = _existing_visits_in_window(session, user_id, link.id, timestamp)
+        if _skip_repeat_visit(user_id, link.id, timestamp, existing_rows):
             return _row_to_dto(existing_rows[0], link)
         activity = LinkActivityEntity(
             user_id=user_id,
@@ -1283,8 +1275,8 @@ def _mint_free_link_ids(n: int, taken_among: Callable[[List[str]], Set[str]]) ->
 def save_links_batch(user_id: int, links: List[dict]) -> int:
     """Batch upsert links and insert activities. Returns count of activities created.
 
-    Same-URL visits within five minutes are skipped, keeping the earliest visit
-    per burst (input order is ignored; each URL is sorted by timestamp). New
+    Same-link visits within five minutes are skipped, keeping the earliest visit
+    per burst (input order is ignored; each link is sorted by timestamp). New
     `link_id`s are minted against the ids already stored, so a batch no longer
     dies on `link_link_id_key`. A unique violation that still slips through (for
     example a concurrent writer) retries the whole batch once with fresh ids;
@@ -1379,7 +1371,7 @@ def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
                 link_by_base_url[base_url] = entity
         session.flush()  # get IDs for new links
 
-        # 5. Bulk insert new activities (dedup by timestamp + five-minute URL burst)
+        # 5. Bulk insert new activities (dedup by timestamp + five-minute link burst)
         count = 0
         seen_ts: Set[int] = set()
         new_items: List[dict] = []
@@ -1395,8 +1387,7 @@ def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
             min_ts = min(item['timestamp'] for item in new_items)
             max_ts = max(item['timestamp'] for item in new_items)
             rows = session.query(
-                LinkActivityEntity.url,
-                LinkActivityEntity.url_bidx,
+                LinkActivityEntity.link_id,
                 LinkActivityEntity.timestamp,
             ).filter(
                 LinkActivityEntity.user_id == user_id,
@@ -1404,19 +1395,15 @@ def _save_links_batch_once(user_id: int, links: List[dict]) -> int:
                 LinkActivityEntity.timestamp >= min_ts - REPEAT_WINDOW_MS,
                 LinkActivityEntity.timestamp <= max_ts + REPEAT_WINDOW_MS,
             ).all()
-            for row_url, row_bidx, row_ts in rows:
-                key = visit_key(user_id, row_bidx, row_url)
+            for row_link_id, row_ts in rows:
+                key = visit_key(user_id, row_link_id)
                 existing_window.setdefault(key, []).append(row_ts)
-        token_cache: dict = {}
         visits = []
         for item in new_items:
-            url = item['url']
-            if url not in token_cache:
-                token_cache[url] = _visit_token(session, user_id, url)
+            link_entity = link_by_base_url[item['_base_url']]
             visits.append({
                 "user_id": user_id,
-                "url_bidx": token_cache[url],
-                "url": url,
+                "link_id": link_entity.id,
                 "timestamp": item['timestamp'],
                 "_item": item,
             })
