@@ -549,7 +549,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   segment, and Fireworks'
   `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
   path ids, matched by full id or trailing slug, merge into
-  `deepseek/deepseek-v4.1-flash-1017`), so one model is
+  `deepseek/deepseek-v4.1-flash-1017`; todo 4785 adds the 1214 Fireworks
+  `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1214[-ultrafast]`
+  path ids and slugs into `deepseek/deepseek-v4.1-flash-1214`, with a
+  provisional Fireworks price), so one model is
   one row; stored
   historical rows are never rewritten. The five-minute worker sync, `y usage
   sync`, and the authenticated background API sync share one service; `y usage

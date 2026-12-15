@@ -69,6 +69,9 @@ PROVIDER_MODEL_ALIASES = {
     # identity (todo 4727).
     "deepseek-v4p1-flash-1017-ultrafast": "deepseek/deepseek-v4.1-flash-1017",
     "deepseek-v4p1-flash-1017": "deepseek/deepseek-v4.1-flash-1017",
+    # Fireworks serves the 1214 refresh under the same path slugs (todo 4785).
+    "deepseek-v4p1-flash-1214-ultrafast": "deepseek/deepseek-v4.1-flash-1214",
+    "deepseek-v4p1-flash-1214": "deepseek/deepseek-v4.1-flash-1214",
 }
 
 # Fireworks addresses a model by path (`accounts/fireworks/routers/<slug>`,
@@ -106,6 +109,13 @@ PROVIDER_PRICES = {
     ("fireworks", "deepseek-v4.1-flash-1017"): {
         "prompt": 1.20e-6, "completion": 4.80e-6,
         "cache_read": 0.024e-6, "cache_write": 1.20e-6,
+    },
+    # Fireworks has not published 1214 Ultra-fast pricing yet; provisional
+    # values are half the 1017 Ultra-fast rate (todo 4785), to be corrected
+    # against the first Fireworks bill.
+    ("fireworks", "deepseek-v4.1-flash-1214"): {
+        "prompt": 0.60e-6, "completion": 2.40e-6,
+        "cache_read": 0.012e-6, "cache_write": 0.60e-6,
     },
 }
 

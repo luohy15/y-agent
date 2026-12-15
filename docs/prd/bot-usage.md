@@ -935,7 +935,9 @@ later delivery.
   Fireworks' `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1017[-ultrafast]`
   path ids and the prefix-truncated spellings past writes kept, are the same
   weights as `deepseek/deepseek-v4.1-flash-1017`, matched case-insensitively;
-  a Fireworks path is resolved by its trailing slug),
+  a Fireworks path is resolved by its trailing slug; todo 4785 adds the 1214
+  refresh's Fireworks `accounts/fireworks/{routers,models}/deepseek-v4p1-flash-1214[-ultrafast]`
+  path ids and slugs, which map to `deepseek/deepseek-v4.1-flash-1214`),
   resolve the dated `canonical_slug` through the catalog map, then drop the
   vendor segment. `:batch` / `:tee` are
   variant identities and keep their suffix; `*`, `unknown`, an id without `/`
@@ -950,8 +952,14 @@ later delivery.
   recorded id, or the same id with a routing suffix, prices at the same
   prefixed catalog entry; an ambiguous suffix is unresolved. An unresolved
   model, or a subscription turn with no per-token price (agy), stores
-  `cost_usd NULL` with `cost_basis='unknown'`; never a fabricated zero. The
-  cost vocabulary is `real` / `estimated` / `unknown`.
+  `cost_usd NULL` with `cost_basis='unknown'`; never a fabricated zero. A
+  routed provider is priced from the static `PROVIDER_PRICES` table before the
+  catalog, because the catalog lists the list price, not the provider's
+  fast-tier price: Baseten and Fireworks `deepseek-v4.1-flash-1017` keep their
+  measured rates, and Fireworks `deepseek-v4.1-flash-1214` carries a
+  provisional estimate (half the 1017 Ultra-fast rate, todo 4785) until its
+  first bill is reconciled. The cost vocabulary is `real` / `estimated` /
+  `unknown`.
 - **Merged window grain.** One `model_usage_window` row per
   `(user_id, grain, window_start, source, model)`; `grain` is `hour` or `day`
   and `window_start` is a timestamptz holding the local bucket start in UTC, so
