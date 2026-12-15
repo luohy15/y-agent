@@ -282,23 +282,30 @@ not React hook structure or a particular debounce implementation.
   remain required; browser-driven UI verification remains for the user unless
   explicitly requested.
 
-## Reveal from chat
+## Reveal from chat and todo artifacts
 
 Clicking a directory path in an authenticated chat asks the host to show that
-directory in the left Files tree. The chat module sends `file.reveal` with
-`{path}`. The host publishes `reveal: {path, nonce}` on the existing `file`
-artifact intent, keeping the current left/right location and giving every call
-a new nonce, then switches the left sidebar to Files and opens it. Desktop
-opens the desktop sidebar. Narrow viewports close the activity-bar drawer and
-open the sidebar. The command never changes activity-bar pins. If the Files
-artifact is not mounted, it does nothing.
+directory in the left Files tree. The todo artifact list asks for the right
+Files panel instead (todo 4787, browser contract v44). Callers send
+`file.reveal` with `{path, location?, workDir?}`; `location` defaults to `left`.
+
+The host publishes `reveal: {path, nonce, location}` on the existing `file`
+artifact intent, keeping the location contexts it is not updating and giving
+every call a new nonce. A `left` reveal switches the left sidebar to Files and
+opens it: desktop opens the desktop sidebar, and narrow viewports close the
+activity-bar drawer and open the sidebar. A `right` reveal first retargets the
+right Files context's `workDir` to the payload's `workDir` root when one is
+provided, then switches the right sidebar to the Files panel (`artifact:file`),
+expands it, and opens the mobile right drawer on narrow viewports. It never
+changes the left panel or activity-bar pins. If the Files artifact is not
+mounted, the command does nothing.
 
 Whether the path is a directory, and how ancestors expand, stay with the File
-panel. This reveal is a one-shot intent, not a second expansion authority and
-not part of the persisted tree snapshot. Public and snapshot viewers do not
-receive a file-reference resolver, so they gain no filesystem access. A chat
-whose VM is not the default still reveals against the left panel's default-VM
-root.
+panel, which consumes only the reveal for its own location. This reveal is a
+one-shot intent, not a second expansion authority and not part of the persisted
+tree snapshot. Public and snapshot viewers do not receive a file-reference
+resolver, so they gain no filesystem access. A chat whose VM is not the default
+still reveals against the left panel's default-VM root.
 
 ## Out of Scope
 

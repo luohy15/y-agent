@@ -1305,13 +1305,22 @@ export default function App() {
       }));
       openHostWorkspaceTab(parsed.key);
     });
-    // Plan 3906 H1: reveal a directory in the left Files tree. Pins stay
-    // untouched. No Files artifact means the command is a no-op.
+    // Plan 3906 H1: reveal a directory in the left Files tree; todo 4787 adds
+    // the right Files panel (with its own workDir root) for todo artifacts.
+    // Pins stay untouched. No Files artifact means the command is a no-op.
     const unregisterFileReveal = registerHostCommand("file.reveal", (payload) => {
       const parsed = fileRevealPayload(payload);
       if (!parsed) return;
       if (!uiArtifactBySlug.has("file")) return;
-      publishFileReveal(parsed.path);
+      publishFileReveal(parsed.path, parsed.location, parsed.workDir);
+      if (parsed.location === "right") {
+        setRightPanel("artifact:file");
+        setRightPanelCollapsed(false);
+        if (window.innerWidth < 768) {
+          applySurface({ type: "open", surface: "right" });
+        }
+        return;
+      }
       setSidebarPanel("artifact:file");
       if (window.innerWidth < 768) {
         applySurface({ type: "open", surface: "left" });

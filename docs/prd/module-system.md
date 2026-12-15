@@ -1781,7 +1781,18 @@ fences now render as ordinary code blocks. A module that still passes
 `chat.openArtifact`, and `runHostCommand` treats an unregistered name as a
 silent no-op. Removing the prop is cleanup, not a load-time requirement, so no
 `min_host_version` bump is implied; a module that imports the removed names
-must publish after host v43. Browser contract **v16 → v17** (todo 3674) added
+must publish after host v43. Browser contract **v43 → v44** (todo 4787)
+extends the existing `file.reveal` host command (`{ path, location?, workDir? }`,
+with no new `@y/host` export). `location` defaults to `left` and keeps the
+existing left Files-tree behavior; `location: "right"` retargets the right Files
+context's `workDir` to the optional `workDir` root, switches the right sidebar
+to the Files panel and expands it (opening the mobile right drawer on narrow
+viewports), leaving the left panel and activity-bar pins untouched. The
+published `file` intent carries `reveal.location` so a Files panel consumes only
+the reveal for its own location. A module that sends either optional field sets
+`min_host_version: 44`; an older host ignores the extra fields and treats the
+payload as a left reveal. Host deployment precedes publication. Browser contract
+**v16 → v17** (todo 3674) added
 `useTabRefresh(handler, { title })`, a per-module registration for the
 centre-tab refresh control. **v17 → v18** (same todo) supersedes it: tab refresh
 is now generic host logic that every module detail tab gets unconditionally, so

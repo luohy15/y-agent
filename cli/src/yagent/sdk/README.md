@@ -123,6 +123,14 @@ module that still passes `onOpenArtifact` or imports the removed names must
 publish after host v43 and drop them in the same version; retyping the props
 merely removes dead calls, since an unregistered `chat.openArtifact` command is
 a silent no-op.
+Contract v44 (todo 4787) extends the existing `file.reveal` host command with
+optional `location` (`"left"` default, or `"right"`) and `workDir` fields. A
+right reveal retargets the right Files context's workDir to that root, switches
+the right sidebar to the Files panel and opens it (the mobile right drawer on
+narrow viewports); a left reveal keeps its existing left-tree behavior. No new
+`@y/host` export is added. A module that sends either optional field sets
+`min_host_version: 44`; an older host ignores the extra fields and treats the
+reveal as left. Deploy host v44 before publishing such a module version.
 See `docs/prd/module-system.md`, *The `shell`
 surface and the renderer seam*, before bundling anything heavy into a module.
 

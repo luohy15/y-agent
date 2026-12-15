@@ -20,12 +20,16 @@ export interface FileLocationContext {
  * (modules/note convention): the host republishes with a fresh value when the
  * right activity rail wants a list refresh. Every publish below reads and
  * re-sends the halves it isn't updating. */
-/** One-shot "scroll the left Files tree to this path" signal. `nonce` rises on
- * every publish so a repeated click is distinct from a retained intent. Not
- * persisted; a later context or list-refresh publish keeps the same value. */
+export type FileRevealLocation = "left" | "right";
+
+/** One-shot "scroll a Files tree to this path" signal. `nonce` rises on every
+ * publish so a repeated click is distinct from a retained intent. `location`
+ * selects the panel that consumes it (missing means left for older hosts).
+ * Not persisted; a later context or list-refresh publish keeps the same value. */
 export interface FileRevealIntent {
   path: string;
   nonce: number;
+  location?: FileRevealLocation;
 }
 
 export interface FileArtifactIntent {
@@ -85,23 +89,45 @@ export function publishFileRefresh(): void {
   publish();
 }
 
-/** Host -> file artifact directory reveal. Keeps left/right and the list
- * refresh nonce. The reveal nonce is strictly increasing so two clicks in
- * the same millisecond still count as two reveals. */
-export function publishFileReveal(path: string): void {
+/** Host -> file artifact directory reveal. Keeps the list refresh nonce. The
+ * reveal nonce is strictly increasing so two clicks in the same millisecond
+ * still count as two reveals. A right reveal may carry a workDir root (todo
+ * 4787): retarget the right location's context before publishing so a todo
+ * artifact path under the workspace resolves against its own root. */
+export function publishFileReveal(
+  path: string,
+  location: FileRevealLocation = "left",
+  workDir?: string | null,
+): void {
+  if (location === "right" && typeof workDir === "string" && workDir.length > 0) {
+    lastRight = { ...lastRight, workDir };
+  }
   const now = Date.now();
   const prev = lastReveal?.nonce ?? 0;
-  lastReveal = { path, nonce: now > prev ? now : prev + 1 };
+  lastReveal = { path, location, nonce: now > prev ? now : prev + 1 };
   publish();
 }
 
-/** Parse `{ path }` from a `file.reveal` host-command payload; `undefined`
- * means malformed (missing/non-string `path`). */
-export function fileRevealPayload(payload: unknown): { path: string } | undefined {
+/** Parse `{ path, location?, workDir? }` from a `file.reveal` host-command
+ * payload; `undefined` means malformed (missing/non-string `path`, or an
+ * unknown `location`). `location` defaults to `left`; non-string `workDir`
+ * normalizes to null. */
+export function fileRevealPayload(
+  payload: unknown,
+): { path: string; location: FileRevealLocation; workDir: string | null } | undefined {
   if (!payload || typeof payload !== "object") return undefined;
-  const { path } = payload as { path?: unknown };
+  const { path, location, workDir } = payload as {
+    path?: unknown;
+    location?: unknown;
+    workDir?: unknown;
+  };
   if (typeof path !== "string") return undefined;
-  return { path };
+  if (location !== undefined && location !== "left" && location !== "right") return undefined;
+  return {
+    path,
+    location: location ?? "left",
+    workDir: typeof workDir === "string" ? workDir : null,
+  };
 }
 
 /** Parse `{ path, vmName?, workDir?, line? }` from a `file.open` host-command

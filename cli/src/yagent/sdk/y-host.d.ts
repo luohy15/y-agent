@@ -404,7 +404,10 @@ declare module "@y/host" {
   /**
    * Ask the host to run a named command. Known names include:
    * `todo.open`, `todo.openTrace`, `chat.open`, `chat.setTraceFilter`,
-   * `file.open`, `link.open` (`{ activityId, contentKey? }`),
+   * `file.open`, `file.reveal` (`{ path, location?, workDir? }`, contract v44;
+   * `location` defaults to `left`, and `right` retargets the right Files
+   * context to `workDir` before switching and opening the right Files panel),
+   * `link.open` (`{ activityId, contentKey? }`),
    * `calendar.focusDate` (`{ date }`), `trace.clearRoute` (replace `/trace/:id`),
    * `module.openView` (`{ slug }`, contract v24). `module.openView` opens that
    * module's full view from the caller's module list. It does not change the
