@@ -6,6 +6,7 @@ import { useEffect } from "react";
 import { setArtifactIntent } from "../host/intents";
 import { parseLinkTab } from "./linkTab";
 import { isSharedItemTabKey } from "./sharedItemTabs";
+import { parseTodoTab } from "./todoTab";
 
 export interface FileLocationContext {
   vmName: string | null;
@@ -171,6 +172,9 @@ export function isHostWorkspaceTab(path: string): boolean {
   // A per-link record tab (`link:<link_id>`, todo 4774) is host-special, not an
   // ordinary file: its key carries a link id, never a path.
   if (parseLinkTab(path)) return true;
+  // A per-todo record tab (`todo:<id>`, todo 4816) is host-special, not an
+  // ordinary file: its key carries a todo id, never a path.
+  if (parseTodoTab(path)) return true;
   // Ordinary host tab ids are JSON.stringify([vm, workDir, path]).
   if (path.startsWith("[")) return false;
   // Authenticated `trace.md` is retired (todo 3179 H3), and so are the

@@ -7,7 +7,8 @@ import { openCalendarFocusDate } from "./calendarNavigate";
 import { openEmailThread } from "./emailNavigate";
 import { openEntity } from "./entityNavigate";
 import { openLink, openLinkList } from "./linkNavigate";
-import { openTodoDetail } from "./todoDetailNavigate";
+import { parseTodoTab, todoTabKey } from "./todoTab";
+import { openTodoTab } from "./todoDetailNavigate";
 import { latchModuleOpenRecord, resolveTagOpenRecord, type ModuleCatalogRow } from "./moduleOpenRecord";
 
 export interface TagResultItem {
@@ -19,7 +20,7 @@ export interface OpenTodoDeps {
   setChatListTraceId: (id: string | null) => void;
   setSelectedChatId: (id: string | null) => void;
   setChatHide: (hide: boolean) => void;
-  handleOpenFile: (path: string) => void;
+  handlePreviewFile: (path: string) => void;
   /** Todo row-body re-open (todo 3715): the chat selected when the lookup
    * resolves, and the reload request used when it resolved to that same chat.
    * Both optional; without them a same-chat resolve is a plain no-op select. */
@@ -32,13 +33,15 @@ export interface OpenTodoDeps {
 let openTodoSeq = 0;
 
 // Shared by the Todo artifact's host command and tag-module navigation: filter
-// the chat list by the todo, then either land on its latest chat or open the
-// Todo module's in-place detail (`ui:todo`). When the latest chat is already
-// the selected one, a caller-supplied `requestChatRefresh` reloads it instead.
-export function openTodo(todoId: string, deps: OpenTodoDeps): void {
+// the chat list by the todo, then either land on its latest chat or open its
+// `todo:<id>` record tab. When the latest chat is already the selected one, a
+// caller-supplied `requestChatRefresh` reloads it instead.
+export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
+  const id = parseTodoTab(todoTabKey(todoId));
+  if (!id) return false;
   const seq = ++openTodoSeq;
-  deps.setChatListTraceId(todoId);
-  authFetch(`${API}/api/trace/latest_chat?trace_id=${encodeURIComponent(todoId)}`)
+  deps.setChatListTraceId(id);
+  authFetch(`${API}/api/trace/latest_chat?trace_id=${encodeURIComponent(id)}`)
     .then((r) => r.json())
     .then((d) => {
       if (seq !== openTodoSeq) return;
@@ -47,13 +50,15 @@ export function openTodo(todoId: string, deps: OpenTodoDeps): void {
         else deps.setSelectedChatId(d.chat_id);
         deps.setChatHide(false);
       }
-      else openTodoDetail(todoId, deps.handleOpenFile);
+      // The trace filter was already set above; only open the record tab.
+      else openTodoTab(id, { handlePreviewFile: deps.handlePreviewFile });
     })
     .catch(() => {});
+  return true;
 }
 
 export interface TagNavigateDeps extends OpenTodoDeps {
-  handlePreviewFile: (path: string) => void;
+  handleOpenFile: (path: string) => void;
   defaultWorkDir?: string | null;
   setSidebarPanel: (panel: SidebarPanel) => void;
   /** Current authorized catalog. Absent means module types stay a no-op. */

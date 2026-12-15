@@ -394,6 +394,17 @@ export function remapTabHistory(history: TabHistoryMap, idMap: Map<string, strin
   return changed ? next : history;
 }
 
+/** Whether closing or replacing `path` would discard unsaved edits from either
+ * the host file-dirty map or its per-tab refresh/dirty registry (todo 4816). */
+export function tabHasUnsavedChanges(
+  path: string | null | undefined,
+  fileDirty: Readonly<Record<string, boolean>>,
+  registryDirty: (path: string) => boolean,
+): boolean {
+  if (!path) return false;
+  return !!fileDirty[path] || registryDirty(path);
+}
+
 export function closeWorkspaceTabKey(state: HostWorkspaceSnapshot, key: string): HostWorkspaceSnapshot {
   const index = state.openTabs.indexOf(key);
   const openTabs = state.openTabs.filter((tab) => tab !== key);

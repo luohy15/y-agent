@@ -721,6 +721,44 @@ as `detailContext`, which a module prefers over its own latched intent. Record
 tabs are dropped with the usual dead-tab fallback when the `link` module is
 disabled or unpublished.
 
+### Todo record tabs
+
+Todo 4816 opens one workspace tab per todo detail instead of replacing `ui:todo`
+with an in-place selection. `ui:todo` stays the overview (kanban, Load, table,
+Shared, Public). A todo detail is a host-owned workspace record tab keyed
+`todo:<id>`, whose label and tooltip are `#<id>` (no title metadata table). It
+reuses the file/link record-tab preview and pin mechanism: the preview opener
+(`handlePreviewFile`) takes over the italic preview slot on a single click,
+opening an already-open or previewing tab only activates it, and double-clicking
+the preview pins it so several detail tabs can coexist. `openTabs`, `preview` and
+`active` persist through the `fileWorkspace` preference and localStorage cache,
+and closing one record tab removes only that key.
+
+`todo:<id>` is classified as a host-special workspace tab, never an ordinary
+file path, so restore/serialization keep it and malformed `todo:` keys are
+dropped. `FileViewer` mounts the Todo module's `detail` surface using the
+existing `detailContext` channel (contract v8; no new `@y/host` export or
+contract bump) with `{ todoId, active }`, plus a per-tab refresh registry and
+remount nonce so each tab's `ArtifactMount`, `TraceView`, refresh and dirty
+state stay isolated. The module's detail surface reads `useDetailContext`:
+with a `todoId` it renders a single `TodoTraceDetail` (no navigation-away
+action), and without a context it renders the overview. A record tab whose
+module is disabled or unpublished drops with the usual dead-tab fallback, and
+a loaded mount shows the module-unavailable message.
+
+All authenticated entry points converge on the record tab: `todo.openTrace`,
+`chat.openTrace`, `/trace/:id`, the header trace chip, and the `todo.open`
+fallback when a todo has no chat. `todo.open` keeps its latest-chat-first
+behavior (todo 4279) and row/card clicks are unchanged; opening a detail keeps
+the former `chat.setTraceFilter` side effect through host
+`setChatListTraceId`. Invalid or empty payloads open nothing. The old `ui:todo`
+detail intent and consumed-nonce path retires, and a persisted legacy
+`viewSelection:todo.todoId` migrates once on overview mount into a
+`todo.openTrace` record tab while preserving `sharedShareId` for Shared.
+Deployment order is the y-agent host first (routing, classification and
+`detailContext`), then `y module publish todo` with the previous version as the
+rollback target.
+
 ### Unified link list and RSS retirement
 
 Todo 4797 merges the standalone `rss` module into `link` (browser contract

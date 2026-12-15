@@ -34,6 +34,7 @@ import {
   writeStoredLinkTabMeta,
   type LinkTabMeta,
 } from "./utils/linkTab";
+import { parseTodoTab, todoTabLabel } from "./utils/todoTab";
 import type { PaletteTabMeta } from "./utils/paletteEntries";
 import { runModuleOpenRecord, type ModuleCatalogRow } from "./utils/moduleOpenRecord";
 import {
@@ -94,6 +95,7 @@ import {
   removeOrdinaryTabs,
   restoreHostWorkspace,
   stepTabHistory,
+  tabHasUnsavedChanges,
   writeHostWorkspaceOwner,
   type FocusRequest,
   type OrdinaryFileTab,
@@ -360,6 +362,12 @@ export default function App() {
   const [activeFile, setActiveFile] = useState<string | null>(() => initialWorkspace.active);
   const [previewFile, setPreviewFile] = useState<string | null>(() => initialWorkspace.preview);
   const [fileTabs, setFileTabs] = useState<Record<string, OrdinaryFileTab>>(() => initialWorkspace.files);
+  // One per-tab refresh/dirty registry owner for the centre workspace (todo 3674,
+  // lifted here by todo 4816 so close/preview-replace can consult a module tab's
+  // `useTabDirty` state before discarding it). FileViewer renders from this
+  // instance; the public viewer keeps its own fallback.
+  const fileTabRefreshChrome = useTabRefreshChrome(openFiles);
+  const fileTabRegistryFor = fileTabRefreshChrome.registryFor;
   // Per-link record-tab metadata (todo 4774): tab label (title), URL for the
   // ctrl+P index, and the ids the Link module detail mounts with.
   const [linkTabMeta, setLinkTabMeta] = useState<Record<string, LinkTabMeta>>(() =>
@@ -375,12 +383,16 @@ export default function App() {
     const out: Record<string, PaletteTabMeta> = {};
     for (const key of openFiles) {
       const id = parseLinkTab(key);
-      if (!id) continue;
-      const meta = linkTabMeta[key];
-      out[key] = {
-        label: linkTabLabel(id, meta?.title, siblings),
-        keywords: [id, meta?.url ?? ""].filter(Boolean),
-      };
+      if (id) {
+        const meta = linkTabMeta[key];
+        out[key] = {
+          label: linkTabLabel(id, meta?.title, siblings),
+          keywords: [id, meta?.url ?? ""].filter(Boolean),
+        };
+        continue;
+      }
+      const todoId = parseTodoTab(key);
+      if (todoId) out[key] = { label: todoTabLabel(todoId), keywords: [todoId] };
     }
     return out;
   }, [openFiles, linkTabMeta]);
@@ -418,6 +430,15 @@ export default function App() {
   const [fileDirty, setFileDirty] = useState<Record<string, boolean>>({});
   const fileDirtyRef = useRef(fileDirty);
   fileDirtyRef.current = fileDirty;
+  // Unsaved edits can live in the host `file.dirty` map (ordinary editors) or
+  // in the tab's own `TabRefreshRegistry` (module details via `useTabDirty`).
+  // Both close and preview replacement confirm before discarding them.
+  const confirmDiscardTab = useCallback((path: string | null | undefined): boolean => {
+    if (!tabHasUnsavedChanges(path, fileDirtyRef.current, (key) => fileTabRegistryFor(key).isDirty())) {
+      return true;
+    }
+    return window.confirm("Discard unsaved changes?");
+  }, [fileTabRegistryFor]);
   const [fileFocus, setFileFocus] = useState<Record<string, FocusRequest>>({});
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [fileSearchContext, setFileSearchContext] = useState<{ vmName: string | null; workDir: string | null }>({
@@ -512,6 +533,12 @@ export default function App() {
   const defaultWorkDir = vmList.find(v => v.name === "default")?.work_dir;
   const effectiveWorkDir = (selectedChatId && chatWorkDir) ? chatWorkDir : defaultWorkDir;
   const [chatListTraceId, setChatListTraceId] = useState<string | null>(() => initialViewSelection.traceId);
+  // Host entry points keep the chat trace-filter side effect when they open a
+  // todo record tab (todo 4816), and mark it as a local view intent.
+  const applyChatTraceFilter = useCallback((id: string | null) => {
+    markViewSelectionLocal("selection");
+    setChatListTraceId(id);
+  }, [markViewSelectionLocal]);
   const [chatListRoutineName, setChatListRoutineName] = useState<string | null>(localStorage.getItem("chatListRoutineName") || null);
   const [chatListRoutineOnly, setChatListRoutineOnly] = useState<boolean>(() => localStorage.getItem("chatListRoutineOnly") === "true");
   const [bottomPanelCollapsed, setBottomPanelCollapsed] = useState(() => localStorage.getItem("bottomPanelCollapsed") === "true");
@@ -719,9 +746,10 @@ export default function App() {
     if (!auth.isLoggedIn || uiArtifactsLoading || !Array.isArray(moduleListResponse)) return;
     const available = new Set(mountedUiArtifacts.map((artifact) => artifact.slug));
     const drop = openFiles.filter((key) => {
-      // A record tab needs its module too (todo 4774); drop it with the same
-      // fallback instead of leaving a dead tab.
+      // A record tab needs its module too (todo 4774 / 4816); drop it with the
+      // same fallback instead of leaving a dead tab.
       if (parseLinkTab(key)) return !available.has("link");
+      if (parseTodoTab(key)) return !available.has("todo");
       const slug = artifactSlugFromTab(key);
       return slug != null && !available.has(slug);
     });
@@ -783,6 +811,14 @@ export default function App() {
       vmName,
       fileTabWorkDir(path, workDir, effectiveWorkDir ?? null, defaultWorkDir ?? null),
     );
+    // Replacing the italic preview slot discards the tab it evicts; confirm
+    // first when that tab carries unsaved edits (todo 4816 review).
+    const currentPreview = previewFileRef.current;
+    const replacingPreview = preview
+      && !openFilesRef.current.includes(tab.id)
+      && !!currentPreview
+      && openFilesRef.current.includes(currentPreview);
+    if (replacingPreview && !confirmDiscardTab(currentPreview)) return;
     const { snapshot: next, history: nextHistory } = openOrdinaryWorkspaceTabWithHistory(
       {
         openTabs: openFilesRef.current,
@@ -804,7 +840,7 @@ export default function App() {
     }
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("ordinary-file"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir]);
+  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir, confirmDiscardTab]);
 
   const openOrdinaryFile = useCallback((
     path: string,
@@ -833,17 +869,6 @@ export default function App() {
   useEffect(() => registerArtifactDetailOpener((slug) => handleOpenFile(artifactTabKey(slug))), [handleOpenFile]);
 
   useEffect(() => {
-    // H2: todo.open / todo.openTrace / chat.openTrace share one registration
-    // seam so payload ids flow into ui:todo.
-    const unregisterTodoDetail = registerTodoDetailEntryPoints({
-      handleOpenFile,
-      setChatListTraceId: (id) => { markViewSelectionLocal("selection"); setChatListTraceId(id); },
-      setSelectedChatId: (id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); },
-      setChatHide: (hide) => { markViewSelectionLocal("centre"); setChatHide(hide); },
-      getSelectedChatId: () => selectedChatIdRef.current,
-      requestChatRefresh: () => setTodoOpenRefreshKey((k) => k + 1),
-      onAfterTodoOpen: () => applySurface(surfaceActionForHostNavigation("todo-open")),
-    });
     // Plan P2 (pages/plan-3042-control-plane.md): chat control-plane host
     // commands for the code/y-module/chat UI.
     const unregisterChatOpen = registerHostCommand("chat.open", (payload) => {
@@ -914,7 +939,6 @@ export default function App() {
       handleRssOpen(payload, handleOpenFile);
     });
     return () => {
-      unregisterTodoDetail();
       unregisterChatOpen();
       unregisterChatHistoryStep();
       unregisterChatSetTraceFilter();
@@ -1007,6 +1031,8 @@ export default function App() {
     }
 
     if (currentPreview && files.includes(currentPreview)) {
+      // Replacing the preview tab evicts it; confirm when it has unsaved edits.
+      if (!confirmDiscardTab(currentPreview)) return;
       // Replace existing preview tab in-place (may drop an ordinary descriptor).
       const idx = files.indexOf(currentPreview);
       const newFiles = [...files];
@@ -1043,7 +1069,22 @@ export default function App() {
     setActiveFile(p);
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("file-preview"));
-  }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface]);
+  }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface, confirmDiscardTab]);
+
+  useEffect(() => {
+    // Todo 4816: todo.open / todo.openTrace / chat.openTrace share one
+    // registration seam; every open routes to a `todo:<id>` record tab through
+    // the preview opener, preserving the trace-filter side effect.
+    return registerTodoDetailEntryPoints({
+      handlePreviewFile,
+      setChatListTraceId: applyChatTraceFilter,
+      setSelectedChatId: (id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); },
+      setChatHide: (hide) => { markViewSelectionLocal("centre"); setChatHide(hide); },
+      getSelectedChatId: () => selectedChatIdRef.current,
+      requestChatRefresh: () => setTodoOpenRefreshKey((k) => k + 1),
+      onAfterTodoOpen: () => applySurface(surfaceActionForHostNavigation("todo-open")),
+    });
+  }, [handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, recordChatSelection, applySurface]);
 
   // Todo 4774: a `link.open` payload with a link id opens a record tab keyed
   // `link:<id>` through the file preview opener (single click takes over the
@@ -1107,9 +1148,7 @@ export default function App() {
   }, [applySurface]);
 
   const handleCloseFile = useCallback((path: string) => {
-    if (fileDirtyRef.current[path]) {
-      if (!window.confirm("Discard unsaved changes?")) return;
-    }
+    if (!confirmDiscardTab(path)) return;
     touchWorkspace();
     if (fileTabsRef.current[path]) {
       const next = closeWorkspaceTabKey(
@@ -1175,10 +1214,12 @@ export default function App() {
         return next;
       });
     }
-  }, [touchWorkspace]);
+  }, [touchWorkspace, confirmDiscardTab]);
 
   const handleCloseAllFiles = useCallback(() => {
-    if (Object.values(fileDirtyRef.current).some(Boolean)) {
+    const anyDirty = Object.values(fileDirtyRef.current).some(Boolean)
+      || openFilesRef.current.some((key) => fileTabRegistryFor(key).isDirty());
+    if (anyDirty) {
       if (!window.confirm("Discard unsaved changes in open editors?")) return;
     }
     touchWorkspace();
@@ -1192,7 +1233,7 @@ export default function App() {
     setSharedItemTabs({});
     setLinkTabMeta({});
     setDiffWorkDirs({});
-  }, [touchWorkspace]);
+  }, [touchWorkspace, fileTabRegistryFor]);
 
   const handleSelectFile = useCallback((path: string) => {
     touchWorkspace();
@@ -1608,17 +1649,18 @@ export default function App() {
     }
   }, [auth.isLoggedIn, shellArtifact, sidebarPanel, uiArtifactBySlug]);
 
-  // URL /trace/:traceId → open the Todo module's in-place detail (H2). The URL
-  // target wins over a stored preference: mark the centre intent before the
+  // URL /trace/:traceId → open the todo record tab (`todo:<id>`, todo 4816). The
+  // URL target wins over a stored preference: mark the centre intent before the
   // preference GET settles, and reveal the centre immediately on a cold device.
   useEffect(() => {
     if (!urlTraceId) return;
     markViewSelectionLocal("centre");
     applyTodoDeepLink(urlTraceId, {
-      handleOpenFile,
+      handlePreviewFile,
+      setChatListTraceId: applyChatTraceFilter,
       setSidebarPanel: (panel) => setSidebarPanel(panel),
     });
-  }, [urlTraceId, handleOpenFile, markViewSelectionLocal]);
+  }, [urlTraceId, handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal]);
 
   // URL ?entity_id=... → open the Entity module detail.
   useEffect(() => {
@@ -1889,7 +1931,7 @@ export default function App() {
   // The same dependencies feed the host `tag.open` command.
   const handleTagNavigate = useCallback((entityType: string, item: TagResultItem) => {
     navigateTag(entityType, item, {
-      setChatListTraceId,
+      setChatListTraceId: applyChatTraceFilter,
       setSelectedChatId: (id) => { recordChatSelection(id); setSelectedChatId(id); },
       setChatHide,
       handleOpenFile,
@@ -1899,7 +1941,7 @@ export default function App() {
       moduleCatalog: catalogFromModules(moduleCatalogRef.current.modules),
     });
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("tag-navigate"));
-  }, [handleOpenFile, handlePreviewFile, defaultWorkDir, applySurface, recordChatSelection]);
+  }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection]);
 
   const openModulesPanel = useCallback(() => {
     if (!uiArtifactBySlug.has("module")) return;
@@ -2061,7 +2103,7 @@ export default function App() {
             <>
               {chatListTraceId && (
                 <button
-                  onClick={() => applyTodoHeaderChip(chatListTraceId, { handleOpenFile })}
+                  onClick={() => applyTodoHeaderChip(chatListTraceId, { handlePreviewFile, setChatListTraceId: applyChatTraceFilter })}
                   className="shrink-0 text-sol-base01 hover:text-sol-base1 text-xs font-mono cursor-pointer"
                 >
                   #{chatListTraceId.slice(0, 8)}
@@ -2218,7 +2260,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live

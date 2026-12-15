@@ -16,7 +16,7 @@ import {
 } from "../host/artifacts";
 import TabRefreshButton from "./shell/TabRefreshButton";
 import { tabRefreshVisible } from "./shell/tabRefreshState";
-import { useTabRefreshChrome } from "./shell/useTabRefreshChrome";
+import { useTabRefreshChrome, type TabRefreshChrome } from "./shell/useTabRefreshChrome";
 import { fileDetailContext, type FocusRequest, type OrdinaryFileTab, type TabHistoryMap } from "../utils/fileWorkspace";
 import { closeTabShortcutLabel, isApplePlatform } from "../utils/platform";
 import FileTabStrip, { FileBreadcrumb } from "./shell/FileTabStrip";
@@ -25,6 +25,7 @@ import { SharedItemPane } from "./SharedItemTabs";
 import { parseSharedItemTab, sharedItemLabel } from "../utils/sharedItemTabs";
 import { diffTabPath, isDiffTab, type DiffWorkDirs } from "../utils/diffTab";
 import { linkTabLabel, linkTabTitle, parseLinkTab, type LinkTabMeta, type LinkTabSibling } from "../utils/linkTab";
+import { parseTodoTab, todoTabLabel, todoTabTitle } from "../utils/todoTab";
 
 
 interface FileViewerProps {
@@ -59,6 +60,10 @@ interface FileViewerProps {
   fileHistory?: TabHistoryMap;
   onFileBack?: () => void;
   onFileForward?: () => void;
+  // Optional host-owned refresh/dirty chrome (todo 4816): App lifts one shared
+  // instance so close/preview-replace can consult a tab's dirty registry.
+  // Absent (public viewer) falls back to a viewer-local instance.
+  tabRefreshChrome?: TabRefreshChrome;
   // Public trace projection: render note tabs keyed by `share_id ?? note_id`, with content
   // fetched from the public `/api/trace/share/note` endpoint (same password gate as the
   // payload; legacy notes fall back to their note_share snapshot server-side).
@@ -192,22 +197,26 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
   // tab key, not slug: every open tab stays mounted while hidden, so a refresh
-  // must reach exactly the active tab's subtree.
-  const tabRefreshChrome = useTabRefreshChrome(openFiles);
+  // must reach exactly the active tab's subtree. App lifts this instance so
+  // close/preview-replace can also read a tab's dirty state (todo 4816).
+  const fallbackTabRefreshChrome = useTabRefreshChrome(openFiles);
+  const tabRefreshChrome = tabRefreshChromeProp ?? fallbackTabRefreshChrome;
   const isDiff = isDiffTab(activeFile);
   const isUiArtifact = !!activeFile?.startsWith("ui:");
   const isSharedItem = !!(activeFile && parseSharedItemTab(activeFile));
   const activeLinkId = activeFile ? parseLinkTab(activeFile) : null;
   const isLinkTab = activeLinkId != null;
+  const activeTodoId = activeFile ? parseTodoTab(activeFile) : null;
+  const isTodoTab = activeTodoId != null;
   // C1: host FileViewer no longer fetches ordinary files; only special tabs remain.
 
-  const hostRefreshable = !!activeFile && !isUiArtifact && !isSharedItem && !isLinkTab && !fileTabs[activeFile];
-  const showRefresh = tabRefreshVisible(hostRefreshable, isUiArtifact);
+  const hostRefreshable = !!activeFile && !isUiArtifact && !isSharedItem && !isLinkTab && !isTodoTab && !fileTabs[activeFile];
+  const showRefresh = tabRefreshVisible(hostRefreshable, isUiArtifact || isTodoTab);
   const refreshing = !!activeFile && tabRefreshChrome.isRefreshing(activeFile);
 
   const onRefreshClick = useCallback(() => {
@@ -255,6 +264,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
     const shared = sharedTabLabel(filePath);
     const linkId = parseLinkTab(filePath);
     const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
+    const todoId = parseTodoTab(filePath);
     return {
       key: filePath,
       label: shared ?? (fileTabs[filePath]
@@ -265,11 +275,15 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
         ? `${getFileName(diffTabPath(filePath))} (diff)`
         : linkId
         ? linkTabLabel(linkId, linkMeta?.title, linkTabSiblings)
+        : todoId
+        ? todoTabLabel(todoId)
         : getFileName(filePath)),
       title: shared ?? (filePath.startsWith("ui:")
         ? uiTabLabel(filePath)
         : linkId
         ? linkTabTitle(linkId, linkMeta?.title)
+        : todoId
+        ? todoTabTitle(todoId)
         : (fileTabs[filePath]?.path ?? filePath)),
       dirty: !!fileDirty[filePath],
       italic: filePath === previewFile,
@@ -312,6 +326,8 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   const breadcrumbPath = activeFile
     ? isUiArtifact
       ? uiTabLabel(activeFile)
+      : isTodoTab && activeTodoId
+      ? todoTabLabel(activeTodoId)
       : isDiff
       ? diffTabPath(activeFile)
       : activeFile
@@ -341,7 +357,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                     onClick={onRefreshClick}
                   />
                 )}
-                {!isUiArtifact && !isSharedItem && <button
+                {!isUiArtifact && !isSharedItem && !isTodoTab && <button
                   onClick={() => navigator.clipboard.writeText(activeFile.replace(/^\.\//, ""))}
                   className="text-sol-base01 hover:text-sol-base1 cursor-pointer p-0.5 ml-1 shrink-0"
                   title={t("file.copyPath")}
@@ -371,11 +387,13 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
           const linkId = parseLinkTab(filePath);
           const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
           const linkModule = linkId ? uiArtifacts.find((artifact) => artifact.slug === "link") : undefined;
+          const todoId = parseTodoTab(filePath);
+          const todoModule = todoId ? uiArtifacts.find((artifact) => artifact.slug === "todo") : undefined;
           const isActive = filePath === activeFile;
           return (
             <div
               key={filePath}
-              className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem || linkId ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
+              className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem || linkId || todoId ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
             >
               {ordinaryTab && fileModule ? (
                 <div className="h-full overflow-hidden" data-ui-artifact-route="file" data-file-tab={ordinaryTab.id}>
@@ -420,6 +438,26 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                 ) : uiArtifactsLoaded ? (
                   <div className="flex h-full items-center justify-center p-4 text-sm text-sol-base01">
                     Link module is unavailable.
+                  </div>
+                ) : null
+              ) : todoId ? (
+                todoModule ? (
+                  <div className="h-full overflow-hidden" data-ui-artifact-route="todo" data-todo-tab={todoId}>
+                    <ArtifactMount
+                      slug={todoModule.slug}
+                      artifactId={todoModule.module_id}
+                      version={todoModule.active_version}
+                      label={uiArtifactLabel(todoModule)}
+                      surface="detail"
+                      detailContext={{ todoId, active: isActive }}
+                      onRolledBack={onUiArtifactRolledBack}
+                      refreshRegistry={tabRefreshChrome.registryFor(filePath)}
+                      refreshNonce={tabRefreshChrome.nonceFor(filePath)}
+                    />
+                  </div>
+                ) : uiArtifactsLoaded ? (
+                  <div className="flex h-full items-center justify-center p-4 text-sm text-sol-base01">
+                    Todo module is unavailable.
                   </div>
                 ) : null
               ) : fileUiArtifact ? (

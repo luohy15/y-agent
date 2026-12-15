@@ -10,25 +10,12 @@ status: active
 
 ## Problem Statement
 
-The Todo full view shows todos as a table or a kanban board. Opening one todo's
-detail is a different surface entirely: the reserved `trace.md` workspace tab,
-which renders the host trace view (todo metadata and inline editing, activity
-history, associated notes, links, calendar events, the chat waterfall, and trace
-sharing) from host-owned selected-trace state.
-
-That split has three costs for the user:
-
-- **Navigation leaves the list.** Opening a todo swaps the whole centre area to a
-  separate tab whose relationship to the list the user was reading is invisible.
-  Coming back is a tab gesture, not a "back" gesture, and nothing guarantees the
-  list is still in the mode, filter, sort, page, and scroll position it was in.
-- **The detail is reachable only through a reserved special tab.** `trace.md` is
-  not a real file, has no place in the module the domain belongs to, and behaves
-  unlike every other detail drill-down in the product.
-- **The Todo module's full view cannot show a todo.** Finance already solved the
-  same shape: its full view drills into Ticker Detail in place and offers an
-  explicit way back. Todo has no equivalent, so the one module whose domain is
-  todos cannot present a todo.
+The Todo full view (`ui:todo`) is the todo overview: kanban, Load, table, Shared
+and Public views. Before this feature, opening one todo's detail replaced the
+whole `ui:todo` tab in place (todo 3179): the overview the user was reading
+disappeared, returning meant a dedicated action, and two todo details could
+never coexist. The detail was also not an ordinary workspace tab, unlike the
+file and link record tabs that already offer preview, pinning and persistence.
 
 The obvious shortcut, reimplementing the trace presentation inside the Todo
 module, would create a second copy of the todo detail on a different release
@@ -38,239 +25,262 @@ real todo detail diverges depending on how it was opened.
 
 ## Solution
 
-Give the Todo full view an in-place Todo Detail viewer, following the established
-Finance full-view versus Ticker Detail pattern. Selecting or opening a todo
-switches the centre area from the list to that todo's detail/trace view; an
-explicit back affordance returns to the list the user came from, with its view
-mode, filters, sort, page, and scroll or selection context intact where
-practical. The selected todo survives a reload, so refreshing lands back on the
-same detail rather than the list.
+`ui:todo` keeps only the overview. Every todo detail opens in an independent
+workspace record tab keyed `todo:<id>`, with the tab label and tooltip
+`#<id>`, reusing the file/link record-tab preview and pin mechanism (todo 4774):
+
+- One click opens the record tab through the host file preview opener: it takes
+  over the italic preview slot, so a sequence of single clicks never piles up
+  tabs. Opening a tab that is already pinned, or the same preview tab again,
+  only activates it. Double-clicking the preview tab pins it, after which
+  several todo detail tabs can stay open together.
+- `openTabs`, `preview` and `active` ride the existing `fileWorkspace`
+  preference and localStorage cache, so a reload restores the open record tabs,
+  the preview italic state and the active tab. Closing a record tab removes
+  only that key and leaves `ui:todo` untouched.
+- Each `todo:<id>` tab mounts the Todo module's `detail` surface through the
+  existing `detailContext` channel (`{ todoId, active }`; contract v8, no new
+  `@y/host` export or contract version bump). With a `todoId` context the
+  module renders one `TodoTraceDetail` (no navigation away from it); without
+  a context it renders the overview. Every record tab has its own
+  `ArtifactMount`, `TraceView`, refresh registry and dirty registry, so scroll,
+  expansion, edits and refreshing stay isolated between tabs.
+- Every entry point converges on the record tab: `todo.openTrace`,
+  `chat.openTrace`, the `/trace/:id` deep link, the header trace chip, and the
+  `todo.open` fallback when a todo has no chat. `todo.open` still tries the
+  latest chat first (todo 4279), and overview row/card clicks keep their
+  meaning; opening a detail preserves the former `chat.setTraceFilter` side
+  effect (the host entry calls `setChatListTraceId`). The old `ui:todo` detail
+  intent / consumed-nonce path retires; `/trace/:id` still opens the record tab
+  directly.
+- The persisted legacy `viewSelection:todo.todoId` converts once on overview
+  mount into one `todo.openTrace` record tab and clears `todoId`, while
+  preserving `sharedShareId` for the Shared tab.
+- When the Todo module is disabled or unpublished, restored `todo:<id>` tabs
+  drop with the existing dead-tab fallback instead of leaving dead tabs.
 
 The detail keeps the current trace experience: todo metadata and its permitted
 edits, progress, activity history, the trace tree of chats, associated notes,
-links, and calendar events, plus existing actions with unchanged permissions. It
-does this by reusing **one authoritative implementation** of the todo detail
-rather than a second copy inside the module.
-
-Once the in-place viewer reaches parity and every entry point (deep links, host
-navigation commands, tag navigation, and the header trace affordance) opens it,
-the standalone `trace.md` tab is retired from the authenticated application and
-its entry points are migrated intentionally rather than left as dead paths.
+links, and calendar events, plus existing actions with unchanged permissions.
+It reuses **one authoritative implementation** of the todo detail (the
+host-owned `TraceView` exposed through `@y/host`, todo 3179) rather than a
+second copy inside the module.
 
 ## User Stories
 
 ### Opening a todo
 
-1. As a user reading the Todo full view in table mode, I want clicking a todo to
-   open its detail in the same centre area, so that I stay in one place instead
-   of switching to a separate tab.
-2. As a user in kanban mode, I want opening a card to reach the same detail view
-   as the table, so that the detail does not depend on how I was browsing.
-3. As a user, I want the detail to open for the todo I selected and to show that
-   todo's identity in its header, so that I can confirm I am looking at the right
-   one.
-4. As a user who opened a todo from somewhere else in the app (a tag drill-down,
-   a chat's trace affordance, the header trace chip), I want to land on the same
-   Todo Detail view, so that there is one place a todo detail exists.
-5. As a user following a deep link to a specific todo, I want the application to
-   open that todo's detail directly, so that shared or bookmarked URLs keep
-   working.
-6. As a user, I want opening a todo detail to work whether or not the Todo full
-   view was already open, so that navigation never depends on prior UI state.
+1. As a user reading the Todo overview in table mode, I want clicking a todo to
+   open its detail in a `todo:<id>` workspace tab while the overview tab keeps
+   its mode, filters, sort, page and scroll, so that I can keep browsing
+   without losing the list.
+2. As a user in kanban or Load mode, I want opening a card to reach the same
+   detail tab as the table, so that the detail does not depend on how I was
+   browsing.
+3. As a user, I want the detail tab to open for the todo I selected and show
+   that todo's identity in its header, so that I can confirm I am looking at
+   the right one.
+4. As a user who opened a todo from somewhere else in the app (a tag
+   drill-down, a chat's trace affordance, the header trace chip), I want to
+   land on the same record tab, so that there is one place a todo detail
+   exists.
+5. As a user following a deep link to a specific todo, I want the application
+   to open that todo's record tab directly, so that shared or bookmarked URLs
+   keep working.
+6. As a user, I want opening a todo detail to work whether or not the Todo
+   overview was already open, so that navigation never depends on prior UI
+   state.
+7. As a user clicking a todo row or card, I want the latest chat to open as
+   before and the record tab to open only when there is no chat, so that
+   existing chat-first navigation is unchanged.
 
-### Returning to the list
+### Working with record tabs
 
-7. As a user, I want an explicit, always-visible way back from the detail to the
-   Todo list, so that I never have to close a tab to resume browsing.
-8. As a user, I want going back to restore the view mode (table or kanban) I was
-   using, so that the list looks the way I left it.
-9. As a user, I want my status filter, name filter, sort key and direction
-   preserved across the detail round trip, so that I do not re-apply them each
-   time.
-10. As a user browsing a long list, I want my page and scroll or selection
-    context preserved on return where practical, so that I can continue down the
-    list I was working through.
-11. As a user, I want the detail's own scroll and expansion state to be that
-    view's concern, so that returning to the list is not affected by how far I
-    scrolled inside a detail.
+8. As a user, I want a single click to open or replace the italic preview tab
+   and a double click on the preview tab to pin it, so that consecutive looks
+   do not pile up tabs while pinned details stay available.
+9. As a user, I want opening an already-open or already-previewing todo to
+   activate that tab rather than duplicate it, so that the tab strip stays
+   clean.
+10. As a user with several pinned todo tabs, I want each tab to keep its own
+    scroll, expanded sections and unsaved edit state, so that switching between
+    todos never mixes their state.
+11. As a user, I want each record tab's Refresh to act only on that tab, with
+    the unsaved-changes guard tied to that tab, so that refreshing one detail
+    does not disturb another.
+12. As a user, I want the tab label and tooltip to be `#<id>`, so that several
+    open todo tabs are distinguishable.
+13. As a user who reloads the page, I want the open todo record tabs, the
+    preview italic state and the active tab restored, so that a refresh is not
+    a navigation.
+14. As a user who closes a todo record tab, I want only that tab removed and
+    the `ui:todo` overview and other tabs left intact, so that closing a detail
+    never costs the overview.
 
-### Staying on a todo
+### Overview and legacy selection
 
-12. As a user who reloads the page while a todo detail is open, I want to land
-    back on that same detail, so that a refresh is not a navigation.
-13. As a user, I want the same restoration behavior on the todo detail that
-    Finance already gives the ticker drill-down, so that the two full views
-    behave alike.
-14. As a user who explicitly goes back to the list, I want a later reload to
-    land on the list, so that restoration follows my last intent rather than the
-    last todo I happened to view.
+15. As a user, I want the `ui:todo` tab to remain the overview (kanban, Load,
+    table, Shared, Public) and never be replaced by a todo detail, so that the
+    list stays one click away.
+16. As a user with an old persisted `viewSelection:todo.todoId`, I want the
+    first overview mount to migrate it into one `todo:<id>` record tab and
+    clear `todoId` while keeping `sharedShareId`, so that old state carries
+    over without duplicating the detail.
 
 ### Detail content and actions
 
-15. As a user, I want the todo's metadata (name, status, priority, due date,
-    tags, description, progress) shown in the detail, so that it remains the
-    single place a todo is understood.
-16. As a user, I want the todo's editable fields to stay editable with the same
+17. As a user, I want the todo's metadata (name, status, priority, due date,
+    tags, description, progress) shown in the detail tab, so that it remains
+    the single place a todo is understood.
+18. As a user, I want the todo's editable fields to stay editable with the same
     permissions as today, so that moving the view does not change what I can
     change.
-17. As a user with unsaved edits, I want the existing unsaved-changes guard to
-    still apply when I navigate away, so that I do not silently lose edits.
-18. As a user, I want the trace tree of chats and their timing shown, so that I
+19. As a user with unsaved edits, I want the unsaved-changes guard to still
+    apply when closing or refreshing the tab, so that I do not silently lose
+    edits.
+20. As a user, I want the trace tree of chats and their timing shown, so that I
     can see how the work was carried out and open the chat I care about.
-19. As a user, I want associated notes and calendar events listed with their
+21. As a user, I want associated notes and calendar events listed with their
     existing open behavior, and associated links listed in the detail and in the
     right sidebar Links category, so that the detail remains the hub of a todo's
     artifacts.
-20. As a user, I want the todo's activity history available in the detail, so
+22. As a user, I want the todo's activity history available in the detail, so
     that I can see how it progressed. The History section lists entries newest
     first; the trace payloads (`GET /api/trace/chats`, `GET /api/trace/share`)
     return them in that order, while stored history and `GET /api/todo/detail`
     stay chronological (todo 4026).
-21. As a user, I want existing sharing actions to keep their current behavior and
-    permissions, so that the migration does not widen or narrow what is
+23. As a user, I want existing sharing actions to keep their current behavior
+    and permissions, so that the migration does not widen or narrow what is
     shareable.
-22. As a user on a narrow screen, I want the detail to remain usable and
+24. As a user on a narrow screen, I want the detail tab to remain usable and
     responsive, so that the todo detail works on mobile as the list does.
 
 ### Degraded and edge states
 
-23. As a user opening a todo that no longer exists or was deleted, I want a clear
-    unavailable state with a path back to the list, so that I am never stranded
+25. As a user opening a todo that no longer exists or was deleted, I want a
+    clear unavailable state inside that record tab, so that I am never stranded
     on a broken view.
-24. As a user whose persisted detail selection points at a todo that has since
-    disappeared, I want the view to fall back to the list rather than fail to
-    render, so that a stale stored selection cannot break the surface.
-25. As a user viewing a todo with no chats, no notes, and no links, I want an
+26. As a user whose restored workspace carries a malformed `todo:` key, I want
+    it dropped during restore/serialization, so that a stale key cannot break
+    the surface.
+27. As a user when the Todo module is disabled or unpublished, I want restored
+    `todo:<id>` tabs dropped with the normal dead-tab fallback, so that no dead
+    tab remains and the next valid tab becomes active.
+28. As a user viewing a todo with no chats, no notes, and no links, I want an
     honest empty presentation rather than a loading state that never resolves.
-26. As a user viewing a todo with a large trace, many notes, or long progress
+29. As a user viewing a todo with a large trace, many notes, or long progress
     text, I want the detail to remain readable and navigable.
 
 ### Retiring the standalone tab
 
-27. As a user, I want every existing route to a todo's trace to end up in the
-    Todo Detail viewer once it is at parity, so that the old tab is not a second
-    way to see the same thing.
-28. As a user, I want the standalone `trace.md` tab removed from the
-    authenticated application only after parity, deep links, and navigation are
-    verified, so that retiring it never costs me a capability.
-29. As a user with a previously persisted `trace.md` workspace tab, I want it to
-    disappear or resolve into the new viewer after the cut rather than restore as
-    a broken tab, so that saved workspace state stays coherent.
-30. As a visitor to a public trace share, I want its URLs, access rules and
-    read-only behavior preserved as its presentation evolves, so that shared
-    links are unaffected by an internal navigation change.
-31. As the maintainer, I want no orphaned host commands, URL handlers, or tab
-    classifications left behind after the cut, so that the retirement is a
-    migration rather than an accumulation.
+30. As a user, I want every existing route to a todo's trace to end up in a
+    record tab, so that the retired `trace.md` tab is not a second way to see
+    the same thing.
+31. As the maintainer, I want no orphaned host commands, `ui:todo` detail
+    intent / consumed nonce, or tab classifications left behind, so that the
+    retirement is a migration rather than an accumulation.
+32. As a user with a previously persisted `trace.md` workspace tab, I want it
+    to disappear rather than restore as a broken tab, so that saved workspace
+    state stays coherent.
+33. As a visitor to a public trace share, I want its URLs, access rules and
+    read-only behavior preserved, so that shared links are unaffected by an
+    internal navigation change.
+34. As a user, I want the existing Shared and Public tabs of `ui:todo` to keep
+    their current read-only detail behavior, so that this split changes only
+    the authenticated todo detail.
 
 ## Implementation Decisions
 
-**The pattern is Finance's, and it is deliberate.** The Finance `detail` surface
-holds the drill-down target in module state, persists it so a reload restores the
-same drill-down, renders the drill-down view with a back affordance when set, and
-renders the full view otherwise. Todo Detail adopts the same shape: a selected
-todo id held by the Todo `detail` surface, persisted, with the list rendered when
-it is absent. Todo differs from Finance in one way that matters: the list already
-persists view mode, status filter, sort state, and history-rail collapse, so the
-round trip preserves those by construction; page and scroll or selection context
-are the parts that need explicit attention.
+**Overview and detail are separate workspace tabs.** `ui:todo` is the overview
+only. A todo detail is a host-owned record tab keyed `todo:<id>`, opened through
+the file preview opener (`handlePreviewFile(todoTabKey(id))`) exactly like a
+link record tab (todo 4774). The host classifies `todo:<id>` as a special
+workspace tab, not an ordinary file path, so restore/serialization keep it and
+its preview/active state, and malformed `todo:` keys are dropped. The record
+tab label and tooltip are `#<id>`; no todo title metadata table is introduced.
 
-**Reuse of the authoritative detail is a hard requirement, and its seam is a
-plan-phase decision.** The authenticated todo detail today is host-owned
-(`TraceView` and its todo-detail, waterfall, and share parts) and is rendered by
-the host under the reserved `trace.md` tab from host `selectedTraceId` state. The
-`@y/host` browser contract (currently v9) exports no trace or todo-detail
-component, so the module cannot render it as things stand. Copying it into the
-module is explicitly rejected by this feature. The candidate seams, in the order
-they should be evaluated:
+**Rendering uses the existing `detailContext` channel.** No new `@y/host`
+export or contract version bump is needed. `FileViewer` mounts the Todo module
+`detail` surface for `todo:<id>` and passes `{ todoId, active }` as
+`detailContext`, plus that tab's own refresh registry and remount nonce. The
+module reads `useDetailContext`: with a `todoId` it renders a single
+`TodoTraceDetail` (no navigation-away action), and with no context it renders
+the overview. Each record tab mounts independently, so its `ArtifactMount`,
+`TraceView`, refresh and dirty state do not leak into another tab or the
+overview.
 
-1. **Export the host trace view as a versioned `@y/host` leaf** and have the Todo
-   `detail` surface mount it for the selected todo. This is the smallest change
-   and matches the precedent already set by `ArtifactView`, `PatchDiff`, and
-   `CodeEditor`: one physical implementation, host-owned, reached by the module
-   through the contract. It costs a browser-contract bump and a `min_ui`-style
-   floor for the Todo module, and it leaves rendering of the todo detail on the
-   host deploy clock.
-2. **Move the todo detail presentation into the Todo module** and leave the host
-   with the data and the public projection. This puts the presentation on the
-   publish clock, which is where the module system generally wants it, but the
-   public trace projection renders the same view from an injected payload, so
-   this seam must keep the public page working from one implementation and is
-   correspondingly larger.
-3. **Keep the detail host-rendered inside the Todo full view** through a
-   host-provided mount. This is only viable if the host can place its own view
-   inside the module's surface without the module owning the composition; the
-   existing per-detail-mount context channel carries data, not components.
-
-The plan phase picks one and records the choice; whichever is picked, the
-outcome must be that exactly one implementation of the authenticated todo detail
-exists.
-
-**Selection is module state, not a new host intent.** The artifact surfaces
-receive no props, so the selected todo cannot be handed in as a prop. Existing
-host navigation commands already carry a todo id to the host; the migration
-retargets them at the Todo full view rather than at the reserved tab, using the
-existing artifact intent or host-command channels rather than inventing a
-todo-specific host state field.
+**One authoritative detail remains a hard requirement.** The authenticated todo
+detail is the host-owned `TraceView` exposed as an `@y/host` leaf (contract
+v10, delivered by todo 3179) and mounted by the Todo module's detail surface.
+No copy of the trace presentation is added to the module.
 
 **Entry points are migrated, not duplicated.** The authenticated entry points
-that resolve to the todo detail today are: the `/trace/:traceId` URL route, the
-`todo.openTrace` and `chat.openTrace` host commands, the shared open-todo
-navigation used by the Todo panel and by tag drill-down (which lands on the
-latest chat when there is one and on the todo detail otherwise), and the header
-trace chip. Each must open the Todo Detail viewer after the cut. The reserved-tab
-classification used for workspace restore and filtering must stop treating
-`trace.md` as a live tab, and any persisted workspace entry for it must not
-restore as a broken tab.
+are `todo.openTrace`, `chat.openTrace`, the `/trace/:traceId` URL route, the
+header trace chip, and the shared open-todo navigation used by the Todo panel
+and tag drill-down. `todo.open` still resolves the latest chat first (todo
+4279) and opens a `todo:<id>` record tab only when there is no chat; opening a
+detail keeps the former `chat.setTraceFilter` side effect through host
+`setChatListTraceId`. Every entry point validates the id and opens at most one
+record tab; invalid or empty payloads open nothing. The old `ui:todo` detail
+intent and consumed-nonce path retires, and no entry point writes a host
+`selectedTraceId`.
 
-**The public trace projection keeps its own path.** The unauthenticated
-`/t/:shareId` page renders the trace view read-only from an injected payload with
-its own permanent tab and its own share/permission rules. Retiring the
-authenticated `trace.md` tab must not change that page's behavior; if the chosen
-seam moves the implementation, the public projection follows it and stays
-read-only.
+**Legacy selection migrates once.** A persisted `viewSelection:todo.todoId`
+turns into one `todo.openTrace` record tab on the first overview mount and is
+cleared from the preference; `sharedShareId` stays for the Shared tab. After
+that, only the workspace tab persistence restores open details.
 
-**Cutover is staged.** Add the in-place viewer first and verify parity, deep
-links, and navigation against the existing tab; retire the tab and migrate entry
-points as a second, explicit step. The Todo module ships through
-`y module publish` with the previous version as the rollback target; a
-host-contract change lands as a host deploy before any module version that
-depends on it, per the module system's two-deploy cutover rule.
+**Module loss uses the dead-tab fallback.** When the Todo module is disabled
+or unpublished, saved `todo:<id>` tabs are dropped on workspace reconciliation
+with the usual fallback to the next valid tab or an empty workspace. A mounted
+record tab for an unavailable module shows the same unavailable message used
+by other module-bound tabs.
+
+**Cutover is staged.** The y-agent host deploys first (it can route and open
+`todo:<id>` and pass `detailContext`), followed by `y module publish todo`
+with the previous version as the rollback target. Both repositories ship
+separately under their own authorization.
 
 **Payload boundaries apply.** The detail consumes trace and todo payloads that
-may be stale or malformed against a persisted selection, so it degrades to an
-unavailable or empty state rather than throwing during render, consistent with
-the module UI payload boundary rules already in force for this module.
+may be stale or malformed, so it degrades to an unavailable or empty state
+rather than throwing during render, consistent with the module UI payload
+boundary rules already in force for this module.
 
 ## Testing Decisions
 
 Test observable behavior at the surface boundary, not the internal state shape:
 
-- **Round-trip behavior**: opening a todo renders the detail, going back renders
-  the list, and the list's mode, filter, sort, and page survive the round trip.
-  These are assertable through the module's own surface without a host build.
-- **Restoration**: a persisted selection renders the detail on mount, an explicit
-  back clears it, and a persisted selection that no longer resolves falls back to
-  the list instead of throwing.
-- **Degraded payloads**: stale, empty, and malformed trace/todo payloads render an
-  unavailable or empty state. The module's existing payload-boundary tests are the
-  prior art and the place these belong.
-- **Entry-point dispatch** is host-side and unit-testable the way tag navigation
-  already is: each entry point resolves to the Todo Detail viewer for the right
-  todo id. Prior art is the existing host navigation dispatch tests.
-- **Parity is verified by hand before the cut**, not by a snapshot test: direct and
-  deep-linked opening, list-to-detail switching, back navigation, refresh
-  restoration, stale/deleted todos, and a representative rich trace (many chats,
-  notes, links, calendar events).
-- Public trace share behavior is covered by its existing tests and must stay
-  green through the cut.
+- **Record-tab routing**: key/parse boundaries, host-special classification,
+  and workspace restore/serialization keep `todo:<id>` with its preview and
+  active state while dropping malformed keys.
+- **Entry-point dispatch** is host-side and unit-testable the way tag
+  navigation already is: each entry point (`todo.openTrace`, `chat.openTrace`,
+  deep link, header chip, `todo.open` no-chat fallback, tag drill-down) opens
+  exactly one record tab for a valid id and opens nothing for an invalid or
+  empty payload; `todo.open` keeps its latest-chat-first behavior.
+- **Detail context and overview split**: the Todo module renders one detail
+  when `detailContext.todoId` is present and the overview when it is absent;
+  the legacy `viewSelection:todo.todoId` migration converts once and clears
+  `todoId` while preserving `sharedShareId`.
+- **Module loss**: a restored `todo:<id>` tab is dropped when the Todo module
+  is disabled or unpublished; a loaded mount shows the unavailable message.
+- **Degraded payloads**: stale, empty, and malformed trace/todo payloads render
+  an unavailable or empty state. The module's existing payload-boundary tests
+  are the prior art and the place these belong.
+- **Public trace share behavior** is covered by its existing tests and must
+  stay green through the cut.
+- **Manual acceptance** covers the interaction the machine checks cannot:
+  overview retaining its mode/filter/sort/page, preview replacement versus
+  pinned tabs coexisting, reload restoration, closing one tab without
+  affecting the overview or another tab, module-disabled fallback, and the
+  one-time legacy selection migration.
 
 ## Right sidebar Links category
 
 The selected todo's associated links show in two places, and both stay on that todo:
 
 - The Todo detail Related Links section lists the links from the trace payload (`GET /api/trace/chats` and `GET /api/trace/share`). Those handlers resolve `link_todo_relation` by `activity_id`, newest activity first. A relation whose activity was deleted is omitted. A row with an `activity_id` opens the Link module detail through `link.open` (`activityId`, plus `contentKey` when the row has one) instead of a new browser tab. Public trace shares, and rows with no `activity_id`, stay external anchors to `base_url`. The section is absent when the list is empty.
-- The right sidebar has a separate Links category. It mounts the link module panel in the right column, scoped to the selected todo, and is not embedded in Notes. A persisted right-panel key `links` restores this category. Switching the selected todo must not keep showing the previous todo's links. The category's Refresh revalidates that list, and the centre Todo tab's Refresh revalidates the detail list. The category does not add association editing, scraping, previews, or fetching.
+- The right sidebar has a separate Links category. It mounts the link module panel in the right column, scoped to the selected todo, and is not embedded in Notes. A persisted right-panel key `links` restores this category. Switching the selected todo must not keep showing the previous todo's links. The category's Refresh revalidates that list, and the centre `todo:<id>` record tab's Refresh revalidates the detail list. The category does not add association editing, scraping, previews, or fetching.
 
 ## Chat section
 
@@ -286,7 +296,7 @@ rows or Context actions. Waterfall clicks still open the shared chat snapshot.
 Chat rows follow the sidebar's two-line hierarchy: copyable chat ID, role and
 non-duplicate skill badges, and a visible Context action above the title and
 time. The display-only title strips one leading bracketed prefix, keeps the raw
-title in its tooltip, and falls back to the chat ID when empty. Stored titles and
+title in its tooltip, and uses the chat ID when the title is empty. Stored titles and
 history never change. Time is the latest segment's `end_unix` in milliseconds,
 formatted like the sidebar; chats without segments show no time. No unread,
 running or interrupted icons or new payload fields are added. Row clicks open
@@ -303,28 +313,32 @@ payload keep their original order.
 - **Redesigning the todo detail.** This feature relocates and unifies an existing
   presentation; a new look for the todo detail is separate work with its own
   design phase.
-- **Redesigning the Todo list.** Table and kanban modes, their filters, and
-  sorting are unchanged apart from what the detail round trip requires. The
-  module-owned detail activity rail is removed in todo 3582; stored history
-  and the host History section stay. The Load view mode, completion promises
-  and overdue grouping are owned by
+- **Redesigning the Todo overview list.** Table and kanban modes, their filters,
+  and sorting are unchanged apart from keeping the overview mounted while a
+  record tab opens. The module-owned detail activity rail is removed in todo
+  3582; stored history and the host History section stay. The Load view mode,
+  completion promises and overdue grouping are owned by
   [todo-admission-sla](todo-admission-sla.md); the existing table, kanban and
-  detail round trip are unchanged by that feature.
+  Load behavior is unchanged by that feature.
+- **Turning Shared or Public detail into record tabs.** Those tabs keep their
+  existing read-only detail behavior.
+- **Changing `todo.open`'s chat-first behavior or overview row/card clicks.**
+- **Todo names as record-tab titles.** This round fixes the label at `#<id>`;
+  a title metadata table can follow if needed.
 - **New todo actions or permission changes.** Existing actions carry over with
   identical permissions; nothing is added, widened, or narrowed.
 - **Changing the public trace share page's own contract.** Its token-scoped,
   read-only projection and share/password rules stay owned by their existing
   feature.
 - **Other reserved host tabs.** `link.md`, `entity.md`, `email.md`, and the rest
-  keep their current shape; only the todo/trace tab is retired here.
-- **The browser and backend contract mechanism itself.** If this feature needs a
-  `@y/host` addition, the versioning, loader, and rollback rules governing it stay
-  owned by [module-system](module-system.md) and
+  keep their current shape; only the authenticated todo/trace tab is retired here.
+- **The browser and backend contract mechanism itself.** The versioning,
+  loader, and rollback rules governing it stay owned by
+  [module-system](module-system.md) and
   [ui-dynamic-artifacts](ui-dynamic-artifacts.md); this PRD owns only the
   requirement that one authoritative detail implementation exists.
-- **A todo detail URL of its own.** Artifact detail surfaces restore as persisted
-  tabs and have no dedicated route; the existing trace deep link is the only URL
-  contract in scope.
+- **A todo detail URL of its own.** Record tabs restore as persisted workspace
+  tabs; the existing `/trace/:id` deep link is the only URL contract in scope.
 
 ## List payload
 

@@ -1,4 +1,4 @@
-// App-registration seam for authenticated Todo detail entry points (todo 3179 H2).
+// App-registration seam for authenticated Todo record-tab entry points (todo 4816).
 // Host commands and deep-link/header chip handlers live here so tests can execute
 // the same wiring App uses, and so payload/route/filter ids cannot be hard-coded
 // at the App call site without editing this seam (which the suite covers).
@@ -13,7 +13,7 @@ import {
 } from "./todoDetailNavigate";
 
 export interface TodoDetailEntryPointDeps {
-  handleOpenFile: (path: string) => void;
+  handlePreviewFile: (path: string) => void;
   setChatListTraceId: (id: string | null) => void;
   setSelectedChatId: (id: string | null) => void;
   setChatHide: (hide: boolean) => void;
@@ -27,30 +27,33 @@ export interface TodoDetailEntryPointDeps {
 }
 
 /**
- * Register todo.open / todo.openTrace / chat.openTrace. IDs come only from the
- * command payload — never from a host selectedTraceId write or a hard-coded
- * literal at the App call site.
+ * Register todo.open / todo.openTrace / chat.openTrace. Every path routes to a
+ * `todo:<id>` record tab through the preview opener; IDs come only from the
+ * command payload.
  */
 export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): () => void {
   const openTodoDeps: OpenTodoDeps = {
     setChatListTraceId: deps.setChatListTraceId,
     setSelectedChatId: deps.setSelectedChatId,
     setChatHide: deps.setChatHide,
-    handleOpenFile: deps.handleOpenFile,
+    handlePreviewFile: deps.handlePreviewFile,
     getSelectedChatId: deps.getSelectedChatId,
     requestChatRefresh: deps.requestChatRefresh,
+  };
+  const recordDeps = {
+    handlePreviewFile: deps.handlePreviewFile,
+    setChatListTraceId: deps.setChatListTraceId,
   };
   const unregisterOpen = registerHostCommand("todo.open", (payload) => {
     const todoId = todoIdFromPayload(payload);
     if (!todoId) return;
-    openTodo(todoId, openTodoDeps);
-    deps.onAfterTodoOpen?.();
+    if (openTodo(todoId, openTodoDeps)) deps.onAfterTodoOpen?.();
   });
   const unregisterOpenTrace = registerHostCommand("todo.openTrace", (payload) => {
-    handleTodoOpenTrace(payload, deps.handleOpenFile);
+    handleTodoOpenTrace(payload, recordDeps);
   });
   const unregisterChatOpenTrace = registerHostCommand("chat.openTrace", (payload) => {
-    handleChatOpenTrace(payload, deps.handleOpenFile);
+    handleChatOpenTrace(payload, recordDeps);
   });
   return () => {
     unregisterOpen();
@@ -62,15 +65,15 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
 /** `/trace/:traceId` deep-link body. App must pass the route param as-is. */
 export function applyTodoDeepLink(
   urlTraceId: string | null | undefined,
-  deps: Pick<TodoDetailEntryPointDeps, "handleOpenFile" | "setSidebarPanel">,
+  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId" | "setSidebarPanel">,
 ): void {
-  openTodoDetailFromDeepLink(urlTraceId, deps.handleOpenFile, deps.setSidebarPanel);
+  openTodoDetailFromDeepLink(urlTraceId, deps);
 }
 
 /** Header trace-chip body. App must pass chatListTraceId as-is. */
 export function applyTodoHeaderChip(
   chatListTraceId: string | null,
-  deps: Pick<TodoDetailEntryPointDeps, "handleOpenFile">,
+  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId">,
 ): void {
-  openTodoDetailFromHeaderChip(chatListTraceId, deps.handleOpenFile);
+  openTodoDetailFromHeaderChip(chatListTraceId, deps);
 }
