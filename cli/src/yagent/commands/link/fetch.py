@@ -27,7 +27,13 @@ from ._bilibili import BilibiliAuthError, _fetch_bilibili
 from ._cookie_cache import invalidate_bilibili_cookie_cache, resolve_bilibili_cookies
 from ._oxylabs import fetch_raw
 from ._resolve import normalize_url
-from ._youtube import CaptionError, extract_video_id, fetch_captions, parse_short_description
+from ._youtube import (
+    CaptionError,
+    canonical_video_url,
+    extract_video_id,
+    fetch_captions,
+    parse_description,
+)
 
 
 CURRENT_LINK_ID: str | None = None
@@ -35,7 +41,7 @@ CURRENT_ACTIVITY_ID: str | None = None
 LINK_CONTENT_MAX_BYTES = 5 * 1024 * 1024
 
 
-def _upload_content(url: str, title: str | None, content: str) -> dict:
+def _upload_content(url: str, title: str | None, content: str, force: bool = False) -> dict:
     if len(content.encode("utf-8")) > LINK_CONTENT_MAX_BYTES:
         raise click.ClickException("Link content exceeds the 5 MB limit")
     resp = api_request("POST", "/api/link/content-meta", json={
@@ -45,21 +51,39 @@ def _upload_content(url: str, title: str | None, content: str) -> dict:
         "content": content,
         "title": title,
         "download_status": "done",
+        "force": force,
     })
     return resp.json()
 
 
-def _done_payload(title: str | None, meta: dict) -> dict:
+def _done_payload(
+    title: str | None,
+    meta: dict,
+    *,
+    reused: bool = False,
+    link_id: str | None = None,
+) -> dict:
     s3_uri = meta.get("s3_uri")
     return {
         "status": "done",
         "title": title,
+        "link_id": link_id or meta.get("link_id"),
         "content_key": meta.get("content_key"),
         "s3_uri": s3_uri,
         "path": s3_uri,
+        "reused": reused,
         "error": None,
         "error_code": None,
     }
+
+
+def _resolve_youtube_existing(video_id: str) -> dict | None:
+    """Find an existing link/content for a YouTube video ID, or None."""
+    resp = api_request("GET", "/api/link/resolve-youtube", params={"video_id": video_id})
+    data = resp.json()
+    if not data.get("found"):
+        return None
+    return data
 
 
 def _error_payload(error: str) -> dict:
@@ -222,21 +246,25 @@ def _youtube_metadata(video_url: str) -> tuple[str, str, str]:
         with httpx.Client(timeout=30, follow_redirects=True) as client:
             resp = client.get(video_url)
         if resp.status_code == 200:
-            description = parse_short_description(resp.text)
+            description = parse_description(resp.text)
     except (httpx.HTTPError, OSError):
         pass
     return title, channel, description
 
 
-def _fetch_youtube(url: str, lang: str = 'en', captions: bool = True) -> str:
+def _fetch_youtube(url: str, lang: str = 'auto', captions: bool = True) -> str:
     video_id = extract_video_id(url)
     video_url = f"https://www.youtube.com/watch?v={video_id}"
+    try:
+        canonical_url = canonical_video_url(url)
+    except ValueError:
+        canonical_url = video_url
     title, channel, description = _youtube_metadata(video_url)
 
     lines = [f"# {title or video_id}", "", f"- **Video ID**: {video_id}"]
     if channel:
         lines.append(f"- **Channel**: {channel}")
-    lines.append(f"- **Link**: {video_url}")
+    lines.append(f"- **Link**: {canonical_url}")
     lines.append("")
 
     if description:
@@ -398,12 +426,17 @@ def _extract_title(md: str) -> str:
 @click.argument('url')
 @click.option('--page', '-p', type=int, default=1,
               help='Page number (for Bilibili multi-part videos).')
-@click.option('--lang', '-l', default='en',
-              help='Preferred subtitle language for YouTube (default: en).')
+@click.option('--lang', '-l', default='auto',
+              help='Preferred subtitle language for YouTube (default: auto selects the '
+                   'original uploader track, excluding AI-translated tracks; pass a code '
+                   'like en or zh-Hans to force one).')
 @click.option('--no-captions', is_flag=True,
               help='Skip the Oxylabs YouTube caption request; metadata only.')
+@click.option('--refresh', is_flag=True,
+              help='Re-fetch and overwrite existing content for this link. Without it an '
+                   'existing content is reused without a network fetch.')
 @click.option('--json', 'json_output', is_flag=True,
-              help='Emit one-line JSON {status,title,content_key,s3_uri,path,error} '
+              help='Emit one-line JSON {status,title,link_id,content_key,s3_uri,path,reused,error} '
                    'on stdout instead of the human "Saved: ..." line. path is the s3:// URI.')
 @click.option('--link-id', default=None, help='Existing link_id to write under.')
 @click.option('--activity-id', default=None, help='Existing activity_id for per-activity content.')
@@ -421,7 +454,7 @@ def _extract_title(md: str) -> str:
 @click.option('--no-cookie-cache', is_flag=True,
               help='Bypass the host Bilibili cookie cache (do not read, write, or delete it); '
                    'still fetch from the Mac. Requires --cookies-from-mac and a Bilibili URL.')
-def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool, cookies_stdin: bool, cookies_from_mac: bool, refresh_cookies: bool, no_cookie_cache: bool):
+def link_fetch(url: str, page: int, lang: str, no_captions: bool, refresh: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool, cookies_stdin: bool, cookies_from_mac: bool, refresh_cookies: bool, no_cookie_cache: bool):
     """Fetch URL content and save it as markdown in S3.
 
     The API stores `lifelog/link/<link_id>/content.md`. Nothing is written locally.
@@ -439,13 +472,26 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
     for every source except Twitter. YouTube needs them only for captions;
     without them the fetch records a no-captions note.
 
+    YouTube URLs are canonicalized to `https://youtu.be/<id>` (except `/shorts/`).
+    Before fetching, the existing link/content for that video ID is reused when
+    present and `--refresh` is not passed: no Oxylabs POST, no new visit, no
+    content rewrite. `--refresh` allows fetching and overwriting existing content.
+
     YouTube sends at most one Oxylabs `youtube_subtitles` discovery request per
-    fetch. `--no-captions` skips it (there is no second attempt either way).
+    fetch. `--lang` defaults to `auto` (original uploader track first, excluding
+    AI-translated tracks); an explicit code overrides it. `--no-captions` skips
+    the request (there is no second attempt either way).
     """
     global CURRENT_LINK_ID, CURRENT_ACTIVITY_ID
     load_dotenv()
 
     url = normalize_url(url)
+    is_youtube = _detect_source(url) == 'youtube'
+    if is_youtube:
+        try:
+            url = canonical_video_url(url)
+        except ValueError:
+            pass
 
     if markdown_stdin and (cookies_stdin or cookies_from_mac):
         _cli_error(
@@ -485,17 +531,39 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             CURRENT_ACTIVITY_ID = activity_id
             content = click.get_text_stream('stdin').read()
             title = _extract_title(content) or None
-            meta = _upload_content(url, title, content)
+            meta = _upload_content(url, title, content, force=refresh)
         except Exception as e:
             if json_output:
                 click.echo(json.dumps(_error_payload(str(e))))
                 return
             raise click.ClickException(str(e)) from e
         if json_output:
-            click.echo(json.dumps(_done_payload(title, meta)))
+            click.echo(json.dumps(_done_payload(
+                title, meta, reused=bool(meta.get("reused")), link_id=CURRENT_LINK_ID,
+            )))
             return
-        click.echo(f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")
+        click.echo(f"Reused: {meta.get('s3_uri') or meta.get('content_key')}" if meta.get("reused")
+                   else f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")
         return
+
+    existing = None
+    if is_youtube:
+        try:
+            existing = _resolve_youtube_existing(extract_video_id(url))
+        except Exception as e:
+            if json_output:
+                click.echo(json.dumps(_error_payload(str(e))))
+                return
+            raise click.ClickException(str(e)) from e
+        if existing and existing.get("content_key") and not refresh:
+            title = existing.get("title")
+            if json_output:
+                click.echo(json.dumps(_done_payload(
+                    title, existing, reused=True, link_id=existing.get("link_id"),
+                )))
+                return
+            click.echo(f"Reused: {existing.get('s3_uri') or existing.get('content_key')}")
+            return
 
     if _detect_source(url) not in ('youtube', 'twitter'):
         if not os.environ.get('OXYLABS_USERNAME') or not os.environ.get('OXYLABS_PASSWORD'):
@@ -507,11 +575,18 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             raise click.ClickException("OXYLABS_USERNAME and OXYLABS_PASSWORD must be set")
 
     try:
+        fetch_url = url
         if link_id:
             # Pipeline download path: writing content for an already-recorded link.
             # Do not record a new visit — leave visit history untouched.
             CURRENT_LINK_ID = link_id
             CURRENT_ACTIVITY_ID = activity_id
+        elif existing:
+            # Reuse the existing link/activity row for a known YouTube video
+            # (refresh, or no content yet) without adding a new visit.
+            CURRENT_LINK_ID = existing["link_id"]
+            CURRENT_ACTIVITY_ID = existing.get("activity_id")
+            fetch_url = existing.get("url") or url
         else:
             # Interactive fetch: record a 'fetch' visit (third visit channel) and
             # use the returned link_id. Per-activity content path only for query-param
@@ -545,7 +620,7 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
                 invalidate_bilibili_cookie_cache()
                 raise auth_error from None
         title = _extract_title(content) or None
-        meta = _upload_content(url, title, content)
+        meta = _upload_content(fetch_url, title, content, force=refresh)
     except Exception as e:
         if json_output:
             click.echo(json.dumps(_error_payload(str(e))))
@@ -553,7 +628,12 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
         raise click.ClickException(str(e)) from e
 
     if json_output:
-        click.echo(json.dumps(_done_payload(title, meta)))
+        click.echo(json.dumps(_done_payload(
+            title, meta, reused=bool(meta.get("reused")), link_id=CURRENT_LINK_ID,
+        )))
         return
 
-    click.echo(f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")
+    if meta.get("reused"):
+        click.echo(f"Reused: {meta.get('s3_uri') or meta.get('content_key')}")
+    else:
+        click.echo(f"Saved: {meta.get('s3_uri') or meta.get('content_key')}")

@@ -34,13 +34,15 @@ def extract_video_id(url: str) -> str:
     parsed = urlparse(url)
 
     if parsed.netloc in ('youtu.be', 'www.youtu.be'):
-        return parsed.path.lstrip('/')
+        video_id = parsed.path.lstrip('/').split('/')[0]
+        if video_id:
+            return video_id
 
     if parsed.netloc in ('youtube.com', 'www.youtube.com', 'm.youtube.com'):
         if parsed.path == '/watch':
             qs = parse_qs(parsed.query)
-            if 'v' in qs:
-                return qs['v'][0]
+            if 'v' in qs and qs['v'][0].strip():
+                return qs['v'][0].strip()
 
         match = re.match(r'^/(embed|v|shorts|live)/([^/?]+)', parsed.path)
         if match:
@@ -49,8 +51,57 @@ def extract_video_id(url: str) -> str:
     raise ValueError(f"Could not extract video ID from URL: {url}")
 
 
+def canonical_video_url(url: str) -> str:
+    """Canonical `https://youtu.be/<id>` for video URLs; `/shorts/<id>` stays unchanged."""
+    if urlparse(url).path.startswith('/shorts/'):
+        return url
+    return f"https://youtu.be/{extract_video_id(url)}"
+
+
+# AI-translated caption tracks announce themselves in the first non-empty cue.
+_AI_TRANSLATION_RE = re.compile(
+    r"(?:subtitles?\s+(?:were\s+)?translated\s+by\s+ai|translated\s+by\s+ai|"
+    r"ai[- ]translated|字幕由\s*ai\s*翻译|由\s*ai\s*翻译|ai\s*翻译)",
+    re.IGNORECASE,
+)
+
+
+def _track_declared_ai_translation(events: list) -> bool:
+    for event in events:
+        text = ''.join(seg.get('utf8', '') for seg in event.get('segs') or [])
+        text = ' '.join(text.split())
+        if text:
+            return bool(_AI_TRANSLATION_RE.search(text))
+    return False
+
+
 def _pick_track(content: dict, lang: str) -> tuple[str, str, list]:
-    """Best track: uploader first (preferring `lang`), auto only if no uploader track."""
+    """Pick a caption track.
+
+    `auto` prefers `uploader_provided` over `auto_generated`, excludes tracks
+    whose first non-empty cue declares AI translation when an undeclared track
+    exists, and keeps response order for ties. An explicit language code keeps
+    the old exact / prefix / sorted fallback behavior.
+    """
+    if lang == 'auto':
+        candidates: list[tuple[str, str, list]] = []
+        for origin in _ORIGINS:
+            langs = content.get(origin)
+            if not isinstance(langs, dict):
+                continue
+            for code, track in langs.items():
+                if isinstance(track, dict) and track.get('events'):
+                    candidates.append((origin, code, track['events']))
+        if not candidates:
+            raise CaptionError("no caption track in the discovery response")
+        declared = [_track_declared_ai_translation(events) for _, _, events in candidates]
+        if any(not flag for flag in declared):
+            candidates = [
+                item for item, flag in zip(candidates, declared, strict=True) if not flag
+            ]
+        origin, code, events = candidates[0]
+        return origin, code, events
+
     for origin in _ORIGINS:
         langs = content.get(origin)
         if not isinstance(langs, dict):
@@ -71,20 +122,32 @@ def _pick_track(content: dict, lang: str) -> tuple[str, str, list]:
     raise CaptionError("no caption track in the discovery response")
 
 
+def _format_timestamp(ms: int) -> str:
+    total_ms = max(0, int(ms or 0))
+    hours, rem = divmod(total_ms, 3_600_000)
+    minutes, rem = divmod(rem, 60_000)
+    seconds, millis = divmod(rem, 1000)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
+
+
 def _cue_lines(events: list) -> list[str]:
-    """Plain deduped cue text from YouTube json3 events."""
+    """Timestamped deduped cue lines from YouTube json3 events."""
     lines: list[str] = []
     prev = None
     for event in events:
         text = ''.join(seg.get('utf8', '') for seg in event.get('segs') or [])
         text = ' '.join(text.split())
         if text and text != prev:
-            lines.append(text)
+            start = event.get('tStartMs') or 0
+            duration = event.get('dDurationMs') or 0
+            lines.append(
+                f"[{_format_timestamp(start)} --> {_format_timestamp(start + duration)}] {text}"
+            )
             prev = text
     return lines
 
 
-def fetch_captions(video_id: str, lang: str = 'en') -> tuple[str, str, list[str]]:
+def fetch_captions(video_id: str, lang: str = 'auto') -> tuple[str, str, list[str]]:
     """One Oxylabs `youtube_subtitles` discovery POST; return (origin, lang, cues).
 
     The discovery request omits `language_code`, so it returns every track in a
@@ -138,8 +201,12 @@ def _parse_caption_response(data: object, lang: str) -> tuple[str, str, list[str
     return origin, track_lang, _cue_lines(events)
 
 
-def parse_short_description(html: str) -> str:
-    match = re.search(r'"shortDescription":"((?:[^"\\]|\\.)*)"', html)
+def parse_description(html: str) -> str:
+    """Parse the watch-page description from ytInitialData's attributedDescription."""
+    match = re.search(
+        r'"attributedDescription"\s*:\s*\{\s*"content"\s*:\s*"((?:[^"\\]|\\.)*)"',
+        html,
+    )
     if not match:
         return ''
     try:

@@ -57,6 +57,7 @@ class LinkContentMetaRequest(BaseModel):
     summary_content_key: Optional[str] = None
     title: Optional[str] = None
     download_status: Optional[str] = None
+    force: bool = False
 
 
 class TldrRequest(BaseModel):
@@ -184,6 +185,69 @@ async def _put_link_object(key: str, content: str) -> None:
 
 def _s3_uri(key: str) -> str:
     return f"s3://{S3_BUCKET}/{key}"
+
+
+_META_FIELDS = (
+    "link_id", "activity_id", "base_url", "title",
+    "download_status", "content_key", "summary_content_key",
+)
+
+
+def _link_meta(obj) -> dict:
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        data = obj
+    elif hasattr(obj, "to_dict"):
+        data = obj.to_dict()
+    else:
+        data = {name: getattr(obj, name, None) for name in _META_FIELDS}
+    return {
+        name: data.get(name)
+        for name in _META_FIELDS
+        if data.get(name) is not None
+    }
+
+
+def _reused_payload(meta: dict) -> dict:
+    payload = _link_meta(meta)
+    payload["reused"] = True
+    key = payload.get("content_key")
+    if key and _is_s3_link_key(key):
+        payload["s3_uri"] = _s3_uri(key)
+    return payload
+
+
+def _existing_content_meta(
+    user_id: int,
+    link_id: Optional[str],
+    activity_id: Optional[str],
+    url: Optional[str],
+) -> Optional[dict]:
+    """Existing content that the overwrite guard protects, if any."""
+    video_id = link_service.extract_youtube_video_id(url) if url else None
+    if video_id:
+        found = link_service.find_youtube_link(user_id, video_id)
+        if found and found.get("content_key"):
+            return _reused_payload(found)
+    if activity_id:
+        activity = link_service.get_link(user_id, activity_id)
+        meta = _link_meta(activity)
+        if meta.get("link_id") is None and link_id:
+            meta["link_id"] = link_id
+        if meta.get("content_key"):
+            return _reused_payload(meta)
+    if link_id:
+        key = link_service.get_content_key_for_url(link_id, url)
+        entity = link_service.get_link_by_id(link_id)
+        meta = _link_meta(entity)
+        meta["link_id"] = meta.get("link_id") or link_id
+        if key:
+            meta["content_key"] = key
+            return _reused_payload(meta)
+        if meta.get("content_key"):
+            return _reused_payload(meta)
+    return None
 
 
 def _resolve_link_time(
@@ -425,6 +489,12 @@ async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
     link_id = req.link_id
     activity_id = req.activity_id
     requested_activity_id = req.activity_id
+    if req.content is not None and not req.force:
+        existing = _existing_content_meta(
+            user_id, link_id, requested_activity_id, req.url,
+        )
+        if existing:
+            return existing
     if not link_id:
         if req.url:
             import time
@@ -463,6 +533,8 @@ async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
     if wrote_key:
         payload["content_key"] = wrote_key
         payload["s3_uri"] = _s3_uri(wrote_key)
+    if req.content is not None:
+        payload["reused"] = False
     return payload
 
 
@@ -559,6 +631,22 @@ async def resolve_url(request: Request, url: str = Query(...)):
     if not url:
         raise HTTPException(status_code=400, detail="url required")
     return link_service.resolve_url(user_id, url)
+
+
+@router.get("/resolve-youtube")
+async def resolve_youtube_link(request: Request, video_id: str = Query(...)):
+    user_id = _get_user_id(request)
+    if not video_id:
+        raise HTTPException(status_code=400, detail="video_id required")
+    found = link_service.find_youtube_link(user_id, video_id)
+    if not found:
+        return {"found": False}
+    payload = _link_meta(found)
+    payload["found"] = True
+    key = payload.get("content_key")
+    if key and _is_s3_link_key(key):
+        payload["s3_uri"] = _s3_uri(key)
+    return payload
 
 
 async def _call_tldr_bot(user_id: int, content: str, title: Optional[str], url: Optional[str]) -> str:

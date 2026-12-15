@@ -1,12 +1,13 @@
 """Function-based link repository using SQLAlchemy sessions."""
 
 import os
+import re
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Callable, List, Optional, Set, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import Float, and_, cast, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -885,6 +886,174 @@ def get_links_by_activity_ids(user_id: int, activity_ids: List[str]) -> List[Lin
             .all()
         )
         return [_row_to_dto(activity, link) for activity, link in rows]
+
+
+_YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
+
+
+def _is_youtube_host(host: str) -> bool:
+    host = (host or "").lower()
+    return any(host == suffix or host.endswith("." + suffix) for suffix in _YOUTUBE_HOSTS)
+
+
+def extract_youtube_video_id(url: str) -> Optional[str]:
+    """Extract the video ID from any YouTube URL form, else None."""
+    try:
+        parsed = urlsplit(url or "")
+    except ValueError:
+        return None
+    if not _is_youtube_host(parsed.hostname or ""):
+        return None
+    if (parsed.hostname or "").lower().endswith("youtu.be"):
+        video_id = parsed.path.lstrip("/").split("/")[0].strip()
+        return video_id or None
+    path = parsed.path or ""
+    if path == "/watch":
+        values = parse_qs(parsed.query).get("v")
+        if values and values[0].strip():
+            return values[0].strip()
+        return None
+    match = re.match(r"^/(?:embed|v|shorts|live)/([^/?]+)", path)
+    if match:
+        return match.group(1).strip() or None
+    return None
+
+
+def find_youtube_link(user_id: int, video_id: str) -> Optional[dict]:
+    """Find this owner's existing link/content for a YouTube video ID.
+
+    Matches both ID-preserving base URLs (youtu.be/embed/live/shorts) and
+    activity URLs under a query-stripped `/watch` base URL, across legacy
+    shared rows and the owner's sealed rows. Prefers a match with content.
+    """
+    video_id = (video_id or "").strip()
+    if not video_id:
+        return None
+    with get_db() as session:
+        from storage.crypto.query import active
+        if active(session, user_id):
+            own = session.query(LinkEntity).filter(LinkEntity.user_id == user_id).all()
+            legacy = session.query(LinkEntity).filter(
+                LinkEntity.user_id.is_(None),
+                or_(
+                    LinkEntity.base_url.like("%youtube%"),
+                    LinkEntity.base_url.like("%youtu.be%"),
+                ),
+            ).all()
+            links = legacy + own
+        else:
+            links = session.query(LinkEntity).filter(
+                or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)),
+                or_(
+                    LinkEntity.base_url.like("%youtube%"),
+                    LinkEntity.base_url.like("%youtu.be%"),
+                ),
+            ).all()
+
+        matches: list[tuple[bool, int, dict]] = []
+        for link in links:
+            host = (urlsplit(link.base_url or "").hostname or "").lower()
+            if not _is_youtube_host(host):
+                continue
+            base_video_id = extract_youtube_video_id(link.base_url)
+            if base_video_id == video_id:
+                activity = (
+                    session.query(LinkActivityEntity)
+                    .filter(
+                        LinkActivityEntity.user_id == user_id,
+                        LinkActivityEntity.link_id == link.id,
+                    )
+                    .order_by(LinkActivityEntity.timestamp.desc(), LinkActivityEntity.id.desc())
+                    .first()
+                )
+                content_activity = None
+                if not link.content_key:
+                    content_activity = (
+                        session.query(LinkActivityEntity)
+                        .filter(
+                            LinkActivityEntity.user_id == user_id,
+                            LinkActivityEntity.link_id == link.id,
+                            LinkActivityEntity.content_key.isnot(None),
+                        )
+                        .order_by(LinkActivityEntity.timestamp.desc(), LinkActivityEntity.id.desc())
+                        .first()
+                    )
+                content_key = link.content_key or (
+                    content_activity.content_key if content_activity else None
+                )
+                activity_id = (
+                    content_activity.activity_id
+                    if content_activity
+                    else None
+                )
+                title = link.title or (activity.title if activity else None)
+                matches.append((
+                    bool(content_key),
+                    link.id,
+                    {
+                        "found": True,
+                        "link_id": link.link_id,
+                        "activity_id": activity_id,
+                        "url": (
+                            (activity.url if activity else link.base_url)
+                            if activity_id else link.base_url
+                        ),
+                        "base_url": link.base_url,
+                        "title": title,
+                        "download_status": link.download_status,
+                        "content_key": content_key,
+                        "summary_content_key": (
+                            content_activity.summary_content_key
+                            if content_activity and content_activity.summary_content_key
+                            else link.summary_content_key
+                        ),
+                    },
+                ))
+                continue
+
+            if base_video_id is not None:
+                continue
+            # A query-stripped `/watch` (or similar) base URL keeps the video ID
+            # only in each activity URL; match per activity.
+            activities = (
+                session.query(LinkActivityEntity)
+                .filter(
+                    LinkActivityEntity.user_id == user_id,
+                    LinkActivityEntity.link_id == link.id,
+                )
+                .order_by(LinkActivityEntity.timestamp.desc(), LinkActivityEntity.id.desc())
+                .all()
+            )
+            matching = [
+                act for act in activities
+                if extract_youtube_video_id(act.url) == video_id
+            ]
+            if not matching:
+                continue
+            with_content = [act for act in matching if act.content_key]
+            chosen = with_content[0] if with_content else matching[0]
+            matches.append((
+                bool(chosen.content_key),
+                link.id,
+                {
+                    "found": True,
+                    "link_id": link.link_id,
+                    "activity_id": chosen.activity_id,
+                    "url": chosen.url,
+                    "base_url": link.base_url,
+                    "title": chosen.title or link.title,
+                    "download_status": chosen.download_status or link.download_status,
+                    "content_key": chosen.content_key,
+                    "summary_content_key": (
+                        chosen.summary_content_key or link.summary_content_key
+                    ),
+                },
+            ))
+
+        if not matches:
+            return None
+        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return matches[0][2]
 
 
 def _strip_query(url: str) -> str:

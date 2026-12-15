@@ -231,6 +231,16 @@ def resolve_url(user_id: int, url: str) -> dict:
     return link_repo.resolve_url(user_id, url)
 
 
+def extract_youtube_video_id(url: str) -> Optional[str]:
+    """Extract a YouTube video ID from any supported URL form."""
+    return link_repo.extract_youtube_video_id(url)
+
+
+def find_youtube_link(user_id: int, video_id: str) -> Optional[dict]:
+    """Find this owner's existing link/content for a YouTube video ID."""
+    return link_repo.find_youtube_link(user_id, video_id)
+
+
 def delete_link(user_id: int, activity_id: str) -> bool:
     deleted = link_repo.delete_link(user_id, activity_id)
     if deleted:
