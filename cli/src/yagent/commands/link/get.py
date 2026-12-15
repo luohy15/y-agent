@@ -44,6 +44,8 @@ def link_get(id, output):
     link = _fetch_content(id)
 
     click.echo(f"Link ID:   {link.get('link_id', '-')}")
+    if link.get('activity_id'):
+        click.echo(f"Activity ID: {link['activity_id']}")
     click.echo(f"URL:       {link.get('base_url') or link.get('url', '-')}")
     click.echo(f"Title:     {link.get('title') or '-'}")
     click.echo(f"Status:    {link.get('download_status') or '-'}")

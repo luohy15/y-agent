@@ -80,8 +80,11 @@ def authenticated_request(api_url: str, token: str, method: str, path: str, time
     try:
         resp.raise_for_status()
     except httpx.HTTPStatusError as exc:
+        detail = _http_error_detail(resp)
+        if resp.status_code == 404 and detail == "Not Found":
+            detail += " (endpoint may not exist; check the route or use the 'y' CLI)"
         raise httpx.HTTPStatusError(
-            f"{resp.status_code} {path}: {_http_error_detail(resp)}",
+            f"{resp.status_code} {path}: {detail}",
             request=exc.request,
             response=resp,
         ) from exc

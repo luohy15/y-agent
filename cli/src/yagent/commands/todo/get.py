@@ -149,3 +149,11 @@ def todo_get(todo_id):
             if n.get("front_matter") and n["front_matter"].get("tags"):
                 tags = f" [{', '.join(n['front_matter']['tags'])}]"
             click.echo(f"  {n['note_id']}{tags}: {n['content_key']}{_asset_suffix(n)}")
+    if todo.get('links'):
+        click.echo("Links:")
+        for link in todo['links']:
+            tags = ""
+            if link.get("tags"):
+                tags = f" [{', '.join(link['tags'])}]"
+            label = link.get('title') or link.get('base_url') or "-"
+            click.echo(f"  {link['activity_id']}{tags}: {label} ({link['link_id']})")

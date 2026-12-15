@@ -160,6 +160,9 @@ async def get_todo(request: Request, todo_id: str = Query(...)):
         notes = [n.to_dict() for n in get_notes_by_ids(user_id, note_ids)]
         await attach_note_file_meta(user_id, notes)
         result["notes"] = notes
+
+    from storage.service import link_todo_relation as link_relation_service
+    result["links"] = link_relation_service.list_links_for_todo(user_id, todo.todo_id)
     return result
 
 

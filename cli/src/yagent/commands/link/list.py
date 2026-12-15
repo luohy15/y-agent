@@ -29,6 +29,10 @@ def link_list(query, on, from_, to, created_on, created_from, created_to,
     the requested count. Human lines are `[YYYY-MM-DD HH:MM] <title> <url>` in the
     configured local timezone. `--json` prints the items array as one JSON line
     (`timestamp` is epoch milliseconds).
+
+    Use `-q/--query <url>` to look up a saved link, `-t/--todo <id>` to list the
+    links related to a todo, `--tag <tag>` to filter by tag, and `--show-id` to
+    print each activity_id (the id `y tag add link <activity_id> <tag>` takes).
     """
     base_params = {}
     if query is not None:
