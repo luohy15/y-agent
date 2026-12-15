@@ -131,10 +131,6 @@ def _tzinfo(tz_name: str):
     return dateutil_tz.gettz(tz_name) or timezone.utc
 
 
-def _local_timestamp_date(ts_ms: int, tz_name: str) -> date:
-    return datetime.fromtimestamp(ts_ms / 1000, tz=_tzinfo(tz_name)).date()
-
-
 def resolve_analytics_range(
     from_: Optional[str],
     to: Optional[str],
@@ -195,14 +191,6 @@ def fixed_tz_offset_ms(tz_name: str) -> Optional[int]:
                 return None
     offset = next(iter(offsets))
     return int(offset.total_seconds() * 1000)
-
-
-def bucket_key(ts_ms: int, tz_name: str, granularity: str) -> str:
-    """Local day or ISO-week (Monday) bucket key for a unix-ms instant."""
-    day = _local_timestamp_date(ts_ms, tz_name)
-    if granularity == "week":
-        day = day - timedelta(days=day.weekday())
-    return day.isoformat()
 
 
 def bucket_dates(start_date: date, end_date: date, granularity: str) -> List[str]:
@@ -553,14 +541,15 @@ def _analytics_scope_filter(
     start_ms: Optional[int],
     end_ms: Optional[int],
     source_mode: Optional[str],
-    *,
-    time_bounds: bool = True,
 ):
-    q = q.filter(LinkActivityEntity.user_id == user_id)
-    if time_bounds and start_ms is not None:
+    q = q.filter(
+        LinkActivityEntity.user_id == user_id,
+        LinkActivityEntity.timestamp > 0,
+    )
+    if start_ms is not None:
         q = q.filter(
-            LinkActivityEntity.created_at_unix >= start_ms,
-            LinkActivityEntity.created_at_unix < end_ms,
+            LinkActivityEntity.timestamp >= start_ms,
+            LinkActivityEntity.timestamp < end_ms,
         )
     if source_mode is not None:
         if source_mode == "browser":
@@ -595,10 +584,7 @@ def _analytics_download_counts(
         if prev_start_ms is not None:
             prev_q = _analytics_scope_filter(
                 session.query(func.count()),
-                user_id, start_ms, end_ms, source_kind, time_bounds=False,
-            ).filter(
-                LinkActivityEntity.created_at_unix >= prev_start_ms,
-                LinkActivityEntity.created_at_unix < prev_end_ms,
+                user_id, prev_start_ms, prev_end_ms, source_kind,
             )
             links_added_prev = int(prev_q.scalar() or 0)
         return download, links_added_prev
@@ -620,23 +606,42 @@ def _analytics_trend_and_feeds(
         else:
             granularity = "day"
             start_date = end_date = None
+        offset_ms = fixed_tz_offset_ms(tz_name)
+        if offset_ms is not None:
+            day_expr = func.floor(
+                (cast(LinkActivityEntity.timestamp, Float) + offset_ms) / float(DAY_MS)
+            )
+        else:
+            day_expr = func.date(func.timezone(
+                tz_name,
+                func.to_timestamp(cast(LinkActivityEntity.timestamp, Float) / 1000.0),
+            ))
         trend_q = _analytics_scope_filter(
             session.query(
-                LinkActivityEntity.created_at_unix,
+                day_expr,
                 LinkActivityEntity.source,
                 func.count(),
             ),
             user_id, start_ms, end_ms, source_kind,
         )
-        raw_trend = trend_q.group_by(
-            LinkActivityEntity.created_at_unix,
+        day_rows = trend_q.group_by(
+            day_expr,
             LinkActivityEntity.source,
         ).all()
+        raw_trend = []
+        for day_value, raw_source, count in day_rows:
+            if day_value is None:
+                continue
+            if offset_ms is not None:
+                bucket_day = date(1970, 1, 1) + timedelta(days=int(day_value))
+            else:
+                bucket_day = day_value
+            raw_trend.append((bucket_day, raw_source, int(count)))
         if resolved["granularity"] is None:
-            stamps = [int(row[0]) for row in raw_trend if row[0] is not None]
-            if stamps:
-                start_date = _local_timestamp_date(min(stamps), tz_name)
-                end_date = _local_timestamp_date(max(stamps), tz_name)
+            days = [row[0] for row in raw_trend]
+            if days:
+                start_date = min(days)
+                end_date = max(days)
                 span_days = (end_date - start_date).days + 1
                 granularity = "day" if span_days <= 92 else "week"
 
@@ -659,22 +664,10 @@ def _analytics_time_distribution(
     tz_name: str,
 ) -> dict:
     with get_db() as session:
-        td_q = session.query(func.count()).select_from(LinkActivityEntity).filter(
-            LinkActivityEntity.user_id == user_id,
-            LinkActivityEntity.timestamp > 0,
+        td_q = _analytics_scope_filter(
+            session.query(func.count()).select_from(LinkActivityEntity),
+            user_id, start_ms, end_ms, td_basis,
         )
-        if start_ms is not None:
-            td_q = td_q.filter(
-                LinkActivityEntity.created_at_unix >= start_ms,
-                LinkActivityEntity.created_at_unix < end_ms,
-            )
-        if td_basis == "browser":
-            td_q = td_q.filter(or_(
-                LinkActivityEntity.source.is_(None),
-                LinkActivityEntity.source == "sync",
-            ))
-        else:
-            td_q = td_q.filter(LinkActivityEntity.source == td_basis)
         weekday = [0] * 7
         hour = [0] * 24
         offset_ms = fixed_tz_offset_ms(tz_name)
@@ -712,9 +705,11 @@ def get_link_analytics(
 ) -> dict:
     """Aggregate the link dashboard payload for one owner.
 
-    The independent activity aggregates (download status, trend, time
-    distribution, feed counts) run in parallel on their own sessions so a cold
-    covering-index scan does not serialize every card.
+    Every card scopes by the activity content time (`link_activity.timestamp`),
+    skipping non-positive invalid timestamps so trend, download, feed and KPI
+    totals share one predicate. The independent activity aggregates (download
+    status, trend, time distribution, feed counts) run in parallel on their own
+    sessions so a cold covering-index scan does not serialize every card.
     """
     tz_name = resolve_tz_name(tz)
     resolved = resolve_analytics_range(from_, to, tz_name)
@@ -749,12 +744,13 @@ def get_link_analytics(
     else:
         buckets = bucket_dates(start_date, end_date, granularity)
         bucketed: dict = {}
-        for created_ms, raw_source, count in raw_trend:
-            if created_ms is None:
-                continue
-            bucket = bucket_key(int(created_ms), tz_name, granularity)
-            key = (bucket, raw_source)
-            bucketed[key] = bucketed.get(key, 0) + int(count)
+        for bucket_day, raw_source, count in raw_trend:
+            bucket_date = (
+                bucket_day - timedelta(days=bucket_day.weekday())
+                if granularity == "week" else bucket_day
+            )
+            key = (bucket_date.isoformat(), raw_source)
+            bucketed[key] = bucketed.get(key, 0) + count
         trend = build_trend(
             [(bucket, raw_source, count) for (bucket, raw_source), count in bucketed.items()],
             buckets,
