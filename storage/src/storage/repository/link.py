@@ -1607,12 +1607,15 @@ def delete_link(user_id: int, activity_id: str) -> bool:
         return True
 
 
-def get_links_by_ids(link_ids: List[str]) -> List[LinkEntity]:
-    """Fetch LinkEntity rows by link_id list."""
+def get_links_by_ids(link_ids: List[str], user_id: Optional[int] = None) -> List[LinkEntity]:
+    """Fetch LinkEntity rows by link_id list (owner-scoped when user_id is given)."""
     if not link_ids:
         return []
     with get_db() as session:
-        return session.query(LinkEntity).filter(LinkEntity.link_id.in_(link_ids)).all()
+        q = session.query(LinkEntity).filter(LinkEntity.link_id.in_(link_ids))
+        if user_id is not None:
+            q = q.filter(or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)))
+        return q.all()
 
 
 def get_links_with_latest_activity(user_id: int, link_ids: List[str]) -> List[dict]:
@@ -1739,11 +1742,18 @@ def resolve_url(user_id: int, url: str) -> dict:
         }
 
 
-def update_link_download_status(link_id: str, status: str, content_key: Optional[str] = None):
+def update_link_download_status(
+    link_id: str,
+    status: str,
+    content_key: Optional[str] = None,
+    user_id: Optional[int] = None,
+):
     """Update download_status and optionally content_key for a link."""
     with get_db() as session:
         entity = session.query(LinkEntity).filter_by(link_id=link_id).first()
         if not entity:
+            return
+        if user_id is not None and entity.user_id not in (user_id, None):
             return
         entity.download_status = status
         if content_key is not None:
@@ -1819,20 +1829,85 @@ def upsert_link_for_download(url: str, user_id: Optional[int] = None) -> dict:
         }
 
 
-def update_link_activity_download_status(url: str, status: str, content_key: Optional[str] = None):
-    """Update download_status on all activities matching this exact URL."""
+def update_link_activity_download_status(
+    url: str,
+    status: str,
+    content_key: Optional[str] = None,
+    user_id: Optional[int] = None,
+    link_id: Optional[str] = None,
+):
+    """Update download_status on activities matching this exact URL (owner-scoped when given)."""
     with get_db() as session:
-        activities = session.query(LinkActivityEntity).filter_by(url=url).all()
-        for act in activities:
+        q = session.query(LinkActivityEntity)
+        if user_id is None:
+            q = q.filter(LinkActivityEntity.url == url)
+        else:
+            q = q.filter(
+                LinkActivityEntity.user_id == user_id,
+                match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url),
+            )
+            if link_id is not None:
+                link = session.query(LinkEntity).filter(
+                    LinkEntity.link_id == link_id,
+                    or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)),
+                ).first()
+                if link is None:
+                    return
+                q = q.filter(LinkActivityEntity.link_id == link.id)
+        for act in q.all():
             act.download_status = status
             if content_key is not None:
                 act.content_key = content_key
 
 
-def get_activity_content_key(url: str) -> Optional[str]:
-    """Get content_key from an activity matching this exact URL."""
+def update_link_activity_download_status_by_id(
+    user_id: Optional[int],
+    activity_id: str,
+    status: str,
+    content_key: Optional[str] = None,
+):
+    """Update one activity by activity_id, owner-scoped when user_id is given."""
     with get_db() as session:
-        act = session.query(LinkActivityEntity).filter_by(url=url).first()
+        q = (
+            session.query(LinkActivityEntity)
+            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+            .filter(LinkActivityEntity.activity_id == activity_id)
+        )
+        if user_id is not None:
+            q = q.filter(
+                LinkActivityEntity.user_id == user_id,
+                or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)),
+            )
+        for act in q.all():
+            act.download_status = status
+            if content_key is not None:
+                act.content_key = content_key
+
+
+def get_activity_content_key(
+    url: str,
+    user_id: Optional[int] = None,
+    link_id: Optional[str] = None,
+) -> Optional[str]:
+    """Get content_key from an activity matching this exact URL (owner-scoped when given)."""
+    with get_db() as session:
+        q = session.query(LinkActivityEntity)
+        if user_id is None:
+            q = q.filter(LinkActivityEntity.url == url)
+        else:
+            q = q.filter(
+                LinkActivityEntity.user_id == user_id,
+                match_bidx(session, user_id, LinkActivityEntity.url, LinkActivityEntity.url_bidx, "url", url),
+            )
+            if link_id is not None:
+                link = session.query(LinkEntity).filter(
+                    LinkEntity.link_id == link_id,
+                    or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)),
+                ).first()
+                if link is None:
+                    return None
+                q = q.filter(LinkActivityEntity.link_id == link.id)
+        act = q.first()
         if act and act.content_key:
             return act.content_key
         return None

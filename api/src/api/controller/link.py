@@ -238,8 +238,8 @@ def _existing_content_meta(
         if meta.get("content_key"):
             return _reused_payload(meta)
     if link_id:
-        key = link_service.get_content_key_for_url(link_id, url)
-        entity = link_service.get_link_by_id(link_id)
+        key = link_service.get_content_key_for_url(link_id, url, user_id=user_id)
+        entity = link_service.get_link_by_id(link_id, user_id=user_id)
         meta = _link_meta(entity)
         meta["link_id"] = meta.get("link_id") or link_id
         if key:
@@ -476,9 +476,13 @@ async def create_page_link(req: CreatePageLinkRequest, request: Request):
     if req.content:
         content_key = link_service.build_content_key(link.link_id, user_id=user_id)
         await _put_link_object(content_key, req.content)
-        link_service.update_download_status(link.link_id, "done", content_key=content_key)
+        link_service.update_download_status(
+            link.link_id, "done", content_key=content_key, user_id=user_id,
+        )
     else:
-        link_service.update_download_status(link.link_id, "done", content_key=req.path)
+        link_service.update_download_status(
+            link.link_id, "done", content_key=req.path, user_id=user_id,
+        )
     updated = link_service.get_link(user_id, link.activity_id)
     return updated.to_dict()
 
@@ -494,6 +498,15 @@ async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
             user_id, link_id, requested_activity_id, req.url,
         )
         if existing:
+            if link_id or requested_activity_id:
+                link_service.update_download_status(
+                    link_id or existing.get("link_id"),
+                    req.download_status or "done",
+                    content_key=existing.get("content_key"),
+                    url=req.url,
+                    activity_id=requested_activity_id,
+                    user_id=user_id,
+                )
             return existing
     if not link_id:
         if req.url:
@@ -509,9 +522,13 @@ async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
         await _put_link_object(wrote_key, req.content)
         link_service.update_download_status(
             link_id, req.download_status or "done", content_key=wrote_key, url=req.url,
+            activity_id=requested_activity_id, user_id=user_id,
         )
     elif req.content_key or req.download_status:
-        link_service.update_download_status(link_id, req.download_status or "done", content_key=req.content_key, url=req.url)
+        link_service.update_download_status(
+            link_id, req.download_status or "done", content_key=req.content_key, url=req.url,
+            activity_id=requested_activity_id, user_id=user_id,
+        )
     if req.summary_content_key:
         target = activity_id if activity_id else link_id
         link_service.update_summary_content_key(target, req.summary_content_key, is_activity=bool(activity_id))
@@ -521,7 +538,7 @@ async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
         updated = link_service.get_link(user_id, activity_id)
         payload = updated.to_dict() if updated else {"link_id": link_id, "activity_id": activity_id}
     else:
-        entity = link_service.get_link_by_id(link_id)
+        entity = link_service.get_link_by_id(link_id, user_id=user_id)
         payload = {
             "link_id": entity.link_id if entity else link_id,
             "base_url": entity.base_url if entity else None,

@@ -86,6 +86,22 @@ def _resolve_youtube_existing(video_id: str) -> dict | None:
     return data
 
 
+def _record_reused_target(
+    link_id: str | None,
+    activity_id: str | None,
+    content_key: str,
+    url: str,
+) -> None:
+    """Mark an explicit pipeline target done with the reused content key."""
+    api_request("POST", "/api/link/content-meta", json={
+        "url": url,
+        "link_id": link_id,
+        "activity_id": activity_id,
+        "content_key": content_key,
+        "download_status": "done",
+    })
+
+
 def _error_payload(error: str) -> dict:
     from storage.service.link_download import normalize_download_error
     error_code, _detail = normalize_download_error(error)
@@ -433,8 +449,9 @@ def _extract_title(md: str) -> str:
 @click.option('--no-captions', is_flag=True,
               help='Skip the Oxylabs YouTube caption request; metadata only.')
 @click.option('--refresh', is_flag=True,
-              help='Re-fetch and overwrite existing content for this link. Without it an '
-                   'existing content is reused without a network fetch.')
+              help='Re-fetch and overwrite existing content for this link. Without it '
+                   'existing content is never overwritten (YouTube reuses it before any '
+                   'request; other sources hit the API overwrite guard).')
 @click.option('--json', 'json_output', is_flag=True,
               help='Emit one-line JSON {status,title,link_id,content_key,s3_uri,path,reused,error} '
                    'on stdout instead of the human "Saved: ..." line. path is the s3:// URI.')
@@ -557,9 +574,24 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, refresh: bool,
             raise click.ClickException(str(e)) from e
         if existing and existing.get("content_key") and not refresh:
             title = existing.get("title")
+            target_link_id = existing.get("link_id")
+            if link_id or activity_id:
+                target_link_id = link_id or existing.get("link_id")
+                try:
+                    _record_reused_target(
+                        target_link_id,
+                        activity_id,
+                        existing["content_key"],
+                        url,
+                    )
+                except Exception as e:
+                    if json_output:
+                        click.echo(json.dumps(_error_payload(str(e))))
+                        return
+                    raise click.ClickException(str(e)) from e
             if json_output:
                 click.echo(json.dumps(_done_payload(
-                    title, existing, reused=True, link_id=existing.get("link_id"),
+                    title, existing, reused=True, link_id=target_link_id,
                 )))
                 return
             click.echo(f"Reused: {existing.get('s3_uri') or existing.get('content_key')}")

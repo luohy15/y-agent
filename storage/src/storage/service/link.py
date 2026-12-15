@@ -220,9 +220,9 @@ def list_link_summaries(
     )
 
 
-def get_link_by_id(link_id: str):
-    """Get a LinkEntity by link_id. Returns entity or None."""
-    entities = link_repo.get_links_by_ids([link_id])
+def get_link_by_id(link_id: str, *, user_id: Optional[int] = None):
+    """Get a LinkEntity by link_id (owner-scoped when user_id is given)."""
+    entities = link_repo.get_links_by_ids([link_id], user_id=user_id)
     return entities[0] if entities else None
 
 
@@ -267,15 +267,36 @@ def request_downloads(urls: List[str], user_id: Optional[int] = None) -> List[di
     return results
 
 
-def update_download_status(link_id: str, status: str, content_key: Optional[str] = None, url: Optional[str] = None):
-    """Update download status for a link. If url differs from base_url, update at activity level."""
+def update_download_status(
+    link_id: str,
+    status: str,
+    content_key: Optional[str] = None,
+    url: Optional[str] = None,
+    *,
+    activity_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+):
+    """Update download status for a link or activity unit.
+
+    An explicit activity_id updates that activity by ID; otherwise a query URL
+    differs from base_url and updates matching activities, else the link row.
+    """
+    if activity_id:
+        link_repo.update_link_activity_download_status_by_id(
+            user_id, activity_id, status, content_key=content_key,
+        )
+        return
     if url is not None:
         url = url.split('#')[0]  # strip fragment
         base_url = url.split('?')[0]
         if url != base_url:
-            link_repo.update_link_activity_download_status(url, status, content_key=content_key)
+            link_repo.update_link_activity_download_status(
+                url, status, content_key=content_key, user_id=user_id, link_id=link_id,
+            )
             return
-    link_repo.update_link_download_status(link_id, status, content_key=content_key)
+    link_repo.update_link_download_status(
+        link_id, status, content_key=content_key, user_id=user_id,
+    )
 
 
 def update_summary_content_key(link_id_or_activity_id: str, key: str, *, is_activity: bool):
@@ -286,15 +307,20 @@ def update_summary_content_key(link_id_or_activity_id: str, key: str, *, is_acti
         link_repo.update_link_summary_content_key(link_id_or_activity_id, key)
 
 
-def get_content_key_for_url(link_id: str, url: Optional[str] = None) -> Optional[str]:
+def get_content_key_for_url(
+    link_id: str,
+    url: Optional[str] = None,
+    *,
+    user_id: Optional[int] = None,
+) -> Optional[str]:
     """Get content_key, checking activity-level first if url has query params."""
     if url:
         base_url = url.split('?')[0].split('#')[0]
         if url.split('#')[0] != base_url:
-            key = link_repo.get_activity_content_key(url)
+            key = link_repo.get_activity_content_key(url, user_id=user_id, link_id=link_id)
             if key:
                 return key
-    entity = get_link_by_id(link_id)
+    entity = get_link_by_id(link_id, user_id=user_id)
     if entity and entity.content_key:
         return entity.content_key
     return None

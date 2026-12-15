@@ -60,8 +60,14 @@ def canonical_video_url(url: str) -> str:
 
 # AI-translated caption tracks announce themselves in the first non-empty cue.
 _AI_TRANSLATION_RE = re.compile(
-    r"(?:subtitles?\s+(?:were\s+)?translated\s+by\s+ai|translated\s+by\s+ai|"
-    r"ai[- ]translated|字幕由\s*ai\s*翻译|由\s*ai\s*翻译|ai\s*翻译)",
+    r"(?:"
+    r"(?:translat(?:ed|ion)|generated|created|produced|dubbed)[^.\n]{0,40}"
+    r"\b(?:by|with|using)\s+(?:ai|artificial intelligence)\b"
+    r"|\b(?:ai|artificial intelligence)[- ](?:translat(?:ed|ion)|generated|dubbed)\b"
+    r"|machine[- ]translated|auto[- ]translated"
+    r"|(?:翻译|字幕)[^。\n]{0,20}(?:由\s*)?ai\s*(?:翻译|生成)"
+    r"|(?:由\s*)?ai\s*(?:翻译|生成)"
+    r")",
     re.IGNORECASE,
 )
 
