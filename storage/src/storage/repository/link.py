@@ -3,6 +3,7 @@
 import os
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from typing import Callable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
@@ -546,60 +547,72 @@ def list_links_page(
         return build_page_envelope(total, page, page_size, items)
 
 
-def get_link_analytics(
+def _analytics_scope_filter(
+    q,
     user_id: int,
-    from_: Optional[str] = None,
-    to: Optional[str] = None,
-    tz: Optional[str] = None,
-    source: Optional[str] = None,
-) -> dict:
-    """Aggregate the link dashboard payload for one owner."""
-    tz_name = resolve_tz_name(tz)
-    resolved = resolve_analytics_range(from_, to, tz_name)
-    source_kind = normalize_source_filter(source)
-    now_ms = int(time.time() * 1000)
-    start_ms = resolved["start_ms"]
-    end_ms = resolved["end_ms"]
+    start_ms: Optional[int],
+    end_ms: Optional[int],
+    source_mode: Optional[str],
+    *,
+    time_bounds: bool = True,
+):
+    q = q.filter(LinkActivityEntity.user_id == user_id)
+    if time_bounds and start_ms is not None:
+        q = q.filter(
+            LinkActivityEntity.created_at_unix >= start_ms,
+            LinkActivityEntity.created_at_unix < end_ms,
+        )
+    if source_mode is not None:
+        if source_mode == "browser":
+            q = q.filter(or_(
+                LinkActivityEntity.source.is_(None),
+                LinkActivityEntity.source == "sync",
+            ))
+        else:
+            q = q.filter(LinkActivityEntity.source == source_mode)
+    return q
 
+
+def _analytics_download_counts(
+    user_id: int,
+    start_ms: Optional[int],
+    end_ms: Optional[int],
+    source_kind: Optional[str],
+    prev_start_ms: Optional[int],
+    prev_end_ms: Optional[int],
+):
     with get_db() as session:
-        def apply_scope(q, *, time_bounds: bool = True, source_mode: Optional[str] = source_kind):
-            q = q.filter(LinkActivityEntity.user_id == user_id)
-            if time_bounds and start_ms is not None:
-                q = q.filter(
-                    LinkActivityEntity.created_at_unix >= start_ms,
-                    LinkActivityEntity.created_at_unix < end_ms,
-                )
-            if source_mode is not None:
-                if source_mode == "browser":
-                    q = q.filter(or_(
-                        LinkActivityEntity.source.is_(None),
-                        LinkActivityEntity.source == "sync",
-                    ))
-                else:
-                    q = q.filter(LinkActivityEntity.source == source_mode)
-            return q
-
         status_column = func.coalesce(LinkActivityEntity.download_status, LinkEntity.download_status)
-        download_q = apply_scope(
+        download_q = _analytics_scope_filter(
             session.query(status_column, func.count())
-            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id),
+            user_id, start_ms, end_ms, source_kind,
         )
         download = {"done": 0, "failed": 0, "pending": 0, "not_downloaded": 0}
         for status, count in download_q.group_by(status_column).all():
             download[normalize_download_status(status)] += int(count)
-        links_added = sum(download.values())
-
         links_added_prev = None
-        if resolved["prev_start_ms"] is not None:
-            prev_q = apply_scope(
-                session.query(func.count(LinkActivityEntity.id)),
-                time_bounds=False,
+        if prev_start_ms is not None:
+            prev_q = _analytics_scope_filter(
+                session.query(func.count()),
+                user_id, start_ms, end_ms, source_kind, time_bounds=False,
             ).filter(
-                LinkActivityEntity.created_at_unix >= resolved["prev_start_ms"],
-                LinkActivityEntity.created_at_unix < resolved["prev_end_ms"],
+                LinkActivityEntity.created_at_unix >= prev_start_ms,
+                LinkActivityEntity.created_at_unix < prev_end_ms,
             )
             links_added_prev = int(prev_q.scalar() or 0)
+        return download, links_added_prev
 
+
+def _analytics_trend_and_feeds(
+    user_id: int,
+    resolved: dict,
+    tz_name: str,
+    source_kind: Optional[str],
+):
+    start_ms = resolved["start_ms"]
+    end_ms = resolved["end_ms"]
+    with get_db() as session:
         if resolved["granularity"] is not None:
             granularity = resolved["granularity"]
             start_date = date.fromisoformat(resolved["from"])
@@ -607,11 +620,14 @@ def get_link_analytics(
         else:
             granularity = "day"
             start_date = end_date = None
-        trend_q = apply_scope(session.query(
-            LinkActivityEntity.created_at_unix,
-            LinkActivityEntity.source,
-            func.count(),
-        ))
+        trend_q = _analytics_scope_filter(
+            session.query(
+                LinkActivityEntity.created_at_unix,
+                LinkActivityEntity.source,
+                func.count(),
+            ),
+            user_id, start_ms, end_ms, source_kind,
+        )
         raw_trend = trend_q.group_by(
             LinkActivityEntity.created_at_unix,
             LinkActivityEntity.source,
@@ -624,66 +640,25 @@ def get_link_analytics(
                 span_days = (end_date - start_date).days + 1
                 granularity = "day" if span_days <= 92 else "week"
 
-        if start_date is None:
-            trend = []
-        else:
-            buckets = bucket_dates(start_date, end_date, granularity)
-            bucketed: dict = {}
-            for created_ms, raw_source, count in raw_trend:
-                if created_ms is None:
-                    continue
-                bucket = bucket_key(int(created_ms), tz_name, granularity)
-                key = (bucket, raw_source)
-                bucketed[key] = bucketed.get(key, 0) + int(count)
-            trend = build_trend(
-                [(bucket, raw_source, count) for (bucket, raw_source), count in bucketed.items()],
-                buckets,
-            )
-
         feeds = session.query(RssFeedEntity).filter_by(user_id=user_id).all()
-        feed_by_id = {feed.rss_feed_id: feed for feed in feeds}
-        live_feed_ids = {feed.rss_feed_id for feed in feeds if feed.deleted_at is None}
-        feed_count_q = apply_scope(
+        feed_count_q = _analytics_scope_filter(
             session.query(LinkActivityEntity.source_feed_id, func.count()),
-            source_mode=None,
-        ).filter(LinkActivityEntity.source_feed_id.isnot(None)).group_by(LinkActivityEntity.source_feed_id)
+            user_id, start_ms, end_ms, None,
+        ).filter(LinkActivityEntity.source_feed_id.isnot(None)).group_by(
+            LinkActivityEntity.source_feed_id,
+        )
         feed_counts = [(feed_id, int(count)) for feed_id, count in feed_count_q.all() if count]
-        feed_counts.sort(key=lambda row: (-row[1], row[0]))
-        active_feeds = sum(1 for feed_id, _count in feed_counts if feed_id in live_feed_ids)
-        feed_ranking = []
-        for feed_id, count in feed_counts[:8]:
-            feed = feed_by_id.get(feed_id)
-            feed_ranking.append({
-                "feed_id": feed_id,
-                "title": feed.title if feed else None,
-                "url": feed.url if feed else None,
-                "count": count,
-                "last_item_ts": feed.last_item_ts if feed else None,
-                "last_fetched_at": feed.last_fetched_at if feed else None,
-                "fetch_failure_count": int(feed.fetch_failure_count or 0) if feed else 0,
-                "deleted": bool(feed.deleted_at) if feed else False,
-            })
-        feeds_attention = []
-        for feed in feeds:
-            if feed.deleted_at is not None:
-                continue
-            state = feed_attention_state(feed, now_ms)
-            if not state["needs_attention"]:
-                continue
-            feeds_attention.append({
-                "feed_id": feed.rss_feed_id,
-                "title": feed.title,
-                "reason": state["reason"],
-                "days_since_item": state["days_since_item"],
-                "fetch_failure_count": int(feed.fetch_failure_count or 0),
-            })
-        feeds_attention.sort(key=lambda item: (
-            item["reason"] != "failing",
-            -(item["days_since_item"] or 0),
-            item["feed_id"],
-        ))
+        return raw_trend, granularity, start_date, end_date, feeds, feed_counts
 
-        td_basis = source_kind or "browser"
+
+def _analytics_time_distribution(
+    user_id: int,
+    start_ms: Optional[int],
+    end_ms: Optional[int],
+    td_basis: str,
+    tz_name: str,
+) -> dict:
+    with get_db() as session:
         td_q = session.query(func.count()).select_from(LinkActivityEntity).filter(
             LinkActivityEntity.user_id == user_id,
             LinkActivityEntity.timestamp > 0,
@@ -725,33 +700,125 @@ def get_link_analytics(
             for dow, hr, count in hour_rows:
                 weekday[int(dow)] += int(count)
                 hour[int(hr)] += int(count)
+        return {"basis": td_basis, "weekday": weekday, "hour": hour}
 
-        return {
-            "range": {
-                "from": resolved["from"],
-                "to": resolved["to"],
-                "tz": tz_name,
+
+def get_link_analytics(
+    user_id: int,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    tz: Optional[str] = None,
+    source: Optional[str] = None,
+) -> dict:
+    """Aggregate the link dashboard payload for one owner.
+
+    The independent activity aggregates (download status, trend, time
+    distribution, feed counts) run in parallel on their own sessions so a cold
+    covering-index scan does not serialize every card.
+    """
+    tz_name = resolve_tz_name(tz)
+    resolved = resolve_analytics_range(from_, to, tz_name)
+    source_kind = normalize_source_filter(source)
+    now_ms = int(time.time() * 1000)
+    start_ms = resolved["start_ms"]
+    end_ms = resolved["end_ms"]
+    td_basis = source_kind or "browser"
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        download_future = pool.submit(
+            _analytics_download_counts,
+            user_id, start_ms, end_ms, source_kind,
+            resolved["prev_start_ms"], resolved["prev_end_ms"],
+        )
+        trend_feed_future = pool.submit(
+            _analytics_trend_and_feeds,
+            user_id, resolved, tz_name, source_kind,
+        )
+        time_future = pool.submit(
+            _analytics_time_distribution,
+            user_id, start_ms, end_ms, td_basis, tz_name,
+        )
+        download, links_added_prev = download_future.result()
+        raw_trend, granularity, start_date, end_date, feeds, feed_counts = trend_feed_future.result()
+        time_distribution = time_future.result()
+
+    links_added = sum(download.values())
+
+    if start_date is None:
+        trend = []
+    else:
+        buckets = bucket_dates(start_date, end_date, granularity)
+        bucketed: dict = {}
+        for created_ms, raw_source, count in raw_trend:
+            if created_ms is None:
+                continue
+            bucket = bucket_key(int(created_ms), tz_name, granularity)
+            key = (bucket, raw_source)
+            bucketed[key] = bucketed.get(key, 0) + int(count)
+        trend = build_trend(
+            [(bucket, raw_source, count) for (bucket, raw_source), count in bucketed.items()],
+            buckets,
+        )
+
+    feed_by_id = {feed.rss_feed_id: feed for feed in feeds}
+    live_feed_ids = {feed.rss_feed_id for feed in feeds if feed.deleted_at is None}
+    feed_counts.sort(key=lambda row: (-row[1], row[0]))
+    active_feeds = sum(1 for feed_id, _count in feed_counts if feed_id in live_feed_ids)
+    feed_ranking = []
+    for feed_id, count in feed_counts[:8]:
+        feed = feed_by_id.get(feed_id)
+        feed_ranking.append({
+            "feed_id": feed_id,
+            "title": feed.title if feed else None,
+            "url": feed.url if feed else None,
+            "count": count,
+            "last_item_ts": feed.last_item_ts if feed else None,
+            "last_fetched_at": feed.last_fetched_at if feed else None,
+            "fetch_failure_count": int(feed.fetch_failure_count or 0) if feed else 0,
+            "deleted": bool(feed.deleted_at) if feed else False,
+        })
+    feeds_attention = []
+    for feed in feeds:
+        if feed.deleted_at is not None:
+            continue
+        state = feed_attention_state(feed, now_ms)
+        if not state["needs_attention"]:
+            continue
+        feeds_attention.append({
+            "feed_id": feed.rss_feed_id,
+            "title": feed.title,
+            "reason": state["reason"],
+            "days_since_item": state["days_since_item"],
+            "fetch_failure_count": int(feed.fetch_failure_count or 0),
+        })
+    feeds_attention.sort(key=lambda item: (
+        item["reason"] != "failing",
+        -(item["days_since_item"] or 0),
+        item["feed_id"],
+    ))
+
+    return {
+        "range": {
+            "from": resolved["from"],
+            "to": resolved["to"],
+            "tz": tz_name,
+        },
+        "granularity": granularity,
+        "kpis": {
+            "links_added": links_added,
+            "links_added_prev": links_added_prev,
+            "download": download,
+            "feeds": {
+                "total": len(live_feed_ids),
+                "active": active_feeds,
+                "attention": len(feeds_attention),
             },
-            "granularity": granularity,
-            "kpis": {
-                "links_added": links_added,
-                "links_added_prev": links_added_prev,
-                "download": download,
-                "feeds": {
-                    "total": len(live_feed_ids),
-                    "active": active_feeds,
-                    "attention": len(feeds_attention),
-                },
-            },
-            "trend": trend,
-            "feed_ranking": feed_ranking,
-            "feeds_attention": feeds_attention,
-            "time_distribution": {
-                "basis": td_basis,
-                "weekday": weekday,
-                "hour": hour,
-            },
-        }
+        },
+        "trend": trend,
+        "feed_ranking": feed_ranking,
+        "feeds_attention": feeds_attention,
+        "time_distribution": time_distribution,
+    }
 
 
 def list_link_summaries(
