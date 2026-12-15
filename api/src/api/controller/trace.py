@@ -196,10 +196,10 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
     links = _associated_links(user_id, trace_id)
 
     # Fetch associated notes
-    from storage.repository.note_todo_relation import list_by_todo as list_note_relations
+    from storage.service import note_todo_relation as relation_service
     from storage.repository.note import get_notes_by_ids
     from storage.repository.note_share import get_by_note_ids as get_note_shares_by_note_ids
-    note_ids = list_note_relations(user_id, trace_id)
+    note_ids = relation_service.list_visible_note_ids(user_id, trace_id)
     note_shares = {
         share.note_id: {
             "share_id": share.share_id,

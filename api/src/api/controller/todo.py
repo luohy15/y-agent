@@ -153,9 +153,9 @@ async def get_todo(request: Request, todo_id: str = Query(...)):
 
     # Include associated notes, with read-time file metadata for non-.md rows
     from api.note_file_meta import attach_note_file_meta
-    from storage.repository.note_todo_relation import list_by_todo as list_note_relations
+    from storage.service import note_todo_relation as relation_service
     from storage.repository.note import get_notes_by_ids
-    note_ids = list_note_relations(user_id, todo.todo_id)
+    note_ids = relation_service.list_visible_note_ids(user_id, todo.todo_id)
     if note_ids:
         notes = [n.to_dict() for n in get_notes_by_ids(user_id, note_ids)]
         await attach_note_file_meta(user_id, notes)

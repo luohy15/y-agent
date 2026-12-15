@@ -255,6 +255,17 @@ transcribes without re-reading the object it just wrote. A replayed or
 concurrently committed take omits `data` and the module falls back to
 `voice_get_object` for its pinned version, so an older host or a rollback
 keeps working. No migration or schema change.
+Todo 4792 bumps 47 to 48: note-todo relations use one storage rule for
+redundant association paths. `note_list_by_todo` and `note_relations_by_todo`
+filter directory-covered and duplicate-key relations. `note_relation_create`
+takes optional `prune` and returns a structured result (`ok`, `reason`
+`covered_by_dir` / `duplicate_key`, `covering_key`, `covered`, `pruned`,
+`created`): a covered file relation is rejected, a directory that covers
+existing file relations succeeds and lists them, and `prune=True` removes
+them in the same transaction. `note_relation_check` preflights a raw
+`content_key` or `note_id` before import, and `note_relation_prune` reports
+or with `apply=True` deletes redundant relations. The note module requires
+v48 and is published after the host.
 """
 
 from __future__ import annotations
@@ -273,7 +284,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 47
+BACKEND_CONTRACT_VERSION = 48
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -1009,12 +1020,16 @@ def note_list_by_todo(
     *,
     include_deleted: bool = False,
 ) -> list[dict[str, Any]]:
-    """List owner-scoped notes linked to a todo as plain dictionaries."""
+    """List owner-scoped notes linked to a todo as plain dictionaries.
+
+    Redundant relations (covered by an associated directory or a duplicate
+    normalized key) are filtered out.
+    """
     _require_note_owner(user_id)
     from storage.service import note as note_service
     from storage.service import note_todo_relation as relation_service
 
-    note_ids = relation_service.list_by_todo(user_id, todo_id)
+    note_ids = relation_service.list_visible_note_ids(user_id, todo_id)
     if not note_ids:
         return []
     notes = note_service.get_notes_by_ids(
@@ -1023,12 +1038,55 @@ def note_list_by_todo(
     return [_note_to_dict(note) for note in notes]
 
 
-def note_relation_create(user_id: int, note_id: str, todo_id: str) -> bool:
-    """Create an owner-scoped note↔todo relation; returns True when newly created."""
+def note_relation_create(
+    user_id: int,
+    note_id: str,
+    todo_id: str,
+    prune: bool = False,
+) -> dict[str, Any]:
+    """Create an owner-scoped note↔todo relation; returns the structured result.
+
+    `ok` is False for a `covered_by_dir` or `duplicate_key` rejection with
+    `covering_key` naming the directory or kept key. A directory that covers
+    existing file relations succeeds with them in `covered`; `prune=True`
+    removes those covered relations in the same transaction.
+    """
     _require_note_owner(user_id)
     from storage.service import note_todo_relation as relation_service
 
-    return relation_service.create_relation(user_id, note_id, todo_id)
+    return relation_service.create_relation_checked(
+        user_id, note_id, todo_id, prune=prune
+    )
+
+
+def note_relation_check(
+    user_id: int,
+    todo_id: str,
+    content_key: Optional[str] = None,
+    note_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Preflight a relation without writing; accepts `content_key` or `note_id`."""
+    _require_note_owner(user_id)
+    from storage.service import note_todo_relation as relation_service
+
+    try:
+        return relation_service.check_relation(
+            user_id, todo_id, content_key=content_key, note_id=note_id
+        )
+    except ValueError as exc:
+        raise ModuleHostValidationError(str(exc)) from exc
+
+
+def note_relation_prune(
+    user_id: int,
+    todo_id: Optional[str] = None,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Report redundant note-todo relations; deletes only when `apply=True`."""
+    _require_note_owner(user_id)
+    from storage.service import note_todo_relation as relation_service
+
+    return relation_service.prune_redundant(user_id, todo_id=todo_id, apply=apply)
 
 
 def note_relation_delete(user_id: int, note_id: str, todo_id: str) -> bool:
@@ -1040,11 +1098,11 @@ def note_relation_delete(user_id: int, note_id: str, todo_id: str) -> bool:
 
 
 def note_relations_by_todo(user_id: int, todo_id: str) -> list[str]:
-    """Return the owner-scoped note_ids linked to a todo."""
+    """Return the owner-scoped non-redundant note_ids linked to a todo."""
     _require_note_owner(user_id)
     from storage.service import note_todo_relation as relation_service
 
-    return list(relation_service.list_by_todo(user_id, todo_id))
+    return list(relation_service.list_visible_note_ids(user_id, todo_id))
 
 
 def note_relations_by_note(user_id: int, note_id: str) -> list[str]:

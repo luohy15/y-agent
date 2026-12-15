@@ -842,6 +842,26 @@ in that call), one row per take, so a chat scan or decrypt is never needed. Appl
 the Voice module requires v42 and is published after, and rolls back before the
 host drops below v42.
 
+Backend **v48** (todo 4792) adds redundant note-todo relation handling. One
+storage rule treats a relation as redundant when its normalized `content_key`
+lives under another relation's key on the same todo (`covered_by_dir`) or
+duplicates another relation's normalized key (`duplicate_key`, keeping the
+smallest `note_id`). The rule is purely lexical and case-sensitive; trailing
+slashes and `.` segments are normalized, and absolute or `..`-escaping keys
+never cover a path. `note_list_by_todo` and `note_relations_by_todo` filter
+redundant relations. `note_relation_create(user_id, note_id, todo_id,
+prune=False)` now returns a structured result instead of a bool: `ok=False`
+with `reason` `covered_by_dir` or `duplicate_key` and `covering_key` for a
+rejected write, and `covered` (the existing relations under it) when a new
+directory would cover file relations; `prune=True` removes those covered
+relations in the same transaction. Two new owner-bound capabilities support
+the module surface: `note_relation_check(user_id, todo_id, content_key=None,
+note_id=None)` preflights a relation before a note row is created, and
+`note_relation_prune(user_id, todo_id=None, apply=False)` reports per-category
+counts and samples, deleting relations only with `apply=True`. The note module
+requires v48; deploy the host before publishing that module, and roll the
+module back before the host drops below v48. No migration or schema change.
+
 Todo 3068 added the first extension to an *existing* capability rather than a
 new one: `run_vm_command` gained explicit `work_dir` and stdin parameters
 (the underlying local/SSH execution already supported both; the file module

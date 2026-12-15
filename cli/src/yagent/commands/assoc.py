@@ -1,4 +1,7 @@
+import json
+
 import click
+import httpx
 
 from yagent.api_client import api_request
 from yagent.commands.note.import_note import (
@@ -96,13 +99,85 @@ def assoc_group():
     pass
 
 
-def _assoc_note_paths(ids, todo):
+def _format_relation_rejection(result):
+    reason = result.get("reason")
+    key = result.get("content_key")
+    if reason == "covered_by_dir":
+        return f"{key} is already covered by associated directory {result.get('covering_key')}"
+    if reason == "duplicate_key":
+        return (
+            f"{key} duplicates an existing association "
+            f"(kept note {result.get('covering_note_id')})"
+        )
+    return f"relation rejected ({reason})"
+
+
+def _check_relation(todo, content_key):
+    resp = api_request(
+        "GET",
+        "/api/module/note/todo/check",
+        params={"todo_id": todo, "content_key": content_key},
+    )
+    return resp.json()
+
+
+def _post_relation(todo, note_id, prune):
+    try:
+        resp = api_request(
+            "POST",
+            "/api/module/note/todo",
+            json={"note_id": note_id, "todo_id": todo, "prune": prune},
+        )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 409:
+            try:
+                detail = exc.response.json().get("detail")
+            except Exception:
+                detail = None
+            if isinstance(detail, dict):
+                return detail
+        raise
+    return resp.json()
+
+
+def _warn_covered(todo, content_key, covered):
+    sample = ", ".join(
+        str(item.get("content_key") or item.get("note_id")) for item in covered[:5]
+    )
+    more = f" (+{len(covered) - 5} more)" if len(covered) > 5 else ""
+    click.echo(
+        f"Warning: directory {content_key} on todo {todo} covers "
+        f"{len(covered)} existing file association(s): {sample}{more}",
+        err=True,
+    )
+    click.echo(
+        f"Re-run with --prune or run 'y assoc prune --todo {todo} --apply' to remove them.",
+        err=True,
+    )
+
+
+def _assoc_note_paths(ids, todo, prune=False):
     failures = []
     for id_value in ids:
         try:
+            path = _local_path(id_value)
+            if path is not None and path.exists():
+                preflight = _check_relation(
+                    todo, content_key=_compute_content_key(id_value)
+                )
+                if not preflight.get("ok"):
+                    raise click.ClickException(_format_relation_rejection(preflight))
+
             note_id, path = _resolve_note_ref(id_value, allow_dir=True)
-            api_request("POST", "/api/module/note/todo", json={"note_id": note_id, "todo_id": todo})
+            result = _post_relation(todo, note_id, prune)
+            if not result.get("ok"):
+                raise click.ClickException(_format_relation_rejection(result))
             click.echo(f"Linked note {note_id} to todo {todo}{_kind_suffix(path)}")
+            if result.get("pruned"):
+                click.echo(f"Pruned {result['pruned']} covered association(s).")
+            covered = result.get("covered") or []
+            if covered and not prune:
+                _warn_covered(todo, result.get("content_key"), covered)
         except (SystemExit, Exception) as e:
             failures.append(id_value)
             click.echo(f"  ! {id_value}: {e}", err=True)
@@ -114,17 +189,60 @@ def _assoc_note_paths(ids, todo):
 @assoc_group.command("file")
 @click.argument("ids", nargs=-1, required=True)
 @click.option("--todo", "-t", required=True, help="Todo ID or global ID to associate with")
-def assoc_file(ids, todo):
+@click.option("--prune", is_flag=True, help="Remove existing file associations covered when adding a directory")
+def assoc_file(ids, todo, prune):
     """Associate files or directories with a todo. Local paths are relative to $Y_AGENT_HOME; worktree paths use the main repo."""
-    _assoc_note_paths(ids, todo)
+    _assoc_note_paths(ids, todo, prune=prune)
 
 
 @assoc_group.command("note")
 @click.argument("ids", nargs=-1, required=True)
 @click.option("--todo", "-t", required=True, help="Todo ID or global ID to associate with")
-def assoc_note(ids, todo):
+@click.option("--prune", is_flag=True, help="Remove existing file associations covered when adding a directory")
+def assoc_note(ids, todo, prune):
     """Alias of `assoc file`, kept for existing skills and docs."""
-    _assoc_note_paths(ids, todo)
+    _assoc_note_paths(ids, todo, prune=prune)
+
+
+@assoc_group.command("prune")
+@click.option("--todo", "-t", default=None, help="Todo ID or global ID to limit the scan")
+@click.option("--apply", is_flag=True, help="Delete redundant relations (default is a dry run)")
+@click.option("--json", "as_json", is_flag=True, help="Print the raw JSON result")
+def assoc_prune(todo, apply, as_json):
+    """Report or delete redundant todo associations (covered by a directory or duplicate path)."""
+    resp = api_request(
+        "POST",
+        "/api/module/note/todo/prune",
+        json={"todo_id": todo, "apply": apply},
+    )
+    data = resp.json()
+    if as_json:
+        click.echo(json.dumps(data, indent=2, ensure_ascii=False))
+        return
+    scope = f"todo {todo}" if todo else "all todos"
+    mode = "apply" if apply else "dry-run"
+    click.echo(f"Redundant associations ({scope}, {mode}):")
+    for field, label in (("covered_by_dir", "covered by directory"), ("duplicate_key", "duplicate key")):
+        category = data.get(field) or {}
+        click.echo(
+            f"  {label}: {category.get('relations', 0)} relation(s) "
+            f"across {category.get('todos', 0)} todo(s)"
+        )
+        for item in category.get("samples") or []:
+            if field == "covered_by_dir":
+                click.echo(
+                    f"    todo {item.get('todo_id')}: {item.get('content_key')} "
+                    f"(covered by {item.get('covering_key')}, note {item.get('note_id')})"
+                )
+            else:
+                click.echo(
+                    f"    todo {item.get('todo_id')}: {item.get('content_key')} "
+                    f"(duplicate of note {item.get('covering_note_id')}, extra note {item.get('note_id')})"
+                )
+    if apply:
+        click.echo(f"Deleted {data.get('deleted', 0)} relation(s).")
+    elif data.get("total_relations"):
+        click.echo("Dry run only. Re-run with --apply to delete.")
 
 
 @assoc_group.command("entity")
@@ -202,12 +320,20 @@ def _note_id_at_path(value):
 @click.option("--todo", "-t", required=True, help="Todo ID or global ID to disassociate from")
 def unassoc_file(path_or_note_id, todo):
     """Remove association between a file/directory path (or note ID) and a todo."""
-    if _local_path(path_or_note_id) is not None:
+    local_path = _local_path(path_or_note_id)
+    if local_path is not None:
         note_id = _note_id_at_path(path_or_note_id)
     else:
         note_id = path_or_note_id
     api_request("POST", "/api/module/note/todo/delete", json={"note_id": note_id, "todo_id": todo})
     click.echo(f"Removed link between note {note_id} and todo {todo}")
+    if local_path is not None and local_path.is_dir():
+        click.echo(
+            "Note: file associations previously covered by this directory were not stored "
+            "and will not be restored automatically. Re-run 'y assoc file' for any file "
+            "that still needs its own link.",
+            err=True,
+        )
 
 
 @unassoc_group.command("note")

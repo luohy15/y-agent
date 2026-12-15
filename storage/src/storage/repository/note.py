@@ -1,5 +1,6 @@
 """Function-based note repository."""
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from sqlalchemy import or_
@@ -111,12 +112,14 @@ def list_notes_at_path(user_id: int, content_key: str) -> List[Note]:
         return [_entity_to_dto(r) for r in rows]
 
 
-def get_notes_by_ids(user_id: int, note_ids: List[str], include_deleted: bool = False) -> List[Note]:
+def get_notes_by_ids(
+    user_id: int, note_ids: List[str], include_deleted: bool = False, *, session=None
+) -> List[Note]:
     if not note_ids:
         return []
-    with get_db() as session:
+    with (nullcontext(session) if session is not None else get_db()) as db:
         query = (
-            session.query(NoteEntity)
+            db.query(NoteEntity)
             .filter(NoteEntity.user_id == user_id, NoteEntity.note_id.in_(note_ids))
         )
         if not include_deleted:
