@@ -69,6 +69,18 @@ export function withPreviewKbdBridge(html: string): string {
   return PREVIEW_KBD_BRIDGE + preparePreviewHtml(html);
 }
 
+// Sandboxed previews do not expose their scroll offset to the parent, and an
+// ancestor `display:none` change can drop the offset when the layout box
+// changes while hidden (or in browsers such as WebKit). This bridge reports
+// the iframe's scrollY to the parent and re-applies a saved offset when the
+// parent asks, so file/chat and file-tab switches preserve each file's scroll
+// position (todo 4803).
+export const PREVIEW_SCROLL_BRIDGE = `<script>(function(){var last=-1;function currentY(){return window.scrollY||window.pageYOffset||document.documentElement.scrollTop||0;}function report(){var y=currentY();if(y===last)return;last=y;parent.postMessage({__yPreviewScroll:{y:y}},'*');}window.addEventListener('scroll',report,{passive:true});window.addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||!d.__yPreviewScrollRestore)return;var y=d.__yPreviewScrollRestore.y;if(typeof y!=='number'||!isFinite(y))return;y=Math.max(0,y);function apply(){window.scrollTo(0,y);}apply();requestAnimationFrame(function(){apply();requestAnimationFrame(apply);});});report();})();<\/script>`;
+
+export function withPreviewScrollBridge(html: string): string {
+  return PREVIEW_SCROLL_BRIDGE + html;
+}
+
 /** Reads an HTML document's nonempty `<title>` as plain text, or null when
  * absent/empty (todo 3406). Used to prefer the authored document title over
  * note front matter / content-key fallbacks; reads `Document.title` (a text
