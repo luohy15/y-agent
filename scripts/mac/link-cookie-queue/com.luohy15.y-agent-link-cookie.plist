@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.luohy15.y-agent-link-cookie</string>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Users/roy/.local/share/uv/tools/y-agent-cli/bin/python</string>
+		<string>/Users/roy/.y-agent/link-cookie-queue/watcher.py</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>/Users/roy</string>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>5</integer>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>StandardOutPath</key>
+	<string>/Users/roy/.y-agent/link-cookie-queue/logs/launchd.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/Users/roy/.y-agent/link-cookie-queue/logs/launchd.err.log</string>
+</dict>
+</plist>

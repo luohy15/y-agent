@@ -19,7 +19,7 @@ def load_cookies_from_chrome(domain: str) -> list[dict]:
     cookies = [
         {'key': cookie.name, 'value': cookie.value}
         for cookie in cj
-        if cookie.name and cookie.value
+        if getattr(cookie, 'domain', None) == domain and cookie.name and cookie.value
     ]
     logger.info(f"Loaded {len(cookies)} cookies from Chrome for {domain}")
     return cookies
@@ -40,6 +40,11 @@ async def fetch_raw(
 
     payload: dict[str, Any] = {'source': 'universal', 'url': url}
     if cookies:
+        size = len(json.dumps(cookies, ensure_ascii=False).encode('utf-8'))
+        if size > 8192:
+            raise Exception(
+                f"Oxylabs cookie payload too large: {size} bytes exceeds 8192-byte limit",
+            )
         payload['context'] = [
             {'key': 'force_cookies', 'value': True},
             {'key': 'cookies', 'value': cookies},

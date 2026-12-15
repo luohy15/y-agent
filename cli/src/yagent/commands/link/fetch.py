@@ -23,8 +23,9 @@ from dotenv import load_dotenv
 
 from yagent.api_client import api_request
 
-from ._bilibili import bv2av
-from ._oxylabs import fetch_json, fetch_raw, load_cookies_from_chrome
+from ._bilibili import _fetch_bilibili
+from ._mac_cookie_queue import fetch_bilibili_cookies
+from ._oxylabs import fetch_raw
 from ._resolve import normalize_url
 from ._youtube import CaptionError, extract_video_id, fetch_captions, parse_short_description
 
@@ -71,6 +72,25 @@ def _error_payload(error: str) -> dict:
         "error": error,
         "error_code": error_code,
     }
+
+
+def _cli_error(error: str, json_output: bool) -> None:
+    if json_output:
+        click.echo(json.dumps(_error_payload(error)))
+        return
+    raise click.ClickException(error)
+
+
+def _parse_cookies_stdin(raw: str) -> list[dict]:
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("--cookies-stdin expects JSON cookie payload") from exc
+    if isinstance(payload, dict):
+        payload = payload.get("cookies")
+    if not isinstance(payload, list):
+        raise ValueError('--cookies-stdin expects a JSON array or {"cookies": [...]}')
+    return payload
 
 
 def _detect_source(url: str) -> str:
@@ -174,58 +194,6 @@ async def _fetch_weixin(client: httpx.AsyncClient, url: str) -> str:
     if data['publish_time']:
         lines.append(f"- **Time**: {data['publish_time']}")
     lines.extend([f"- **Link**: {data['url']}", "", "---", "", data['content']])
-
-    return '\n'.join(lines)
-
-
-# --- Bilibili ---
-
-async def _fetch_bilibili(client: httpx.AsyncClient, bvid: str, page: int = 1) -> str:
-    cookies = load_cookies_from_chrome('.bilibili.com')
-    aid = bv2av(bvid)
-
-    info = await fetch_json(client, f"https://api.bilibili.com/x/web-interface/view?aid={aid}", cookies)
-    if info.get('code') != 0:
-        raise Exception(f"Bilibili API error: {info.get('message')}")
-
-    pages = info['data']['pages']
-    target = next((p for p in pages if p['page'] == page), None)
-    if not target:
-        raise Exception(f"Page {page} not found. Available: {', '.join(str(p['page']) for p in pages)}")
-
-    cid = target['cid']
-    title = info['data']['title']
-    owner = info['data']['owner']['name']
-    desc = info['data']['desc']
-    part_title = target['part']
-
-    sub_info = await fetch_json(client, f"https://api.bilibili.com/x/player/wbi/v2?aid={aid}&cid={cid}", cookies)
-    if sub_info.get('code') != 0:
-        raise Exception(f"Subtitle API error: {sub_info.get('message')}")
-    subtitles = sub_info.get('data', {}).get('subtitle', {}).get('subtitles', [])
-
-    lines = [
-        f"# {title}", "",
-        f"- **BV**: {bvid}",
-        f"- **UP**: {owner}",
-        f"- **Link**: https://www.bilibili.com/video/{bvid}",
-    ]
-    if len(pages) > 1:
-        lines.append(f"- **Page**: {page} - {part_title}")
-    lines.append("")
-
-    if desc and desc.strip():
-        lines.extend(["## Description", "", desc, ""])
-
-    if not subtitles:
-        lines.extend(["## Subtitles", "", "*No subtitles available for this video*"])
-    else:
-        sub_url = f"https:{subtitles[0]['subtitle_url']}"
-        sub_lang = subtitles[0]['lan_doc']
-        sub_data = await fetch_json(client, sub_url)
-        lines.extend([f"## Subtitles ({sub_lang})", ""])
-        for item in sub_data.get('body') or []:
-            lines.append(item['content'])
 
     return '\n'.join(lines)
 
@@ -398,7 +366,7 @@ async def _fetch_page(client: httpx.AsyncClient, url: str) -> str:
 
 # --- Dispatch ---
 
-async def _run(url: str, page: int, lang: str, captions: bool = True) -> str:
+async def _run(url: str, page: int, lang: str, captions: bool = True, cookies: list[dict] | None = None) -> str:
     source = _detect_source(url)
 
     if source == 'youtube':
@@ -410,7 +378,7 @@ async def _run(url: str, page: int, lang: str, captions: bool = True) -> str:
         if source == 'weixin':
             return await _fetch_weixin(client, url)
         if source == 'bilibili':
-            return await _fetch_bilibili(client, _extract_bvid(url), page)
+            return await _fetch_bilibili(client, _extract_bvid(url), page, cookies=cookies)
         if source == 'twitter':
             return await _fetch_twitter(client, url)
         return await _fetch_page(client, url)
@@ -441,7 +409,12 @@ def _extract_title(md: str) -> str:
 @click.option('--activity-id', default=None, help='Existing activity_id for per-activity content.')
 @click.option('--markdown-stdin', is_flag=True,
               help='Write markdown from stdin verbatim (requires --link-id). Skips source fetch.')
-def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool):
+@click.option('--cookies-stdin', is_flag=True,
+              help='Read Bilibili cookies from stdin as JSON. Bilibili only; '
+                   'mutually exclusive with --markdown-stdin.')
+@click.option('--cookies-from-mac', is_flag=True,
+              help='Fetch Bilibili cookies from the Mac GUI watcher via ssh. Bilibili only.')
+def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: bool, link_id: str | None, activity_id: str | None, markdown_stdin: bool, cookies_stdin: bool, cookies_from_mac: bool):
     """Fetch URL content and save it as markdown in S3.
 
     The API stores `lifelog/link/<link_id>/content.md`. Nothing is written locally.
@@ -466,6 +439,19 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
     load_dotenv()
 
     url = normalize_url(url)
+
+    if markdown_stdin and (cookies_stdin or cookies_from_mac):
+        _cli_error(
+            "--cookies-stdin and --cookies-from-mac cannot be combined with --markdown-stdin",
+            json_output,
+        )
+        return
+    if (cookies_stdin or cookies_from_mac) and _detect_source(url) != 'bilibili':
+        _cli_error(
+            "--cookies-stdin and --cookies-from-mac are only valid for Bilibili URLs",
+            json_output,
+        )
+        return
 
     if markdown_stdin:
         if not link_id:
@@ -513,7 +499,12 @@ def link_fetch(url: str, page: int, lang: str, no_captions: bool, json_output: b
             visit = api_request("POST", "/api/link/visit", json={"url": url}).json()
             CURRENT_LINK_ID = visit["link_id"]
             CURRENT_ACTIVITY_ID = visit["activity_id"] if url != visit.get("base_url") else None
-        content = asyncio.run(_run(url, page, lang, captions=not no_captions))
+        cookies = None
+        if cookies_stdin:
+            cookies = _parse_cookies_stdin(click.get_text_stream('stdin').read())
+        elif cookies_from_mac:
+            cookies = fetch_bilibili_cookies()
+        content = asyncio.run(_run(url, page, lang, captions=not no_captions, cookies=cookies))
         title = _extract_title(content) or None
         meta = _upload_content(url, title, content)
     except Exception as e:

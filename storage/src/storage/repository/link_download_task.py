@@ -50,13 +50,16 @@ def normalize_download_error(detail: Optional[str]) -> Tuple[str, str]:
     text = raw.lower()
     if any(token in text for token in (
         "5 mb limit", "exceeds the 5 mb", "too large", "payload too large",
-        "file too large", "size limit",
+        "file too large", "size limit", "cookie_too_large",
+        "cookie payload too large", "cookies and/or headers length",
     )):
         return "too_large", truncated
     if any(token in text for token in (
         "credentials not configured", "oxylabs_username", "oxylabs_password",
         "not configured", "unauthorized", "authentication failed",
-        "invalid api key", "api key missing", "401",
+        "invalid api key", "api key missing", "401", "login_cookie_missing",
+        "login cookie missing", "cookie_missing", "bilibili login cookie",
+        "cookie invalid", "invalid cookie", "cookie expired", "-101",
     )):
         return "auth", truncated
     if any(token in text for token in (
@@ -80,12 +83,14 @@ def normalize_download_error(detail: Optional[str]) -> Tuple[str, str]:
     if any(token in text for token in (
         "bilibili api error", "subtitle api error", "oxylabs",
         "caption request failed", "api error", "discovery response",
+        "extract_failed", "invalid_request",
     )):
         return "source_api", truncated
     if any(token in text for token in (
         "connectionerror", "connection refused", "connection reset",
         "name resolution", "temporary failure", "network", "no route",
         "socket", "remote end closed", "ssh", "host key", "connect",
+        "mac_unavailable", "keychain_unavailable", "keychain unavailable",
     )):
         return "network", truncated
     if re.search(r"\b(?:http\s*)?[45]\d\d\b", text) or "httpstatuserror" in text or "status code" in text:

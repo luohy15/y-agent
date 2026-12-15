@@ -8,6 +8,12 @@ from loguru import logger
 from agent.config import resolve_vm_config
 from agent.vm_command import execute_vm_command
 
+BILIBILI_FETCH_MIN_TIMEOUT = 150
+
+
+def _is_bilibili_url(url: str) -> bool:
+    return "bilibili.com" in (url or "").lower()
+
 
 def _pipeline_captions_enabled() -> bool:
     """Batch YouTube caption grant: off unless `RSS_YOUTUBE_CAPTIONS` is truthy.
@@ -49,6 +55,7 @@ async def write_markdown(user_id: int, url: str, markdown: str, link_id: str, ti
             "content": None,
             "method_used": "feed",
             "error": str(e),
+            "error_code": None,
         }
 
 
@@ -57,6 +64,9 @@ async def download(user_id: int, url: str, timeout: int = 300, link_id: str | No
     try:
         vm_config = resolve_vm_config(user_id)
         cmd = ["y", "link", "fetch", "--json"]
+        if _is_bilibili_url(url):
+            cmd.append("--cookies-from-mac")
+            timeout = max(timeout, BILIBILI_FETCH_MIN_TIMEOUT)
         if not _pipeline_captions_enabled():
             cmd.append("--no-captions")
         if link_id:
@@ -75,4 +85,5 @@ async def download(user_id: int, url: str, timeout: int = 300, link_id: str | No
             "content": None,
             "method_used": "ssh",
             "error": str(e),
+            "error_code": None,
         }

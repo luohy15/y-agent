@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from loguru import logger
 
 from storage.repository import link as link_repo
+from storage.repository.link_download_task import ERROR_CODES, normalize_download_error
 from storage.service import link_download as link_download_service
 from storage.service import pipeline_lock as pipeline_lock_service
 
@@ -186,6 +187,15 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
             "batch_download_links attempt {}/{} failed link={} url={} method={}: {}",
             attempt, DOWNLOAD_ATTEMPTS, link_id, url, method, reason,
         )
+        effective_code = last_error_code
+        if effective_code not in ERROR_CODES:
+            effective_code = normalize_download_error(reason)[0]
+        if effective_code == "auth":
+            logger.info(
+                "batch_download_links skipping retry after auth failure link={} url={}",
+                link_id, url,
+            )
+            break
 
     recorded = link_download_service.mark_failed(
         user_id, task_id, detail=last_error, error_code=last_error_code,
