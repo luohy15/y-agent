@@ -13,6 +13,7 @@ from api.controller.inline import INLINE_BOT_NAME
 from storage.service import bot_config as bot_service
 from storage.service import link as link_service
 from storage.service import link_download as link_download_service
+from storage.service.time_range import describe_time_range
 
 
 router = APIRouter(prefix="/link")
@@ -185,6 +186,17 @@ def _s3_uri(key: str) -> str:
     return f"s3://{S3_BUCKET}/{key}"
 
 
+def _resolve_link_time(
+    time: Optional[str], tz: Optional[str],
+) -> tuple[Optional[str], Optional[str], Optional[dict]]:
+    if time is None:
+        return None, None, None
+    time_range = describe_time_range(time, tz=tz)
+    if not time_range["recognized"]:
+        return None, None, time_range
+    return time_range["from_date"], time_range["to_date"], time_range
+
+
 @router.get("/list")
 async def list_links(
     request: Request,
@@ -204,6 +216,7 @@ async def list_links(
     on: Optional[str] = Query(None),
     from_: Optional[str] = Query(None, alias="from"),
     to: Optional[str] = Query(None),
+    time: Optional[str] = Query(None),
     created_on: Optional[str] = Query(None),
     created_from: Optional[str] = Query(None),
     created_to: Optional[str] = Query(None),
@@ -213,6 +226,11 @@ async def list_links(
     tz: Optional[str] = Query(None),
 ):
     user_id = _get_user_id(request)
+    if time is not None and (on is not None or from_ is not None or to is not None):
+        raise HTTPException(status_code=422, detail="time cannot be combined with on/from/to")
+    time_range = None
+    if time is not None:
+        from_, to, time_range = _resolve_link_time(time, tz)
     legacy = page is None and page_size is None and (limit is not None or offset is not None)
     if not legacy and (page is not None or page_size is not None) and (limit is not None or offset is not None):
         raise HTTPException(status_code=422, detail="page/page_size cannot be combined with limit/offset")
@@ -251,13 +269,16 @@ async def list_links(
         return [link.to_dict() for link in links]
 
     if activity_ids is not None and not activity_ids:
-        return {
+        payload = {
             "total": 0,
             "page": page_value,
             "page_size": page_size_value,
             "total_pages": 0,
             "items": [],
         }
+        if time is not None:
+            payload["time_range"] = time_range
+        return payload
     envelope = link_service.list_links_page(
         user_id, query=query,
         page=page_value, page_size=page_size_value,
@@ -273,13 +294,16 @@ async def list_links(
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
         tz=tz,
     )
-    return {
+    payload = {
         "total": envelope["total"],
         "page": envelope["page"],
         "page_size": envelope["page_size"],
         "total_pages": envelope["total_pages"],
         "items": [link.to_dict() for link in envelope["items"]],
     }
+    if time is not None:
+        payload["time_range"] = time_range
+    return payload
 
 
 @router.get("/analytics")

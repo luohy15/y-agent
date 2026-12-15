@@ -705,7 +705,14 @@ aggregate tab, and a restored `ui:link` tab is the list. Record tabs are the
 durable per-record form. The list's sort order is server-owned:
 `GET /api/link/list` accepts `order=asc|desc` (default `desc`) for the plain
 library list, while a feed/source list keeps its X-thread grouping; the module
-persists the choice and the host supplies the `link.panel.*` labels.
+persists the choice and the host supplies the `link.panel.*` labels. It also
+accepts `time` plus optional `tz` in the shared `storage.service.time_range`
+grammar (todo 4822): a recognized token narrows the `timestamp` bounds by
+inclusive local-day dates, `all` or an empty string is unbounded, and an
+unrecognized token filters nothing while reporting `recognized: false`. `time`
+is mutually exclusive with `on` / `from` / `to` (422 together), and the paged
+envelope includes `time_range` only when `time` was sent; the legacy `limit` /
+`offset` array shape is unchanged.
 
 The tab label is the title the payload carried (whitespace-collapsed, capped at
 64 characters with an ellipsis), else the link id. Two open tabs whose labels
