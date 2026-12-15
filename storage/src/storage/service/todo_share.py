@@ -154,6 +154,47 @@ def _selection_items(owner_id: int, todo_id: str, notes, chats, links) -> List[D
     )
 
 
+def _live_chat_ids(owner_id: int, chat_ids: List[str]) -> set:
+    if not chat_ids:
+        return set()
+    with get_db() as session:
+        return {
+            row[0]
+            for row in session.query(ChatEntity.chat_id).filter(
+                ChatEntity.user_id == owner_id,
+                ChatEntity.chat_id.in_(chat_ids),
+            ).all()
+        }
+
+
+def _reuse_items(owner_id: int, existing: List[Dict]) -> List[Dict]:
+    """Reuse stored share items after checking each entity is still live.
+
+    Re-sharing without a new selection tolerates an item whose todo relation
+    was removed (migrated artifact notes, todo 4782); a new selection still
+    resolves only against current related items.
+    """
+    grouped = {"note": [], "chat": [], "link": []}
+    for item in existing:
+        kind = item["kind"]
+        if kind not in grouped:
+            raise TodoShareError(422, "Unknown or unrelated item")
+        if item["ref_id"] not in grouped[kind]:
+            grouped[kind].append(item["ref_id"])
+    live_notes = {note.note_id for note in note_repo.get_notes_by_ids(owner_id, grouped["note"])}
+    live_chats = _live_chat_ids(owner_id, grouped["chat"])
+    live_links = {
+        row.activity_id for row in link_repo.get_links_by_activity_ids(owner_id, grouped["link"])
+    }
+    if (
+        any(ref not in live_notes for ref in grouped["note"])
+        or any(ref not in live_chats for ref in grouped["chat"])
+        or any(ref not in live_links for ref in grouped["link"])
+    ):
+        raise TodoShareError(422, "Unknown or unrelated item")
+    return _materialize(owner_id, grouped["note"], grouped["chat"], grouped["link"])
+
+
 def _live_todo(owner_id: int, todo_id: str):
     todo = todo_repo.get_todo(owner_id, (todo_id or "").strip())
     if todo is None or todo.status == "deleted":
@@ -177,12 +218,7 @@ def prepare_share(owner_id: int, todo_id: str, to: str, notes, chats, links, cle
         )
     else:
         existing = share_repo.list_items(pair["share_id"]) if pair else []
-        grouped = {"note": [], "chat": [], "link": []}
-        for item in existing:
-            if item["kind"] not in grouped:
-                raise TodoShareError(422, "Unknown or unrelated item")
-            grouped[item["kind"]].append(item["ref_id"])
-        items = _selection_items(owner_id, todo.todo_id, grouped["note"], grouped["chat"], grouped["link"])
+        items = _reuse_items(owner_id, existing)
     return {
         "share_id": pair["share_id"] if pair else generate_id(),
         "recipient_id": recipient.id,

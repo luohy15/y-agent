@@ -452,9 +452,10 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
     user_id = share.user_id
     trace_id = todo.todo_id
     selected = public_selected(share)
+    share_items = list_items(share.share_id)
     item_keys = {
         item["ref_id"]: item["snapshot_key"]
-        for item in list_items(share.share_id)
+        for item in share_items
         if item["kind"] == "note"
     }
 
@@ -502,10 +503,13 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
         links = [link for link in links if link["activity_id"] in selected["link"]]
 
     # Related notes: bodies live in the item snapshot (or a legacy note_share
-    # snapshot, which `/share/note` still falls back to).
-    note_ids = list_note_relations(user_id, trace_id)
+    # snapshot, which `/share/note` still falls back to). An ``items`` share
+    # reads its notes from the stored items, so a migrated note keeps showing
+    # after its file relation is removed.
     if selected is not None:
-        note_ids = [note_id for note_id in note_ids if note_id in selected["note"]]
+        note_ids = [item["ref_id"] for item in share_items if item["kind"] == "note"]
+    else:
+        note_ids = list_note_relations(user_id, trace_id)
     legacy_note_shares = (
         {share.note_id for share in get_by_note_ids(user_id, note_ids) if not share.password_hash}
         if note_ids else set()
