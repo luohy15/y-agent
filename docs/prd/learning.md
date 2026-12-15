@@ -113,7 +113,7 @@ full structure). An explicit depth in the request wins. Otherwise "学习" means
 
 ### Note contract
 
-Notes go in `pages/learn-<todo_id>-<slug>.md`. Front matter (keys in English):
+Notes go in `assets/<todo_id>-<slug>/learn-<todo_id>-<slug>.md`. Front matter (keys in English):
 
 ```yaml
 type: learning
@@ -197,7 +197,7 @@ Roy approved all six recommended answers on 2026-10-11 (todo 3861):
 2. Quick answers also write a short note (`depth: quick`). Nothing ends up only in a chat.
 3. Takeaway status tracking is in V1, stored as three front-matter states (proposed / adopted / declined), with no UI editor.
 4. No backfill. Legacy notes stay as they are, and a note is made to conform only when it is next touched.
-5. New notes use the filename `pages/learn-<todo_id>-<slug>.md`, replacing the mixed study- / research- / transcript- / bare names.
+5. New notes use the filename `assets/<todo_id>-<slug>/learn-<todo_id>-<slug>.md`, replacing the mixed study- / research- / transcript- / bare names.
 6. The default depth is `study` when Roy says "学习" and `quick` when he says "总结 / 看看".
 
 ## Testing Decisions
