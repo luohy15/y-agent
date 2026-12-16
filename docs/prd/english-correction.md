@@ -3,10 +3,19 @@ title: Automatic English Correction
 type: prd
 project: y-agent
 feature: english-correction
-status: active
+status: retired
 ---
 
 # Automatic English Correction
+
+> **Retired (todo 4839), merged into the English module polish history.** The
+> Corrections and Patterns surfaces, host correction routes, CLI correction
+> subcommands, scan service/watermark, storage entity/DTO/repository/service and
+> the `english.open` web command are removed. Old non-dismissed rows were copied
+> into `english_polish` with `entry_point='chat'` by `english/migration/004`
+> (dismissed rows and explanation/categories were not migrated); the physical
+> `english_correction` table and its migration remain in place. This document is
+> kept as history only.
 
 ## Problem Statement
 

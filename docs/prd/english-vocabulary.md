@@ -61,8 +61,8 @@ product, not a second silo and not a markdown tracker.
 10. As the user, I want to flip an unknown word to known later (after I've
     learned it), so the map stays current as I improve.
 11. As the user, I want all of this inside the existing English detail as a
-    sibling to the corrections view, so English learning stays one product
-    with one home.
+    sibling to the Translate and Polish tabs, so English learning stays one
+    product with one home.
 12. As the user, I want CLI parity under the `y english` namespace (seed,
     list, mark, stats), so scripts and agent sessions share the same data
     path as the detail, mirroring every other y-agent entity.
@@ -79,8 +79,8 @@ product, not a second silo and not a markdown tracker.
   2026-08-30 (resolving the open scope question in todo 2903). Per-word state
   across 10k rows is data that wants a real store; the feature joins the
   existing English product (host-owned entity → repository → service →
-  controller → CLI → English detail slices, same stack as
-  `english_correction`), not a new module and not a pages/ tracker.
+  controller → CLI → English detail slices), not a new module and not a
+  pages/ tracker.
 - **One ranked source, tiers derived**: seed from a single open-licensed,
   frequency-ranked English word list (recommendation: derive from the
   MIT-licensed `wordfreq` dataset), cleaned to lowercase alphabetic lemma
@@ -115,7 +115,7 @@ product, not a second silo and not a markdown tracker.
 - **API**: vocabulary routes join the existing host english controller
   surface (list / bulk-mark / stats), consumed by the detail.
 - **Web**: a first-level `Vocabulary` tab in the existing English detail beside
-  `corrections` / `patterns`, with two views: the scan view (a batch of
+  the Translate and Polish tabs, with two views: the scan view (a batch of
   words from the resume point in rank order, tap-to-toggle unknown, one
   confirm action that marks the rest known and advances) and the unknown-
   words list (with per-word flip back to known). Tier progress renders as
@@ -170,7 +170,7 @@ and `migration/4833_2_chat_inline_action.sql` (additive before deploy).
 
 ## Testing Decisions
 
-- Service-layer tests mirroring the existing `english_correction` patterns:
+- Service-layer tests covering:
   seed idempotency (re-seed preserves marks, adds only missing words), mark
   transitions (unseen → unknown / known, reversals, bulk mark), stats math
   (cumulative tier bands, unknown counts, reviewed percentages), and the
@@ -196,11 +196,12 @@ Deferred by Roy's 2026-08-30 v1 narrowing (the full-system interview in chat
   words; looking up an unknown word happens outside the tool in v1. Captured
   rows keep source context from translate/lookup (todo 4833), but the seeded
   scan inventory itself still has no definitions.
-- **Grammar-correction history** — message-level corrections, categories,
-  and dismissals are owned by [english-correction](english-correction.md);
-  this feature owns word-level vocabulary state. The two share the English
-  detail and `y english` namespace but no tables.
+- **Grammar-correction history** — the former message-level corrections
+  feature ([english-correction](english-correction.md)) was retired by todo
+  4839 and its non-dismissed rows were imported into the English module's
+  polish history (`english_polish` with `entry_point='chat'`); this feature
+  owns word-level vocabulary state only.
 - **The correction loop and study plan as capture sources** — words do not
-  flow in from [english-correction](english-correction.md) (todo 2871) or the
-  study plan (todo 2523); todo 4833 adds translate and yovy lookup capture
-  only, with no manual single-word add.
+  flow in from the retired correction history or the study plan (todo 2523);
+  todo 4833 adds translate and yovy lookup capture only, with no manual
+  single-word add.

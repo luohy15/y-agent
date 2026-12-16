@@ -212,17 +212,14 @@ entity + controller + service + CLI slices, and most have a web panel.
 - **Entity (knowledge graph)** — host owns `entity`, `entity_note_relation`,
   `entity_rss_relation`, API routes and `y entity`; the UI-only `entity` module
   supplies the Entities panel and detail (`code/y-module/entity/README.md`).
-- **English correction** — offline hourly loop over the user's own English chat prose.
-  A disabled-by-default routine fires the `english-correction` skill, which reads
-  eligible messages from `y english pending`, writes minimal corrections via
-  `y english add`, and advances the scan watermark (`user_preference` key
-  `english_correction_scan`) with `y english mark-scanned`. Eligibility is
-  deterministic Python in `storage/service/english_correction.py` (user role, has an
-  `id`, not a `[trace:...]` / `[routine:...]` / bootstrap message, prose, majority
-  English); the live chat pipeline is untouched. The diff is computed at read
-  time in the English module, never stored. The panel and
-  correction detail are the UI-only `english` module (todo 3708); this host
-  keeps the APIs, CLI, data, and offline workflow.
+- **English correction** — retired by todo 4839 and merged into the English
+  module's polish history: non-dismissed `english_correction` rows were copied
+  into `english_polish` with `entry_point='chat'` by
+  `english/migration/004`, and the host correction routes, CLI subcommands,
+  scan service/watermark, storage entity/DTO/repository/service and the
+  `english.open` web command are removed. The physical `english_correction`
+  table and its migration stay in place; the `english` module owns the
+  Translate / Polish / Vocabulary detail.
 - **English vocabulary** — host-owned `english_word` inventory of a frequency-ranked
   top-10k list plus captured translate/lookup words and short phrases (1-4 English
   tokens, normalized key, nullable rank, original-casing `display_word`).
@@ -946,7 +943,7 @@ exceptions noted):
   `entity_note_relation`, `entity_rss_relation`
 - **Link / RSS**: `link`, `link_todo_relation`, `rss_feed`, `pipeline_lock` (RSS scrape
   coordination, no service)
-- **English learning**: `english_correction`, `english_word`
+- **English learning**: `english_word` (the legacy `english_correction` table stays in place without a host ORM entity)
 - **Per-request transcript usage** (todo 3729): `chat_request_usage`. One row
   per attributed Claude Code request, uploaded from the VM transcript and keyed
   by `(user_id, request_id)`. Read per trace; the latest scan record stays in
@@ -1037,7 +1034,7 @@ Grouped by feature area:
   `entity_note_relation.py`, `entity_rss_relation.py`
 - **Chat resume gate** (todo 4092, todo 4447): admission and worker block a resumed over-limit agentic chat (`claude_code`, `codex`, `pi`, `dsh` with a persisted session handle) only when its trusted final-request measurement is strictly older than `Y_AGENT_RESUME_WARM_WINDOW_SECONDS` (default 300; `0` disables the grace period; invalid values use 300). Unknown or future timestamps do not refuse. The measurement is each backend's own final request: Claude `main_request`, the Codex rollout's `last_token_usage` with that line's `timestamp`, Pi's assistant `usage` with `timestamp + durationMs`, and dsh's final observed `step_end` counters (`dsh_request`, approximated: a retried step reads high). The limit applies to every agentic model: `bot_config.resume_context_limit` overrides `Y_AGENT_RESUME_CONTEXT_LIMIT` (100000, 0 disables the token gate). The generic handoff reminder fires at `min(50% of the context window, 200k tokens)`, clamped below the gate by `min(20k, 20% of the limit)` so it can arrive before a refusal; the gate's own refusal threshold is independent of that reminder. On an existing-chat dispatch the advisory `handoff_warning` also covers a `leader`/`manager` target when the sender is a human or manager dispatch, never a worker callback, and the user gets one gateway notice per user-facing chat on the first accepted message at 85% of the gate. Pi persists no context window, so it has neither reminder nor badge.
 - **Content pipelines**: `link.py`, `link_todo_relation.py`, `rss_feed.py`, `email.py`,
-  `english_correction.py`, `english_word.py` (`/english/vocab`),
+  `english_word.py` (`/english/vocab`),
   `model_usage.py` (window reads `model-daily` / `model-hourly` /
   `daily-totals`, the window-derived `rate`, the bounded `limit-history`,
   `model-activity`, the sync
@@ -1126,7 +1123,7 @@ Grouped by feature area:
   unauthenticated shares
 - `PublicLinkList.tsx` (public trace only), `DiffViewer.tsx`,
   `GitPanel.tsx`, `CommandPalette.tsx`,
-  `api.ts`, `hooks/useAuth.ts`. English corrections, patterns, and vocabulary
+  `api.ts`, `hooks/useAuth.ts`. English translate, polish, and vocabulary
   are the UI-only `english` module (`code/y-module/english/README.md`);
   Links and RSS are the UI-only `link` / `rss` modules.
 

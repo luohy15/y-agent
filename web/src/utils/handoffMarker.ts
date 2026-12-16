@@ -8,8 +8,8 @@
 //   - leading reminder: `marker line`, one blank line, then the body;
 //   - handoff turn: the whole multi-line dispatch, which carries no user text;
 //   - legacy trailing reminder: body, blank line, then one reminder line running
-//     to the end of the message (the pre-Dec append shape that
-//     `storage.service.english_correction._strip_handoff_reminder` strips).
+//     to the end of the message (the pre-Dec append shape from the retired
+//     English correction scan).
 // Anything else returns no markers and the content unchanged, so wording drift
 // degrades to rendering the raw text instead of hiding it.
 

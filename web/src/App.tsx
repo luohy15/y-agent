@@ -18,7 +18,6 @@ import CommandPalette, { CommandAction } from "./components/CommandPalette";
 import TerminalView from "./components/TerminalView";
 import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
-import { handleEnglishOpen } from "./utils/englishNavigate";
 import { defaultLinkListIntent, handleLinkOpen, handleLinkOpenList, linkListIntentFrom, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
 import { navigateTag, type TagResultItem } from "./utils/tagNavigate";
@@ -930,11 +929,6 @@ export default function App() {
     const unregisterEntityOpen = registerHostCommand("entity.open", (payload) => {
       handleEntityOpen(payload, handleOpenFile);
     });
-    // English selections share the module's persisted, latched intent
-    // (todo 3708). The built-in panel is retired; this command stays.
-    const unregisterEnglishOpen = registerHostCommand("english.open", (payload) => {
-      handleEnglishOpen(payload, handleOpenFile);
-    });
     // RSS selections share the module's latched (unpersisted) intent (todo 3708 A3).
     const unregisterRssOpen = registerHostCommand("rss.open", (payload) => {
       handleRssOpen(payload, handleOpenFile);
@@ -947,7 +941,6 @@ export default function App() {
       unregisterCalendarFocus();
       unregisterTraceClearRoute();
       unregisterEntityOpen();
-      unregisterEnglishOpen();
       unregisterRssOpen();
     };
   }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory]);
