@@ -116,6 +116,7 @@ import {
 } from "./utils/viewSelection";
 import { clearUserViewCaches } from "./utils/userViewCache";
 import { closeTabShortcutLabel, isApplePlatform } from "./utils/platform";
+import { openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
 import FileSearchDialog from "./components/FileSearchDialog";
 import { usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
@@ -1694,6 +1695,14 @@ export default function App() {
       if (e.ctrlKey && e.key === "`") {
         e.preventDefault();
         setChatHide((v) => !v);
+      }
+      // Cmd/Ctrl+F is in-page find for a visible HTML preview (todo 4832);
+      // only when no preview is visible does Ctrl+F keep toggling full view.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && !e.defaultPrevented) {
+        if (openActiveHtmlPreviewFind()) {
+          e.preventDefault();
+          return;
+        }
       }
       // Ctrl+F toggles full view (the header's maximize button) and suppresses
       // the browser's find dialog. Text inputs get no exception: this is a

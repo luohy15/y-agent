@@ -1,5 +1,8 @@
-import { useEffect, useRef } from "react";
-import { preparePreviewHtml, withPreviewKbdBridge, withPreviewScrollBridge } from "../utils/previewHtml";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useI18n } from "../i18n";
+import { isHtmlPreviewIframeRendered as isRendered, registerHtmlPreviewFindTarget } from "../utils/htmlPreviewFindTargets";
+import { preparePreviewHtml, withPreviewFindBridge, withPreviewKbdBridge, withPreviewScrollBridge } from "../utils/previewHtml";
 
 export interface HtmlPreviewProps {
   /** Raw HTML source; prepared into a sandboxed srcDoc before mounting. */
@@ -10,12 +13,6 @@ export interface HtmlPreviewProps {
   className?: string;
   /** Only the in-app File preview enables the postMessage keyboard-shortcut bridge. */
   keyboardBridge?: boolean;
-}
-
-function isRendered(el: HTMLIFrameElement): boolean {
-  if (!el.isConnected) return false;
-  const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
 }
 
 /**
@@ -33,12 +30,128 @@ function isRendered(el: HTMLIFrameElement): boolean {
  * offset; a refresh remounts the preview and starts at the top.
  */
 export default function HtmlPreview({ source, title, className, keyboardBridge = false }: HtmlPreviewProps) {
+  const { t } = useI18n();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const scrollYRef = useRef(0);
   const visibleRef = useRef(true);
   const restoringRef = useRef(false);
   const frameIdsRef = useRef<number[]>([]);
-  const srcDoc = withPreviewScrollBridge(keyboardBridge ? withPreviewKbdBridge(source) : preparePreviewHtml(source));
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findResult, setFindResult] = useState<{ query: string; total: number; current: number } | null>(null);
+  const findOpenRef = useRef(false);
+  const findQueryRef = useRef("");
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const srcDoc = withPreviewScrollBridge(
+    keyboardBridge ? withPreviewFindBridge(withPreviewKbdBridge(source)) : preparePreviewHtml(source),
+  );
+
+  const postFindMessage = useCallback((message: Record<string, unknown>) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage({ __yPreviewFind: message }, "*");
+  }, []);
+
+  const sendQuery = useCallback(
+    (query: string) => {
+      findQueryRef.current = query;
+      postFindMessage({ type: "query", query });
+    },
+    [postFindMessage],
+  );
+
+  const sendStep = useCallback(
+    (delta: number) => {
+      postFindMessage({ type: "step", delta });
+    },
+    [postFindMessage],
+  );
+
+  const sendClear = useCallback(() => {
+    postFindMessage({ type: "clear" });
+  }, [postFindMessage]);
+
+  const openFind = useCallback(() => {
+    if (findOpenRef.current) {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+      return;
+    }
+    findOpenRef.current = true;
+    setFindOpen(true);
+  }, []);
+
+  const hideFind = useCallback(
+    (focusIframe: boolean) => {
+      findOpenRef.current = false;
+      setFindOpen(false);
+      setFindResult(null);
+      sendClear();
+      if (focusIframe) iframeRef.current?.focus();
+    },
+    [sendClear],
+  );
+
+  const closeFind = useCallback(() => {
+    hideFind(true);
+  }, [hideFind]);
+
+  useEffect(() => {
+    if (!keyboardBridge) return;
+    const el = iframeRef.current;
+    if (!el) return;
+    return registerHtmlPreviewFindTarget({ iframe: el, openFind });
+  }, [keyboardBridge, openFind]);
+
+  useEffect(() => {
+    if (!findOpen) return;
+    const input = findInputRef.current;
+    input?.focus();
+    input?.select();
+    sendQuery(findQueryRef.current);
+  }, [findOpen, sendQuery]);
+
+  useEffect(() => {
+    if (!keyboardBridge) return;
+    const el = iframeRef.current;
+    return () => {
+      const win = el?.contentWindow;
+      if (!win) return;
+      try {
+        win.postMessage({ __yPreviewFind: { type: "clear" } }, "*");
+      } catch {
+        // The iframe window can already be gone during teardown.
+      }
+    };
+  }, [keyboardBridge]);
+
+  useEffect(() => {
+    if (!keyboardBridge) return;
+    const onMessage = (event: MessageEvent) => {
+      const el = iframeRef.current;
+      if (!el || event.source !== el.contentWindow) return;
+      const data = event.data as {
+        __yPreviewFindReady?: unknown;
+        __yPreviewFindResult?: { query?: unknown; total?: unknown; current?: unknown };
+      } | null;
+      if (!data || typeof data !== "object") return;
+      if (data.__yPreviewFindReady === true) {
+        if (findOpenRef.current) sendQuery(findQueryRef.current);
+        return;
+      }
+      const result = data.__yPreviewFindResult;
+      if (!result || typeof result !== "object") return;
+      if (typeof result.query !== "string" || typeof result.total !== "number" || typeof result.current !== "number") {
+        return;
+      }
+      if (!Number.isFinite(result.total) || !Number.isFinite(result.current) || result.total < 0) return;
+      if (!findOpenRef.current) return;
+      if (result.query !== findQueryRef.current) return;
+      setFindResult({ query: result.query, total: result.total, current: result.current });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [keyboardBridge, sendQuery]);
 
   useEffect(() => {
     const el = iframeRef.current;
@@ -80,6 +193,7 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
       } else {
         restoringRef.current = false;
         cancelFrames();
+        if (findOpenRef.current) hideFind(false);
       }
     };
 
@@ -93,7 +207,7 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
       intersectionObserver?.disconnect();
       cancelFrames();
     };
-  }, []);
+  }, [hideFind]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -114,13 +228,104 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
     return () => window.removeEventListener("message", onMessage);
   }, []);
 
+  const activeResult = findOpen && findResult && findResult.query === findQuery ? findResult : null;
+  const findStatus =
+    findQuery.length === 0
+      ? t("htmlPreview.find.count", { current: 0, total: 0 })
+      : activeResult
+        ? activeResult.total === 0
+          ? t("htmlPreview.find.noMatches")
+          : t("htmlPreview.find.count", { current: activeResult.current + 1, total: activeResult.total })
+        : "";
+
   return (
-    <iframe
-      ref={iframeRef}
-      sandbox="allow-scripts"
-      srcDoc={srcDoc}
-      title={title}
-      className={className ?? "w-full h-full border-0 bg-white"}
-    />
+    <>
+      <iframe
+        ref={iframeRef}
+        sandbox="allow-scripts"
+        srcDoc={srcDoc}
+        title={title}
+        className={className ?? "w-full h-full border-0 bg-white"}
+      />
+      {keyboardBridge &&
+        findOpen &&
+        createPortal(
+          <div
+            role="search"
+            aria-label={t("htmlPreview.find.label")}
+            className="fixed top-3 right-3 z-[100] flex items-center gap-1 rounded-lg border border-sol-base01 bg-sol-base03 px-2 py-1.5 text-sol-base0 shadow-float"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeFind();
+              }
+            }}
+          >
+            <input
+              ref={findInputRef}
+              type="text"
+              data-editor="true"
+              value={findQuery}
+              onChange={(e) => {
+                const value = e.target.value;
+                setFindQuery(value);
+                setFindResult(null);
+                sendQuery(value);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  sendStep(e.shiftKey ? -1 : 1);
+                } else if (e.key === "ArrowDown") {
+                  e.preventDefault();
+                  sendStep(1);
+                } else if (e.key === "ArrowUp") {
+                  e.preventDefault();
+                  sendStep(-1);
+                }
+              }}
+              placeholder={t("htmlPreview.find.placeholder")}
+              aria-label={t("htmlPreview.find.label")}
+              spellCheck={false}
+              className="w-44 rounded bg-sol-base02 px-2 py-0.5 text-sm text-sol-base1 outline-none placeholder:text-sol-base01 focus:ring-1 focus:ring-sol-blue"
+            />
+            <span className="min-w-[3.5rem] text-center text-xs font-mono text-sol-base01" aria-live="polite">
+              {findStatus}
+            </span>
+            <button
+              type="button"
+              aria-label={t("htmlPreview.find.previous")}
+              title={t("htmlPreview.find.previous")}
+              onClick={() => sendStep(-1)}
+              onMouseDown={(e) => e.preventDefault()}
+              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              aria-label={t("htmlPreview.find.next")}
+              title={t("htmlPreview.find.next")}
+              onClick={() => sendStep(1)}
+              onMouseDown={(e) => e.preventDefault()}
+              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              aria-label={t("htmlPreview.find.close")}
+              title={t("htmlPreview.find.close")}
+              onClick={closeFind}
+              onMouseDown={(e) => e.preventDefault()}
+              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
+            >
+              ×
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }

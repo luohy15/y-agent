@@ -3,6 +3,8 @@
 // the y-module File surface (todo 3402); this host copy is the canonical
 // one going forward, per pages/plan-3406-shared-note-html.md sub-task 1.
 
+import PREVIEW_FIND_BRIDGE from "./previewFindBridge.js?raw";
+
 const SRCDOC_BASE_HREF = "about:srcdoc";
 
 /** First `<base>` element in tree order carrying a non-empty `href`, per the
@@ -67,6 +69,14 @@ export const PREVIEW_KBD_BRIDGE = `<script>(function(){var NATIVE_EDIT_KEYS='cvx
 
 export function withPreviewKbdBridge(html: string): string {
   return PREVIEW_KBD_BRIDGE + preparePreviewHtml(html);
+}
+
+/** In-page find bridge (todo 4832): only the in-app File preview enables it.
+ * The host posts find queries/steps/clears and renders the count; the iframe
+ * matches text nodes and highlights them without creating a Selection, so
+ * the existing copy behavior (todo 4780) is untouched. */
+export function withPreviewFindBridge(html: string): string {
+  return `<script>${PREVIEW_FIND_BRIDGE}<\/script>` + html;
 }
 
 // Sandboxed previews do not expose their scroll offset to the parent, and an
