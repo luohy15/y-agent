@@ -1,6 +1,25 @@
+import { isApplePlatform } from "./platform";
+
 export interface HtmlPreviewFindTarget {
   iframe: HTMLIFrameElement;
   openFind: () => void;
+}
+
+type FindShortcutEvent = Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">;
+
+/**
+ * Matches the in-page find chord for the platform (todo 4832): Cmd+F on Apple
+ * platforms, Ctrl+F elsewhere. Apple's Ctrl+F stays reserved for the existing
+ * full-view toggle.
+ */
+export function isHtmlPreviewFindShortcut(
+  event: FindShortcutEvent,
+  apple: boolean = isApplePlatform(),
+): boolean {
+  const primary = apple
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+  return primary && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f";
 }
 
 const targets = new Set<HtmlPreviewFindTarget>();

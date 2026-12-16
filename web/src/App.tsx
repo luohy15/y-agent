@@ -116,7 +116,7 @@ import {
 } from "./utils/viewSelection";
 import { clearUserViewCaches } from "./utils/userViewCache";
 import { closeTabShortcutLabel, isApplePlatform } from "./utils/platform";
-import { openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
+import { isHtmlPreviewFindShortcut, openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
 import FileSearchDialog from "./components/FileSearchDialog";
 import { usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
@@ -1696,9 +1696,11 @@ export default function App() {
         e.preventDefault();
         setChatHide((v) => !v);
       }
-      // Cmd/Ctrl+F is in-page find for a visible HTML preview (todo 4832);
-      // only when no preview is visible does Ctrl+F keep toggling full view.
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "f" && !e.defaultPrevented) {
+      // In-page find for a visible HTML preview (todo 4832): Cmd+F on macOS,
+      // Ctrl+F on other platforms. On macOS Ctrl+F falls through to the
+      // full-view toggle below; other platforms keep that fallback only when
+      // no preview is visible.
+      if (isHtmlPreviewFindShortcut(e) && !e.defaultPrevented) {
         if (openActiveHtmlPreviewFind()) {
           e.preventDefault();
           return;
