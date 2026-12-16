@@ -266,6 +266,12 @@ them in the same transaction. `note_relation_check` preflights a raw
 `content_key` or `note_id` before import, and `note_relation_prune` reports
 or with `apply=True` deletes redundant relations. The note module requires
 v48 and is published after the host.
+Todo 4833 bumps 48 to 49: owner-bound `english_vocab_capture` captures one
+translate/lookup candidate into the English vocabulary study queue with
+normalization, filtering, soft-ignore blocking, and per-source context.
+`dry_run=True` classifies the candidate without writing. Apply
+`migration/4833_english_word_capture.sql` before deploying this host; the
+English module raises its floor to 49 when it calls this capability.
 """
 
 from __future__ import annotations
@@ -284,7 +290,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 48
+BACKEND_CONTRACT_VERSION = 49
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2177,6 +2183,48 @@ def dev_worktree_update(user_id: int, worktree_id: str, /, **fields: Any) -> dic
 def dev_worktree_remove(user_id: int, worktree_id: str) -> dict[str, Any]:
     _require_dev_worktree_owner(user_id)
     return _dev_worktree_public(_dev_worktree_service().remove_worktree(user_id, worktree_id))
+
+
+# ---------------------------------------------------------------------------
+# English vocabulary capture (v49, todo 4833)
+# ---------------------------------------------------------------------------
+
+
+def english_vocab_capture(
+    user_id: int,
+    *,
+    source: str,
+    source_ref: str,
+    source_text: str,
+    result_text: str = "",
+    source_created_at_unix: Optional[int] = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Capture one translate/lookup candidate into the owner's vocabulary queue.
+
+    `source` is `translate` or `lookup`; `source_ref` is the idempotent source
+    identity (for example `english_translation:<id>`). A non-candidate
+    selection returns `candidate=False, reason="not_candidate"`. With
+    `dry_run=True` nothing is written and `state` is `new`, `existing`,
+    `ignored`, or `duplicate`.
+    """
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"english vocabulary capture user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); capture is request-bound"
+        )
+    from storage.service import english_word as vocab_service
+
+    return vocab_service.capture_word(
+        user_id,
+        source=source,
+        source_ref=source_ref,
+        source_text=source_text,
+        result_text=result_text,
+        source_created_at_unix=source_created_at_unix,
+        dry_run=dry_run,
+    )
 
 
 # ---------------------------------------------------------------------------

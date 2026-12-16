@@ -1007,6 +1007,21 @@ counts and samples, deleting relations only with `apply=True`. The note module
 requires v48; deploy the host before publishing that module, and roll the
 module back before the host drops below v48. No migration or schema change.
 
+Backend **v49** (todo 4833) adds owner-bound `english_vocab_capture(user_id, *,
+source, source_ref, source_text, result_text="", source_created_at_unix=None,
+dry_run=False)` over the host-owned `english_word` / `english_word_capture`
+tables. `source` is `translate` or `lookup`; `source_ref` is the idempotent
+source identity (for example `english_translation:<id>`). The host normalizes
+and filters the selection (1-4 English tokens, no CJK, no sentence punctuation),
+returns `candidate=False, reason="not_candidate"` when rejected, otherwise
+inserts or re-queues the word as `unknown` and records the context unless the
+word is soft-ignored (`reason="ignored"`) or the source ref was already
+captured (`reason="duplicate"`). `dry_run=True` writes nothing and returns
+`state` `new` / `existing` / `ignored` / `duplicate` for module-side history
+previews. Apply `migration/4833_english_word_capture.sql` before deploying
+v49; the English module requires v49 and is published after the host. A host
+rollback below v49 requires rolling that module version back or disabling it.
+
 Todo 3068 added the first extension to an *existing* capability rather than a
 new one: `run_vm_command` gained explicit `work_dir` and stdin parameters
 (the underlying local/SSH execution already supported both; the file module

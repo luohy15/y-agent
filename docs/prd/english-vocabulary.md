@@ -121,6 +121,48 @@ product, not a second silo and not a markdown tracker.
   words list (with per-word flip back to known). Tier progress renders as
   compact per-tier counts/bars above the scan view.
 
+## Ingest addition (todo 4833, 2026-12-16)
+
+Translate (y-module `english_translation` and yovy `/api/inline` translate) and
+yovy lookup words now flow into the same Unknown study queue.
+
+- **Normalized key, original display**: `english_word.word` is the dedup key
+  (NFKC, trimmed/collapsed whitespace, curly quotes to straight, outer
+  punctuation stripped, casefold); `display_word` keeps original casing. No
+  lemma merging (Q3). `rank` is nullable for captured entries outside the
+  top-10k; existing top-10k rows stay.
+- **Candidate filter**: English words or short phrases of 1-4 ASCII-letter
+  tokens (letters, apostrophes, hyphens), total length <= 64, no CJK, no
+  sentence punctuation. Whole sentences and Chinese selections are rejected.
+- **Capture semantics**: new words insert as `unknown`; an existing word
+  (including unseen top-10k) is re-queued as `unknown` and gains context.
+  `english_word_capture` stores `source` (`translate` / `lookup`), `source_ref`,
+  `source_text`, `result_text`, and `source_created_at_unix`, unique per
+  `(user_id, source, source_ref)` for idempotent replay. Manual removal is a
+  soft ignore (`ignored_at` / `ignored_at_unix`): the row is hidden from list
+  and stats and blocks recapture.
+- **Sources**: `/api/inline` saves its `chat` row then captures a matching
+  translate/lookup preset instruction (best effort, never blocks the reply).
+  The English module translate save path calls the owner-bound backend contract
+  v49 capability `english_vocab_capture` after storing `english_translation`
+  (also best effort). yovy itself is unchanged; action identity comes from the
+  exact preset instruction text (Q4).
+- **History backfill**: preview-first. Host `y english vocab import
+  --dry-run|--apply` reads `chat` rows with `skill="inline"` (owning the
+  translate/lookup inline history); the English module exposes the preview/apply
+  route for its own `english_translation` rows, using `dry_run=True` on the
+  capture capability to classify candidates. `--apply` runs only after user
+  confirmation and is repeatable with the same idempotency key.
+- **Study queue**: the existing Unknown list and `Mark known` action are the
+  review queue; captured rows surface source, selection/result context, and
+  timestamp. No SRS or due schedule is added.
+
+Routes: `POST /api/english/vocab/ignore`,
+`GET /api/english/vocab/import/preview`, `POST /api/english/vocab/import`.
+CLI: `y english vocab ignore <words...>` and `y english vocab import
+[--dry-run|--apply] [--json]`. Migration: `migration/4833_english_word_capture.sql`
+(additive before deploy).
+
 ## Testing Decisions
 
 - Service-layer tests mirroring the existing `english_correction` patterns:
@@ -145,14 +187,15 @@ Deferred by Roy's 2026-08-30 v1 narrowing (the full-system interview in chat
 - **Spare-time exercise items** — no drills attached to words in v1; the
   unknown list is the raw study queue.
 - **Spaced repetition** — no scheduling, review intervals, or due dates.
-- **Auto-capture** — words do not flow in from the correction loop
-  (todo 2871 / [english-correction](english-correction.md)) or the study
-  plan (todo 2523); the seeded frequency list is the only v1 source, and
-  there is no manual single-word add either.
 - **Definitions / translations / example sentences** — the scan shows bare
-  words; looking up an unknown word happens outside the tool in v1.
-- **Phrases, collocations, multi-word entries** — single-word lemmas only.
+  words; looking up an unknown word happens outside the tool in v1. Captured
+  rows keep source context from translate/lookup (todo 4833), but the seeded
+  scan inventory itself still has no definitions.
 - **Grammar-correction history** — message-level corrections, categories,
   and dismissals are owned by [english-correction](english-correction.md);
   this feature owns word-level vocabulary state. The two share the English
   detail and `y english` namespace but no tables.
+- **The correction loop and study plan as capture sources** — words do not
+  flow in from [english-correction](english-correction.md) (todo 2871) or the
+  study plan (todo 2523); todo 4833 adds translate and yovy lookup capture
+  only, with no manual single-word add.

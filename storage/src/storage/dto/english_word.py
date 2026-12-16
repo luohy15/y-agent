@@ -6,10 +6,14 @@ from typing import Dict, Optional
 class EnglishWord:
     word_id: str
     word: str
-    rank: int
+    rank: Optional[int]
     status: str = "unseen"
+    display_word: Optional[str] = None
     marked_at: Optional[str] = None
     marked_at_unix: Optional[int] = None
+    ignored_at: Optional[str] = None
+    ignored_at_unix: Optional[int] = None
+    capture: Optional[Dict] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
     created_at_unix: Optional[int] = None
@@ -18,13 +22,19 @@ class EnglishWord:
     @classmethod
     def from_dict(cls, data: Dict) -> "EnglishWord":
         marked_unix = data.get("marked_at_unix")
+        ignored_unix = data.get("ignored_at_unix")
+        rank = data.get("rank")
         return cls(
             word_id=data["word_id"],
             word=data["word"],
-            rank=int(data["rank"]),
+            rank=int(rank) if rank is not None else None,
             status=data.get("status") or "unseen",
+            display_word=data.get("display_word"),
             marked_at=data.get("marked_at"),
             marked_at_unix=int(marked_unix) if marked_unix is not None else None,
+            ignored_at=data.get("ignored_at"),
+            ignored_at_unix=int(ignored_unix) if ignored_unix is not None else None,
+            capture=data.get("capture"),
             created_at=data.get("created_at"),
             updated_at=data.get("updated_at"),
             created_at_unix=data.get("created_at_unix"),
@@ -35,10 +45,14 @@ class EnglishWord:
         result = {
             "word_id": self.word_id,
             "word": self.word,
+            "display_word": self.display_word,
             "rank": self.rank,
             "status": self.status,
             "marked_at": self.marked_at,
             "marked_at_unix": self.marked_at_unix,
+            "ignored_at": self.ignored_at,
+            "ignored_at_unix": self.ignored_at_unix,
+            "capture": self.capture,
         }
         if self.created_at is not None:
             result["created_at"] = self.created_at

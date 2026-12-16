@@ -224,10 +224,19 @@ entity + controller + service + CLI slices, and most have a web panel.
   correction detail are the UI-only `english` module (todo 3708); this host
   keeps the APIs, CLI, data, and offline workflow.
 - **English vocabulary** — host-owned `english_word` inventory of a frequency-ranked
-  top-10k list. `y english vocab seed` inserts per-user rows from the packaged
+  top-10k list plus captured translate/lookup words and short phrases (1-4 English
+  tokens, normalized key, nullable rank, original-casing `display_word`).
+  `y english vocab seed` inserts per-user rows from the packaged
   `storage/data/english_words_10k.txt`; scan-and-mark (`unseen` / `known` / `unknown`)
   lives in the English module Vocabulary sub-tab and `y english vocab`
-  (`seed` / `list` / `mark` / `stats`). Tiers 3k/5k/10k are derived from rank.
+  (`seed` / `list` / `mark` / `ignore` / `import` / `stats`). Captures go to
+  `english_word_capture` (unique `(user_id, source, source_ref)`), keep source,
+  original selection, result and time, and re-queue the word as `unknown` unless it is
+  soft-ignored (`ignored_at` blocks recapture and hides it from list/stats). `/api/inline`
+  captures yovy translate/lookup after saving the chat; the module translate path uses the
+  owner-bound `english_vocab_capture` capability; `y english vocab import --dry-run|--apply`
+  previews/applies inline history (module translate history has its own route).
+  Tiers 3k/5k/10k are derived from rank.
 - **RSS** — two-stage pipeline: admin schedules feed jobs → worker scrapes feed XML →
   downloader prefers the feed-embedded body, page fetch fallback (todo 3900) → storage on S3 (per-activity key). YouTube entry URLs are
   canonicalized to `https://youtu.be/<id>` at ingest and never take the feed-body shortcut, so each video is its own link. A YouTube
@@ -373,8 +382,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v47** (v47 returns the
-  assembled WAV `data` from a fresh `voice_finalize_parts`, todo 4700; v46 makes `chat_list`
+  Backend host contract (`agent.module_host`) is **v49** (v49 adds owner-bound
+  `english_vocab_capture`, todo 4833; v48 adds redundant note-todo relation handling,
+  todo 4792; v47 returns the assembled WAV `data` from a fresh
+  `voice_finalize_parts`, todo 4700; v46 makes `chat_list`
   `tag` mean the same exact tag on the todo of the chat's trace as the v45
   `trace_tag` alias, one storage predicate, todo 4651; v45 adds the optional
   `trace_tag` filter to `chat_list`, an exact tag on the todo of the chat's
@@ -1056,12 +1067,12 @@ Grouped by feature area:
 - `perplexity.py`, `openai_chat.py`, `xai_search.py` — inline single-shot (non-agentic)
   backends; `xai_search.py` serves both `xai_web` and `xai_x`
 - `config.py` — provider factory, bot/vm config resolution
-- `module_host.py` — backend host contract for modules (`BACKEND_CONTRACT_VERSION = 47`:
+- `module_host.py` — backend host contract for modules (`BACKEND_CONTRACT_VERSION = 49`:
   `session`, `run_vm_command` with work_dir/stdin, `cli_user_id`, external-table
   protocol, plus request-scoped `bot_config_*`, `chat_*` with optional
   `sort_by`/`sort_order`, `note_list_at_path`, owner-bound `note_*`, `tag_*`
   (including `tag_create_vocabulary`, `tag_delete_vocabulary`,
-  `tag_rename_plan` / `tag_rename_apply`),
+  `tag_rename_plan` / `tag_rename_apply`), `english_vocab_capture`,
   `dev_worktree_*`, pure `normalize_project_key` / `ProjectKeyError`,
   fixed `api_latency_*`, and configured-maintainer-only `mcp_*` capabilities; `tag_get` todo rows include `updated_at_unix`; time-range
   allowlist includes `describe_time_range`)

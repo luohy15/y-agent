@@ -19,10 +19,13 @@ class EnglishWordEntity(Base, BaseEntity):
     word_id = Column(String, nullable=False)
 
     word = Column(String, nullable=False)
-    rank = Column(Integer, nullable=False)
+    display_word = Column(String, nullable=True)
+    rank = Column(Integer, nullable=True)
     status = Column(String, nullable=False, default="unseen", server_default=text("'unseen'"))
     marked_at = Column(String, nullable=True)
     marked_at_unix = Column(BigInteger, nullable=True)
+    ignored_at = Column(String, nullable=True)
+    ignored_at_unix = Column(BigInteger, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "word"),

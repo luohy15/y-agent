@@ -1,9 +1,11 @@
 from fastapi import APIRouter, HTTPException, Request
+from loguru import logger
 from pydantic import BaseModel
 
 from storage.entity.dto import Chat, Message
 from storage.service import bot_config as bot_service
 from storage.service import chat as chat_service
+from storage.service import english_word as vocab_service
 from storage.util import generate_message_id, get_unix_timestamp, get_utc_iso8601_timestamp
 
 router = APIRouter(prefix="/inline")
@@ -47,7 +49,7 @@ def _message(role: str, content: str, *, provider: str = None, model: str = None
     )
 
 
-async def _persist_inline_chat(user_id: int, bot_config, user_content: str, result: str) -> None:
+async def _persist_inline_chat(user_id: int, bot_config, user_content: str, result: str) -> Chat:
     timestamp = get_utc_iso8601_timestamp()
 
     def build(chat_id: str) -> Chat:
@@ -64,7 +66,34 @@ async def _persist_inline_chat(user_id: int, bot_config, user_content: str, resu
             skill="inline",
         )
 
-    await chat_service.insert_generated_chat(user_id, build)
+    return await chat_service.insert_generated_chat(user_id, build)
+
+
+def _capture_inline_vocab(
+    user_id: int,
+    chat: Chat,
+    selection: str,
+    instruction: str,
+    result: str,
+) -> None:
+    """Best-effort vocabulary capture for yovy translate/lookup inline replies."""
+    source = vocab_service.classify_inline_instruction(instruction)
+    if source is None:
+        return
+    created_at = None
+    if chat.messages and isinstance(chat.messages[0].unix_timestamp, int):
+        created_at = chat.messages[0].unix_timestamp
+    try:
+        vocab_service.capture_word(
+            user_id,
+            source=source,
+            source_ref=f"chat:{chat.id}",
+            source_text=selection,
+            result_text=result,
+            source_created_at_unix=created_at,
+        )
+    except Exception as exc:  # noqa: BLE001 - capture must never break inline replies
+        logger.warning("inline vocab capture failed chat_id={}: {}", chat.id, exc)
 
 
 @router.post("", response_model=InlineResponse)
@@ -95,5 +124,6 @@ async def inline(req: InlineRequest, request: Request) -> InlineResponse:
         raise HTTPException(status_code=502, detail=f"LLM request failed: {e}") from e
 
     result = (result or "").strip()
-    await _persist_inline_chat(user_id, bot_config, user_content, result)
+    chat = await _persist_inline_chat(user_id, bot_config, user_content, result)
+    _capture_inline_vocab(user_id, chat, req.selection, req.instruction, result)
     return InlineResponse(result=result)

@@ -18,6 +18,15 @@ class MarkRequest(BaseModel):
     words: Optional[List[str]] = None
 
 
+class IgnoreRequest(BaseModel):
+    word_ids: Optional[List[str]] = None
+    words: Optional[List[str]] = None
+
+
+class ImportRequest(BaseModel):
+    apply: bool = False
+
+
 @router.post("/seed")
 async def seed_words(request: Request):
     user_id = _get_user_id(request)
@@ -77,6 +86,34 @@ async def mark_words(req: MarkRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return [r.to_dict() for r in rows]
+
+
+@router.post("/ignore")
+async def ignore_words(req: IgnoreRequest, request: Request):
+    user_id = _get_user_id(request)
+    try:
+        rows = vocab_service.ignore_words(
+            user_id,
+            word_ids=req.word_ids,
+            words=req.words,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return [r.to_dict() for r in rows]
+
+
+@router.get("/import/preview")
+async def preview_inline_import(request: Request):
+    user_id = _get_user_id(request)
+    return await vocab_service.preview_inline_history(user_id)
+
+
+@router.post("/import")
+async def import_inline_history(req: ImportRequest, request: Request):
+    user_id = _get_user_id(request)
+    if req.apply:
+        return await vocab_service.apply_inline_history(user_id)
+    return await vocab_service.preview_inline_history(user_id)
 
 
 @router.get("/stats")
