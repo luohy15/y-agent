@@ -1742,6 +1742,43 @@ def resolve_url(user_id: int, url: str) -> dict:
         }
 
 
+def mark_download_pending(
+    link_id: str,
+    *,
+    activity_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> bool:
+    """Set one link- or activity-level unit pending and reset its fail count.
+
+    Owner-scoped when user_id is given (legacy shared link rows are allowed).
+    Returns False when the link or activity does not exist for that owner.
+    """
+    with get_db() as session:
+        q = session.query(LinkEntity).filter_by(link_id=link_id)
+        if user_id is not None:
+            q = q.filter(or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)))
+        entity = q.first()
+        if entity is None:
+            return False
+        entity.crawl_fail_count = 0
+        if activity_id:
+            activity = (
+                session.query(LinkActivityEntity)
+                .filter_by(
+                    user_id=user_id,
+                    activity_id=activity_id,
+                    link_id=entity.id,
+                )
+                .first()
+            )
+            if activity is None:
+                return False
+            activity.download_status = "pending"
+            return True
+        entity.download_status = "pending"
+        return True
+
+
 def update_link_download_status(
     link_id: str,
     status: str,

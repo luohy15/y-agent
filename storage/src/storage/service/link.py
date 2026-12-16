@@ -236,6 +236,17 @@ def extract_youtube_video_id(url: str) -> Optional[str]:
     return link_repo.extract_youtube_video_id(url)
 
 
+def canonical_youtube_url(url: str) -> str:
+    """Canonical `https://youtu.be/<id>` for video URLs; `/shorts/<id>` stays unchanged."""
+    video_id = link_repo.extract_youtube_video_id(url)
+    if not video_id:
+        return url
+    from urllib.parse import urlsplit
+    if urlsplit(url).path.startswith('/shorts/'):
+        return url
+    return f"https://youtu.be/{video_id}"
+
+
 def find_youtube_link(user_id: int, video_id: str) -> Optional[dict]:
     """Find this owner's existing link/content for a YouTube video ID."""
     return link_repo.find_youtube_link(user_id, video_id)
@@ -265,6 +276,18 @@ def request_downloads(urls: List[str], user_id: Optional[int] = None) -> List[di
             info['task_id'] = None
         results.append(info)
     return results
+
+
+def mark_download_pending(
+    link_id: str,
+    *,
+    activity_id: Optional[str] = None,
+    user_id: Optional[int] = None,
+) -> bool:
+    """Set the unit pending and reset crawl_fail_count so the batch picks it."""
+    return link_repo.mark_download_pending(
+        link_id, activity_id=activity_id, user_id=user_id,
+    )
 
 
 def update_download_status(

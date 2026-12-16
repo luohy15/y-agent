@@ -814,9 +814,13 @@ before deploy) keeps the current task row per unit: one link-level row or one
 query-URL activity-level row, unique on `(user_id, link_id,
 COALESCE(activity_id, ''))`. A row stores status
 (`queued|downloading|done|failed|canceled`), `attempts`, the normalized
-`error_code` plus a raw `error_message` capped at 300 characters, and
-timestamps. Retry reuses the row and increments `attempts`. `link.download_status`
-and `link_activity.download_status` stay the only source for list icons and the
+`error_code` plus a raw `error_message` capped at 300 characters, timestamps,
+and (todo 4830) a nullable JSON `options` column
+(`migration/4830_link_download_options.sql`) for interactive `page`, `lang`,
+`captions` and `refresh` request parameters. `options` is request state, not a
+durable fact; pipeline/RSS rows leave it NULL and use batch defaults. Retry
+reuses the row and increments `attempts`. `link.download_status` and
+`link_activity.download_status` stay the only source for list icons and the
 dashboard; workers keep both in sync.
 
 `GET /api/link/download/tasks?status=&page=&page_size=` returns the paginated
@@ -830,17 +834,34 @@ when content exists, else NULL; an RSS auto-download link becomes `canceled` so
 it is not re-picked). `POST /api/link/download/tasks/{task_id}/retry` re-queues a
 failed or canceled row, resets `crawl_fail_count`, and nudges the batch worker.
 `POST /api/link/download/tasks/clear` deletes only terminal (`done`, `canceled`)
-rows without touching link status. `POST /api/link/download` stays compatible,
-resets `crawl_fail_count`, creates or reuses the queued task and returns
-`task_id`.
+rows without touching link status. `GET /api/link/download/tasks/{task_id}`
+reads one owner-scoped task and adds derived `s3_uri`/`path` for S3 content.
+`POST /api/link/download` stays compatible, resets `crawl_fail_count`, creates
+or reuses the queued task and returns `task_id`. `POST /api/link/fetch`
+(todo 4830) validates interactive options, reuses existing YouTube/content
+results, creates or reuses the link/activity and queued task with `options`, and
+nudges the batch worker; `y link fetch` submits it and polls the single-task
+GET until terminal, keeping its JSON/human output and cancellation semantics.
+`--markdown-stdin` stays a direct `/api/link/content-meta` write.
 
-The batch worker writes task lifecycle transitions, persists normalized error
-codes (`timeout|http|auth|blocked|parse|too_large|source_api|network|interrupted|unknown`
-from `storage.service.link_download.normalize_download_error`), checks
-cancellation before each attempt and before terminal writes, and at the start of
-each run fails `downloading` tasks past the 900-second lease as
-`failed/interrupted`. `y link fetch --json` includes `error_code`. The host
-i18n catalog carries `link.downloads.*` (including every error-code label) and
+The batch worker runs source fetchers in-process in Worker Lambda (page, WeChat,
+YouTube, Bilibili, and X through the owner's `grok-x` `xai_x` bot; no SSH/EC2
+path and no Zhihu-specific branch), writes content through the shared
+`storage.service.link_content` service (key construction, tenant sealing, 5 MB
+cap, overwrite guard), checks cancellation before each attempt and before
+terminal writes, persists normalized error codes
+(`timeout|http|auth|blocked|parse|too_large|source_api|network|interrupted|unknown`
+from `storage.service.link_download.normalize_download_error`), and at the start
+of each run fails `downloading` tasks past the 900-second lease as
+`failed/interrupted`. Per-item timeouts stay 120 seconds (270-second minimum for
+Bilibili) with two attempts; a ~700-second wall-clock budget stops starting new
+items and self-invokes a continuation. Bilibili cookies use the owner-shared
+`link_cookie_state` / `link_cookie_request` tables
+(`migration/4830_link_cookie_store.sql`): the Mac LaunchAgent polls
+`GET /api/link/cookies/pending` and posts
+`POST /api/link/cookies/requests/{request_id}/result`, replacing `ssh mac`.
+`y link fetch --json` includes `error_code`. The host i18n catalog carries
+`link.downloads.*` (including every error-code label) and
 `link.list.tabDownloads`.
 
 ### The host surface: a kernel, not a data layer

@@ -1,28 +1,10 @@
-"""Oxylabs Web Scraper API helpers + Chrome cookie loader."""
+"""Oxylabs Web Scraper API helpers shared by worker source downloaders."""
 
 import json
 import os
 from typing import Any, Optional
 
 import httpx
-from loguru import logger
-
-
-def load_cookies_from_chrome(domain: str) -> list[dict]:
-    """Load cookies from Chrome browser for a specific domain.
-
-    Returns cookies in Oxylabs format: [{'key': name, 'value': val}].
-    """
-    import browser_cookie3
-
-    cj = browser_cookie3.chrome(domain_name=domain)
-    cookies = [
-        {'key': cookie.name, 'value': cookie.value}
-        for cookie in cj
-        if getattr(cookie, 'domain', None) == domain and cookie.name and cookie.value
-    ]
-    logger.info(f"Loaded {len(cookies)} cookies from Chrome for {domain}")
-    return cookies
 
 
 async def fetch_raw(

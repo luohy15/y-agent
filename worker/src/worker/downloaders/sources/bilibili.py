@@ -1,10 +1,19 @@
-"""BV/AV number conversion, Bilibili cookie validation, and Bilibili fetching."""
+"""Bilibili API fetcher using owner-shared cookies from the Mac watcher channel."""
 
-import json
+import asyncio
+import re
+from urllib.parse import urlparse
 
 import httpx
 
-from ._oxylabs import fetch_json, load_cookies_from_chrome
+from storage.service.link_cookie import (
+    BilibiliAuthError,
+    invalidate_bilibili_cookie_cache,
+    resolve_bilibili_cookies,
+    validate_bilibili_cookies,
+)
+
+from .oxylabs import fetch_json
 
 XOR_CODE = 23442827791579
 MASK_CODE = 2251799813685247
@@ -12,23 +21,7 @@ BASE = 58
 TABLE = 'FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf'
 TR = {char: i for i, char in enumerate(TABLE)}
 
-BILIBILI_COOKIE_DOMAIN = '.bilibili.com'
-BILIBILI_LOGIN_KEYS = ('SESSDATA', 'bili_jct', 'DedeUserID')
-BILIBILI_COOKIE_MAX_BYTES = 7000
-BILIBILI_COOKIE_HARD_LIMIT = 8192
 BILIBILI_REQUEST_TIMEOUT = 90
-
-
-class BilibiliCookieError(ValueError):
-    """A readable Bilibili cookie failure with a stable machine code."""
-
-    def __init__(self, code: str, message: str):
-        super().__init__(f"{message} ({code})")
-        self.code = code
-
-
-class BilibiliAuthError(Exception):
-    """Bilibili rejected the supplied login cookie on an authenticated API."""
 
 
 def bv2av(x: str) -> int:
@@ -47,54 +40,11 @@ def bv2av(x: str) -> int:
     return (aid & MASK_CODE) ^ XOR_CODE
 
 
-def filter_bilibili_cookies(cookies) -> list[dict]:
-    """Keep only `.bilibili.com` entries and return Oxylabs `{key, value}` rows.
-
-    Entries without a `domain` field are trusted because the stdin/Mac payloads
-    already carry only that domain; Chrome results keep their domain attribute.
-    """
-    if not isinstance(cookies, (list, tuple)):
-        return []
-    filtered: list[dict] = []
-    for item in cookies:
-        if not isinstance(item, dict):
-            continue
-        domain = item.get('domain')
-        if domain is not None and domain != BILIBILI_COOKIE_DOMAIN:
-            continue
-        key = item.get('key') if 'key' in item else item.get('name')
-        value = item.get('value')
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        if not key or not value:
-            continue
-        filtered.append({'key': key, 'value': value})
-    return filtered
-
-
-def validate_bilibili_cookies(cookies) -> list[dict]:
-    """Filter, check login keys, and enforce the 7,000-byte precheck."""
-    filtered = filter_bilibili_cookies(cookies)
-    if not filtered:
-        raise BilibiliCookieError(
-            'cookie_missing',
-            'No .bilibili.com cookies found; sign in to Bilibili in Chrome on the Mac',
-        )
-    names = {item['key'] for item in filtered}
-    missing = [key for key in BILIBILI_LOGIN_KEYS if key not in names]
-    if missing:
-        raise BilibiliCookieError(
-            'login_cookie_missing',
-            f"Bilibili login cookie missing ({', '.join(missing)}); sign in to Bilibili in Chrome on the Mac",
-        )
-    size = len(json.dumps(filtered, ensure_ascii=False).encode('utf-8'))
-    if size > BILIBILI_COOKIE_MAX_BYTES or size > BILIBILI_COOKIE_HARD_LIMIT:
-        raise BilibiliCookieError(
-            'cookie_too_large',
-            f'Bilibili cookie payload too large for Oxylabs: {size} bytes exceeds '
-            f'{BILIBILI_COOKIE_MAX_BYTES}-byte limit',
-        )
-    return filtered
+def extract_bvid(url: str) -> str:
+    match = re.search(r'/video/(BV[a-zA-Z0-9]+)', urlparse(url).path)
+    if not match:
+        raise ValueError(f"Could not extract BVID from URL: {url}")
+    return match.group(1)
 
 
 async def _bilibili_api_json(client: httpx.AsyncClient, url: str, cookies=None) -> dict:
@@ -125,14 +75,14 @@ def _check_bilibili_code(data: dict, label: str, *, cookie_auth: bool = False) -
         raise Exception(f"{label} API error: {data.get('message')}")
 
 
-async def _fetch_bilibili(
+async def fetch_bilibili(
     client: httpx.AsyncClient,
     bvid: str,
     page: int = 1,
     cookies: list[dict] | None = None,
 ) -> str:
     if cookies is None:
-        cookies = load_cookies_from_chrome(BILIBILI_COOKIE_DOMAIN)
+        raise Exception("Bilibili cookies are required")
     cookies = validate_bilibili_cookies(cookies)
     aid = bv2av(bvid)
 
@@ -184,3 +134,25 @@ async def _fetch_bilibili(
             lines.append(item['content'])
 
     return '\n'.join(lines)
+
+
+async def fetch_bilibili_for_user(
+    user_id: int,
+    client: httpx.AsyncClient,
+    url: str,
+    page: int = 1,
+) -> str:
+    bvid = extract_bvid(url)
+    resolution = await asyncio.to_thread(resolve_bilibili_cookies, user_id)
+    try:
+        return await fetch_bilibili(client, bvid, page, cookies=resolution.cookies)
+    except BilibiliAuthError as auth_error:
+        if resolution.source != 'cache':
+            raise
+        await asyncio.to_thread(invalidate_bilibili_cookie_cache, user_id)
+        fresh = await asyncio.to_thread(resolve_bilibili_cookies, user_id, refresh=True)
+        try:
+            return await fetch_bilibili(client, bvid, page, cookies=fresh.cookies)
+        except BilibiliAuthError:
+            await asyncio.to_thread(invalidate_bilibili_cookie_cache, user_id)
+            raise auth_error from None

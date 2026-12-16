@@ -175,6 +175,7 @@ def _task_to_dict(row: LinkDownloadTaskEntity, *, content_key: Optional[str] = N
         "finished_at": row.finished_at,
         "finished_at_unix": _iso_to_unix_ms(row.finished_at),
         "content_key": content_key,
+        "options": row.options,
     }
 
 
@@ -237,6 +238,7 @@ def enqueue_task(
     title: Optional[str],
     source: Optional[str],
     source_feed_id: Optional[str],
+    options: Optional[dict] = None,
 ) -> dict:
     """Create or reuse the unit's task row in `queued` for a new request.
 
@@ -257,6 +259,7 @@ def enqueue_task(
                 source_feed_id=source_feed_id,
                 status="queued",
                 attempts=1,
+                options=options,
             )
             session.add(row)
         else:
@@ -272,6 +275,7 @@ def enqueue_task(
             if title:
                 row.title = title
             row.source = _normalize_source(source)
+            row.options = options
             if source_feed_id:
                 row.source_feed_id = source_feed_id
         session.flush()
@@ -308,6 +312,7 @@ def mark_downloading(
     title: Optional[str],
     source: Optional[str],
     source_feed_id: Optional[str],
+    options: Optional[dict] = None,
 ) -> Optional[dict]:
     """Move the unit's task to `downloading`; creates the row if absent.
 
@@ -334,6 +339,7 @@ def mark_downloading(
                 status="downloading",
                 attempts=1,
                 started_at=now_iso,
+                options=options,
             )
             session.add(row)
         else:
@@ -351,6 +357,8 @@ def mark_downloading(
             if title:
                 row.title = title
             row.source = _normalize_source(source)
+            if options is not None:
+                row.options = options
             if source_feed_id:
                 row.source_feed_id = source_feed_id
         _set_unit_download_status(session, user_id, link_id, activity_id, "downloading")
@@ -381,7 +389,12 @@ def is_run_active(user_id: int, task_id: str, started_at: Optional[str]) -> bool
         return row.started_at == started_at
 
 
-def mark_done(user_id: int, task_id: str, started_at: Optional[str] = None) -> bool:
+def mark_done(
+    user_id: int,
+    task_id: str,
+    started_at: Optional[str] = None,
+    title: Optional[str] = None,
+) -> bool:
     with get_db() as session:
         row = (
             session.query(LinkDownloadTaskEntity)
@@ -396,6 +409,8 @@ def mark_done(user_id: int, task_id: str, started_at: Optional[str] = None) -> b
         row.status = "done"
         row.error_code = None
         row.error_message = None
+        if title:
+            row.title = title
         row.finished_at = get_utc_iso8601_timestamp()
         return True
 

@@ -83,6 +83,8 @@ SPECS = {
     "LinkDownloadTaskEntity": _spec(
         "link_download_task", "task_id", ("url", "title", "error_message"),
     ),
+    "LinkCookieStateEntity": _spec("link_cookie_state", "user_id", ("cookies",)),
+    "LinkCookieRequestEntity": _spec("link_cookie_request", "request_id", ("cookies",)),
     "RssFeedEntity": _spec(
         "rss_feed", "rss_feed_id", ("url", "title", "scrape_config"), bidx=(("url", "url_bidx", "url"),),
     ),

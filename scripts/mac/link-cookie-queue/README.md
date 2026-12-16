@@ -1,34 +1,36 @@
-# Mac Bilibili cookie queue watcher
+# Mac Bilibili cookie API watcher
 
 A GUI-session LaunchAgent watcher on Roy's Mac that answers short cookie
-requests from the host. It extracts only `.bilibili.com` Chrome cookies and
-writes them to a short-lived result file. It never runs `y link fetch`, never
-prints cookie values, and never stores cookies beyond the request.
+requests from y-agent. It polls the authenticated API for one pending request,
+extracts only `.bilibili.com` Chrome cookies, and posts the short-lived result
+back to the API. It never runs `y link fetch`, never prints cookie values, and
+never stores cookies locally.
 
 ## Files on the Mac
 
-Queue root: `/Users/roy/.y-agent/link-cookie-queue/` (directories `0700`, files
-`0600`).
+Support directory: `/Users/roy/.y-agent/link-cookie-queue/` (directory `0700`,
+files `0600`). It holds only the local lock and logs; the old file queue and
+heartbeat are retired.
 
-- `inbox/<request_id>.json`: request written by the host (`version`, `request_id`,
-  `provider`, `created_at`, `expires_at`; TTL 60s).
-- `processing/<request_id>.json`: request claimed by the watcher while extracting.
-- `outbox/<request_id>.result.json`: result read and deleted by the host.
 - `logs/watcher.log`: request id, status, error code, cookie count, byte count,
-  duration only.
-- `heartbeat.json`: rewritten on every watcher pass (StartInterval 5s).
+  duration, or a poll error. No cookie names or values.
 - `watcher.lock`: single-instance `flock` lock.
 - `watcher.py`: copied from this repository directory.
 
-No raw cookie values or extraction subprocess output are logged. Result files
-older than 5 minutes are deleted on the next pass.
+The watcher reads the bearer token and API base URL from
+`~/.y-agent/auth.json` (the normal `y login` file), or
+`$Y_AGENT_LINK_COOKIE_API_URL` when set. Each poll is
+`GET /api/link/cookies/pending`; a pending request is answered with
+`POST /api/link/cookies/requests/<request_id>/result`. The API stores the
+encrypted-capable cache in the owner's shared `link_cookie_state` row and the
+request/result in `link_cookie_request`.
 
 ## Install
 
 Copy the assets to the Mac and set permissions:
 
 ```bash
-install -d -m 700 /Users/roy/.y-agent/link-cookie-queue/{inbox,processing,outbox,logs}
+install -d -m 700 /Users/roy/.y-agent/link-cookie-queue/logs
 install -m 600 watcher.py /Users/roy/.y-agent/link-cookie-queue/watcher.py
 install -m 600 com.luohy15.y-agent-link-cookie.plist \
   /Users/roy/Library/LaunchAgents/com.luohy15.y-agent-link-cookie.plist
@@ -49,12 +51,14 @@ keychain ACL still allows `/usr/bin/security`.
 
 ## Verify heartbeat
 
-```bash
-cat /Users/roy/.y-agent/link-cookie-queue/heartbeat.json
-ls -ld /Users/roy/.y-agent/link-cookie-queue /Users/roy/.y-agent/link-cookie-queue/inbox
-```
+The API considers the Mac watcher alive when its last poll was within 30
+seconds (`link_cookie_state.watcher_last_seen_at_unix`, updated by
+`GET /api/link/cookies/pending`). Check the local log and the LaunchAgent:
 
-The host helper treats a heartbeat older than 30 seconds as `mac_unavailable`.
+```bash
+tail -n 20 /Users/roy/.y-agent/link-cookie-queue/logs/watcher.log
+launchctl print gui/501/com.luohy15.y-agent-link-cookie
+```
 
 ## Logs
 
@@ -70,12 +74,6 @@ and duration.
 ```bash
 launchctl bootout gui/501/com.luohy15.y-agent-link-cookie
 rm /Users/roy/Library/LaunchAgents/com.luohy15.y-agent-link-cookie.plist
-```
-
-Before removing the queue directory, confirm no plaintext result is waiting:
-
-```bash
-ls -la /Users/roy/.y-agent/link-cookie-queue/{inbox,processing,outbox}
 rm -rf /Users/roy/.y-agent/link-cookie-queue
 ```
 

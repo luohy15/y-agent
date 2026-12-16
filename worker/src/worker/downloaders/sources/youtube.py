@@ -1,9 +1,9 @@
-"""YouTube subtitle utilities."""
+"""YouTube metadata, captions and content rendering."""
 
 import json
 import os
 import re
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -153,6 +153,24 @@ def _cue_lines(events: list) -> list[str]:
     return lines
 
 
+def _parse_caption_response(data: object, lang: str) -> tuple[str, str, list[str]]:
+    results = (data.get('results') or []) if isinstance(data, dict) else []
+    if not isinstance(results, list):
+        raise CaptionError("caption request failed: malformed response")
+    codes = [result.get('status_code') if isinstance(result, dict) else None for result in results]
+    if codes != [200]:
+        code = codes[0] if codes else None
+        label = _ERROR_LABELS.get(code)
+        detail = f"{label} (status_code {code})" if label else f"result status {codes}"
+        raise CaptionError(f"caption request failed: {detail}")
+
+    content = results[0].get('content') or {}
+    if not isinstance(content, dict):
+        raise CaptionError("no caption track in the discovery response")
+    origin, track_lang, events = _pick_track(content, lang)
+    return origin, track_lang, _cue_lines(events)
+
+
 def fetch_captions(video_id: str, lang: str = 'auto') -> tuple[str, str, list[str]]:
     """One Oxylabs `youtube_subtitles` discovery POST; return (origin, lang, cues).
 
@@ -179,32 +197,13 @@ def fetch_captions(video_id: str, lang: str = 'auto') -> tuple[str, str, list[st
         raise CaptionError("caption request failed: non-JSON response") from exc
 
     # A malformed body must surface as a classified outcome, never as an
-    # uncaught exception: the CLI would report a failed fetch and the pipeline
-    # retry (DOWNLOAD_ATTEMPTS=2) would spend a second billed POST.
+    # uncaught exception: a failed fetch would spend a second billed POST.
     try:
         return _parse_caption_response(data, lang)
     except CaptionError:
         raise
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise CaptionError("caption request failed: malformed response") from exc
-
-
-def _parse_caption_response(data: object, lang: str) -> tuple[str, str, list[str]]:
-    results = (data.get('results') or []) if isinstance(data, dict) else []
-    if not isinstance(results, list):
-        raise CaptionError("caption request failed: malformed response")
-    codes = [result.get('status_code') if isinstance(result, dict) else None for result in results]
-    if codes != [200]:
-        code = codes[0] if codes else None
-        label = _ERROR_LABELS.get(code)
-        detail = f"{label} (status_code {code})" if label else f"result status {codes}"
-        raise CaptionError(f"caption request failed: {detail}")
-
-    content = results[0].get('content') or {}
-    if not isinstance(content, dict):
-        raise CaptionError("no caption track in the discovery response")
-    origin, track_lang, events = _pick_track(content, lang)
-    return origin, track_lang, _cue_lines(events)
 
 
 def parse_description(html: str) -> str:
@@ -219,3 +218,65 @@ def parse_description(html: str) -> str:
         return json.loads(f'"{match.group(1)}"').strip()
     except ValueError:
         return ''
+
+
+def youtube_metadata(video_url: str) -> tuple[str, str, str]:
+    """Free metadata: oEmbed title/channel, best-effort watch-page description."""
+    title = ''
+    channel = ''
+    try:
+        with httpx.Client(timeout=15, follow_redirects=True) as client:
+            resp = client.get(
+                "https://www.youtube.com/oembed",
+                params={"url": video_url, "format": "json"},
+            )
+        if resp.status_code == 200:
+            data = resp.json()
+            title = (data.get("title") or "").strip()
+            channel = (data.get("author_name") or "").strip()
+    except (httpx.HTTPError, ValueError, OSError):
+        pass
+
+    description = ''
+    try:
+        with httpx.Client(timeout=30, follow_redirects=True) as client:
+            resp = client.get(video_url)
+        if resp.status_code == 200:
+            description = parse_description(resp.text)
+    except (httpx.HTTPError, OSError):
+        pass
+    return title, channel, description
+
+
+def fetch_youtube(url: str, lang: str = 'auto', captions: bool = True) -> str:
+    video_id = extract_video_id(url)
+    video_url = f"https://www.youtube.com/watch?v={video_id}"
+    try:
+        canonical_url = canonical_video_url(url)
+    except ValueError:
+        canonical_url = video_url
+    title, channel, description = youtube_metadata(video_url)
+
+    lines = [f"# {title or video_id}", "", f"- **Video ID**: {video_id}"]
+    if channel:
+        lines.append(f"- **Channel**: {channel}")
+    lines.append(f"- **Link**: {canonical_url}")
+    lines.append("")
+
+    if description:
+        lines.extend(["## Description", "", description, ""])
+
+    # One Oxylabs discovery POST at most. A caption failure or an empty
+    # discovery is recorded in content: the link is still a successful fetch.
+    if not captions:
+        lines.extend(["## Subtitles", "", "*Captions disabled for this fetch*"])
+    else:
+        try:
+            origin, track_lang, cues = fetch_captions(video_id, lang)
+        except CaptionError as exc:
+            lines.extend(["## Subtitles", "", f"*{exc}*"])
+        else:
+            lines.extend([f"## Subtitles ({origin}:{track_lang})", ""])
+            lines.extend(cues or ["*Caption track has no text*"])
+
+    return '\n'.join(lines)

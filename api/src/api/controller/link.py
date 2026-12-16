@@ -1,10 +1,9 @@
 import asyncio
 import os
+import time
 from pathlib import Path
 from typing import List, Literal, Optional
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
@@ -12,6 +11,8 @@ from agent.vm_command import run_vm_command as _exec
 from api.controller.inline import INLINE_BOT_NAME
 from storage.service import bot_config as bot_service
 from storage.service import link as link_service
+from storage.service import link_content as link_content_service
+from storage.service import link_cookie as link_cookie_service
 from storage.service import link_download as link_download_service
 from storage.service.time_range import describe_time_range
 
@@ -40,6 +41,26 @@ class BatchCreateLinksRequest(BaseModel):
 
 class DownloadLinksRequest(BaseModel):
     urls: List[str]
+
+
+class FetchLinkRequest(BaseModel):
+    url: str
+    page: int = 1
+    lang: str = "auto"
+    captions: bool = True
+    refresh: bool = False
+    link_id: Optional[str] = None
+    activity_id: Optional[str] = None
+
+
+class CookieResultRequest(BaseModel):
+    version: Optional[int] = None
+    request_id: Optional[str] = None
+    status: str
+    provider: Optional[str] = None
+    cookies: Optional[List[dict]] = None
+    error_code: Optional[str] = None
+    earliest_expiry_unix: Optional[float] = None
 
 
 class CreatePageLinkRequest(BaseModel):
@@ -72,8 +93,6 @@ class ActivityIdRequest(BaseModel):
 
 TLDR_MAX_TOKENS = 2000
 TLDR_TIMEOUT = 60.0
-S3_BUCKET = os.environ.get("Y_AGENT_S3_BUCKET", "")
-LINK_CONTENT_MAX_BYTES = 5 * 1024 * 1024
 TLDR_SYSTEM_PROMPT = (
     "You summarize saved web content for personal knowledge management. "
     "Return concise Markdown with the main points, key details, and any useful caveats. "
@@ -106,56 +125,9 @@ async def _read_vm_content(user_id: int, content_key: Optional[str]) -> Optional
         return None
 
 
-class _LinkObjectMissing(Exception):
-    pass
-
-
-class _LinkObjectUnavailable(Exception):
-    pass
-
-
 def _is_s3_link_key(content_key: Optional[str]) -> bool:
     """Legacy lifelog/link/ keys and per-tenant lifelog/<user>/link/ keys are S3 objects."""
-    from storage.crypto.blob import is_link_object_key
-    return is_link_object_key(content_key)
-
-
-def _encode_link_body(content: str) -> bytes:
-    body = content.encode("utf-8")
-    if len(body) > LINK_CONTENT_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="Link content exceeds the 5 MB limit")
-    return body
-
-
-def _read_s3_text(key: str) -> str:
-    if not S3_BUCKET:
-        raise _LinkObjectUnavailable()
-    try:
-        from storage.crypto.blob import open_body
-        obj = boto3.client("s3").get_object(Bucket=S3_BUCKET, Key=key)
-        return open_body(key, obj["Body"].read()).decode("utf-8")
-    except ClientError as exc:
-        code = str(exc.response.get("Error", {}).get("Code", ""))
-        if code in {"NoSuchKey", "404", "NotFound"}:
-            raise _LinkObjectMissing() from exc
-        raise _LinkObjectUnavailable() from exc
-    except (BotoCoreError, UnicodeDecodeError) as exc:
-        raise _LinkObjectUnavailable() from exc
-
-
-def _put_s3_bytes(key: str, body: bytes) -> None:
-    if not S3_BUCKET:
-        raise _LinkObjectUnavailable()
-    try:
-        from storage.crypto.blob import seal_body
-        boto3.client("s3").put_object(
-            Bucket=S3_BUCKET,
-            Key=key,
-            Body=seal_body(key, body),
-            ContentType="text/markdown; charset=utf-8",
-        )
-    except (ClientError, BotoCoreError) as exc:
-        raise _LinkObjectUnavailable() from exc
+    return link_content_service.is_s3_link_key(content_key)
 
 
 async def _read_link_content(user_id: int, content_key: Optional[str]) -> tuple[Optional[str], Optional[str]]:
@@ -165,57 +137,35 @@ async def _read_link_content(user_id: int, content_key: Optional[str]) -> tuple[
     if not _is_s3_link_key(content_key):
         return await _read_vm_content(user_id, content_key), None
     try:
-        text = await asyncio.to_thread(_read_s3_text, content_key)
-    except _LinkObjectMissing:
+        text = await asyncio.to_thread(link_content_service.read_s3_text, content_key)
+    except link_content_service.LinkObjectMissing:
         return None, "missing"
-    except _LinkObjectUnavailable as exc:
+    except link_content_service.LinkObjectUnavailable as exc:
         raise HTTPException(status_code=503, detail="Link content is temporarily unavailable") from exc
     return text, None
 
 
 async def _put_link_object(key: str, content: str) -> None:
-    if not _is_s3_link_key(key):
-        raise HTTPException(status_code=400, detail="Invalid content key")
-    body = _encode_link_body(content)
     try:
-        await asyncio.to_thread(_put_s3_bytes, key, body)
-    except _LinkObjectUnavailable as exc:
+        await asyncio.to_thread(link_content_service.put_link_object, key, content)
+    except link_content_service.LinkContentInvalidKey as exc:
+        raise HTTPException(status_code=400, detail="Invalid content key") from exc
+    except link_content_service.LinkContentTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except link_content_service.LinkContentUnavailable as exc:
         raise HTTPException(status_code=503, detail="Link content storage is temporarily unavailable") from exc
 
 
 def _s3_uri(key: str) -> str:
-    return f"s3://{S3_BUCKET}/{key}"
-
-
-_META_FIELDS = (
-    "link_id", "activity_id", "base_url", "title",
-    "download_status", "content_key", "summary_content_key",
-)
+    return link_content_service.s3_uri(key)
 
 
 def _link_meta(obj) -> dict:
-    if obj is None:
-        return {}
-    if isinstance(obj, dict):
-        data = obj
-    elif hasattr(obj, "to_dict"):
-        data = obj.to_dict()
-    else:
-        data = {name: getattr(obj, name, None) for name in _META_FIELDS}
-    return {
-        name: data.get(name)
-        for name in _META_FIELDS
-        if data.get(name) is not None
-    }
+    return link_content_service.link_meta(obj)
 
 
 def _reused_payload(meta: dict) -> dict:
-    payload = _link_meta(meta)
-    payload["reused"] = True
-    key = payload.get("content_key")
-    if key and _is_s3_link_key(key):
-        payload["s3_uri"] = _s3_uri(key)
-    return payload
+    return link_content_service.reused_payload(meta)
 
 
 def _existing_content_meta(
@@ -225,29 +175,7 @@ def _existing_content_meta(
     url: Optional[str],
 ) -> Optional[dict]:
     """Existing content that the overwrite guard protects, if any."""
-    video_id = link_service.extract_youtube_video_id(url) if url else None
-    if video_id:
-        found = link_service.find_youtube_link(user_id, video_id)
-        if found and found.get("content_key"):
-            return _reused_payload(found)
-    if activity_id:
-        activity = link_service.get_link(user_id, activity_id)
-        meta = _link_meta(activity)
-        if meta.get("link_id") is None and link_id:
-            meta["link_id"] = link_id
-        if meta.get("content_key"):
-            return _reused_payload(meta)
-    if link_id:
-        key = link_service.get_content_key_for_url(link_id, url, user_id=user_id)
-        entity = link_service.get_link_by_id(link_id, user_id=user_id)
-        meta = _link_meta(entity)
-        meta["link_id"] = meta.get("link_id") or link_id
-        if key:
-            meta["content_key"] = key
-            return _reused_payload(meta)
-        if meta.get("content_key"):
-            return _reused_payload(meta)
-    return None
+    return link_content_service.existing_content_meta(user_id, link_id, activity_id, url)
 
 
 def _resolve_link_time(
@@ -419,6 +347,121 @@ async def download_links(req: DownloadLinksRequest, request: Request):
     return results
 
 
+def _normalize_fetch_url(value: str) -> str:
+    value = (value or "").strip()
+    if value.startswith(("http://", "https://")):
+        return value
+    return "https://" + value
+
+
+def _done_fetch_payload(title, link_id, content_key, *, reused: bool = False) -> dict:
+    s3_uri = link_content_service.s3_uri(content_key) if (
+        content_key and link_content_service.is_s3_link_key(content_key)
+    ) else None
+    return {
+        "status": "done",
+        "title": title,
+        "link_id": link_id,
+        "content_key": content_key,
+        "s3_uri": s3_uri,
+        "path": s3_uri,
+        "reused": reused,
+        "error": None,
+        "error_code": None,
+    }
+
+
+@router.post("/fetch")
+async def fetch_link(req: FetchLinkRequest, request: Request):
+    """Create/reuse a link task for an interactive `y link fetch` request."""
+    user_id = _get_user_id(request)
+    url = _normalize_fetch_url(req.url)
+    if not url or url == "https://":
+        raise HTTPException(status_code=422, detail="url required")
+    if req.page < 1:
+        raise HTTPException(status_code=422, detail="page must be >= 1")
+    lang = (req.lang or "").strip()
+    if not lang or len(lang) > 64:
+        raise HTTPException(status_code=422, detail="lang must be a short nonempty code")
+    if req.link_id and link_service.get_link_by_id(req.link_id, user_id=user_id) is None:
+        raise HTTPException(status_code=404, detail="Link not found")
+    if req.activity_id:
+        activity = link_service.get_link(user_id, req.activity_id)
+        if activity is None or (req.link_id and activity.link_id != req.link_id):
+            raise HTTPException(status_code=404, detail="Activity not found")
+    video_id = link_service.extract_youtube_video_id(url)
+    is_youtube = video_id is not None
+    if is_youtube:
+        url = link_service.canonical_youtube_url(url)
+    options = {
+        "page": req.page,
+        "lang": lang,
+        "captions": req.captions,
+        "refresh": req.refresh,
+    }
+
+    existing = link_service.find_youtube_link(user_id, video_id) if is_youtube else None
+    if existing and existing.get("content_key") and not req.refresh:
+        target_link_id = existing.get("link_id")
+        if req.link_id or req.activity_id:
+            target_link_id = req.link_id or existing.get("link_id")
+            link_service.update_download_status(
+                target_link_id, "done", content_key=existing.get("content_key"),
+                url=url, activity_id=req.activity_id, user_id=user_id,
+            )
+        return _done_fetch_payload(
+            existing.get("title"), target_link_id, existing.get("content_key"), reused=True,
+        )
+
+    if req.link_id:
+        target_link_id = req.link_id
+        target_activity_id = req.activity_id
+        fetch_url = url
+        title = existing.get("title") if existing else None
+    elif existing:
+        target_link_id = existing["link_id"]
+        target_activity_id = existing.get("activity_id")
+        fetch_url = existing.get("url") or url
+        title = existing.get("title")
+    else:
+        visit = link_service.add_link_fetch(user_id, url, None, int(time.time() * 1000))
+        target_link_id = visit.link_id
+        target_activity_id = visit.activity_id if url != visit.base_url else None
+        fetch_url = url
+        title = None
+
+    if not req.refresh:
+        current = link_content_service.existing_content_meta(
+            user_id, target_link_id, target_activity_id, fetch_url,
+        )
+        if current:
+            link_service.update_download_status(
+                target_link_id, "done", content_key=current.get("content_key"),
+                url=fetch_url, activity_id=target_activity_id, user_id=user_id,
+            )
+            return _done_fetch_payload(
+                current.get("title") or title,
+                target_link_id,
+                current.get("content_key"),
+                reused=True,
+            )
+
+    if not link_service.mark_download_pending(
+        target_link_id, activity_id=target_activity_id, user_id=user_id,
+    ):
+        raise HTTPException(status_code=404, detail="Link not found")
+    task = link_download_service.enqueue_fetch_task(
+        user_id,
+        link_id=target_link_id,
+        activity_id=target_activity_id,
+        url=fetch_url,
+        title=title,
+        options=options,
+    )
+    link_service.trigger_batch_download()
+    return task
+
+
 @router.get("/download/tasks")
 async def list_download_tasks(
     request: Request,
@@ -432,6 +475,38 @@ async def list_download_tasks(
             user_id, status=status, page=page, page_size=page_size,
         )
     except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/download/tasks/{task_id}")
+async def get_download_task(task_id: str, request: Request):
+    user_id = _get_user_id(request)
+    task = link_download_service.get_task(user_id, task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Download task not found")
+    content_key = task.get("content_key")
+    if content_key and link_content_service.is_s3_link_key(content_key):
+        task["s3_uri"] = link_content_service.s3_uri(content_key)
+        task["path"] = task["s3_uri"]
+    return task
+
+
+@router.get("/cookies/pending")
+async def poll_cookie_request(request: Request):
+    user_id = _get_user_id(request)
+    return {"request": link_cookie_service.poll_pending_request(user_id)}
+
+
+@router.post("/cookies/requests/{request_id}/result")
+async def submit_cookie_request_result(
+    request_id: str, req: CookieResultRequest, request: Request,
+):
+    user_id = _get_user_id(request)
+    try:
+        return link_cookie_service.submit_cookie_result(user_id, request_id, req.model_dump())
+    except link_cookie_service.CookieRequestNotFound as exc:
+        raise HTTPException(status_code=404, detail="Cookie request not found") from exc
+    except link_cookie_service.CookieRequestInvalid as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -490,69 +565,27 @@ async def create_page_link(req: CreatePageLinkRequest, request: Request):
 @router.post("/content-meta")
 async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
     user_id = _get_user_id(request)
-    link_id = req.link_id
-    activity_id = req.activity_id
-    requested_activity_id = req.activity_id
-    if req.content is not None and not req.force:
-        existing = _existing_content_meta(
-            user_id, link_id, requested_activity_id, req.url,
+    try:
+        return link_content_service.save_content_meta(
+            user_id,
+            url=req.url,
+            link_id=req.link_id,
+            activity_id=req.activity_id,
+            content_key=req.content_key,
+            content=req.content,
+            summary_content_key=req.summary_content_key,
+            title=req.title,
+            download_status=req.download_status,
+            force=req.force,
         )
-        if existing:
-            if link_id or requested_activity_id:
-                link_service.update_download_status(
-                    link_id or existing.get("link_id"),
-                    req.download_status or "done",
-                    content_key=existing.get("content_key"),
-                    url=req.url,
-                    activity_id=requested_activity_id,
-                    user_id=user_id,
-                )
-            return existing
-    if not link_id:
-        if req.url:
-            import time
-            link = link_service.add_link(user_id, req.url, title=req.title, timestamp=int(time.time() * 1000))
-            link_id = link.link_id
-            activity_id = activity_id or link.activity_id
-        else:
-            raise HTTPException(status_code=400, detail="link_id or url required")
-    wrote_key = None
-    if req.content is not None:
-        wrote_key = link_service.build_content_key(link_id, requested_activity_id, user_id=user_id)
-        await _put_link_object(wrote_key, req.content)
-        link_service.update_download_status(
-            link_id, req.download_status or "done", content_key=wrote_key, url=req.url,
-            activity_id=requested_activity_id, user_id=user_id,
-        )
-    elif req.content_key or req.download_status:
-        link_service.update_download_status(
-            link_id, req.download_status or "done", content_key=req.content_key, url=req.url,
-            activity_id=requested_activity_id, user_id=user_id,
-        )
-    if req.summary_content_key:
-        target = activity_id if activity_id else link_id
-        link_service.update_summary_content_key(target, req.summary_content_key, is_activity=bool(activity_id))
-    if req.title:
-        link_service.update_link_title(link_id, req.title)
-    if activity_id:
-        updated = link_service.get_link(user_id, activity_id)
-        payload = updated.to_dict() if updated else {"link_id": link_id, "activity_id": activity_id}
-    else:
-        entity = link_service.get_link_by_id(link_id, user_id=user_id)
-        payload = {
-            "link_id": entity.link_id if entity else link_id,
-            "base_url": entity.base_url if entity else None,
-            "title": entity.title if entity else req.title,
-            "download_status": entity.download_status if entity else req.download_status,
-            "content_key": entity.content_key if entity else req.content_key,
-            "summary_content_key": entity.summary_content_key if entity else req.summary_content_key,
-        }
-    if wrote_key:
-        payload["content_key"] = wrote_key
-        payload["s3_uri"] = _s3_uri(wrote_key)
-    if req.content is not None:
-        payload["reused"] = False
-    return payload
+    except link_content_service.LinkContentInvalidKey as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except link_content_service.LinkContentTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except link_content_service.LinkContentUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Link content storage is temporarily unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/tldr")

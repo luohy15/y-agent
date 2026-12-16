@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, ForeignKey, SmallInteger
+from sqlalchemy import Column, Integer, String, Text, ForeignKey, JSON, SmallInteger
 
 from storage.entity.base import Base, BaseEntity
 
@@ -19,6 +19,7 @@ class LinkDownloadTaskEntity(Base, BaseEntity):
     status = Column(String, nullable=False, default="queued", server_default="queued")
     error_code = Column(String, nullable=True)
     error_message = Column(Text, nullable=True)
+    options = Column(JSON, nullable=True)
     attempts = Column(Integer, nullable=False, default=1, server_default="1")
     started_at = Column(String, nullable=True)
     finished_at = Column(String, nullable=True)

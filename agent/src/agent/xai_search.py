@@ -113,6 +113,61 @@ def _assistant_message(content: str, model: str, links: Optional[List[Dict[str, 
     )
 
 
+def build_search_payload(
+    model: str,
+    tool: str,
+    messages: Iterable[dict],
+    max_tokens: Optional[int] = None,
+) -> dict:
+    payload = {
+        "model": model,
+        "input": _to_input_items(messages),
+        "tools": [{"type": tool}],
+        # Nothing here reads previous_response_id, so no server-side retention.
+        "store": False,
+    }
+    if max_tokens:
+        payload["max_output_tokens"] = max_tokens
+    return payload
+
+
+async def search_xai(
+    *,
+    api_key: str,
+    base_url: str,
+    model: str,
+    tool: str,
+    messages: Iterable[dict],
+    max_tokens: Optional[int] = None,
+    timeout: float = REQUEST_TIMEOUT,
+) -> Tuple[str, List[Dict[str, Any]], dict]:
+    """Call one xAI /responses search turn with the shared empty-result retry.
+
+    Returns `(text, citations, response_data)`. A second empty result is
+    returned as-is; callers decide whether empty content is a failure.
+    """
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("xAI search bot requires api_key")
+    payload = build_search_payload(model, tool, messages, max_tokens=max_tokens)
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    resolved_base_url = resolve_base_url(base_url)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        async def _search() -> dict:
+            response = await client.post(f"{resolved_base_url}/responses", json=payload, headers=headers)
+            response.raise_for_status()
+            return response.json()
+
+        response_data = await _search()
+        content, links = _extract_text_and_citations(response_data)
+        if not content:
+            # x_search intermittently returns an empty window; one retry is
+            # enough in practice, and a second empty result is returned as-is.
+            response_data = await _search()
+            content, links = _extract_text_and_citations(response_data)
+    return content, links, response_data
+
+
 async def run_xai_search(
     messages: Iterable[dict],
     bot_config,
@@ -127,32 +182,15 @@ async def run_xai_search(
         raise ValueError("xAI search bot requires api_key")
 
     tool = resolve_tool(bot_config.backend or bot_config.api_type)
-    base_url = resolve_base_url(bot_config.base_url)
     model = resolve_model(bot_config.model)
-    payload = {
-        "model": model,
-        "input": _to_input_items(messages),
-        "tools": [{"type": tool}],
-        # Nothing here reads previous_response_id, so no server-side retention.
-        "store": False,
-    }
-    if bot_config.max_tokens:
-        payload["max_output_tokens"] = bot_config.max_tokens
-
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
-    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT) as client:
-        async def _search() -> dict:
-            response = await client.post(f"{base_url}/responses", json=payload, headers=headers)
-            response.raise_for_status()
-            return response.json()
-
-        response_data = await _search()
-        content, links = _extract_text_and_citations(response_data)
-        if not content:
-            # x_search intermittently returns an empty window; one retry is
-            # enough in practice, and a second empty result is returned as-is.
-            response_data = await _search()
-            content, links = _extract_text_and_citations(response_data)
-
+    content, links, response_data = await search_xai(
+        api_key=api_key,
+        base_url=bot_config.base_url,
+        model=model,
+        tool=tool,
+        messages=messages,
+        max_tokens=bot_config.max_tokens,
+        timeout=REQUEST_TIMEOUT,
+    )
     message_callback(_assistant_message(content, model, links=links))
     return {"status": "completed", "usage": response_data.get("usage") or {}}

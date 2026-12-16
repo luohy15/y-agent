@@ -35,6 +35,7 @@ __all__ = [
     "can_cancel",
     "can_retry",
     "clear_finished_tasks",
+    "enqueue_fetch_task",
     "enqueue_request_task",
     "enqueue_rss_task",
     "get_task",
@@ -96,7 +97,7 @@ def recover_stale_tasks(max_age_seconds: int = STALE_LEASE_SECONDS, now=None) ->
     return task_repo.recover_stale_tasks(max_age_seconds=max_age_seconds, now=now)
 
 
-def enqueue_request_task(user_id: int, info: dict) -> Optional[dict]:
+def enqueue_request_task(user_id: int, info: dict, options: Optional[dict] = None) -> Optional[dict]:
     """Create/reuse the queued task for one `request_downloads` result."""
     link_id = info.get("link_id")
     if not link_id:
@@ -112,6 +113,29 @@ def enqueue_request_task(user_id: int, info: dict) -> Optional[dict]:
         title=info.get("title"),
         source=info.get("source"),
         source_feed_id=info.get("source_feed_id"),
+        options=options,
+    )
+
+
+def enqueue_fetch_task(
+    user_id: int,
+    *,
+    link_id: str,
+    activity_id: Optional[str],
+    url: str,
+    title: Optional[str],
+    options: Optional[dict] = None,
+) -> dict:
+    """Create/reuse the queued task for an interactive `y link fetch` request."""
+    return task_repo.enqueue_task(
+        user_id,
+        link_id=link_id,
+        activity_id=activity_id,
+        url=url,
+        title=title,
+        source="manual",
+        source_feed_id=None,
+        options=options,
     )
 
 
@@ -138,11 +162,17 @@ def mark_downloading(user_id: int, item: dict) -> Optional[dict]:
         title=item.get("title"),
         source=item.get("source"),
         source_feed_id=item.get("source_feed_id"),
+        options=item.get("options"),
     )
 
 
-def mark_done(user_id: int, task_id: str, started_at: Optional[str] = None) -> bool:
-    return task_repo.mark_done(user_id, task_id, started_at=started_at)
+def mark_done(
+    user_id: int,
+    task_id: str,
+    started_at: Optional[str] = None,
+    title: Optional[str] = None,
+) -> bool:
+    return task_repo.mark_done(user_id, task_id, started_at=started_at, title=title)
 
 
 def mark_failed(

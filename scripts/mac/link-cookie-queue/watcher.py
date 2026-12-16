@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Mac GUI LaunchAgent watcher for the Bilibili cookie request queue.
+"""Mac GUI LaunchAgent watcher for Bilibili cookie requests.
 
-Consumes request JSON files from ``inbox/``, extracts ``.bilibili.com`` Chrome
-cookies in a bounded subprocess, and writes one result JSON file to
-``outbox/``. Uses only the standard library plus ``browser_cookie3`` in the
+Polls the authenticated y-agent API for a pending cookie request, extracts
+``.bilibili.com`` Chrome cookies in a bounded subprocess, and posts the result
+back to the API. Uses only the standard library plus ``browser_cookie3`` in the
 extraction child. Never logs cookie names, values, or raw child output.
 """
 
@@ -16,15 +16,14 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 BILIBILI_DOMAIN = ".bilibili.com"
 LOGIN_KEYS = ("SESSDATA", "bili_jct", "DedeUserID")
 MAX_COOKIE_BYTES = 7000
 HARD_COOKIE_LIMIT = 8192
-REQUEST_TTL_SECONDS = 60
-OUTBOX_RETENTION_SECONDS = 300
 EXTRACT_TIMEOUT_SECONDS = 10
 REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 KNOWN_ERROR_CODES = (
@@ -37,6 +36,7 @@ KNOWN_ERROR_CODES = (
     "timeout",
     "extract_failed",
 )
+HTTP_TIMEOUT_SECONDS = 15
 
 
 def queue_root() -> Path:
@@ -46,57 +46,56 @@ def queue_root() -> Path:
     return Path.home() / ".y-agent" / "link-cookie-queue"
 
 
-def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+def _auth_path() -> Path:
+    home = os.environ.get("Y_AGENT_HOME")
+    base = Path(home) if home else Path.home() / ".y-agent"
+    return base / "auth.json"
 
 
-def _iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _parse_iso(value: object) -> datetime | None:
-    if not isinstance(value, str) or not value:
-        return None
+def _load_api_auth() -> tuple[str, str]:
+    override = os.environ.get("Y_AGENT_LINK_COOKIE_API_URL")
+    async_path = _auth_path()
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        with open(async_path, "r", encoding="utf-8") as handle:
+            auth = json.load(handle)
+    except Exception:
+        raise RuntimeError("auth.json unavailable")
+    token = auth.get("token") if isinstance(auth, dict) else None
+    if not isinstance(token, str) or not token:
+        raise RuntimeError("auth token unavailable")
+    base = override or (auth.get("web_url") if isinstance(auth, dict) else None) or "https://yovy.app"
+    return str(base).rstrip("/"), token
 
 
-def _ensure_dirs(root: Path) -> None:
-    os.umask(0o077)
-    root.mkdir(parents=True, exist_ok=True)
-    os.chmod(root, 0o700)
-    for name in ("inbox", "processing", "outbox", "logs"):
-        path = root / name
-        path.mkdir(parents=True, exist_ok=True)
-        os.chmod(path, 0o700)
-
-
-def _atomic_write_json(path: Path, payload: dict) -> None:
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _api_request(method: str, path: str, token: str, payload: dict | None = None) -> dict:
+    base, _ = _load_api_auth()
+    data = None
+    headers = {"Authorization": f"Bearer {token}"}
+    if payload is not None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        f"{base}{path}", data=data, headers=headers, method=method,
+    )
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            body = response.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"api HTTP {exc.code}") from None
+    except Exception as exc:
+        raise RuntimeError(f"api error {type(exc).__name__}") from None
+    try:
+        parsed = json.loads(body)
+    except Exception:
+        raise RuntimeError("api non-JSON response") from None
+    if not isinstance(parsed, dict):
+        raise RuntimeError("api malformed response")
+    return parsed
 
 
 def _log(root: Path, message: str) -> None:
-    line = f"{_iso(_utcnow())} {message}\n".encode("utf-8")
+    line = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) + " " + message + "\n").encode("utf-8")
+    os.makedirs(root / "logs", mode=0o700, exist_ok=True)
     fd = os.open(
         str(root / "logs" / "watcher.log"),
         os.O_WRONLY | os.O_CREAT | os.O_APPEND,
@@ -106,15 +105,6 @@ def _log(root: Path, message: str) -> None:
         os.write(fd, line)
     finally:
         os.close(fd)
-
-
-def _write_heartbeat(root: Path) -> None:
-    now = time.time()
-    _atomic_write_json(root / "heartbeat.json", {
-        "updated_at": _iso(_utcnow()),
-        "updated_at_unix": int(now),
-        "pid": os.getpid(),
-    })
 
 
 def _emit(payload: dict) -> int:
@@ -235,7 +225,7 @@ def _failed_result(request_id: str, error_code: str) -> dict:
         "request_id": request_id,
         "status": "failed",
         "error_code": error_code,
-        "finished_at": _iso(_utcnow()),
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
 
@@ -251,143 +241,60 @@ def _ok_result(request_id: str, data: dict) -> dict:
         "bytes_utf8": data["bytes_utf8"],
         "login_keys_present": True,
         "earliest_expiry_unix": data.get("earliest_expiry_unix"),
-        "finished_at": _iso(_utcnow()),
+        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
 
-def _safe_unlink(path: Path) -> None:
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
-
-
-def _write_result(root: Path, request_id: str, result: dict) -> None:
-    _atomic_write_json(root / "outbox" / f"{request_id}.result.json", result)
-
-
-def _parse_request(path: Path, now: datetime) -> tuple[str | None, str | None, str | None]:
-    """Return (request_id, error_code, valid_id); error_code None means valid."""
-    request_id = path.stem
-    if not REQUEST_ID_RE.match(request_id):
-        return None, "invalid_request", None
-    try:
-        with open(path, "r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except Exception:
-        return request_id, "invalid_request", request_id
-    if not isinstance(payload, dict):
-        return request_id, "invalid_request", request_id
-    if payload.get("version") != 1 or payload.get("provider") != "bilibili":
-        return request_id, "invalid_request", request_id
-    if payload.get("request_id") != request_id:
-        return request_id, "invalid_request", request_id
-    expires_at = _parse_iso(payload.get("expires_at"))
-    if expires_at is None:
-        return request_id, "invalid_request", request_id
-    if expires_at <= now:
-        return request_id, "expired", request_id
-    return request_id, None, request_id
-
-
-def _handle_request(root: Path, path: Path, now: datetime | None = None) -> None:
-    started = time.monotonic()
-    now = now or _utcnow()
-    name = path.name
-    proc_path = root / "processing" / name
-    request_id = path.stem if REQUEST_ID_RE.match(path.stem) else None
-    if request_id is None:
-        _safe_unlink(path)
-        _log(root, "request=invalid_inbox_name status=failed error_code=invalid_request")
+def _handle_pending(root: Path, request_data: object) -> None:
+    if not isinstance(request_data, dict):
+        _log(root, "request=invalid status=failed error_code=invalid_request")
         return
-    try:
-        os.replace(path, proc_path)
-    except FileNotFoundError:
+    request_id = request_data.get("request_id")
+    if not isinstance(request_id, str) or not REQUEST_ID_RE.match(request_id):
+        _log(root, "request=invalid status=failed error_code=invalid_request")
         return
-    try:
-        out_path = root / "outbox" / f"{request_id}.result.json"
-        if out_path.exists():
-            _log(root, f"request={request_id} status=duplicate")
-            return
-        parsed_id, error_code, _valid = _parse_request(proc_path, now)
-        if error_code is not None:
-            result = _failed_result(request_id, error_code)
-        else:
-            extracted = _extract_cookies()
-            if extracted["status"] == "ok":
-                result = _ok_result(request_id, extracted)
-            else:
-                result = _failed_result(request_id, extracted["error_code"])
-        _write_result(root, request_id, result)
-        duration_ms = int((time.monotonic() - started) * 1000)
-        if result["status"] == "ok":
-            _log(
-                root,
-                f"request={request_id} status=ok count={result['count']} "
-                f"bytes={result['bytes_utf8']} duration_ms={duration_ms}",
-            )
-        else:
-            _log(
-                root,
-                f"request={request_id} status=failed error_code={result['error_code']} "
-                f"duration_ms={duration_ms}",
-            )
-    except Exception:
+    if request_data.get("provider") != "bilibili":
+        _log(root, f"request={request_id} status=failed error_code=invalid_request")
         try:
-            _write_result(root, request_id, _failed_result(request_id, "extract_failed"))
+            base, token = _load_api_auth()
+            payload = _failed_result(request_id, "invalid_request")
+            _api_request("POST", f"/api/link/cookies/requests/{request_id}/result", token, payload)
         except Exception:
             pass
-        _log(root, f"request={request_id} status=failed error_code=extract_failed")
-    finally:
-        _safe_unlink(proc_path)
-
-
-def _recover_processing(root: Path, now: datetime) -> None:
-    processing = root / "processing"
-    for path in sorted(processing.glob("*.json")):
-        request_id = path.stem
-        if not REQUEST_ID_RE.match(request_id):
-            _safe_unlink(path)
-            continue
-        out_path = root / "outbox" / f"{request_id}.result.json"
-        if out_path.exists():
-            _safe_unlink(path)
-            continue
-        _parsed_id, error_code, _valid = _parse_request(path, now)
-        if error_code is not None:
-            _write_result(root, request_id, _failed_result(request_id, error_code))
-            _safe_unlink(path)
-            _log(root, f"request={request_id} status=failed error_code={error_code}")
-            continue
-        inbox_path = root / "inbox" / path.name
-        try:
-            os.replace(path, inbox_path)
-        except OSError:
-            _safe_unlink(path)
-
-
-def _cleanup(root: Path, now_ts: float) -> None:
-    for path in (root / "outbox").glob("*.json"):
-        try:
-            age = now_ts - path.stat().st_mtime
-        except FileNotFoundError:
-            continue
-        if age > OUTBOX_RETENTION_SECONDS:
-            _safe_unlink(path)
-    for subdir in ("inbox", "outbox"):
-        directory = root / subdir
-        for path in directory.glob(".*.tmp"):
-            try:
-                age = now_ts - path.stat().st_mtime
-            except FileNotFoundError:
-                continue
-            if age > OUTBOX_RETENTION_SECONDS:
-                _safe_unlink(path)
+        return
+    started = time.monotonic()
+    extracted = _extract_cookies()
+    if extracted["status"] == "ok":
+        payload = _ok_result(request_id, extracted)
+    else:
+        payload = _failed_result(request_id, extracted["error_code"])
+    duration_ms = int((time.monotonic() - started) * 1000)
+    try:
+        base, token = _load_api_auth()
+        _api_request("POST", f"/api/link/cookies/requests/{request_id}/result", token, payload)
+    except Exception as exc:
+        _log(root, f"request={request_id} status=failed error_code=post_failed detail={exc} duration_ms={duration_ms}")
+        return
+    if payload["status"] == "ok":
+        _log(
+            root,
+            f"request={request_id} status=ok count={payload['count']} "
+            f"bytes={payload['bytes_utf8']} duration_ms={duration_ms}",
+        )
+    else:
+        _log(
+            root,
+            f"request={request_id} status=failed error_code={payload['error_code']} "
+            f"duration_ms={duration_ms}",
+        )
 
 
 def process_queue(root: Path | None = None) -> int:
     root = root or queue_root()
-    _ensure_dirs(root)
+    os.umask(0o077)
+    root.mkdir(parents=True, exist_ok=True)
+    os.chmod(root, 0o700)
+    os.makedirs(root / "logs", mode=0o700, exist_ok=True)
     lock_path = root / "watcher.lock"
     lock_fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -396,14 +303,15 @@ def process_queue(root: Path | None = None) -> int:
         os.close(lock_fd)
         return 0
     try:
-        _write_heartbeat(root)
-        now = _utcnow()
-        _recover_processing(root, now)
-        _cleanup(root, time.time())
-        inbox = root / "inbox"
-        for path in sorted(inbox.glob("*.json")):
-            _handle_request(root, path, now)
-        _write_heartbeat(root)
+        try:
+            base, token = _load_api_auth()
+            data = _api_request("GET", "/api/link/cookies/pending", token)
+        except Exception as exc:
+            _log(root, f"poll status=failed detail={exc}")
+            return 1
+        request_data = data.get("request")
+        if request_data is not None:
+            _handle_pending(root, request_data)
     finally:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)

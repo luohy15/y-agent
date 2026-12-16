@@ -1,5 +1,5 @@
-"""Link content downloaders with per-domain routing."""
+"""Link content source fetchers."""
 
-from worker.downloaders.router import route_and_download
+from worker.downloaders.sources import detect_source, extract_title, fetch_url, normalize_options
 
-__all__ = ["route_and_download"]
+__all__ = ["detect_source", "extract_title", "fetch_url", "normalize_options"]

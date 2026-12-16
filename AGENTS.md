@@ -41,7 +41,7 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
 - **AWS SAM**: Lambda (API / Worker / Admin), SQS, S3 + CloudFront (web + link/RSS content),
   EventBridge schedules (reminders, RSS), DynamoDB
 - **Integrations**: Telegram Bot API, Google OAuth, SSH/Paramiko, EC2 lifecycle (boto3),
-  oxylabs (WeChat / generic pages), Jina AI reader (Twitter/X)
+  oxylabs (WeChat / generic pages), xAI search (`grok-x`, Twitter/X)
 
 ## Notable Subsystems
 
@@ -232,8 +232,8 @@ entity + controller + service + CLI slices, and most have a web panel.
   downloader prefers the feed-embedded body, page fetch fallback (todo 3900) → storage on S3 (per-activity key). YouTube entry URLs are
   canonicalized to `https://youtu.be/<id>` at ingest and never take the feed-body shortcut, so each video is its own link. A YouTube
   fetch writes title/channel plus Oxylabs `youtube_subtitles` caption cues (`## Subtitles`), at most one discovery POST, no yt-dlp and
-  no cookies; a caption error or empty discovery is recorded in content and still finishes `done`. The pipeline passes `--no-captions`
-  unless `RSS_YOUTUBE_CAPTIONS` is truthy (the batch grant); interactive `y link fetch` keeps captions on. `y rss` CLI
+  no cookies; a caption error or empty discovery is recorded in content and still finishes `done`. The batch default disables captions
+  unless `RSS_YOUTUBE_CAPTIONS` is truthy (the batch grant); interactive `y link fetch` tasks default `captions: true`. `y rss` CLI
   for feeds + items. X feeds (`feed_type='x'`) carry `conversation_id` through stage 1's
   `<y:threadId>`/`<y:postId>` into `link.thread_id`/`link.post_order`, and the feed
   listing keeps one thread contiguous (root first, replies by post id; threads by
@@ -241,10 +241,27 @@ entity + controller + service + CLI slices, and most have a web panel.
   onto existing rows. The feed panel and feed-filtered list are the UI-only `rss`
   module (todo 3708, `code/y-module/rss/README.md`); the host keeps the APIs,
   CLI, data, pipelines and the `rss.open` command.
-- **Link archive** — S3 is the authority for keys under `lifelog/link/`: `content_key`/`summary_content_key` are the object keys, the API reads them with boto3 (`GET /api/link/content`, `/api/link/tldr`) and is the only writer (`content-meta` computes the key then `put_object`; `from-page` puts; `y link fetch` uploads and writes no local content file). A missing object returns `content:null` with `content_status:"missing"`; an S3 failure returns 503, with no VM fallback. Keys outside that prefix (`pages/*.md`, one absolute key) still read from the VM. Payloads over 5 MB are rejected. Local files stay frozen as a rollback copy until the post-deploy deletion; the weekly home bisync must exclude these objects. The Links panel and link
+- **Link archive** — S3 is the authority for keys under `lifelog/link/`: `content_key`/`summary_content_key` are the object keys, the API reads them with boto3 (`GET /api/link/content`, `/api/link/tldr`), and API and Worker write through one shared storage service (`storage.service.link_content`) that computes the key, seals tenant objects, enforces the 5 MB cap and applies the overwrite guard. `POST /api/link/content-meta`, `/api/link/from-page`, `/api/link/tldr` and the worker link downloader all use it; `y link fetch` submits an async task and polls, and writes no local content file. A missing object returns `content:null` with `content_status:"missing"`; an S3 failure returns 503, with no VM fallback. Keys outside that prefix (`pages/*.md`, one absolute key) still read from the VM. Payloads over 5 MB are rejected. Local files stay frozen as a rollback copy until the post-deploy deletion; the weekly home bisync must exclude these objects. The Links panel and link
   detail are the UI-only `link` module (todo 3708, `code/y-module/link/README.md`),
   opened through the host `link.open` command; the logged-out public trace keeps
   the host `PublicLinkList`.
+- **Link download (todo 4830)** — all link source fetching runs in Worker Lambda
+  via `worker/downloaders/sources/` (generic page, WeChat, YouTube, Bilibili; X
+  uses the owner's `grok-x` bot through `agent.xai_search.search_xai`, with no
+  Jina or cross-owner fallback). The dedicated Zhihu branch is removed and Zhihu
+  URLs take the generic page path. `y link fetch` posts `/api/link/fetch`,
+  polls `GET /api/link/download/tasks/{task_id}`, and keeps its `--json`/human
+  output; `--markdown-stdin` still posts directly to `/api/link/content-meta`.
+  Interactive `page`/`lang`/`captions`/`refresh` ride the nullable
+  `link_download_task.options` column (`migration/4830_link_download_options.sql`).
+  The batch worker keeps `CRAWLER_RATE_LIMIT` concurrency and two attempts per
+  item, adds a ~700-second wall-clock budget with self-invoke continuation, and
+  keeps 120-second per-item timeouts (270s minimum for Bilibili). Bilibili
+  cookies live in owner-shared `link_cookie_state` / `link_cookie_request` tables
+  (`migration/4830_link_cookie_store.sql`); the Mac LaunchAgent polls
+  `GET /api/link/cookies/pending` and posts
+  `POST /api/link/cookies/requests/{request_id}/result` instead of `ssh mac`,
+  and the worker resolves the owner cache or requests fresh cookies itself.
 - **Reminder** — `reminder` table, `/api/reminder`, `y reminder` CLI. Admin Lambda runs
   `check_reminders` on a schedule and pushes matches through the gateway.
 - **Telegram** — private-chat-only webhook (secret verified, non-private chat
@@ -1074,7 +1091,9 @@ Grouped by feature area:
 - `steps/`: RSS feed fetch, link batch download,
   publication-grant wakeup recovery (`recover_release_grants`), registered
   scheduled chat wakeup delivery (`deliver_chat_wakeups`, todo 3655)
-- `downloaders/` — SSH wrapper that runs `y link fetch --json` on the user's VM
+- `downloaders/` — in-process source fetchers (`sources/`: page, WeChat, YouTube,
+  Bilibili, X via `grok-x`); `steps/batch_download_links.py` runs them inside
+  Worker Lambda with no SSH/EC2 path
 - `link_downloader.py`, `process_manager.py`
 - `handler.py` — Lambda SQS event handler (in worker root)
 
