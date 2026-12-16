@@ -25,6 +25,10 @@ class ChatEntity(Base, BaseEntity):
     # Provider route pinned by a failover (todo 4727); NULL means the chat's
     # deterministic hashed route. Survives turns.
     provider_route = Column(String, nullable=True)
+    # Inline action manifest id for a `/api/inline` request (todo 4833 round 2);
+    # NULL on older clients, which fall back to the preset instruction text for
+    # vocabulary capture.
+    inline_action = Column(String, nullable=True)
     json_content = Column(Text, nullable=False)
     search_text = Column(Text, nullable=True)  # extracted message text for fast search
     status = Column(String, nullable=False, server_default="idle")

@@ -141,18 +141,23 @@ yovy lookup words now flow into the same Unknown study queue.
   `(user_id, source, source_ref)` for idempotent replay. Manual removal is a
   soft ignore (`ignored_at` / `ignored_at_unix`): the row is hidden from list
   and stats and blocks recapture.
-- **Sources**: `/api/inline` saves its `chat` row then captures a matching
-  translate/lookup preset instruction (best effort, never blocks the reply).
-  The English module translate save path calls the owner-bound backend contract
-  v49 capability `english_vocab_capture` after storing `english_translation`
-  (also best effort). yovy itself is unchanged; action identity comes from the
-  exact preset instruction text (Q4).
+- **Sources**: `/api/inline` accepts an optional `action` (yovy action manifest
+  id, e.g. `translate` / `lookup`), persists it in `chat.inline_action`, saves
+  its `chat` row, then captures the matching translate/lookup action (best
+  effort, never blocks the reply). Capture resolves the stored action first;
+  only an old client with no action falls back to the exact preset instruction
+  text, so a custom action or an other action is never captured by instruction
+  matching. The English module translate save path calls the owner-bound
+  backend contract v49 capability `english_vocab_capture` after storing
+  `english_translation` (also best effort).
 - **History backfill**: preview-first. Host `y english vocab import
   --dry-run|--apply` reads `chat` rows with `skill="inline"` (owning the
-  translate/lookup inline history); the English module exposes the preview/apply
-  route for its own `english_translation` rows, using `dry_run=True` on the
-  capture capability to classify candidates. `--apply` runs only after user
-  confirmation and is repeatable with the same idempotency key.
+  translate/lookup inline history) and uses `inline_action` when present with
+  the same instruction-text fallback for older rows; the English module exposes
+  the preview/apply route for its own `english_translation` rows, using
+  `dry_run=True` on the capture capability to classify candidates. `--apply`
+  runs only after user confirmation and is repeatable with the same idempotency
+  key.
 - **Study queue**: the existing Unknown list and `Mark known` action are the
   review queue; captured rows surface source, selection/result context, and
   timestamp. No SRS or due schedule is added.
@@ -160,8 +165,8 @@ yovy lookup words now flow into the same Unknown study queue.
 Routes: `POST /api/english/vocab/ignore`,
 `GET /api/english/vocab/import/preview`, `POST /api/english/vocab/import`.
 CLI: `y english vocab ignore <words...>` and `y english vocab import
-[--dry-run|--apply] [--json]`. Migration: `migration/4833_english_word_capture.sql`
-(additive before deploy).
+[--dry-run|--apply] [--json]`. Migrations: `migration/4833_english_word_capture.sql`
+and `migration/4833_2_chat_inline_action.sql` (additive before deploy).
 
 ## Testing Decisions
 

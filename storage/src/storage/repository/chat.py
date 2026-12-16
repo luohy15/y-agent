@@ -159,6 +159,8 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
     chat.execution_target = entity.execution_target
     # Same rule: the failover pin (NULL = hashed route) is a column fact.
     chat.provider_route = entity.provider_route
+    # NULL means a legacy inline client with no action manifest id.
+    chat.inline_action = entity.inline_action
     return chat
 
 
@@ -434,6 +436,7 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
         routine_id=chat.routine_id,
         execution_target=chat.execution_target,
         provider_route=chat.provider_route,
+        inline_action=chat.inline_action,
         json_content=content,
         search_text=search_text,
         status=status,
@@ -606,6 +609,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
             entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
             entity.execution_target = _resolve_immutable_field(entity, chat, "execution_target")
             entity.provider_route = _resolve_routing_field(entity, chat, "provider_route")
+            entity.inline_action = _resolve_immutable_field(entity, chat, "inline_action")
             entity.status = status
         else:
             chat.topic = chat.role
@@ -626,6 +630,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 routine_id=chat.routine_id,
                 execution_target=chat.execution_target,
                 provider_route=chat.provider_route,
+                inline_action=chat.inline_action,
                 json_content=content,
                 search_text=search_text,
                 status=status,
@@ -875,6 +880,7 @@ def _write_chat_to_row(entity: ChatEntity, chat: Chat) -> None:
     entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
     entity.execution_target = _resolve_immutable_field(entity, chat, "execution_target")
     entity.provider_route = _resolve_routing_field(entity, chat, "provider_route")
+    entity.inline_action = _resolve_immutable_field(entity, chat, "inline_action")
     entity.status = _chat_status(chat)
 
 

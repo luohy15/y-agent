@@ -1,3 +1,5 @@
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel
@@ -31,6 +33,7 @@ SYSTEM_PROMPT = (
 class InlineRequest(BaseModel):
     selection: str = ""
     instruction: str
+    action: Optional[str] = None
 
 
 class InlineResponse(BaseModel):
@@ -49,7 +52,9 @@ def _message(role: str, content: str, *, provider: str = None, model: str = None
     )
 
 
-async def _persist_inline_chat(user_id: int, bot_config, user_content: str, result: str) -> Chat:
+async def _persist_inline_chat(
+    user_id: int, bot_config, user_content: str, result: str, action: Optional[str] = None,
+) -> Chat:
     timestamp = get_utc_iso8601_timestamp()
 
     def build(chat_id: str) -> Chat:
@@ -64,6 +69,7 @@ async def _persist_inline_chat(user_id: int, bot_config, user_content: str, resu
             backend="openai",
             bot_name=bot_config.name,
             skill="inline",
+            inline_action=action,
         )
 
     return await chat_service.insert_generated_chat(user_id, build)
@@ -77,7 +83,7 @@ def _capture_inline_vocab(
     result: str,
 ) -> None:
     """Best-effort vocabulary capture for yovy translate/lookup inline replies."""
-    source = vocab_service.classify_inline_instruction(instruction)
+    source = vocab_service.classify_inline_action(chat.inline_action, instruction)
     if source is None:
         return
     created_at = None
@@ -124,6 +130,7 @@ async def inline(req: InlineRequest, request: Request) -> InlineResponse:
         raise HTTPException(status_code=502, detail=f"LLM request failed: {e}") from e
 
     result = (result or "").strip()
-    chat = await _persist_inline_chat(user_id, bot_config, user_content, result)
+    action = (req.action or "").strip() or None
+    chat = await _persist_inline_chat(user_id, bot_config, user_content, result, action=action)
     _capture_inline_vocab(user_id, chat, req.selection, req.instruction, result)
     return InlineResponse(result=result)

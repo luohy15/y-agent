@@ -233,8 +233,10 @@ entity + controller + service + CLI slices, and most have a web panel.
   `english_word_capture` (unique `(user_id, source, source_ref)`), keep source,
   original selection, result and time, and re-queue the word as `unknown` unless it is
   soft-ignored (`ignored_at` blocks recapture and hides it from list/stats). `/api/inline`
-  captures yovy translate/lookup after saving the chat; the module translate path uses the
-  owner-bound `english_vocab_capture` capability; `y english vocab import --dry-run|--apply`
+  takes an optional yovy action manifest id, stores it in nullable `chat.inline_action`,
+  and captures translate/lookup by that action (legacy clients with no action fall back to
+  the preset instruction text); the module translate path uses the owner-bound
+  `english_vocab_capture` capability; `y english vocab import --dry-run|--apply`
   previews/applies inline history (module translate history has its own route).
   Tiers 3k/5k/10k are derived from rank.
 - **RSS** — two-stage pipeline: admin schedules feed jobs → worker scrapes feed XML →

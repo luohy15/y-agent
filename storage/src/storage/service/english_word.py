@@ -82,6 +82,12 @@ def is_candidate_word(raw: str) -> bool:
     return bool(_CANDIDATE_RE.fullmatch(key))
 
 
+INLINE_ACTION_CAPTURE_SOURCES = {
+    "translate": "translate",
+    "lookup": "lookup",
+}
+
+
 def classify_inline_instruction(instruction: Optional[str]) -> Optional[str]:
     if not isinstance(instruction, str):
         return None
@@ -91,6 +97,17 @@ def classify_inline_instruction(instruction: Optional[str]) -> Optional[str]:
     if text == LOOKUP_INSTRUCTION:
         return "lookup"
     return None
+
+
+def classify_inline_action(action: Optional[str], instruction: Optional[str] = None) -> Optional[str]:
+    """Capture source for an inline request: an explicit action manifest id wins.
+
+    Only old clients (no action) fall back to the preset instruction text, so a
+    custom action with an empty or preset-looking instruction is never captured.
+    """
+    if isinstance(action, str) and action.strip():
+        return INLINE_ACTION_CAPTURE_SOURCES.get(action.strip())
+    return classify_inline_instruction(instruction)
 
 
 def parse_inline_user_text(content: str) -> Tuple[Optional[str], Optional[str]]:
@@ -271,7 +288,7 @@ def _inline_record(chat) -> Optional[Dict]:
     if getattr(assistant_message, "role", None) != "assistant":
         return None
     selection, instruction = parse_inline_user_text(_message_text(user_message))
-    source = classify_inline_instruction(instruction)
+    source = classify_inline_action(getattr(chat, "inline_action", None), instruction)
     if source is None:
         return None
     created_at = getattr(user_message, "unix_timestamp", None)
