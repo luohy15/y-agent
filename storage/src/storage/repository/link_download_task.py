@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
-from sqlalchemy import func
+from sqlalchemy import func, literal_column, or_
 
 from storage.database.base import get_db
 from storage.entity.link import LinkEntity, LinkActivityEntity
@@ -229,6 +229,87 @@ def _unit_query(session, user_id: int, link_id: str, activity_id: Optional[str])
     return query
 
 
+def _queued_tasks_query(session):
+    """Queued task rows in worker pickup order, manual before RSS."""
+    return (
+        session.query(LinkDownloadTaskEntity, LinkEntity.base_url)
+        .outerjoin(LinkEntity, LinkEntity.link_id == LinkDownloadTaskEntity.link_id)
+        .filter(LinkDownloadTaskEntity.status == "queued")
+        .order_by(
+            literal_column("(link_download_task.source != 'rss') DESC"),
+            LinkDownloadTaskEntity.created_at_unix.asc().nullslast(),
+            LinkDownloadTaskEntity.task_id.asc(),
+        )
+    )
+
+
+def _base_url_for_task(url: Optional[str], link_base_url: Optional[str]) -> str:
+    if link_base_url:
+        return link_base_url
+    return (url or "").split("#")[0].split("?")[0]
+
+
+def list_queued_tasks(limit: int) -> List[dict]:
+    """Return queued task rows in pickup order with owner, url and options."""
+    with get_db() as session:
+        rows = _queued_tasks_query(session).limit(limit).all()
+        items = []
+        for row, link_base_url in rows:
+            item = _task_to_dict(row)
+            item["user_id"] = row.user_id
+            item["base_url"] = _base_url_for_task(row.url, link_base_url)
+            items.append(item)
+        return items
+
+
+def has_queued_tasks() -> bool:
+    """True while at least one task row is still `queued`."""
+    with get_db() as session:
+        exists_query = session.query(LinkDownloadTaskEntity.task_id).filter(
+            LinkDownloadTaskEntity.status == "queued",
+        ).exists()
+        return bool(session.query(exists_query).scalar())
+
+
+def resolve_enqueue_update(current: dict, request: dict) -> dict:
+    """Pure field update for reusing an existing task row on enqueue.
+
+    Active (`queued`/`downloading`) rows keep their source, source_feed_id,
+    options (unless the request passes non-None options), status and attempts.
+    Terminal rows are reset to `queued` with attempts + 1 and take the new
+    request's source/options.
+    """
+    active = current.get("status") in ACTIVE_STATUSES
+    fields: dict = {}
+    if request.get("url"):
+        fields["url"] = request["url"]
+    if request.get("title"):
+        fields["title"] = request["title"]
+    if active:
+        fields["status"] = current.get("status")
+        fields["source"] = _normalize_source(current.get("source"))
+        fields["source_feed_id"] = current.get("source_feed_id")
+        fields["options"] = (
+            request["options"]
+            if request.get("options") is not None
+            else current.get("options")
+        )
+        fields["attempts"] = current.get("attempts")
+        return fields
+    fields.update({
+        "status": "queued",
+        "error_code": None,
+        "error_message": None,
+        "started_at": None,
+        "finished_at": None,
+        "attempts": next_attempts(current.get("attempts")),
+        "source": _normalize_source(request.get("source")),
+        "source_feed_id": request.get("source_feed_id") or current.get("source_feed_id"),
+        "options": request.get("options"),
+    })
+    return fields
+
+
 def enqueue_task(
     user_id: int,
     *,
@@ -263,21 +344,24 @@ def enqueue_task(
             )
             session.add(row)
         else:
-            if row.status not in ACTIVE_STATUSES:
-                row.attempts = next_attempts(row.attempts)
-                row.status = "queued"
-                row.error_code = None
-                row.error_message = None
-                row.started_at = None
-                row.finished_at = None
-            if url:
-                row.url = url
-            if title:
-                row.title = title
-            row.source = _normalize_source(source)
-            row.options = options
-            if source_feed_id:
-                row.source_feed_id = source_feed_id
+            fields = resolve_enqueue_update(
+                {
+                    "status": row.status,
+                    "source": row.source,
+                    "source_feed_id": row.source_feed_id,
+                    "options": row.options,
+                    "attempts": row.attempts,
+                },
+                {
+                    "url": url,
+                    "title": title,
+                    "source": source,
+                    "source_feed_id": source_feed_id,
+                    "options": options,
+                },
+            )
+            for key, value in fields.items():
+                setattr(row, key, value)
         session.flush()
         return _task_to_dict(row)
 
@@ -303,65 +387,25 @@ def _set_unit_download_status(
         link.download_status = status
 
 
-def mark_downloading(
-    user_id: int,
-    *,
-    link_id: str,
-    activity_id: Optional[str],
-    url: str,
-    title: Optional[str],
-    source: Optional[str],
-    source_feed_id: Optional[str],
-    options: Optional[dict] = None,
-) -> Optional[dict]:
-    """Move the unit's task to `downloading`; creates the row if absent.
-
-    The link/activity `downloading` status is written in the same transaction
-    under the task row lock, so a concurrent cancel either sees `canceled`
-    here (and this returns None without touching link status) or restores the
-    link status after this commit. It can no longer be overwritten back to
-    `downloading` after a cancel.
-    Returns None when the row is `canceled` so a canceled unit is never revived.
-    """
+def claim_task(task_id: str, user_id: int) -> Optional[dict]:
+    """Claim one queued task for a worker run; None if no longer queued."""
     with get_db() as session:
-        row = _unit_query(session, user_id, link_id, activity_id).with_for_update().first()
-        now_iso = get_utc_iso8601_timestamp()
-        if row is None:
-            row = LinkDownloadTaskEntity(
-                task_id=generate_long_id(),
-                user_id=user_id,
-                link_id=link_id,
-                activity_id=activity_id,
-                url=url,
-                title=title,
-                source=_normalize_source(source),
-                source_feed_id=source_feed_id,
-                status="downloading",
-                attempts=1,
-                started_at=now_iso,
-                options=options,
-            )
-            session.add(row)
-        else:
-            if row.status == "canceled":
-                return None
-            if row.status in TERMINAL_STATUSES:
-                row.attempts = next_attempts(row.attempts)
-            row.status = "downloading"
-            row.started_at = now_iso
-            row.finished_at = None
-            row.error_code = None
-            row.error_message = None
-            if url:
-                row.url = url
-            if title:
-                row.title = title
-            row.source = _normalize_source(source)
-            if options is not None:
-                row.options = options
-            if source_feed_id:
-                row.source_feed_id = source_feed_id
-        _set_unit_download_status(session, user_id, link_id, activity_id, "downloading")
+        row = (
+            session.query(LinkDownloadTaskEntity)
+            .filter_by(user_id=user_id, task_id=task_id)
+            .with_for_update()
+            .first()
+        )
+        if row is None or row.status != "queued":
+            return None
+        row.status = "downloading"
+        row.started_at = get_utc_iso8601_timestamp()
+        row.finished_at = None
+        row.error_code = None
+        row.error_message = None
+        _set_unit_download_status(
+            session, row.user_id, row.link_id, row.activity_id, "downloading",
+        )
         session.flush()
         return _task_to_dict(row)
 
@@ -394,7 +438,16 @@ def mark_done(
     task_id: str,
     started_at: Optional[str] = None,
     title: Optional[str] = None,
+    content_key: Optional[str] = None,
+    fresh: bool = True,
 ) -> bool:
+    """Commit the terminal `done` state in one task-row-locked transaction.
+
+    Updates the task row plus the link/activity `download_status`, `content_key`
+    and (for a freshly written object) `title`, matching `save_content_meta`
+    field semantics. Returns False when the run is no longer the active
+    `downloading` run.
+    """
     with get_db() as session:
         row = (
             session.query(LinkDownloadTaskEntity)
@@ -402,7 +455,7 @@ def mark_done(
             .with_for_update()
             .first()
         )
-        if row is None or row.status == "canceled":
+        if row is None or row.status != "downloading":
             return False
         if started_at is not None and row.started_at != started_at:
             return False
@@ -412,6 +465,31 @@ def mark_done(
         if title:
             row.title = title
         row.finished_at = get_utc_iso8601_timestamp()
+        if row.activity_id:
+            activities = (
+                session.query(LinkActivityEntity)
+                .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+                .filter(
+                    LinkActivityEntity.user_id == user_id,
+                    LinkActivityEntity.activity_id == row.activity_id,
+                    or_(LinkEntity.user_id == user_id, LinkEntity.user_id.is_(None)),
+                )
+                .all()
+            )
+            for activity in activities:
+                activity.download_status = "done"
+                if content_key is not None:
+                    activity.content_key = content_key
+        else:
+            link = session.query(LinkEntity).filter_by(link_id=row.link_id).first()
+            if link is not None and link.user_id in (user_id, None):
+                link.download_status = "done"
+                if content_key is not None:
+                    link.content_key = content_key
+        if fresh and title:
+            link = session.query(LinkEntity).filter_by(link_id=row.link_id).first()
+            if link is not None:
+                link.title = title
         return True
 
 
@@ -437,7 +515,7 @@ def mark_failed(
             .with_for_update()
             .first()
         )
-        if row is None or row.status == "canceled":
+        if row is None or row.status != "downloading":
             return False
         if started_at is not None and row.started_at != started_at:
             return False

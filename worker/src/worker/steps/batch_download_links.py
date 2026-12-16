@@ -1,10 +1,10 @@
-"""Scheduled action: download a batch of pending links (link- or activity-level).
+"""Scheduled action: download a batch of queued link download tasks.
 
 Mirrors alpha_vantage_news's step2_content_crawler: acquires a pipeline lock,
-queries unprocessed links, downloads them in-process with bounded concurrency,
-writes content through the shared link storage service, increments
-crawl_fail_count on failure, and self-invokes if work remains or the wall-clock
-budget stopped new items.
+claims queued task rows (manual before RSS), downloads them in-process with
+bounded concurrency, writes content through the shared link storage service,
+commits terminal state on the task row, and self-invokes if work remains or the
+wall-clock budget stopped new items.
 """
 
 import asyncio
@@ -16,7 +16,6 @@ from urllib.parse import urlsplit
 
 from loguru import logger
 
-from storage.repository import link as link_repo
 from storage.repository.link_download_task import ERROR_CODES, normalize_download_error
 from storage.service import link_content as link_content_service
 from storage.service import link_download as link_download_service
@@ -30,11 +29,11 @@ from worker.steps._feed_body import feed_markdown, index_feed_entries, select_fe
 LOCK_NAME = "batch_download_links"
 DEFAULT_BATCH_SIZE = 50
 DEFAULT_RATE_LIMIT = 10
-DEFAULT_MAX_FAILS = 5
 DEFAULT_DOWNLOAD_TIMEOUT = 120
 DEFAULT_BATCH_BUDGET = 700
 BILIBILI_MIN_TIMEOUT = 270
 DOWNLOAD_ATTEMPTS = 2
+LOCK_TTL_SECONDS = 960
 
 _VIDEO_HOSTS = ('youtube.com', 'youtu.be')
 
@@ -52,6 +51,22 @@ def _item_timeout(url: str, timeout: int) -> int:
     if _is_bilibili_url(url):
         return max(timeout, BILIBILI_MIN_TIMEOUT)
     return timeout
+
+
+def _feed_fast_path(item: dict, options: dict | None = None) -> bool:
+    """True when the RSS staged-feed body may be used instead of a page fetch."""
+    opts = options if isinstance(options, dict) else {}
+    if opts.get("refresh"):
+        return False
+    if (item.get("source") or "manual") != "rss":
+        return False
+    if _is_video_url(item.get("url") or ""):
+        return False
+    if item.get("activity_id"):
+        return False
+    if not item.get("source_feed_id"):
+        return False
+    return True
 
 
 def _markdown_from_feed(item: dict, feed_indexes: dict | None) -> str | None:
@@ -98,7 +113,7 @@ async def _load_feed_indexes(pending: list[dict]) -> dict:
     owners: dict[str, int] = {}
     seen: set[str] = set()
     for item in pending:
-        if item.get("activity_id"):
+        if not _feed_fast_path(item, item.get("options")):
             continue
         feed_id = item.get("source_feed_id")
         if feed_id and feed_id not in seen:
@@ -119,18 +134,22 @@ async def _download_attempt(
     attempt: int,
     options: dict | None = None,
 ) -> dict | None:
-    """Run one download attempt in-process and store its content.
+    """Run one download attempt in-process and return its fetched content.
 
-    A usable feed body is written as-is; a feed failure does not fall through
-    to a page fetch in the same attempt.
+    A usable feed body is returned as-is; a feed failure does not fall through
+    to a page fetch in the same attempt. S3 storage and the terminal commit
+    happen in `_download_one` after the run-active check.
     """
     user_id = item["user_id"]
     link_id = item["link_id"]
-    activity_id = item.get("activity_id")
     opts = options if isinstance(options, dict) else {}
     attempt_timeout = _item_timeout(url, timeout)
     try:
-        markdown = _markdown_from_feed(item, feed_indexes)
+        markdown = (
+            _markdown_from_feed(item, feed_indexes)
+            if _feed_fast_path(item, opts)
+            else None
+        )
         if markdown is not None:
             method = "feed"
         else:
@@ -139,24 +158,11 @@ async def _download_attempt(
                 timeout=attempt_timeout,
             )
         title = extract_title(markdown) or None
-        saved = await asyncio.to_thread(
-            link_content_service.save_content_meta,
-            user_id,
-            url=url,
-            link_id=link_id,
-            activity_id=activity_id,
-            content=markdown,
-            title=title,
-            download_status="done",
-            force=bool(opts.get("refresh", False)),
-        )
         return {
             "status": "done",
-            "title": saved.get("title") or title,
+            "title": title,
             "content": markdown,
             "method_used": method,
-            "path": saved.get("s3_uri") or saved.get("content_key"),
-            "reused": bool(saved.get("reused")),
         }
     except asyncio.TimeoutError:
         logger.warning(
@@ -187,23 +193,38 @@ async def _download_attempt(
 
 
 async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = None) -> str:
-    """Download a single link/activity, write content, update status.
+    """Claim and download a single queued task, then commit its terminal state.
 
-    `item` keys: user_id, link_id, base_url, url, activity_id (optional),
-    source_feed_id (link-level only). Returns 'success', 'error' or 'canceled'.
-    Each picked link gets up to DOWNLOAD_ATTEMPTS immediate attempts; the
+    Each picked task gets up to DOWNLOAD_ATTEMPTS immediate attempts; the
     failure counter and terminal status are written once, after the last one.
+    Returns 'success', 'error' or 'canceled'.
     """
-    link_id = item["link_id"]
-    url = item["url"]
     user_id = item["user_id"]
-    task = link_download_service.mark_downloading(user_id, item)
+    task_id = item["task_id"]
+    task = link_download_service.claim_task(user_id, task_id)
     if task is None:
-        logger.info("batch_download_links skipped canceled task link={} url={}", link_id, url)
+        logger.info(
+            "batch_download_links skipped non-queued task={} link={}",
+            task_id, item.get("link_id"),
+        )
         return "canceled"
     task_id = task["task_id"]
     started_at = task.get("started_at")
+    link_id = task.get("link_id") or item.get("link_id")
+    activity_id = task.get("activity_id") or None
+    url = task.get("url") or item.get("url")
     options = task.get("options")
+    work_item = {
+        **item,
+        "user_id": user_id,
+        "link_id": link_id,
+        "activity_id": activity_id,
+        "url": url,
+        "source": task.get("source"),
+        "source_feed_id": task.get("source_feed_id"),
+        "title": task.get("title"),
+        "options": options,
+    }
     if not link_download_service.is_run_active(user_id, task_id, started_at):
         logger.info("batch_download_links skipped canceled task={} link={}", task_id, link_id)
         return "canceled"
@@ -218,7 +239,7 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
             )
             return "canceled"
         result = await _download_attempt(
-            item, url, timeout, feed_indexes, attempt, options=options,
+            work_item, url, timeout, feed_indexes, attempt, options=options,
         )
         if result is not None and result.get("status") == "done":
             if not link_download_service.is_run_active(user_id, task_id, started_at):
@@ -227,20 +248,50 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
                     task_id, link_id, url,
                 )
                 return "canceled"
-            if not link_download_service.mark_done(
-                user_id, task_id, started_at=started_at, title=result.get("title"),
-            ):
-                logger.info(
-                    "batch_download_links canceled before done write task={} link={} url={}",
-                    task_id, link_id, url,
+            try:
+                staged = await asyncio.to_thread(
+                    link_content_service.write_link_content_object,
+                    user_id,
+                    link_id=link_id,
+                    activity_id=activity_id,
+                    url=url,
+                    content=result["content"],
+                    force=bool((options or {}).get("refresh", False)),
                 )
-                return "canceled"
-            logger.info(
-                "batch_download_links ok link={} url={} method={} path={} title={!r} attempt={}/{}",
-                link_id, url, result.get("method_used"), result.get("path"),
-                (result.get("title") or "")[:80], attempt, DOWNLOAD_ATTEMPTS,
-            )
-            return "success"
+            except Exception as e:
+                logger.exception(
+                    "batch_download_links content write failed link={} url={}: {}",
+                    link_id, url, e,
+                )
+                result = {
+                    "status": "failed",
+                    "title": None,
+                    "content": None,
+                    "method_used": None,
+                    "error": str(e),
+                    "error_code": None,
+                }
+            else:
+                final_title = staged.get("title") or result.get("title")
+                if not link_download_service.mark_done(
+                    user_id,
+                    task_id,
+                    started_at=started_at,
+                    title=final_title,
+                    content_key=staged.get("content_key"),
+                    fresh=not staged.get("reused"),
+                ):
+                    logger.info(
+                        "batch_download_links canceled before done write task={} link={} url={}",
+                        task_id, link_id, url,
+                    )
+                    return "canceled"
+                logger.info(
+                    "batch_download_links ok link={} url={} method={} path={} title={!r} attempt={}/{}",
+                    link_id, url, result.get("method_used"), staged.get("content_key"),
+                    (final_title or "")[:80], attempt, DOWNLOAD_ATTEMPTS,
+                )
+                return "success"
         method = None if result is None else result.get("method_used")
         reason = "crashed" if result is None else result.get("error")
         last_error = reason
@@ -272,10 +323,29 @@ async def _download_one(item: dict, timeout: int, feed_indexes: dict | None = No
     return "error"
 
 
-def _required_budget(item: dict, url: str, timeout: int, feed_indexes: dict | None) -> int:
-    if _markdown_from_feed(item, feed_indexes) is not None:
+def _required_budget(
+    item: dict,
+    url: str,
+    timeout: int,
+    feed_indexes: dict | None,
+    options: dict | None = None,
+) -> int:
+    if _feed_fast_path(item, options) and _markdown_from_feed(item, feed_indexes) is not None:
         return 0
     return _item_timeout(url, timeout) * DOWNLOAD_ATTEMPTS
+
+
+def _budget_allows(index: int, now: float, required: int, deadline: float | None) -> bool:
+    """Whether a task can start now; the batch's first task always runs once."""
+    if deadline is None or index == 0:
+        return True
+    return now + required <= deadline
+
+
+def _needs_continuation(deferred: int, picked: int, batch_size: int, has_queued: bool) -> bool:
+    if has_queued or deferred:
+        return True
+    return batch_size > 0 and picked >= batch_size
 
 
 async def run_batch_items(
@@ -297,13 +367,15 @@ async def run_batch_items(
     semaphore = asyncio.Semaphore(rate_limit)
     if required_fn is None:
         def required_fn(item):
-            return _required_budget(item, item["url"], timeout, feed_indexes)
+            return _required_budget(
+                item, item["url"], timeout, feed_indexes, options=item.get("options"),
+            )
 
-    async def guarded(item):
+    async def guarded(index, item):
         async with semaphore:
             if budget_deadline is not None:
                 required = required_fn(item)
-                if now_fn() + required > budget_deadline:
+                if not _budget_allows(index, now_fn(), required, budget_deadline):
                     logger.info(
                         "batch_download_links deferred link={} url={} budget exhausted",
                         item.get("link_id"), item.get("url"),
@@ -311,7 +383,9 @@ async def run_batch_items(
                     return "deferred"
             return await _download_one(item, timeout=timeout, feed_indexes=feed_indexes)
 
-    return await asyncio.gather(*(guarded(item) for item in pending))
+    return await asyncio.gather(
+        *(guarded(index, item) for index, item in enumerate(pending))
+    )
 
 
 def _self_invoke() -> bool:
@@ -335,13 +409,15 @@ def _self_invoke() -> bool:
 
 
 async def handle_batch_download_links() -> dict:
-    if not pipeline_lock_service.try_acquire_lock(LOCK_NAME):
+    token = pipeline_lock_service.acquire_exclusive_lock(
+        LOCK_NAME, ttl_seconds=LOCK_TTL_SECONDS,
+    )
+    if not token:
         logger.info("batch_download_links: lock held, skipping")
         return {"status": "skip", "action": LOCK_NAME, "reason": "lock held"}
 
     batch_size = int(os.environ.get("BATCH_DOWNLOAD_SIZE", DEFAULT_BATCH_SIZE))
     rate_limit = int(os.environ.get("CRAWLER_RATE_LIMIT", DEFAULT_RATE_LIMIT))
-    max_fails = int(os.environ.get("BATCH_DOWNLOAD_MAX_FAILS", DEFAULT_MAX_FAILS))
     timeout = int(os.environ.get("CRAWLER_TIMEOUT", DEFAULT_DOWNLOAD_TIMEOUT))
     budget = int(os.environ.get("BATCH_DOWNLOAD_BUDGET_SECONDS", DEFAULT_BATCH_BUDGET))
     deadline = time.monotonic() + budget
@@ -353,42 +429,36 @@ async def handle_batch_download_links() -> dict:
                 "batch_download_links recovered {} stale downloading task(s)",
                 stale_recovered,
             )
-        pending = link_repo.list_pending_downloads(batch_size, max_fails=max_fails)
+        pending = link_download_service.list_queued_tasks(batch_size)
         logger.info(
-            "batch_download_links: picked {} (batch={}, max_fails={}, rate_limit={}, budget={}s)",
-            len(pending), batch_size, max_fails, rate_limit, budget,
+            "batch_download_links: picked {} (batch={}, rate_limit={}, budget={}s)",
+            len(pending), batch_size, rate_limit, budget,
         )
-        if not pending:
-            return {
-                "status": "ok",
-                "action": LOCK_NAME,
-                "picked": 0,
-                "success": 0,
-                "error": 0,
-                "deferred": 0,
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-            }
-
-        feed_indexes = await _load_feed_indexes(pending)
-        results = await run_batch_items(
-            pending,
-            rate_limit=rate_limit,
-            timeout=timeout,
-            feed_indexes=feed_indexes,
-            budget_deadline=deadline,
-        )
+        if pending:
+            feed_indexes = await _load_feed_indexes(pending)
+            results = await run_batch_items(
+                pending,
+                rate_limit=rate_limit,
+                timeout=timeout,
+                feed_indexes=feed_indexes,
+                budget_deadline=deadline,
+            )
+        else:
+            results = []
+        has_queued = link_download_service.has_queued_tasks()
     finally:
-        pipeline_lock_service.release_lock(LOCK_NAME)
+        pipeline_lock_service.release_lock_owned(LOCK_NAME, token)
 
     success = sum(1 for r in results if r == "success")
     deferred = sum(1 for r in results if r == "deferred")
     error = len(results) - success - deferred
     logger.info(
-        "batch_download_links: success={} error={} deferred={}", success, error, deferred,
+        "batch_download_links: success={} error={} deferred={} has_queued={}",
+        success, error, deferred, has_queued,
     )
 
     continued = False
-    if deferred or len(pending) >= batch_size:
+    if _needs_continuation(deferred, len(pending), batch_size, has_queued):
         continued = _self_invoke()
 
     return {

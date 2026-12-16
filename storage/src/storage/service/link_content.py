@@ -173,6 +173,33 @@ def existing_content_meta(
     return None
 
 
+def write_link_content_object(
+    user_id: int,
+    *,
+    link_id: str,
+    activity_id: Optional[str] = None,
+    url: Optional[str] = None,
+    content: str,
+    force: bool = False,
+) -> dict:
+    """Write content.md to S3 with the shared overwrite guard, without DB writes.
+
+    Returns {"content_key", "reused", "title"}; the terminal DB commit happens
+    separately in `link_download_task.mark_done`.
+    """
+    if not force:
+        existing = existing_content_meta(user_id, link_id, activity_id, url)
+        if existing:
+            return {
+                "content_key": existing.get("content_key"),
+                "reused": True,
+                "title": existing.get("title"),
+            }
+    key = link_service.build_content_key(link_id, activity_id, user_id=user_id)
+    put_link_object(key, content)
+    return {"content_key": key, "reused": False, "title": None}
+
+
 def save_content_meta(
     user_id: int,
     *,

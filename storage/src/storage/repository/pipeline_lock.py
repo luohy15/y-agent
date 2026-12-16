@@ -139,12 +139,12 @@ def any_locked(prefix: str, ttl_seconds: int = 840) -> bool:
     return False
 
 
-def try_acquire_exclusive_lock(action: str, ttl_seconds: int) -> bool:
-    """Atomically acquire a lock. Concurrent callers cannot both succeed.
+def acquire_exclusive_lock(action: str, ttl_seconds: int) -> Optional[str]:
+    """Atomically acquire a lock and return its ownership token.
 
-    Unlike try_acquire_lock, this does not fail-open: a DB error propagates.
-    Insert uses a uniqueness conflict, and a live lock is taken only by a
-    compare-and-set update on an expired timestamp.
+    Concurrent callers cannot both succeed. The written `locked_at` value is
+    the token that `release_lock_owned` must present. A DB error propagates
+    instead of failing open.
     """
     now = datetime.now(timezone.utc)
     cutoff = now - timedelta(seconds=ttl_seconds)
@@ -162,14 +162,14 @@ def try_acquire_exclusive_lock(action: str, ttl_seconds: int) -> bool:
                     set_={"locked_at": now_iso},
                     where=table.c.locked_at < cutoff_iso,
                 )
-                .returning(table.c.action)
+                .returning(table.c.locked_at)
             )
-            return session.execute(statement).scalar_one_or_none() is not None
+            return session.execute(statement).scalar_one_or_none()
         try:
             with session.begin_nested():
                 session.add(PipelineLockEntity(action=action, locked_at=now_iso))
                 session.flush()
-            return True
+            return now_iso
         except IntegrityError:
             result = session.execute(
                 update(table)
@@ -177,4 +177,28 @@ def try_acquire_exclusive_lock(action: str, ttl_seconds: int) -> bool:
                 .where(table.c.locked_at < cutoff_iso)
                 .values(locked_at=now_iso)
             )
-            return result.rowcount == 1
+            return now_iso if result.rowcount == 1 else None
+
+
+def try_acquire_exclusive_lock(action: str, ttl_seconds: int) -> bool:
+    """Boolean wrapper kept for existing callers of the atomic lock."""
+    return acquire_exclusive_lock(action, ttl_seconds) is not None
+
+
+def _release_owned_statement(action: str, token: str):
+    table = PipelineLockEntity.__table__
+    return (
+        update(table)
+        .where(table.c.action == action)
+        .where(table.c.locked_at == token)
+        .values(locked_at="2000-01-01T00:00:00.000Z")
+    )
+
+
+def release_lock_owned(action: str, token: Optional[str]) -> bool:
+    """Release a lock only when it is still owned by `token`."""
+    if not token:
+        return False
+    with get_db() as session:
+        result = session.execute(_release_owned_statement(action, token))
+        return result.rowcount == 1

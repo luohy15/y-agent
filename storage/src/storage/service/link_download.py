@@ -34,18 +34,20 @@ __all__ = [
     "TaskStateError",
     "can_cancel",
     "can_retry",
+    "claim_task",
     "clear_finished_tasks",
     "enqueue_fetch_task",
     "enqueue_request_task",
     "enqueue_rss_task",
     "get_task",
+    "has_queued_tasks",
     "is_run_active",
     "is_stale_downloading",
     "is_task_canceled",
     "is_terminal",
+    "list_queued_tasks",
     "list_tasks",
     "mark_done",
-    "mark_downloading",
     "mark_failed",
     "next_attempts",
     "normalize_download_error",
@@ -65,6 +67,14 @@ class TaskStateError(Exception):
 
 def list_tasks(user_id: int, status: Optional[str] = None, page: int = 1, page_size: int = 25) -> dict:
     return task_repo.list_tasks(user_id, status=status, page=page, page_size=page_size)
+
+
+def list_queued_tasks(limit: int) -> list[dict]:
+    return task_repo.list_queued_tasks(limit)
+
+
+def has_queued_tasks() -> bool:
+    return task_repo.has_queued_tasks()
 
 
 def get_task(user_id: int, task_id: str) -> Optional[dict]:
@@ -152,18 +162,9 @@ def enqueue_rss_task(user_id: int, link) -> Optional[dict]:
     )
 
 
-def mark_downloading(user_id: int, item: dict) -> Optional[dict]:
-    """Move the picked unit to `downloading`; None means it was canceled."""
-    return task_repo.mark_downloading(
-        user_id,
-        link_id=item["link_id"],
-        activity_id=item.get("activity_id") or None,
-        url=item.get("url") or item.get("base_url"),
-        title=item.get("title"),
-        source=item.get("source"),
-        source_feed_id=item.get("source_feed_id"),
-        options=item.get("options"),
-    )
+def claim_task(user_id: int, task_id: str) -> Optional[dict]:
+    """Claim one queued task for a worker run; None when no longer queued."""
+    return task_repo.claim_task(task_id, user_id)
 
 
 def mark_done(
@@ -171,8 +172,17 @@ def mark_done(
     task_id: str,
     started_at: Optional[str] = None,
     title: Optional[str] = None,
+    content_key: Optional[str] = None,
+    fresh: bool = True,
 ) -> bool:
-    return task_repo.mark_done(user_id, task_id, started_at=started_at, title=title)
+    return task_repo.mark_done(
+        user_id,
+        task_id,
+        started_at=started_at,
+        title=title,
+        content_key=content_key,
+        fresh=fresh,
+    )
 
 
 def mark_failed(
