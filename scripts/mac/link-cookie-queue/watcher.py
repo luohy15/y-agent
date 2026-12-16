@@ -37,6 +37,11 @@ KNOWN_ERROR_CODES = (
     "extract_failed",
 )
 HTTP_TIMEOUT_SECONDS = 15
+# Cloudflare in front of the API rejects Python-urllib's default User-Agent.
+API_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120 Safari/537.36"
+)
 
 
 def queue_root() -> Path:
@@ -70,7 +75,11 @@ def _load_api_auth() -> tuple[str, str]:
 def _api_request(method: str, path: str, token: str, payload: dict | None = None) -> dict:
     base, _ = _load_api_auth()
     data = None
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": API_USER_AGENT,
+        "Accept": "application/json",
+    }
     if payload is not None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
