@@ -9,7 +9,7 @@ from storage.database.base import get_db
 
 _TABLES = (
     "chat", "chat_wakeup", "todo", "entity_tag", "tag_vocabulary", "calendar_event",
-    "reminder", "routine", "email", "email_account", "english_correction", "entity",
+    "reminder", "routine", "email", "email_account", "entity",
     "note", "link", "link_activity", "link_cookie_state", "link_cookie_request",
     "rss_feed", "bot_config", "vm_config",
     "user_preference", "upload_job", "chat_context_session",

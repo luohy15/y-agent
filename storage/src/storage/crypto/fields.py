@@ -71,9 +71,6 @@ SPECS = {
         "email_account", "address", ("address", "app_password"),
         bidx=(("address", "address_bidx", "address"),),
     ),
-    "EnglishCorrectionEntity": _spec(
-        "english_correction", "correction_id", ("original_text", "corrected_text", "explanation"),
-    ),
     "EntityEntity": _spec("entity", "entity_id", ("name", "front_matter")),
     "NoteEntity": _spec("note", "note_id", ("front_matter",)),
     "LinkEntity": _spec("link", "link_id", ("base_url", "title"), bidx=(("base_url", "base_url_bidx", "base_url"),)),
