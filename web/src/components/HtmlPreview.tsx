@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useI18n } from "../i18n";
 import { isHtmlPreviewIframeRendered as isRendered, registerHtmlPreviewFindTarget } from "../utils/htmlPreviewFindTargets";
 import { preparePreviewHtml, withPreviewFindBridge, withPreviewKbdBridge, withPreviewScrollBridge } from "../utils/previewHtml";
@@ -238,94 +237,95 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
           : t("htmlPreview.find.count", { current: activeResult.current + 1, total: activeResult.total })
         : "";
 
+  const iframe = (
+    <iframe
+      ref={iframeRef}
+      sandbox="allow-scripts"
+      srcDoc={srcDoc}
+      title={title}
+      className={className ?? "w-full h-full border-0 bg-white"}
+    />
+  );
+  if (!keyboardBridge) return iframe;
   return (
-    <>
-      <iframe
-        ref={iframeRef}
-        sandbox="allow-scripts"
-        srcDoc={srcDoc}
-        title={title}
-        className={className ?? "w-full h-full border-0 bg-white"}
-      />
-      {keyboardBridge &&
-        findOpen &&
-        createPortal(
-          <div
-            role="search"
-            aria-label={t("htmlPreview.find.label")}
-            className="fixed top-3 right-3 z-[100] flex items-center gap-1 rounded-lg border border-sol-base01 bg-sol-base03 px-2 py-1.5 text-sol-base0 shadow-float"
+    <div className="relative w-full h-full">
+      {iframe}
+      {findOpen && (
+        <div
+          role="search"
+          aria-label={t("htmlPreview.find.label")}
+          className="absolute top-3 right-3 z-[100] flex items-center gap-1 rounded-lg border border-sol-base01 bg-sol-base03 px-2 py-1.5 text-sol-base0 shadow-float"
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              closeFind();
+            }
+          }}
+        >
+          <input
+            ref={findInputRef}
+            type="text"
+            data-editor="true"
+            value={findQuery}
+            onChange={(e) => {
+              const value = e.target.value;
+              setFindQuery(value);
+              setFindResult(null);
+              sendQuery(value);
+            }}
             onKeyDown={(e) => {
-              if (e.key === "Escape") {
+              if (e.key === "Enter") {
                 e.preventDefault();
-                e.stopPropagation();
-                closeFind();
+                sendStep(e.shiftKey ? -1 : 1);
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                sendStep(1);
+              } else if (e.key === "ArrowUp") {
+                e.preventDefault();
+                sendStep(-1);
               }
             }}
+            placeholder={t("htmlPreview.find.placeholder")}
+            aria-label={t("htmlPreview.find.label")}
+            spellCheck={false}
+            className="w-44 rounded bg-sol-base02 px-2 py-0.5 text-sm text-sol-base1 outline-none placeholder:text-sol-base01 focus:ring-1 focus:ring-sol-blue"
+          />
+          <span className="min-w-[3.5rem] text-center text-xs font-mono text-sol-base01" aria-live="polite">
+            {findStatus}
+          </span>
+          <button
+            type="button"
+            aria-label={t("htmlPreview.find.previous")}
+            title={t("htmlPreview.find.previous")}
+            onClick={() => sendStep(-1)}
+            onMouseDown={(e) => e.preventDefault()}
+            className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
           >
-            <input
-              ref={findInputRef}
-              type="text"
-              data-editor="true"
-              value={findQuery}
-              onChange={(e) => {
-                const value = e.target.value;
-                setFindQuery(value);
-                setFindResult(null);
-                sendQuery(value);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  sendStep(e.shiftKey ? -1 : 1);
-                } else if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  sendStep(1);
-                } else if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  sendStep(-1);
-                }
-              }}
-              placeholder={t("htmlPreview.find.placeholder")}
-              aria-label={t("htmlPreview.find.label")}
-              spellCheck={false}
-              className="w-44 rounded bg-sol-base02 px-2 py-0.5 text-sm text-sol-base1 outline-none placeholder:text-sol-base01 focus:ring-1 focus:ring-sol-blue"
-            />
-            <span className="min-w-[3.5rem] text-center text-xs font-mono text-sol-base01" aria-live="polite">
-              {findStatus}
-            </span>
-            <button
-              type="button"
-              aria-label={t("htmlPreview.find.previous")}
-              title={t("htmlPreview.find.previous")}
-              onClick={() => sendStep(-1)}
-              onMouseDown={(e) => e.preventDefault()}
-              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
-            >
-              ↑
-            </button>
-            <button
-              type="button"
-              aria-label={t("htmlPreview.find.next")}
-              title={t("htmlPreview.find.next")}
-              onClick={() => sendStep(1)}
-              onMouseDown={(e) => e.preventDefault()}
-              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
-            >
-              ↓
-            </button>
-            <button
-              type="button"
-              aria-label={t("htmlPreview.find.close")}
-              title={t("htmlPreview.find.close")}
-              onClick={closeFind}
-              onMouseDown={(e) => e.preventDefault()}
-              className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
-            >
-              ×
-            </button>
-          </div>,
-          document.body,
-        )}
-    </>
+            ↑
+          </button>
+          <button
+            type="button"
+            aria-label={t("htmlPreview.find.next")}
+            title={t("htmlPreview.find.next")}
+            onClick={() => sendStep(1)}
+            onMouseDown={(e) => e.preventDefault()}
+            className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
+          >
+            ↓
+          </button>
+          <button
+            type="button"
+            aria-label={t("htmlPreview.find.close")}
+            title={t("htmlPreview.find.close")}
+            onClick={closeFind}
+            onMouseDown={(e) => e.preventDefault()}
+            className="rounded px-1.5 py-0.5 text-xs text-sol-base01 hover:bg-sol-base02 hover:text-sol-base1"
+          >
+            ×
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
