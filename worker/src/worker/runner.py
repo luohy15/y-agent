@@ -129,7 +129,7 @@ def dispatch_from_chat(messages) -> str | None:
     return None
 
 
-AGENTS_VIEW_DEFAULT = "/home/roy/.agents-view"
+AGENTS_VIEW_DEFAULT = "/Users/roy/luohy15/.agents-view"
 
 
 def _agents_root() -> str:
@@ -137,8 +137,8 @@ def _agents_root() -> str:
 
     `Y_AGENTS_ROOT` (the deployment overlay's canonical path) wins, else the
     workspace's `.agents`; a local process without a workspace falls back to
-    `~/.agents`. Never emit `~` to a model or node: its expansion differs
-    between the Linux agent host and a Mac node.
+    `/Users/roy/luohy15/.agents`. Never emit `~` to a model or node: its
+    expansion differs between the Linux agent host and a Mac node.
     """
     root = (os.environ.get("Y_AGENTS_ROOT") or "").strip()
     if root:
@@ -146,7 +146,7 @@ def _agents_root() -> str:
     workspace = (os.environ.get("Y_AGENT_WORKSPACE") or "").strip()
     if workspace:
         return os.path.join(workspace, ".agents")
-    return os.path.expanduser("~/.agents")
+    return "/Users/roy/luohy15/.agents"
 
 
 def _agents_view_root() -> str:

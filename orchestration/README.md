@@ -1,7 +1,8 @@
 # Orchestration config
 
 The agent configuration that runs this system: one always-loaded rules file plus five skills.
-Everything here is prose. There is no code in this directory.
+Everything here is prose, plus one small stdlib script (`bin/compose-zones`) that builds the
+runtime view from the copied config.
 
 It is a distilled, personal-content-free core of a config that has been in daily use for
 months. The rules are opinionated because they were each written after something went wrong.
@@ -71,6 +72,8 @@ arrive as real messages that resume the session. This is what keeps a deep tree 
 ```
 global-instructions.md Always-loaded rules, installed as user memory
 cli-contract.md        The CLI surface the rules depend on, and how to rebind it
+bin/
+  compose-zones        Stdlib script: compose the copied config into the runtime view
 skills/
   manager/SKILL.md     Root dispatcher: intent -> todo -> dispatch -> report
   dev/SKILL.md         Coordinator: worktrees, phase dispatch, ownership, branch policy
@@ -95,24 +98,35 @@ uv tool install y-agent-cli          # or from source: uv tool install --force -
 y login                              # a hosted instance, or your own deployment
 ```
 
-Then put the config in your workspace root (`Y_AGENT_HOME`) and point
-the harness at it:
+Then put the config under the fixed `/Users/roy/luohy15` base, install
+`compose-zones`, compose the runtime view, and point the harness links at that
+view:
 
 ```bash
-cp    orchestration/global-instructions.md $Y_AGENT_HOME/.agents/global-instructions.md
-cp -r orchestration/skills                 $Y_AGENT_HOME/.agents/skills
+mkdir -p /Users/roy/luohy15/.agents/bin
+cp    orchestration/global-instructions.md /Users/roy/luohy15/.agents/global-instructions.md
+cp -r orchestration/skills                 /Users/roy/luohy15/.agents/skills
+cp    orchestration/bin/compose-zones      /Users/roy/luohy15/.agents/bin/compose-zones
+chmod 755 /Users/roy/luohy15/.agents/bin/compose-zones
 
-ln -sfn $Y_AGENT_HOME/.agents                        ~/.agents          # agent runtime skill discovery
-ln -sfn $Y_AGENT_HOME/.agents/global-instructions.md ~/.claude/CLAUDE.md
-ln -sfn $Y_AGENT_HOME/.agents/skills                 ~/.claude/skills
+/Users/roy/luohy15/.agents/bin/compose-zones
 ```
 
+`compose-zones` builds `/Users/roy/luohy15/.agents-view/AGENTS.md` (user-zone
+rules first, then kernel rules) and `/Users/roy/luohy15/.agents-view/skills`,
+then links `~/.claude/CLAUDE.md` to the view `AGENTS.md`, `~/.claude/skills` to
+the view skills, and `~/.codex/skills` to the view skills when `~/.codex`
+exists. Point links at `/Users/roy/luohy15/.agents-view/...`, never directly
+at the kernel source.
+
 Claude Code 2.1.277 and later reads a project `AGENTS.md` natively when that project has no
-`CLAUDE.md`. Keep these rules in `.agents/global-instructions.md` and point `~/.claude/CLAUDE.md`
-at that file. Do not also install them under the ancestor walk, and do not add a project
+`CLAUDE.md`. Keep these rules in `/Users/roy/luohy15/.agents/global-instructions.md` and let
+`compose-zones` link `~/.claude/CLAUDE.md` to `/Users/roy/luohy15/.agents-view/AGENTS.md`.
+Do not also install them under the ancestor walk, and do not add a project
 `CLAUDE.md` symlink: a project `CLAUDE.md` turns native `AGENTS.md` loading off for the whole walk.
 
-The last two lines are Claude Code specific. Any harness that loads one global instructions
+`compose-zones` also links `~/.claude/skills` and, when `~/.codex` exists,
+`~/.codex/skills` to the combined view skills. Any harness that loads one global instructions
 file plus per-skill instruction files works the same way; only the paths change.
 
 You also need backends registered with a tier each (`y bot list`), since the rules select a

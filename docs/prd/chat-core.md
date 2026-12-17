@@ -324,8 +324,9 @@ mode (`-i`) serves a human at a terminal.
      fallback.
 36b. As a dispatcher, I want an explicit `--skill` value checked against the
      locally installed skills (immediate child directories containing a
-     `SKILL.md` under the combined view `~/.agents-view/skills`, the kernel
-     `~/.agents/skills`, and the user zone `~/.agents-user/skills`) before image
+     `SKILL.md` under the combined view `/Users/roy/luohy15/.agents-view/skills`,
+     the kernel `/Users/roy/luohy15/.agents/skills`, and the user zone
+     `/Users/roy/luohy15/.agents-user/skills`) before image
      staging or any network call, so that a misspelled skill name fails at my
      terminal instead of silently producing a session with no skill loaded on
      the receiving end (todo 3597 / A5, todo 4836). This is a caller-local
@@ -333,7 +334,7 @@ mode (`-i`) serves a human at a terminal.
      skill, role-inferred skill selection, project/plugin skills, or an
      unsynchronized remote installation. Model-visible skill paths use the
      absolute combined view root (`_agents_view_root()`, default
-     `/home/roy/.agents-view`, overridable with `Y_AGENTS_VIEW` or
+     `/Users/roy/luohy15/.agents-view`, overridable with `Y_AGENTS_VIEW` or
      `AGENTS_VIEW`), never `~`: the worker injects that absolute
      `<view>/skills/<name>/SKILL.md` into every fresh skill preamble and dsh
      sets `DSH_AGENTS_HOME` to the same view root (todo 4836). `Y_AGENTS_ROOT`
@@ -612,8 +613,10 @@ mode (`-i`) serves a human at a terminal.
   unchanged, and choosing which tier to use is out of scope (a B-class,
   judgment-shaped classifier per `pages/audit-3595-closed-choice-decisions.md`).
   An explicit `--skill` is checked against the immediate child directories
-  containing a `SKILL.md` under the combined view `~/.agents-view/skills`, the
-  kernel `~/.agents/skills`, and the user zone `~/.agents-user/skills`, resolved
+  containing a `SKILL.md` under the combined view
+  `/Users/roy/luohy15/.agents-view/skills`, the kernel
+  `/Users/roy/luohy15/.agents/skills`, and the user zone
+  `/Users/roy/luohy15/.agents-user/skills`, resolved
   fresh on every invocation (not frozen at CLI import), before image staging
   or any network call; an unknown/empty name or an unreadable inventory root
   raises `click.BadParameter` naming the option, the resolved roots, and (when
@@ -625,8 +628,8 @@ mode (`-i`) serves a human at a terminal.
   unsynchronized remote installation remain unverified. The worker's
   model-visible skill root is separate and canonical (todo 4836): a fresh skill
   preamble names the absolute `<view>/skills/<name>/SKILL.md` under the combined
-  view root (`_agents_view_root()`, default `/home/roy/.agents-view`, overridable
-  with `Y_AGENTS_VIEW` or `AGENTS_VIEW`, never `~`), and dsh's
+  view root (`_agents_view_root()`, default `/Users/roy/luohy15/.agents-view`,
+  overridable with `Y_AGENTS_VIEW` or `AGENTS_VIEW`, never `~`), and dsh's
   `DSH_AGENTS_HOME` is set to that same view root so its native skill discovery
   and the preamble agree on Linux and Mac nodes. `Y_AGENTS_ROOT` remains the
   kernel reference root.

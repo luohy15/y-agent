@@ -30,14 +30,43 @@ KERNEL_MANIFEST = "KERNEL.sha256"
 ARCHIVE_MANIFEST = "MANIFEST.sha256"
 SYNC_DIR = ".agents-sync"
 RESERVED_FILES = frozenset({KERNEL_MANIFEST, ARCHIVE_MANIFEST, "COMPOSITION.sha256"})
+BASE_DEFAULT = Path("/Users/roy/luohy15")
+KERNEL_DEFAULT = BASE_DEFAULT / ".agents"
+USER_DEFAULT = BASE_DEFAULT / ".agents-user"
+VIEW_DEFAULT = BASE_DEFAULT / ".agents-view"
 S3_KERNEL_PREFIX = "s3:luohy15/.agents-archive/kernel"
-DEFAULT_DENYLIST = Path("~/.agents-user/private-denylist.txt")
+DEFAULT_DENYLIST = USER_DEFAULT / "private-denylist.txt"
+KERNEL_PREFIX = str(KERNEL_DEFAULT) + "/"
+USER_PREFIX = str(USER_DEFAULT) + "/"
+
+
+def _env_path(name, default):
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    return Path(raw).expanduser().absolute()
+
+
+def default_kernel_path():
+    return _env_path("AGENTS_KERNEL", KERNEL_DEFAULT)
+
+
+def default_user_path():
+    return _env_path("AGENTS_USER", USER_DEFAULT)
+
+
+def default_view_path():
+    return _env_path("AGENTS_VIEW", VIEW_DEFAULT)
+
+
+def default_denylist_path():
+    return default_user_path() / "private-denylist.txt"
 
 DENY_CATEGORIES = {"personal", "organization", "credential"}
 VERSION_RE = re.compile(r"^(\d{4})\.(\d{2})\.(\d{2})(?:\.(\d+))?$")
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+?\.md)(?:#[^)]*)?\)")
 TOK_RE = re.compile(r"`([^`]+)`")
-CFG_PREFIXES = ("~/.agents/", ".agents/", "$Y_AGENTS_ROOT/", "references/", "skills/")
+CFG_PREFIXES = (KERNEL_PREFIX, ".agents/", "$Y_AGENTS_ROOT/", "references/", "skills/")
 CACHE_DIRS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 CACHE_SUFFIXES = {".pyc", ".pyo"}
 
@@ -72,6 +101,8 @@ def iter_files(root):
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         kept = []
         for name in sorted(dirnames):
+            if name.startswith("."):
+                continue
             path = Path(dirpath) / name
             rel = path.relative_to(root).as_posix()
             if path.is_symlink():
@@ -81,6 +112,8 @@ def iter_files(root):
             kept.append(name)
         dirnames[:] = kept
         for name in sorted(filenames):
+            if name.startswith("."):
+                continue
             path = Path(dirpath) / name
             rel = path.relative_to(root).as_posix()
             safe_name(rel)
@@ -149,7 +182,7 @@ def validate_changelog(data, version, rel=CHANGELOG_FILE):
 
 
 def load_denylist(path=None):
-    target = Path(path).expanduser() if path is not None else DEFAULT_DENYLIST.expanduser()
+    target = Path(path).expanduser() if path is not None else default_denylist_path()
     if target.is_symlink() or not target.is_file():
         raise ValueError("denylist missing: " + str(target))
     found = []
@@ -195,16 +228,18 @@ def ref_candidates(token, file):
         return None
     if any(char in target for char in "<>*{}"):
         return None
-    if target.startswith(("$Y_AGENT_WORKSPACE", "pages/", "code/", "assets/", "/")):
+    if target.startswith((USER_PREFIX, ".agents-user/", "$Y_AGENTS_USER/")):
         return None
-    if target.startswith(("~/.agents-user/", ".agents-user/", "$Y_AGENTS_USER/")):
-        return None
-    if "$" in target and not target.startswith("$Y_AGENTS_ROOT/"):
-        return None
-    if target.startswith(("~/.agents/", ".agents/")):
+    if target.startswith(KERNEL_PREFIX):
+        target = target[len(KERNEL_PREFIX):]
+    elif target.startswith(".agents/"):
         target = target.split(".agents/", 1)[1]
     elif target.startswith("$Y_AGENTS_ROOT/"):
         target = target[len("$Y_AGENTS_ROOT/"):]
+    elif target.startswith(("$Y_AGENT_WORKSPACE", "pages/", "code/", "assets/", "/")):
+        return None
+    if "$" in target:
+        return None
     found = []
     parts = file.split("/")
     if parts[0] == "skills" and len(parts) > 2:
@@ -612,6 +647,29 @@ def extract_verified(data, stage):
     return parsed
 
 
+def _sudo_owner():
+    if os.geteuid() != 0:
+        return None
+    raw = (os.environ.get("SUDO_UID") or "").strip()
+    if not raw.isdigit():
+        return None
+    return int(raw)
+
+
+def _ensure_zone_dir(path, mode, owner):
+    if path.is_symlink():
+        raise ValueError("refusing symlink directory: " + str(path))
+    if path.exists():
+        if not path.is_dir():
+            raise ValueError("not a directory: " + str(path))
+        return False
+    path.mkdir(parents=True, exist_ok=True)
+    os.chmod(path, mode)
+    if owner is not None:
+        os.chown(path, owner, -1)
+    return True
+
+
 def install_archive(data, target, expected_digest=None, source=None):
     digest = sha256(data)
     if expected_digest is not None and digest != expected_digest:
@@ -619,14 +677,21 @@ def install_archive(data, target, expected_digest=None, source=None):
     target = Path(target).expanduser().absolute()
     if source is not None:
         _refuse_inside(source, target)
-    metadata = target.parent / SYNC_DIR
     real = target.resolve()
-    real.parent.mkdir(parents=True, exist_ok=True)
+    base = real.parent
+    owner = _sudo_owner()
+    _ensure_zone_dir(base, 0o755, owner)
     lock = real.with_name(real.name + ".publish-lock")
     lock.mkdir()  # Fail closed if another publisher or an interrupted swap owns it.
+    user_zone = _env_path("AGENTS_USER", base / ".agents-user")
+    view = _env_path("AGENTS_VIEW", base / ".agents-view")
+    metadata = base / SYNC_DIR
     stage = real.with_name(real.name + ".staging." + uuid.uuid4().hex)
     previous = real.with_name(real.name + ".prev." + uuid.uuid4().hex)
     try:
+        _ensure_zone_dir(user_zone, 0o700, owner)
+        _ensure_zone_dir(view, 0o700, owner)
+        _ensure_zone_dir(metadata, 0o755, None)
         if real.exists() and not real.is_dir():
             raise ValueError("Target is not a directory")
         stamp = metadata / "synced-sha256"
@@ -648,7 +713,6 @@ def install_archive(data, target, expected_digest=None, source=None):
             return {"status": "unchanged", "old_version": old_version,
                     "new_version": new_version, "changed": []}
         changed = changed_files(old, parsed)
-        metadata.mkdir(parents=True, exist_ok=True)
         saved_metadata = {path: path.read_bytes() if path.exists() else None
                           for path in (manifest, stamp, metadata / KERNEL_MANIFEST)}
         had_previous = real.exists()
@@ -692,15 +756,15 @@ def remote_command(digest, receiver):
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid remote archive identity")
     prefix = S3_KERNEL_PREFIX
-    precheck = '''import pathlib, sys
+    precheck = f'''import os, pathlib, sys
 checksum, digest = sys.argv[1:]
 if checksum != digest + "  tree.tar.gz":
     sys.exit("Remote checksum does not match published candidate")
-home = pathlib.Path.home()
-real = (home / ".agents").resolve()
+kernel = pathlib.Path(os.environ.get("AGENTS_KERNEL") or {str(KERNEL_DEFAULT)!r})
+real = kernel.resolve()
 if real.with_name(real.name + ".publish-lock").exists():
     sys.exit("Publisher lock exists; inspect interrupted or concurrent publication")
-metadata = home / ".agents-sync"
+metadata = real.parent / {SYNC_DIR!r}
 stamp = metadata / "synced-sha256"
 if real.is_dir() and (metadata / "MANIFEST.sha256").is_file() and (metadata / "KERNEL.sha256").is_file() and stamp.is_file() and stamp.read_text().strip() == digest:
     print("unchanged")
@@ -733,7 +797,7 @@ def receiver_source():
     return (Path(__file__).read_text()
             + '\nimport sys\n'
             + 'try:\n'
-            + '    print(format_install_result(install_archive(sys.stdin.buffer.read(), Path.home() / ".agents", sys.argv[2])))\n'
+            + '    print(format_install_result(install_archive(sys.stdin.buffer.read(), default_kernel_path(), sys.argv[2])))\n'
             + 'except Exception as error:\n'
             + '    print("install failed: " + str(error), file=sys.stderr)\n'
             + '    raise SystemExit(1)\n')

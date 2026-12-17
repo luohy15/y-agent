@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Rebuild the runtime agents view from the kernel zone and the user zone.
+
+Writes the combined AGENTS.md (user zone rules first, then a marker, then the
+kernel entrypoint verbatim; user rules take precedence), links both zones'
+skills into the view, and points ~/.claude/CLAUDE.md and ~/.claude/skills at
+that view (and ~/.codex/skills when ~/.codex exists). Creates a missing shared
+base, user zone, or view directory; the installed kernel must already exist.
+An existing real ~/.claude/skills or ~/.codex/skills directory is moved to the
+user-zone archive before the link is created. Kernel skill names are reserved:
+a colliding user skill is an error.
+"""
+
+import datetime
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+BASE_DEFAULT = Path("/Users/roy/luohy15")
+NAME = re.compile(r"[a-z0-9][a-z0-9_-]*$")
+OVERLAY_MARKER = (
+    "<!-- user overlay: user rules take precedence; "
+    "kernel rules follow verbatim -->"
+)
+
+
+def zone_paths():
+    kernel = Path(os.environ.get("AGENTS_KERNEL", BASE_DEFAULT / ".agents")).expanduser().absolute()
+    user = Path(os.environ.get("AGENTS_USER", BASE_DEFAULT / ".agents-user")).expanduser().absolute()
+    view = Path(os.environ.get("AGENTS_VIEW", BASE_DEFAULT / ".agents-view")).expanduser().absolute()
+    claude = Path(os.environ.get("AGENTS_CLAUDE", Path.home() / ".claude")).expanduser().absolute()
+    codex = Path(os.environ.get("AGENTS_CODEX", Path.home() / ".codex")).expanduser().absolute()
+    return kernel, user, view, claude, codex
+
+
+def fail(message):
+    print(f"compose-zones: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def compose_entry(kernel_text: bytes, user_text):
+    if user_text is None:
+        return kernel_text
+    prefix = user_text
+    if not prefix.endswith(b"\n"):
+        prefix += b"\n"
+    return prefix + b"\n" + OVERLAY_MARKER.encode("utf-8") + b"\n\n" + kernel_text
+
+
+def read_entry(path, label, required):
+    if path.is_symlink():
+        fail(f"{label} entrypoint is a symlink: {path}")
+    if not path.exists():
+        if required:
+            fail(f"{label} entrypoint missing: {path}")
+        return None
+    if not path.is_file():
+        fail(f"{label} entrypoint is not a file: {path}")
+    return path.read_bytes()
+
+
+def skill_names(root):
+    if not root.exists():
+        return []
+    if root.is_symlink() or not root.is_dir():
+        fail(f"skill root is not a directory: {root}")
+    names = []
+    for child in sorted(root.iterdir(), key=lambda path: path.name):
+        if child.name.startswith("."):
+            continue
+        if not child.is_dir():
+            fail(f"skill entry is not a directory: {child.name}")
+        if not NAME.fullmatch(child.name):
+            fail(f"invalid skill name: {child.name}")
+        if not (child / "SKILL.md").is_file():
+            fail(f"skill is missing SKILL.md: {child.name}")
+        names.append(child.name)
+    return names
+
+
+def backup_directory(link, backup_root, label):
+    backup_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    destination = backup_root / f"{label}-{stamp}"
+    suffix = 1
+    while destination.exists() or destination.is_symlink():
+        destination = backup_root / f"{label}-{stamp}-{suffix}"
+        suffix += 1
+    shutil.move(str(link), str(destination))
+    print(f"compose-zones: moved existing {link} to {destination}")
+    return destination
+
+
+def ensure_link(link, target, backup_root=None, backup_label=None):
+    target = Path(target)
+    if link.is_symlink():
+        if link.readlink() == target:
+            return
+        link.unlink()
+    elif link.exists():
+        if link.is_dir():
+            entries = list(link.iterdir())
+            if not entries:
+                link.rmdir()
+            elif backup_root is not None:
+                backup_directory(link, backup_root, backup_label or link.name)
+            elif all(entry.is_symlink() for entry in entries):
+                for entry in entries:
+                    entry.unlink()
+                link.rmdir()
+            else:
+                fail(f"refusing to replace non-symlink {link}")
+        else:
+            fail(f"refusing to replace non-symlink {link}")
+    link.symlink_to(target)
+
+
+def ensure_user(user):
+    if user.is_symlink():
+        fail(f"user zone path is a symlink: {user}")
+    if user.exists():
+        if not user.is_dir():
+            fail(f"user zone path is not a directory: {user}")
+        return
+    user.mkdir(parents=True, exist_ok=True)
+    user.chmod(0o700)
+
+
+def prepare_view(view):
+    if view.is_symlink():
+        fail(f"view path is a symlink: {view}")
+    if view.exists() and not view.is_dir():
+        fail(f"view path is not a directory: {view}")
+    view.mkdir(parents=True, exist_ok=True)
+    if view.lstat().st_uid != os.geteuid():
+        fail(f"view directory is not owned by the current user: {view}")
+    view.chmod(0o700)
+
+
+def write_entry(path, data):
+    if path.is_dir() and not path.is_symlink():
+        fail(f"refusing to replace directory {path}")
+    temporary = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        temporary.write_bytes(data)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+    finally:
+        if temporary.is_symlink() or temporary.exists():
+            temporary.unlink()
+
+
+def populate_view_skills(root, expected):
+    if root.is_symlink():
+        root.unlink()
+    elif root.exists() and not root.is_dir():
+        fail(f"skill view is not a directory: {root}")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.lstat().st_uid != os.geteuid():
+        fail(f"skill view is not owned by the current user: {root}")
+    for name in sorted(expected):
+        ensure_link(root / name, expected[name])
+    for child in root.iterdir():
+        if child.name.startswith("."):
+            continue
+        if child.name not in expected:
+            if child.is_symlink():
+                child.unlink()
+            else:
+                fail(f"refusing to remove non-symlink {child}")
+
+
+def main():
+    if len(sys.argv) > 1:
+        if sys.argv[1:] == ["--help"]:
+            print(
+                "usage: compose-zones\n"
+                "Rebuild /Users/roy/luohy15/.agents-view (AGENTS.md + two-zone skills),\n"
+                "create a missing base, user zone, or view, and point ~/.claude/CLAUDE.md,\n"
+                "~/.claude/skills, and ~/.codex/skills (when ~/.codex exists) at it.\n"
+                "Existing real claude/codex skills directories are moved to\n"
+                "<user zone>/archive/compose-links/ before linking.\n"
+                "AGENTS_KERNEL, AGENTS_USER, AGENTS_VIEW, AGENTS_CLAUDE, and AGENTS_CODEX\n"
+                "override the default paths."
+            )
+            return
+        fail("unknown argument")
+    kernel, user, view, claude, codex = zone_paths()
+    if view in (kernel, user, claude, codex):
+        fail("view path must differ from the kernel, user, claude, and codex paths")
+    kernel_skills = kernel / "skills"
+    if kernel_skills.is_symlink() or not kernel_skills.is_dir():
+        fail(f"kernel skills missing: {kernel_skills}")
+    kernel_entry = read_entry(kernel / "global-instructions.md", "kernel", True)
+    user_entry = read_entry(user / "global-instructions.md", "user", False)
+    kernel_names = skill_names(kernel_skills)
+    if not kernel_names:
+        fail("kernel skills are empty")
+    user_root = user / "skills"
+    user_names = skill_names(user_root)
+    collisions = sorted(set(kernel_names) & set(user_names))
+    if collisions:
+        fail(
+            "user skill name reserved: "
+            + ", ".join(collisions)
+            + " (kernel wins)"
+        )
+
+    expected = {}
+    for name in kernel_names:
+        expected[name] = kernel_skills / name
+    for name in user_names:
+        expected[name] = user_root / name
+
+    ensure_user(user)
+    prepare_view(view)
+    write_entry(view / "AGENTS.md", compose_entry(kernel_entry, user_entry))
+    populate_view_skills(view / "skills", expected)
+
+    backup_root = user / "archive" / "compose-links"
+    claude.mkdir(parents=True, exist_ok=True)
+    ensure_link(claude / "CLAUDE.md", view / "AGENTS.md")
+    ensure_link(claude / "skills", view / "skills", backup_root, "claude-skills")
+    if codex.exists():
+        if not codex.is_dir():
+            fail(f"codex path is not a directory: {codex}")
+        ensure_link(codex / "skills", view / "skills", backup_root, "codex-skills")
+
+
+if __name__ == "__main__":
+    main()

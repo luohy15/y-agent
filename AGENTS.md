@@ -76,13 +76,17 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
   See
   `docs/prd/multi-machine-execution.md`.
 
-- **Agents kernel and dual-zone view (todo 4836)**: the maintainer publishes one
+- **Agents kernel and dual-zone view (todos 4836 / 4858)**: the maintainer publishes one
   versioned kernel tree (`global-instructions.md`, `references/`, `skills/`,
   `bin/`, date `VERSION`, English `CHANGELOG.md`, `KERNEL.sha256`) to
-  `~/.agents/`; each node keeps its own `~/.agents-user/` user zone, and
-  `compose-zones` builds the combined `$HOME/.agents-view/` entrypoint and
-  skills. Namespace selection and the `namespace` module are retired. See
-  `docs/prd/module-system.md`.
+  `/Users/roy/luohy15/.agents/`; each node keeps its own
+  `/Users/roy/luohy15/.agents-user/` user zone, and `compose-zones` builds the
+  combined `/Users/roy/luohy15/.agents-view/` entrypoint and skills. These
+  paths are fixed on every node, including tenant runtimes; install and
+  compose create missing base, user, view, and metadata directories
+  automatically, while backend-native `~/.claude` and `~/.codex` keep their
+  home locations and only link into the view. Namespace selection and the
+  `namespace` module are retired. See `docs/prd/module-system.md`.
 
 - **Idle-stop (todo 4407)**: the scheduled worker groups SSH endpoints across
   owners. `vm_config.last_active_at` is runtime activity, not the `last_up`
@@ -924,21 +928,24 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `chat.handoff_dispatch_at` keeps it to one per chat.
 - **Tools** — `agent/tools/` holds shims for `bash`, `file_read/write/edit`, `local_exec`,
   `ssh_exec`. These are surfaced to Claude Code as JSON tool descriptors.
-- **Skills** — the agent configuration has two zones: the kernel at the canonical
-  agents root `Y_AGENTS_ROOT` (the workspace's `$Y_AGENT_WORKSPACE/.agents`,
-  `~/.agents` is only an alias) and the user zone at `~/.agents-user`. Each skill
+- **Skills** — the agent configuration has two zones under the fixed
+  `/Users/roy/luohy15` base: the kernel at `Y_AGENTS_ROOT` (default
+  `/Users/roy/luohy15/.agents`) and the user zone at
+  `/Users/roy/luohy15/.agents-user`. Each skill
   is a directory with `SKILL.md`; the kernel also carries `global-instructions.md`,
   `references/`, `bin/`, a date `VERSION` (`YYYY.MM.DD`, same-day reissue
   `YYYY.MM.DD.N`), an English `CHANGELOG.md` whose latest heading matches
   `VERSION`, and a `KERNEL.sha256` manifest. The worker resolves `Y_AGENTS_ROOT`
   once per launch as the kernel reference root and a separate combined view root
-  `_agents_view_root()` (default `/home/roy/.agents-view`, overridable with
+  `_agents_view_root()` (default `/Users/roy/luohy15/.agents-view`, overridable with
   `Y_AGENTS_VIEW` or `AGENTS_VIEW`). `compose-zones` builds that view: `AGENTS.md`
   is the user-zone `global-instructions.md` first, then the overlay marker, then
   the kernel entrypoint verbatim (user rules take precedence; with no user file
   it is the kernel entrypoint), and `skills/` links both zones' skills with
-  kernel names reserved. It also points `~/.claude/CLAUDE.md` and
-  `~/.claude/skills` at the view. A fresh skill preamble names the absolute
+  kernel names reserved. It creates missing base, user, and view directories,
+  skips dot-prefixed view skill cache entries, and points `~/.claude/CLAUDE.md`
+  and `~/.claude/skills` at the view; when `~/.codex` exists it also points
+  `~/.codex/skills` at the view. A fresh skill preamble names the absolute
   `<view>/skills/<name>/SKILL.md` (never `~`) for Codex/pi/agy, and dsh sets
   `DSH_AGENTS_HOME` to that same view root so Linux host and Mac nodes load the
   same path; Claude Code reads the `~/.claude` links. The CLI `--skill` preflight
@@ -948,15 +955,17 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `version=`, `source_digest=`, and `changelog=`. Host `agent/agents_publish.py`
   and built-in `y skills check|export|publish` validate that kernel tree
   (entrypoint, version/changelog match, leak scan from `--denylist` defaulting to
-  `~/.agents-user/private-denylist.txt`, reference closure, no symlinks/caches)
-  and publish it as one archive under `s3:luohy15/.agents-archive/kernel/` to
+  `/Users/roy/luohy15/.agents-user/private-denylist.txt`, reference closure, no
+  symlinks/caches, skipping dot-prefixed cache entries) and publish it as one
+  archive under `s3:luohy15/.agents-archive/kernel/` to
   every selected target (`--node`, `--host`, or `--local-target`; default
   dry-run and node `mac`). `--namespace` and `--full-tree` are retired and fail
-  with a migration error. Install swaps only `~/.agents`, preserves
-  `~/.agents-user`, refuses a same-version different-digest tree, and prints
-  `old_version -> new_version` with changed files. The former namespace
-  selection rules, `/api/module/namespace/rules`, and the namespace module are
-  retired; see `docs/prd/module-system.md`.
+  with a migration error. Install swaps only `/Users/roy/luohy15/.agents`,
+  creates missing base, kernel, metadata, user, and view directories, preserves
+  `/Users/roy/luohy15/.agents-user`, refuses a same-version different-digest
+  tree, and prints `old_version -> new_version` with changed files. The former
+  namespace selection rules, `/api/module/namespace/rules`, and the namespace
+  module are retired; see `docs/prd/module-system.md`.
 
 ## Key Files
 

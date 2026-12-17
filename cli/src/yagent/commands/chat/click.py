@@ -6,6 +6,7 @@ import httpx
 from pathlib import Path
 from typing import Optional
 
+from agent import agents_publish
 from yagent.api_client import api_request, _http_error_detail
 from storage.role import legacy_topic_to_role, validate_role
 from storage.dto.chat import validate_launch_env
@@ -192,11 +193,10 @@ def _skill_roots() -> list[Path]:
     view. Any existing root contributes its child skill directories; a
     personal skill is valid and an unknown name is rejected.
     """
-    home = Path.home()
     return [
-        home / '.agents-view' / 'skills',
-        home / '.agents' / 'skills',
-        home / '.agents-user' / 'skills',
+        agents_publish.default_view_path() / 'skills',
+        agents_publish.default_kernel_path() / 'skills',
+        agents_publish.default_user_path() / 'skills',
     ]
 
 

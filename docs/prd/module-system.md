@@ -510,10 +510,14 @@ revised set. There is no separate host allowlist.
 
 ### Tenant skill set for an admitted node
 
-An admitted node has two zones: the maintainer publishes the **kernel** to
-`~/.agents/`; the runtime user owns the **user zone** at `~/.agents-user/`.
-Catalog access grants no kernel edit rights; namespace selection is retired
-(todo 4836).
+All nodes, including tenant/non-`roy` runtimes, use the fixed base
+`/Users/roy/luohy15`: the maintainer publishes the **kernel** to
+`/Users/roy/luohy15/.agents/`; the runtime user owns the **user zone** at
+`/Users/roy/luohy15/.agents-user/`; the runtime view is
+`/Users/roy/luohy15/.agents-view/` and sync metadata is
+`/Users/roy/luohy15/.agents-sync/`. Install and compose create missing
+directories automatically. Catalog access grants no kernel edit rights;
+namespace selection is retired (todos 4836 / 4858).
 
 **Kernel tree.** The kernel is one self-contained tree: `global-instructions.md`,
 `references/`, `skills/`, `bin/`, a date `VERSION` (`YYYY.MM.DD`; same-day
@@ -521,14 +525,18 @@ reissue `YYYY.MM.DD.N`), an English `CHANGELOG.md` whose first `##` heading
 carries the same version, and a `KERNEL.sha256` manifest. The maintainer edits
 kernel sources in y-history and publishes upgrades. `y skills check` validates
 the tree (entrypoint, version/changelog match, leak scan from `--denylist`
-defaulting to `~/.agents-user/private-denylist.txt`, reference closure, no
-symlinks or cache files) and `y skills publish` builds the deterministic
+defaulting to `/Users/roy/luohy15/.agents-user/private-denylist.txt`, reference
+closure, no symlinks or cache files, skipping dot-prefixed cache entries) and
+`y skills publish` builds the deterministic
 archive. Publish is dry-run by default and defaults to node `mac`; `--node`,
 `--host`, or `--local-target` selects the delivery, and `--run` uploads the
 single kernel archive under `s3:luohy15/.agents-archive/kernel/` and installs it
 on every selected target. `--namespace` and `--full-tree` are retired and fail
 with a migration error. There is no per-node selection: every target receives
-the same kernel tree. Install swaps only `~/.agents/`, preserves `~/.agents-user/`,
+the same kernel tree. Install swaps only `/Users/roy/luohy15/.agents/`, creates
+missing base, kernel, metadata, user, and view directories (base/user/view owned
+by `SUDO_UID` on root installs, user/view mode 0700, kernel owned by the
+installer/root), preserves `/Users/roy/luohy15/.agents-user/`,
 refuses a same-version tree with a different digest (bump `VERSION`), is a no-op
 for an identical tree, and prints `old_version -> new_version` with the changed
 files. The former `namespace` module, its `/api/module/namespace/*` routes and
@@ -536,25 +544,35 @@ selection rules are retired; `migration/4836_drop_namespace.sql` drops the
 `namespace_scope` and `namespace_rule` tables by hand. `vm_config.namespace`
 remains a nullable legacy display label only.
 
-**User zone and composition.** The runtime user owns `~/.agents-user/` (0700)
+**User zone and composition.** The runtime user owns
+`/Users/roy/luohy15/.agents-user/` (0700)
 and may freely edit `global-instructions.md`, `references/`, `skills/<name>/`,
 `hooks/` and other node-local files there. This zone is node-local, outside
 y-history and publish; backup is the user's choice. `compose-zones` builds the
-runtime view at `$HOME/.agents-view/` (0700, user-owned): its `AGENTS.md` is the
+runtime view at `/Users/roy/luohy15/.agents-view/` (0700, user-owned): its
+`AGENTS.md` is the
 user-zone `global-instructions.md` first, then the marker
 `<!-- user overlay: user rules take precedence; kernel rules follow verbatim -->`,
 then the kernel entrypoint verbatim. With no user-zone entrypoint the composed
 `AGENTS.md` is the kernel entrypoint byte-for-byte. User rules take precedence
-on conflict. The view's `skills/` links skill directories from both zones;
+on conflict. The view's `skills/` links skill directories from both zones and
+skips dot-prefixed cache entries;
 kernel skill names are reserved, and a user-name collision is an error, never a
-way to shadow the kernel skill. `compose-zones` also points
+way to shadow the kernel skill. `compose-zones` creates a missing base, user
+zone, or view directory (including parents) while preserving existing zones and
+kernel content; a missing kernel stays an error. `compose-zones` also points
 `~/.claude/CLAUDE.md` at `<view>/AGENTS.md` and `~/.claude/skills` at
-`<view>/skills`. `AGENTS_KERNEL`, `AGENTS_USER`, `AGENTS_VIEW`, and
-`AGENTS_CLAUDE` override the paths for temporary drills.
+`<view>/skills`; when `~/.codex` exists it points `~/.codex/skills` at the view
+skills. Backend-native `~/.claude` and `~/.codex` stay under the runtime user's
+home and no legacy home agent links are created. `AGENTS_KERNEL`, `AGENTS_USER`,
+`AGENTS_VIEW`, `AGENTS_CLAUDE`, and `AGENTS_CODEX` override the paths for
+temporary drills.
 
-**Loading.** The worker keeps `Y_AGENTS_ROOT` as the kernel reference root and
+**Loading.** The worker keeps `Y_AGENTS_ROOT` as the kernel reference root
+(fallback `/Users/roy/luohy15/.agents`) and
 resolves a separate combined view root (`_agents_view_root()`, default
-`/home/roy/.agents-view`, overridable with `Y_AGENTS_VIEW` or `AGENTS_VIEW`).
+`/Users/roy/luohy15/.agents-view`, overridable with `Y_AGENTS_VIEW` or
+`AGENTS_VIEW`).
 Fresh Codex/pi/agy skill preambles name the absolute
 `<view>/skills/<name>/SKILL.md` (never `~`), and dsh sets `DSH_AGENTS_HOME` to
 that same view root so its native discovery reads the composed `AGENTS.md` and
@@ -591,17 +609,19 @@ new permission is needed. A launch from a traced session can still inherit
 **Upgrade and drift.** Upgrades are user-requested and maintainer-executed,
 never automatic. On tenant59 (no rclone), dry-run `y skills publish --host tenant59`
 to inspect the kernel summary. Install the resulting archive with `install_archive`
-under sudo: atomically replace only `~/.agents/`, set root ownership and modes
-0555 for directories and executables, 0444 for other files, then recompose
-as the runtime user. At install, remove the runtime user's blanket passwordless
-sudo. The root-owned modes prevent ordinary kernel edits; for maintainer-run
-upgrades, a command-scoped sudoers rule permits only the kernel install/swap
-command. A tenant node has no deployment overlay file. The user zone survives
-the swap unchanged.
-`~/.agents/bin/check-zones` verifies the installed kernel against
+under sudo: atomically replace only `/Users/roy/luohy15/.agents/`, set root
+ownership, and use the manifest modes (`0644` for files, `0755` for
+executables; directories `0755`, never group/world-writable), then recompose as
+the runtime user. At install, remove the runtime user's
+blanket passwordless sudo. The root-owned modes prevent ordinary kernel edits;
+for maintainer-run upgrades, a command-scoped sudoers rule permits only the
+kernel install/swap command. A tenant node has no deployment overlay file. The
+user zone survives the swap unchanged.
+`/Users/roy/luohy15/.agents/bin/check-zones` verifies the installed kernel against
 `KERNEL.sha256` (hashes, modes, owner, no extra files), the `VERSION` and
 `CHANGELOG.md` match, the composed entrypoint, view ownership/mode, both zones'
-skill links and collisions, and the `~/.claude` links; it prints `version=`,
+skill links and collisions, and the `~/.claude/CLAUDE.md`, `~/.claude/skills`,
+and (when `~/.codex` exists) `~/.codex/skills` view links; it prints `version=`,
 `source_digest=`, and `changelog=`. Report drift rather than trusting a modified
 kernel; restore it from a maintainer-published archive. The tenant node's local
 version surface is `check-zones`; `y skills check` is the maintainer-side

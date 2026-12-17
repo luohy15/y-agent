@@ -7,6 +7,10 @@ import click
 from agent import agents_publish
 
 
+SOURCE_HELP = f'Kernel source tree; default {agents_publish.KERNEL_DEFAULT}.'
+DENYLIST_HELP = f'Leak-scan patterns; default {agents_publish.DEFAULT_DENYLIST}.'
+
+
 def _retired_namespace(namespace):
     if namespace is not None:
         raise click.UsageError(
@@ -24,7 +28,7 @@ def _retired_full_tree(full_tree):
 def skills_group():
     """Check, export and publish the self-contained agents kernel tree.
 
-    A kernel is validated from --source (default ~/.agents) with its entrypoint,
+    A kernel is validated from --source (default /Users/roy/luohy15/.agents) with its entrypoint,
     VERSION, CHANGELOG.md, leak scan and reference closure. Name and version
     checks reject symlinks, caches and same-version digest changes. Publish is
     dry-run by default; --run uploads the single kernel archive and installs it
@@ -33,9 +37,10 @@ def skills_group():
 
 
 @skills_group.command('check')
-@click.option('--source', type=click.Path(path_type=Path), default=lambda: Path.home() / '.agents')
+@click.option('--source', type=click.Path(path_type=Path),
+              default=lambda: agents_publish.default_kernel_path(), help=SOURCE_HELP)
 @click.option('--denylist', type=click.Path(path_type=Path), default=None,
-              help='Leak-scan patterns; default ~/.agents-user/private-denylist.txt.')
+              help=DENYLIST_HELP)
 @click.option('--effective', type=click.Path(path_type=Path), default=None,
               help='Compare this effective tree with the kernel source. Stale when the digest differs.')
 @click.option('--namespace', type=str, default=None, hidden=True)
@@ -58,10 +63,11 @@ def skills_check(source, denylist, effective, namespace):
 
 
 @skills_group.command('export')
-@click.option('--source', type=click.Path(path_type=Path), default=lambda: Path.home() / '.agents')
+@click.option('--source', type=click.Path(path_type=Path),
+              default=lambda: agents_publish.default_kernel_path(), help=SOURCE_HELP)
 @click.option('--out', required=True, type=click.Path(path_type=Path))
 @click.option('--denylist', type=click.Path(path_type=Path), default=None,
-              help='Leak-scan patterns; default ~/.agents-user/private-denylist.txt.')
+              help=DENYLIST_HELP)
 @click.option('--namespace', type=str, default=None, hidden=True)
 def skills_export(source, out, denylist, namespace):
     """Export the validated kernel tree to --out."""
@@ -84,9 +90,10 @@ def _one_delivery(local_target, node, host):
 @skills_group.command('publish')
 @click.option('--run', is_flag=True, help='Upload the kernel archive and install on target nodes.')
 @click.option('--dry-run', is_flag=True, help='Validate and build only (the default).')
-@click.option('--source', type=click.Path(path_type=Path), default=lambda: Path.home() / '.agents')
+@click.option('--source', type=click.Path(path_type=Path),
+              default=lambda: agents_publish.default_kernel_path(), help=SOURCE_HELP)
 @click.option('--denylist', type=click.Path(path_type=Path), default=None,
-              help='Leak-scan patterns; default ~/.agents-user/private-denylist.txt.')
+              help=DENYLIST_HELP)
 @click.option('--node', multiple=True, help='SSH-config alias target. Default: mac only.')
 @click.option('--host', type=str, default=None, help='SSH-config alias of one target node.')
 @click.option('--local-target', type=click.Path(path_type=Path),

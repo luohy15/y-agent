@@ -142,8 +142,11 @@ retired `namespace` label does not prevent personal content reaching a work
 node, nor does removal of the old bounded-job validator provide such a
 guarantee. Keep work-only nodes out until isolation is implemented and verified
 separately. Kernel publishing no longer selects files by node namespace: every
-target receives the same kernel archive and keeps its own `~/.agents-user` user
-zone.
+target receives the same kernel archive and keeps its own
+`/Users/roy/luohy15/.agents-user` user zone. Every node uses the fixed
+`/Users/roy/luohy15/{.agents,.agents-user,.agents-view}` paths; missing
+directories are created on install or compose, while `~/.claude` and `~/.codex`
+stay backend-native.
 
 The worker reads `auth_mode` on every launch, including resume and continuation.
 Relay mode exports `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and
