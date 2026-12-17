@@ -29,6 +29,7 @@ CHANGELOG_FILE = "CHANGELOG.md"
 KERNEL_MANIFEST = "KERNEL.sha256"
 ARCHIVE_MANIFEST = "MANIFEST.sha256"
 SYNC_DIR = ".agents-sync"
+DIR_MODE = 0o755
 RESERVED_FILES = frozenset({KERNEL_MANIFEST, ARCHIVE_MANIFEST, "COMPOSITION.sha256"})
 BASE_DEFAULT = Path("/Users/roy/luohy15")
 KERNEL_DEFAULT = BASE_DEFAULT / ".agents"
@@ -273,6 +274,18 @@ def normalize_mode(mode):
     return 0o755 if mode & 0o111 else 0o644
 
 
+def _mkdir_mode(path):
+    """Create a directory and missing parents at DIR_MODE, ignoring umask."""
+    missing = []
+    current = Path(path)
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    for item in reversed(missing):
+        item.mkdir()
+        os.chmod(item, DIR_MODE)
+
+
 def compute_source_digest(files, modes):
     lines = [f"{rel}\t{sha256(files[rel])}\t{modes[rel]:04o}" for rel in sorted(files)]
     return sha256(("\n".join(lines) + "\n").encode("utf-8"))
@@ -465,10 +478,10 @@ def write_tree(out, files, modes, manifest):
             dest = out / rel
             if dest.is_dir() or any(parent.is_file() for parent in dest.parents if parent != out):
                 raise ValueError("output path type conflict: " + rel)
-    out.mkdir(parents=True, exist_ok=True)
+    _mkdir_mode(out)
     for rel, data in files.items():
         dest = out / rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        _mkdir_mode(dest.parent)
         dest.write_bytes(data)
         os.chmod(dest, normalize_mode(modes[rel]))
     if previous:
@@ -479,8 +492,12 @@ def write_tree(out, files, modes, manifest):
     if legacy_manifest.is_file() and not legacy_manifest.is_symlink():
         legacy_manifest.unlink()
     for path in sorted(out.rglob("*"), key=lambda item: len(item.parts), reverse=True):
-        if path.is_dir() and not any(path.iterdir()):
-            path.rmdir()
+        if path.is_dir() and not path.is_symlink():
+            if not any(path.iterdir()):
+                path.rmdir()
+            else:
+                os.chmod(path, DIR_MODE)
+    os.chmod(out, DIR_MODE)
     dest = out / KERNEL_MANIFEST
     dest.write_text(manifest, encoding="utf-8")
     os.chmod(dest, 0o644)
@@ -593,10 +610,10 @@ def extract_verified(data, stage):
             seen.add(member.name)
             target = stage / member.name
             if member.isdir():
-                target.mkdir(parents=True, exist_ok=True)
+                _mkdir_mode(target)
                 directories.add(member.name)
             else:
-                target.parent.mkdir(parents=True, exist_ok=True)
+                _mkdir_mode(target.parent)
                 with target.open("xb") as output:
                     shutil.copyfileobj(archive.extractfile(member), output)
                 target.chmod(0o755 if member.mode & 0o111 else 0o644)
@@ -701,6 +718,7 @@ def install_archive(data, target, expected_digest=None, source=None):
             return {"status": "unchanged", "old_version": old["version"] if old else None,
                     "new_version": old["version"] if old else None, "changed": []}
         stage.mkdir()
+        os.chmod(stage, DIR_MODE)
         parsed = extract_verified(data, stage)
         old_version = old["version"] if old else None
         old_digest = old["source_digest"] if old else None
@@ -752,14 +770,17 @@ def install_archive(data, target, expected_digest=None, source=None):
         lock.rmdir()
 
 
-def remote_command(digest, receiver):
+def _remote_digest(digest):
     if not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ValueError("Invalid remote archive identity")
-    prefix = S3_KERNEL_PREFIX
+    return digest
+
+
+def remote_command(digest):
+    """Command that checks whether a target already holds this archive digest."""
+    _remote_digest(digest)
     precheck = f'''import os, pathlib, sys
-checksum, digest = sys.argv[1:]
-if checksum != digest + "  tree.tar.gz":
-    sys.exit("Remote checksum does not match published candidate")
+digest = sys.argv[1]
 kernel = pathlib.Path(os.environ.get("AGENTS_KERNEL") or {str(KERNEL_DEFAULT)!r})
 real = kernel.resolve()
 if real.with_name(real.name + ".publish-lock").exists():
@@ -771,25 +792,13 @@ if real.is_dir() and (metadata / "MANIFEST.sha256").is_file() and (metadata / "K
     sys.exit(0)
 sys.exit(3)
 '''
-    script = f'''set -euo pipefail
-if rclone=$(command -v rclone); then
-    :
-elif [ "$(uname -s)" = Darwin ] && [ -x /opt/homebrew/bin/rclone ]; then
-    rclone=/opt/homebrew/bin/rclone
-else
-    printf '%s\\n' 'rclone unavailable' >&2
-    exit 1
-fi
-checksum=$("$rclone" cat {shlex.quote(prefix + '/sha256')})
-if python3 -I -c {shlex.quote(precheck)} "$checksum" {digest}; then
-    exit 0
-else
-    status=$?
-    [ "$status" = 3 ] || exit "$status"
-fi
-"$rclone" cat {shlex.quote(prefix + '/tree.tar.gz')} | python3 -I -c {shlex.quote(receiver)} --receive {digest}
-'''
-    return "bash -c " + shlex.quote(script)
+    return "python3 -I -c " + shlex.quote(precheck) + " " + digest
+
+
+def receive_command(digest, receiver):
+    """Command that installs the archive streamed on stdin after verifying digest."""
+    _remote_digest(digest)
+    return "python3 -I -c " + shlex.quote(receiver) + " --receive " + digest
 
 
 def receiver_source():
@@ -826,8 +835,16 @@ def publish_archives(archive, targets):
         for name in ("tree.tar.gz", "sha256"):
             subprocess.run(
                 ["rclone", "copyto", str(paths[name]), f"{S3_KERNEL_PREFIX}/{name}"], check=True)
-    receiver = receiver_source()
+    precheck = remote_command(digest)
+    receive = receive_command(digest, receiver_source())
     for node in aliases:
-        command = remote_command(digest, receiver)
-        subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", node, command],
-                       stdin=subprocess.DEVNULL, check=True)
+        checked = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", node, precheck],
+            stdin=subprocess.DEVNULL)
+        if checked.returncode == 0:
+            continue
+        if checked.returncode != 3:
+            raise subprocess.CalledProcessError(checked.returncode, checked.args)
+        subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", node, receive],
+            input=archive, check=True)

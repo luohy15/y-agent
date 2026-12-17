@@ -535,12 +535,16 @@ on every selected target. `--namespace` and `--full-tree` are retired and fail
 with a migration error. There is no per-node selection: every target receives
 the same kernel tree. Install swaps only `/Users/roy/luohy15/.agents/`, creates
 missing base, kernel, metadata, user, and view directories (base/user/view owned
-by `SUDO_UID` on root installs, user/view mode 0700, kernel owned by the
-installer/root), preserves `/Users/roy/luohy15/.agents-user/`,
-refuses a same-version tree with a different digest (bump `VERSION`), is a no-op
-for an identical tree, and prints `old_version -> new_version` with the changed
-files. The former `namespace` module, its `/api/module/namespace/*` routes and
-selection rules are retired; `migration/4836_drop_namespace.sql` drops the
+by `SUDO_UID` on root installs, user/view mode 0700, metadata 0755, kernel
+owned by the installer/root), normalizes kernel directories to `0755` regardless
+of umask (`extract_verified`, the `install_archive` staging root, and
+`write_tree` export/`--local-target` output; existing base/user/view directories
+keep their modes, and files keep their manifest `0644`/`0755` modes), preserves
+`/Users/roy/luohy15/.agents-user/`, refuses a same-version tree with a different
+digest (bump `VERSION`), is a no-op for an identical tree, and prints
+`old_version -> new_version` with the changed files. The former `namespace`
+module, its `/api/module/namespace/*` routes and selection rules are retired;
+`migration/4836_drop_namespace.sql` drops the
 `namespace_scope` and `namespace_rule` tables by hand. `vm_config.namespace`
 remains a nullable legacy display label only.
 
@@ -607,25 +611,46 @@ new permission is needed. A launch from a traced session can still inherit
 `Y_TRACE_ID`; the root role is not itself a trace worker.
 
 **Upgrade and drift.** Upgrades are user-requested and maintainer-executed,
-never automatic. On tenant59 (no rclone), dry-run `y skills publish --host tenant59`
-to inspect the kernel summary. Install the resulting archive with `install_archive`
-under sudo: atomically replace only `/Users/roy/luohy15/.agents/`, set root
-ownership, and use the manifest modes (`0644` for files, `0755` for
-executables; directories `0755`, never group/world-writable), then recompose as
-the runtime user. At install, remove the runtime user's
-blanket passwordless sudo. The root-owned modes prevent ordinary kernel edits;
-for maintainer-run upgrades, a command-scoped sudoers rule permits only the
-kernel install/swap command. A tenant node has no deployment overlay file. The
-user zone survives the swap unchanged.
+never automatic. Dry-run `y skills publish --host tenant59` to inspect the
+kernel summary. `y skills publish --run` uploads the archive to
+`s3:luohy15/.agents-archive/kernel/{tree.tar.gz,sha256}` with the publisher's
+local rclone (kept for history and manual recovery), then delivers the same
+archive over SSH to each target. A small precheck script on the target checks
+`.agents.publish-lock` and `.agents-sync/{MANIFEST.sha256,KERNEL.sha256,synced-sha256}`:
+an unchanged target prints `unchanged` and exits 0, a changed target exits 3,
+and any other non-zero aborts that target. On exit 3 the publisher streams the
+archive bytes on stdin to `python3 -I -c <receiver> --receive <digest>`, which
+verifies the byte digest and calls `install_archive`. Targets need no rclone
+and no S3 credentials, including tenant59; `receiver_source()` and the archive
+format are unchanged.
+
+`install_archive` atomically replaces only `/Users/roy/luohy15/.agents/`, creates
+missing base, kernel, metadata, user, and view directories, and normalizes
+kernel directories to `0755` regardless of umask while files keep their manifest
+modes (`0644`, or `0755` for executables; never group/world-writable), then
+recompose as the runtime user with `compose-zones`. The default install runs as
+the runtime user, so the kernel is owned by that user and `check-zones` passes
+without extra flags. A root/sudo install is an optional variant: base/user/view
+are chowned to `SUDO_UID` when present, the kernel stays root-owned, and
+`install_archive` runs under the command-scoped sudoers rule for kernel
+installs. At install, remove the runtime user's blanket passwordless sudo. The
+root-owned modes prevent ordinary kernel edits. A tenant node has no deployment
+overlay file. The user zone survives the swap unchanged.
+
 `/Users/roy/luohy15/.agents/bin/check-zones` verifies the installed kernel against
 `KERNEL.sha256` (hashes, modes, owner, no extra files), the `VERSION` and
 `CHANGELOG.md` match, the composed entrypoint, view ownership/mode, both zones'
 skill links and collisions, and the `~/.claude/CLAUDE.md`, `~/.claude/skills`,
 and (when `~/.codex` exists) `~/.codex/skills` view links; it prints `version=`,
-`source_digest=`, and `changelog=`. Report drift rather than trusting a modified
-kernel; restore it from a maintainer-published archive. The tenant node's local
-version surface is `check-zones`; `y skills check` is the maintainer-side
-validation command and expects the maintainer denylist.
+`source_digest=`, `changelog=`, and `clean`. The expected kernel owner defaults
+to the current effective user id when `AGENTS_KERNEL_OWNER` is unset or blank,
+so a non-root install owned by the installing user checks clean; an explicit
+`AGENTS_KERNEL_OWNER` still overrides, and `AGENTS_KERNEL_OWNER=0` (or running
+`check-zones` as root) checks a root/sudo install from another user. Report drift
+rather than trusting a modified kernel; restore it from a maintainer-published
+archive. The tenant node's local version surface is `check-zones`; `y skills
+check` is the maintainer-side validation command and expects the maintainer
+denylist.
 
 `--host <ssh-alias>` delivers one enabled node from the maintainer's registry.
 The alias is that node's registry name and the SSH target. The maintainer
@@ -635,11 +660,12 @@ ignored for publish), with its API key inherited from `default`. The SSH alias
 `tenant59` uses `~/.ssh/id_rsa`. The instance launch key remains, and the
 inherited default key is not the proven publish path. The tenant user's own node
 is `default` and is not this row. Dry-run prints the target and does not upload
-or SSH. `--run` reuses the existing archive upload and `install_archive`
-receiver. `--node` is unchanged: the default target remains `mac`. When the
-alias cannot be used, stage the same kernel tree with
-`--run --local-target <dir>` (a direct tree write, not the archive receiver).
-Do not install maintainer hooks.
+or SSH. `--run` uploads the archive to S3 with the publisher's local rclone,
+then runs the SSH precheck and streams the archive to the receiver on stdin; the
+target needs no rclone binary and no S3 credentials. `--node` is unchanged: the
+default target remains `mac`. When the alias cannot be used, stage the same
+kernel tree with `--run --local-target <dir>` (a direct tree write with `0755`
+directories, not the archive receiver). Do not install maintainer hooks.
 
 ### Per-user activity-bar pins
 
