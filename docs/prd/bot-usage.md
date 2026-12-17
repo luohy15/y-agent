@@ -65,8 +65,8 @@ daily / weekly / monthly granularity). The metric toggle is Tokens / Cost /
 Requests for the additive surfaces; Over-time adds Speed, the former Tok/s
 label over the same output-token-weighted mean, and Price, a blended
 tokens-per-dollar weighted total charted as one single-series line (no legend),
-with a non-persisted `@100` toggle that switches the same line to its
-speed-normalized form and never summed.
+with a non-persisted `@100` toggle that overlays a dashed @100 line on the
+same population, and never summed.
 
 The Live mode also presents a current subscription-limit status section for
 GPT (Codex), Grok, and Gemini (agy), read **directly from each provider**
@@ -487,26 +487,28 @@ later delivery.
     ratio, never a sum and never a mean of per-period ratios, so that cheap
     low-volume periods cannot be averaged into expensive high-volume ones.
 58i. As a web user, I want a non-persisted `@100` toggle on the Price chart,
-    default off, that switches the same weighted total line to its
-    speed-normalized form, computed as the same blended tokens-per-dollar value
-    times the same selection's blended tok/s divided by 100, so that a slow and
-    a fast offer are compared at one common speed: 100 tok/s reproduces the raw
-    Price value and a faster model scales up linearly. Its unit label switches
-    from `tok/$1` to `tok@100/$1`; there is no separate Price @100 metric
-    option.
+    default off, that overlays a dashed @100 line beside the solid weighted
+    total line, computed as the same blended tokens-per-dollar value times the
+    same selection's blended tok/s divided by 100, so that a slow and a fast
+    offer are compared at one common speed: 100 tok/s reproduces the raw Price
+    value and a faster model scales up linearly. The solid line stays on the raw
+    `tok/$1` basis and the dashed line is the `tok@100/$1` form; the card's
+    short unit label reads `tok/$1` when off and `tok/$1 + tok@100/$1` when on.
+    There is no separate Price @100 metric option.
 58j. As a web user, I want a missing input to leave a gap rather than plot
     zero: no known cost (an unknown cost basis, no stored cost, or a free
-    known-cost row with no finite ratio) means no Price point, and with `@100`
-    on, no timed throughput means no point either. Such a cell reads `-` and
-    the line breaks, so a coverage hole never reads as a free or infinitely
-    fast model.
+    known-cost row with no finite ratio) means no Price point, and no timed
+    throughput means no @100 point. Such a cell reads `-` and its line breaks,
+    so a coverage hole never reads as a free or infinitely fast model.
 58k. As a web user, I want the Price chart to follow Speed's single-series
-    form: one weighted total line per period over all priced rows (or the
-    matching rows when the model query is non-empty), with no model legend, no
-    model isolation and no `Other` fold, and I want the history table to keep
-    every priced model in ratio order with blended per-period values and a
-    `Range mean` column, always on the raw Price basis, so that the weighted
-    total is easy to scan while the per-model detail remains inspectable.
+    form for its main line: one weighted total line per period over all priced
+    rows (or the matching rows when the model query is non-empty), with the
+    `@100` toggle adding a dashed @100 line for the same population, no model
+    legend, no model isolation and no `Other` fold, and I want the history
+    table to keep every priced model in ratio order with blended per-period
+    values and a `Range mean` column, always on the raw Price basis, so that
+    the weighted total is easy to scan while the per-model detail remains
+    inspectable.
 58l. As a web user, I want Price to hide the same additive surfaces Speed hides
     (contribution card, hourly grid at `H`, daily-averages strip) and to have
     no top-seven / "Other" stack, because a ratio has no per-day contribution
@@ -518,8 +520,8 @@ later delivery.
     additive metrics) listing the top five models by the selected metric plus
     an "Other" bucket, each with the
     color swatch used for its stack segments, so that I can tell which color is
-    which model without hovering every bar. The Speed and Price single-series
-    charts have no legend (58f, 58k).
+    which model without hovering every bar. The Speed single-series chart and
+    the Price chart have no legend (58f, 58k).
 60. As a web user, I want clicking a legend entry to filter the chart down to
     just that model's per-period values, and clicking the same entry again to
     clear the filter, so that I can read one model's trend without the other
@@ -1150,39 +1152,48 @@ later delivery.
   governs membership, not the formula: `real` and `estimated` rows count, and
   `cost_basis='unknown'` rows are excluded whole, their tokens included, so an
   unpriced model never enters the numerator or denominator.
-- **One weighted total series, switched by the `@100` toggle.** The chart
-  draws one point per period: the period's blended tokens-per-dollar weighted
-  total over all priced rows when the model query is empty, or over the query's
-  matches when it is non-empty. A non-persisted `@100` toggle, default off,
-  switches that same line to the speed-normalized form
+- **One weighted total series with an optional dashed `@100` line.** The chart
+  draws one solid point per period: the period's blended tokens-per-dollar
+  weighted total over all priced rows when the model query is empty, or over
+  the query's matches when it is non-empty. A non-persisted `@100` toggle,
+  default off, overlays a dashed @100 line on the same population, computed as
   `@100 = tok per $1 × mixed tok/s / 100`, where the tok/s factor is the same
   output-token-weighted mean over the same rows (only rows that both count for
   price and carry a timed duration feed it), so the price and the speed factor
   always describe the same traffic; there is no separate `Price @100` option.
-  The card's unit label follows the toggle (`tok/$1` off, `tok@100/$1` on),
-  and the tooltip formats the value with the matching per-dollar formatter.
-- **No point, never zero.** A selection with no known cost has no Price value;
-  with `@100` on, a selection with no timed throughput has no point either.
-  Such a cell is null, reads `-`, and breaks the line (`connectNulls` stays
-  off); nothing is drawn at 0. A known basis with `cost=0` has no finite ratio
-  and is skipped the same way, and negative cost credits are excluded.
-- **Single series on the chart, all priced models in the table.** Like Speed,
-  the Price chart has no per-model series, no legend, no isolation and no
-  "Other" fold; a non-empty Filter models query replaces the population with
-  its matches rather than adding series. The history table keeps every priced
-  model in ratio order with blended per-period values, a `Range mean` last
-  column and `-` for missing values, and stays on the raw Price basis even when
-  `@100` is on.
+  The card sets a short unit label beside the toggle, `tok/$1` when off and
+  `tok/$1 + tok@100/$1` when on, with no caption prose. The tooltip shows the
+  solid line's value as `Mean` formatted per dollar (green solid swatch) and,
+  when the toggle is on, the dashed line's value as `@100` formatted per
+  `tok@100/$1` (green dashed swatch), reading `-` for a missing point. The
+  toggle button's title reads `Overlay the dashed @100 line (tok@100/$1)` when
+  off and `Hide the dashed @100 overlay` when on. Per-cell values compress with
+  `K` / `M` (`518.0K tok@100/$1`), and a value below 1M keeps the `K` step
+  rather than reading `0.00M`.
+- **No point, never zero.** A selection with no known cost has no Price point;
+  one with no timed throughput has no @100 point. Such a cell is null, reads
+  `-`, and breaks its line (`connectNulls` stays off); nothing is drawn at 0. A
+  known basis with `cost=0` has no finite ratio and is skipped the same way,
+  and negative cost credits are excluded. The solid line may therefore carry a
+  point in a period where the dashed @100 line breaks.
+- **Single main series on the chart, all priced models in the table.** Like
+  Speed, the Price chart has no per-model series, no legend, no isolation and
+  no "Other" fold; the `@100` toggle adds only the dashed @100 line over the
+  same population, and a non-empty Filter models query replaces the population
+  with its matches rather than adding series. The history table keeps every
+  priced model in ratio order with blended per-period values, a `Range mean`
+  last column and `-` for missing values, and stays on the raw Price basis even
+  when `@100` is on.
 - **No additive surfaces.** Price hides the contribution card, the hourly grid
   at `H` and the daily-averages strip like Speed, and never folds a tail into
   "Other": a ratio has no per-day contribution to chart and an "Other" bucket
   has no single model to attribute a ratio to.
-- **Derived, not stored.** The raw ratio and its `@100` form come from one
-  read-time fold over the returned rows: the same rows feed the cost/token
-  accumulators and the tokps accumulator, so both forms always describe the
+- **Derived, not stored.** The raw ratio and its dashed @100 line come from
+  one read-time fold over the returned rows: the same rows feed the cost/token
+  accumulators and the tokps accumulator, so both lines always describe the
   same traffic. No per-metric column is written to the window tables, and one
-  pure module owns the single-series row data and the unit label so the
-  encoding has a single source.
+  pure module owns the single-series row data, the dashed @100 row data and
+  the unit labels so the encoding has a single source.
 
 ### History import (one-shot)
 
@@ -1979,9 +1990,10 @@ later delivery.
   hidden because a rate has no per-day contribution to chart. Price is the
   second non-additive option: one single-series chart of the blended
   tokens-per-dollar weighted total over all priced rows (or the query's
-  matches), with a non-persisted `@100` toggle that switches the same line to
-  its speed-normalized value, and with the same no-stack, no-legend, no-fold,
-  `Range mean` and hidden-averages treatment (58g-58l). Live keeps the
+  matches), with a non-persisted `@100` toggle that overlays a dashed
+  speed-normalized @100 line on the same population, and with the same
+  no-stack, no-legend, no-fold, `Range mean` and hidden-averages treatment
+  (58g-58l). Live keeps the
   additive three options; a Speed or Price selection made in Over-time renders
   Live as Tokens. Live never uses either rate to drive the donut: its Model
   share strip shows the weighted Tok/s beside the two inactive totals, and the
@@ -2542,10 +2554,12 @@ as decisions.
   query's matches), and the `@100` value equals the raw value at exactly
   100 tok/s and scales with the measured speed, unknown-cost, free and
   missing-throughput rows produce a null cell rather than 0, the Price chart
-  draws exactly one point per period and switches between the raw and `@100`
-  forms with the toggle with no per-model series or top-five selection, and
-  the unit label follows the toggle. Chart and table agree by construction
-  because both read the same fold.
+  draws one weighted-total point per period and the `@100` toggle adds a dashed
+  @100 series over the same population with no per-model series or top-five
+  selection, and the card's short unit label, tooltip solid/dashed swatches
+  and values, and `@100` button title match the toggle state with no caption
+  prose. Chart and table agree by construction because both read the same
+  fold.
 - **The two folds are checked by their reconciliation contracts, not their
   internals:** the six legend entries' per-period values sum to that period's
   total (the legend partitions the period), a legend-Other filtered bar equals
