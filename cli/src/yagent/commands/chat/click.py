@@ -185,37 +185,64 @@ def _wait_for_reply(chat_id: str, timeout: int):
         time.sleep(2)
 
 
+def _skill_roots() -> list[Path]:
+    """Skill directories the local preflight accepts (todo 4836).
+
+    The combined view plus both source zones: kernel, user, and the generated
+    view. Any existing root contributes its child skill directories; a
+    personal skill is valid and an unknown name is rejected.
+    """
+    home = Path.home()
+    return [
+        home / '.agents-view' / 'skills',
+        home / '.agents' / 'skills',
+        home / '.agents-user' / 'skills',
+    ]
+
+
 def _installed_skill_names() -> list[str]:
-    """List immediate child directories of ~/.agents/skills that have a SKILL.md.
+    """List installed skill names across the view and both zones.
 
     Resolved fresh on every call (not frozen at import time) so a skill
     installed after process start is visible on the next invocation.
     """
-    skills_root = Path.home() / '.agents' / 'skills'
-    entries = skills_root.iterdir()
-    return sorted(entry.name for entry in entries if (entry / 'SKILL.md').is_file())
+    names = set()
+    roots = _skill_roots()
+    readable = []
+    for skills_root in roots:
+        if not skills_root.exists():
+            continue
+        if not skills_root.is_dir():
+            raise OSError(f"not a directory: {skills_root}")
+        readable.append(skills_root)
+        for entry in skills_root.iterdir():
+            if (entry / 'SKILL.md').is_file():
+                names.add(entry.name)
+    if not readable:
+        raise OSError(f"none of {', '.join(str(root) for root in roots)} exist")
+    return sorted(names)
 
 
 def _validate_skill_name(skill: str) -> None:
     """Validate an explicit ``--skill`` value against locally installed skills.
 
-    This is a caller-local preflight (exact match against `~/.agents/skills`
-    directory names), not proof of remote/runtime capability: it does not
-    verify project/plugin skills, role-inferred skills, or unsynchronized
-    remote installations.
+    This is a caller-local preflight (exact match against the view and
+    kernel/user zone skill directory names), not proof of remote/runtime
+    capability: it does not verify project/plugin skills, role-inferred
+    skills, or unsynchronized remote installations.
     """
-    skills_root = Path.home() / '.agents' / 'skills'
+    roots = _skill_roots()
     try:
         installed = _installed_skill_names()
     except OSError as exc:
         raise click.BadParameter(
-            f"cannot read installed skills under {skills_root}: {exc}",
+            f"cannot read installed skills under {', '.join(str(root) for root in roots)}: {exc}",
             param_hint="'--skill'",
         ) from exc
     if skill in installed:
         return
     raise click.BadParameter(
-        f"unknown skill '{skill}'; not found under {skills_root}. "
+        f"unknown skill '{skill}'; not found under {', '.join(str(root) for root in roots)}. "
         f"Installed skills: {', '.join(installed)}",
         param_hint="'--skill'",
     )

@@ -129,8 +129,11 @@ def dispatch_from_chat(messages) -> str | None:
     return None
 
 
+AGENTS_VIEW_DEFAULT = "/home/roy/.agents-view"
+
+
 def _agents_root() -> str:
-    """Absolute agents root on the execution node (todo 4820).
+    """Absolute kernel reference root on the execution node (todo 4820).
 
     `Y_AGENTS_ROOT` (the deployment overlay's canonical path) wins, else the
     workspace's `.agents`; a local process without a workspace falls back to
@@ -146,12 +149,26 @@ def _agents_root() -> str:
     return os.path.expanduser("~/.agents")
 
 
+def _agents_view_root() -> str:
+    """Absolute combined agents view root (todo 4836).
+
+    The view carries the composed `AGENTS.md` and the kernel plus user zone
+    `skills/` links; `compose-zones` builds it. `Y_AGENTS_VIEW` or
+    `AGENTS_VIEW` overrides the deployment default.
+    """
+    for name in ("Y_AGENTS_VIEW", "AGENTS_VIEW"):
+        root = (os.environ.get(name) or "").strip()
+        if root:
+            return root
+    return AGENTS_VIEW_DEFAULT
+
+
 def with_codex_skill_preamble(prompt: str, skill: str = None, resume: bool = False) -> str:
     """Fresh Codex launches have no native skill flag. A resume keeps the thread's prompt."""
     if skill and not resume:
         return (
             "IMPORTANT: Before doing anything else, read "
-            f"{os.path.join(_agents_root(), 'skills', skill, 'SKILL.md')} and follow it.\n\n{prompt}"
+            f"{os.path.join(_agents_view_root(), 'skills', skill, 'SKILL.md')} and follow it.\n\n{prompt}"
         )
     return prompt
 
@@ -1693,8 +1710,9 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
     archive path on the node; the worker may be a Lambda process whose `$HOME`
     is not the execution node's home, so a leading `~/` would expand in the
     wrong place. `chat.launch_env` may still isolate it per launch.
-    `DSH_AGENTS_HOME` is the absolute skill discovery root shared with the
-    launch preamble (todo 4820).
+    `DSH_AGENTS_HOME` is the absolute combined view root (composed
+    `AGENTS.md` plus two-zone `skills/`) shared with the launch preamble
+    (todo 4836).
     """
     resolved_base = base_url if base_url is not None else getattr(bot_config, "base_url", "")
     key = (api_key if api_key is not None else getattr(bot_config, "api_key", "")) or ""
@@ -1711,7 +1729,7 @@ def build_dsh_env(bot_config, chat_id=None, trace_id=None, role=None, last_messa
         **_workspace_env(),
         "DSH_PERMISSION_MODE": "danger-full-access",
         "DSH_HOME": dsh_home or DSH_HOME_DEFAULT,
-        "DSH_AGENTS_HOME": agents_home or _agents_root(),
+        "DSH_AGENTS_HOME": agents_home or _agents_view_root(),
         "DEEPSEEK_BASE_URL": provider_base_url(
             resolved_base, "dsh", key or None,
         ),
