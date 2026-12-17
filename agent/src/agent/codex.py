@@ -817,23 +817,40 @@ def _codex_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _codex_spec(model_catalog: Optional[Tuple[List[str], str]] = None) -> "DetachBackendSpec":
+def _codex_spec(model_catalog: Optional[Tuple[List[str], str]] = None,
+                agents_view: Optional[str] = None,
+                exec_home: Optional[str] = None,
+                launch_env: Optional[Dict[str, str]] = None,
+                kernel_version_root: Optional[str] = None) -> "DetachBackendSpec":
     """Codex launch hooks. ``model_catalog`` is ``(cmd, catalog_json_text)``.
 
     The catalog is staged after the attempt-log reset, and the ``-c`` flag is
     appended only once the file exists, so a staging failure launches unchanged.
+    ``exec_home`` stages a private CODEX_HOME for the exec harness when the
+    chat did not pin one (todo 4851); if staging fails, the launch falls back
+    to the default home by dropping the exported CODEX_HOME.
     """
     from agent.detach import DetachBackendSpec
-    setup = None
-    if model_catalog is not None:
-        catalog_cmd, catalog_text = model_catalog
 
+    setup = None
+    if exec_home or model_catalog is not None:
         def setup(client, chat_id, prompt, images):
-            _stage_model_catalog(client, catalog_cmd, chat_id, catalog_text)
+            if exec_home and _stage_codex_exec_home(client, chat_id, agents_view) is None:
+                if launch_env is not None:
+                    launch_env.pop("CODEX_HOME", None)
+            if model_catalog is not None:
+                catalog_cmd, catalog_text = model_catalog
+                _stage_model_catalog(client, catalog_cmd, chat_id, catalog_text)
+
+    def cleanup():
+        return f"rm -rf {_shell_quote(exec_home)}" if exec_home else "true"
+
     return DetachBackendSpec(
         build_exec=_codex_build_exec,
         parse_initial=_codex_parse_initial,
         setup=setup,
+        cleanup=cleanup if exec_home else None,
+        kernel_version_root=kernel_version_root,
     )
 
 
@@ -925,7 +942,57 @@ def _salvage_app_server_home(client, chat_id: str) -> None:
     _ssh_exec(client, _salvage_app_server_home_cmd(chat_id))
 
 
-def _stage_app_server_home(client, chat_id: str) -> str:
+def _link_codex_agents_md(client, home: str, agents_view: Optional[str],
+                          chat_id: str) -> None:
+    """Point ``$CODEX_HOME/AGENTS.md`` at the combined agents view (todo 4851).
+
+    Best effort: a link failure is logged and the launch continues without
+    global instructions, never blocking the session.
+    """
+    if not agents_view:
+        return
+    source = agents_view.rstrip("/") + "/AGENTS.md"
+    try:
+        _ssh_exec(
+            client,
+            f"ln -sfn {_shell_quote(source)} {_shell_quote(home.rstrip('/') + '/AGENTS.md')}",
+        )
+    except Exception as exc:
+        logger.warning("codex AGENTS.md link failed chat_id={}: {}", chat_id, exc)
+
+
+def _stage_codex_exec_home(client, chat_id: str, agents_view: Optional[str] = None) -> Optional[str]:
+    """Create the exec harness's private CODEX_HOME with the global links.
+
+    `codex exec --ignore-user-config` reads global instructions natively from
+    `$CODEX_HOME/AGENTS.md`, while sessions still belong to the real
+    `$HOME/.codex/sessions`. A private home links both so `--ignore-user-config`
+    and the real session tree stay intact (todo 4851). Returns the home path,
+    or None after logging if staging fails (the caller drops CODEX_HOME and
+    launches with the default home).
+    """
+    home = codex_app_server_home(chat_id)
+    quoted_home = _shell_quote(home)
+    try:
+        _ssh_exec(
+            client,
+            f"mkdir -p \"$HOME/.codex/sessions\" && rm -rf {quoted_home} && "
+            f"mkdir -p {quoted_home} && "
+            f"ln -s \"$HOME/.codex/sessions\" {_shell_quote(home.rstrip('/') + '/sessions')}",
+        )
+    except Exception as exc:
+        logger.warning("codex exec home staging failed chat_id={}: {}", chat_id, exc)
+        try:
+            _ssh_exec(client, f"rm -rf {quoted_home}")
+        except Exception:
+            pass
+        return None
+    _link_codex_agents_md(client, home, agents_view, chat_id)
+    return home
+
+
+def _stage_app_server_home(client, chat_id: str,
+                           agents_view: Optional[str] = None) -> str:
     """Create this launch's CODEX_HOME: generated config + an empty sessions dir.
 
     The sessions directory must stay private to this launch. Pointing it at the
@@ -953,6 +1020,7 @@ def _stage_app_server_home(client, chat_id: str) -> str:
             handle.write(_APP_SERVER_CONFIG_TOML)
     finally:
         sftp.close()
+    _link_codex_agents_md(client, home, agents_view, chat_id)
     return home
 
 
@@ -1141,7 +1209,9 @@ def _codex_app_server_spec(*, thread_id: Optional[str], cwd: Optional[str],
                            model: Optional[str], input_uuid: Optional[str],
                            stage_home: bool = True,
                            launch_env: Optional[Dict[str, str]] = None,
-                           model_catalog: Optional[Tuple[List[str], str]] = None) -> "DetachBackendSpec":
+                           model_catalog: Optional[Tuple[List[str], str]] = None,
+                           agents_view: Optional[str] = None,
+                           kernel_version_root: Optional[str] = None) -> "DetachBackendSpec":
     """Launch hooks for one app-server turn (fresh or resumed)."""
     from agent.detach import DetachBackendSpec
 
@@ -1152,7 +1222,7 @@ def _codex_app_server_spec(*, thread_id: Optional[str], cwd: Optional[str],
         if catalog[0] is not None:
             _stage_model_catalog(client, catalog[0], chat_id, catalog[1])
         if stage_home:
-            home["path"] = _stage_app_server_home(client, chat_id)
+            home["path"] = _stage_app_server_home(client, chat_id, agents_view)
         if thread_id:
             # Only this thread's rollout is staged, so app-server never has to
             # backfill the node's whole session history before `initialize`.
@@ -1195,6 +1265,7 @@ def _codex_app_server_spec(*, thread_id: Optional[str], cwd: Optional[str],
         initial_wait_seconds=10.0,
         # Staging this harness's private CODEX_HOME costs ~96 MB before launch.
         free_space_floor_bytes=CODEX_APP_SERVER_DISK_FLOOR_BYTES,
+        kernel_version_root=kernel_version_root,
     )
 
 
@@ -1214,6 +1285,8 @@ async def start_detached_codex_ssh(
     resume_thread_id: Optional[str] = None,
     input_uuid: Optional[str] = None,
     exam_isolation: bool = False,
+    agents_view: Optional[str] = None,
+    kernel_version_root: Optional[str] = None,
 ) -> Optional[str]:
     """Start one detached Codex turn in a tmux session on the chat's node.
 
@@ -1231,20 +1304,30 @@ async def start_detached_codex_ssh(
 
     app_server = (harness or "").strip().lower() == CODEX_APP_SERVER_HARNESS
     build_catalog = bool(model) and bool(context_window)
+    launch_env = dict(env or {})
+    exec_home: Optional[str] = None
     if app_server and not exam_isolation:
         # app-server has no --ignore-user-config: the staged home *is* the
         # isolation, so it must reach the process through the launch env.
-        env = dict(env or {})
-        env["CODEX_HOME"] = codex_app_server_home(chat_id)
+        launch_env["CODEX_HOME"] = codex_app_server_home(chat_id)
+    elif not app_server and not exam_isolation and "CODEX_HOME" not in launch_env:
+        # Exec keeps --ignore-user-config; a private CODEX_HOME carries the
+        # native global AGENTS.md link and the real sessions symlink (todo 4851).
+        exec_home = codex_app_server_home(chat_id)
+        launch_env["CODEX_HOME"] = exec_home
 
     def spec_for(catalog=None):
         if app_server:
             return _codex_app_server_spec(
                 thread_id=resume_thread_id, cwd=cwd, model=model,
                 input_uuid=input_uuid, stage_home=not exam_isolation,
-                launch_env=env, model_catalog=catalog,
+                launch_env=launch_env, model_catalog=catalog,
+                agents_view=agents_view, kernel_version_root=kernel_version_root,
             )
-        return _codex_spec(catalog)
+        return _codex_spec(
+            catalog, agents_view=agents_view, exec_home=exec_home,
+            launch_env=launch_env, kernel_version_root=kernel_version_root,
+        )
 
     spec = spec_for()
     if build_catalog:
@@ -1259,7 +1342,7 @@ async def start_detached_codex_ssh(
                 chat_id=chat_id,
                 node=node,
                 spec=spec,
-                env=env,
+                env=launch_env,
                 images=images,
                 ssh_client=client,
                 unset_env=unset_env,
@@ -1271,7 +1354,7 @@ async def start_detached_codex_ssh(
         chat_id=chat_id,
         node=node,
         spec=spec,
-        env=env,
+        env=launch_env,
         images=images,
         ssh_client=ssh_client,
         unset_env=unset_env,

@@ -1118,7 +1118,8 @@ def _claude_parse_initial(obj: Dict) -> Optional[str]:
     return None
 
 
-def _claude_spec(input_uuid: Optional[str] = None, mcp_material=None) -> "DetachBackendSpec":
+def _claude_spec(input_uuid: Optional[str] = None, mcp_material=None,
+                 kernel_version_root: Optional[str] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     spec: Optional[DetachBackendSpec] = None
@@ -1161,6 +1162,7 @@ def _claude_spec(input_uuid: Optional[str] = None, mcp_material=None) -> "Detach
         cleanup=cleanup,
         parse_initial=_claude_parse_initial,
         upload_images=False,
+        kernel_version_root=kernel_version_root,
     )
     return spec
 
@@ -1177,6 +1179,7 @@ async def start_detached_ssh(
     input_uuid: Optional[str] = None,
     mcp_material=None,
     unset_env: Optional[List[str]] = None,
+    kernel_version_root: Optional[str] = None,
 ) -> Optional[str]:
     """Start `claude -p` in a detached tmux session on remote host.
 
@@ -1196,7 +1199,8 @@ async def start_detached_ssh(
         cwd=cwd,
         chat_id=chat_id,
         node=node,
-        spec=_claude_spec(input_uuid, mcp_material),
+        spec=_claude_spec(input_uuid, mcp_material,
+                          kernel_version_root=kernel_version_root),
         env=env,
         images=images,
         ssh_client=ssh_client,

@@ -501,7 +501,8 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
               bundle: Optional[dsh_overrides.DshOverrides] = None,
               image_input: bool = False,
               context_window: Optional[int] = None,
-              started_at: Optional[int] = None) -> "DetachBackendSpec":
+              started_at: Optional[int] = None,
+              kernel_version_root: Optional[str] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     def setup(client, chat_id, prompt, images):
@@ -535,6 +536,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         parse_initial=_dsh_parse_initial,
         setup=setup,
         upload_images=True,
+        kernel_version_root=kernel_version_root,
     )
 
 
@@ -555,6 +557,7 @@ async def start_detached_dsh_ssh(
     image_input: bool = False,
     context_window: Optional[int] = None,
     started_at: Optional[int] = None,
+    kernel_version_root: Optional[str] = None,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
@@ -577,7 +580,8 @@ async def start_detached_dsh_ssh(
         chat_id=chat_id,
         node=node,
         spec=_dsh_spec(model, effort, openrouter, bundle, image_input,
-                       context_window, started_at),
+                       context_window, started_at,
+                       kernel_version_root=kernel_version_root),
         env=env,
         images=images,
         ssh_client=ssh_client,

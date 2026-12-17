@@ -2026,6 +2026,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             resume_thread_id=params.get("thread_id") if params.get("resume") else None,
             input_uuid=launch_uuid,
             exam_isolation=bool(params.get("exam_isolation")),
+            agents_view=_agents_view_root(),
+            kernel_version_root=_agents_root(),
         )
     elif effective_backend == "pi":
         from agent.pi_cli import start_detached_pi_ssh
@@ -2054,6 +2056,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             image_input=bool(params.get("patch_image_input")),
             context_window=params.get("patch_context_window"),
             started_at=params.get("patch_started_at"),
+            kernel_version_root=_agents_root(),
         )
     else:
         from agent.claude_code import start_detached_ssh
@@ -2071,6 +2074,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                 input_uuid=launch_uuid,
                 mcp_material=mcp_material,
                 unset_env=params.get("unset_env"),
+                kernel_version_root=_agents_root(),
             )
         except Exception:
             mcp_launch.end(mcp_material)

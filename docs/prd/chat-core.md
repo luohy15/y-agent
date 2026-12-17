@@ -491,6 +491,10 @@ mode (`-i`) serves a human at a terminal.
     holds while the call is pending, after it completes, and after reload;
     empty arguments show no header summary and `(no arguments)` as Input.
     Bash, file, search, todo, and skill tools keep their existing views.
+62. As a chat owner, I want fresh and resumed launches on the dsh, claude_code
+    and codex backends to carry the node's validated kernel version and the
+    same composed global instructions (user zone plus kernel), so that Codex
+    loads the global `AGENTS.md` deployment rules like the other backends.
 
 ## Implementation Decisions
 
@@ -694,6 +698,26 @@ mode (`-i`) serves a human at a terminal.
   a clear launch error rather than falling through, so a chat still carrying a
   removed backend's session id can never launch `claude -p -r` against an
   unresumable handle.
+- **Global instructions and kernel version on launch (todo 4851).** Codex
+  starts from `$CODEX_HOME/AGENTS.md` with `--ignore-user-config` kept: the
+  app-server harness's staged private home links `AGENTS.md` to the combined
+  view's `AGENTS.md` (`<view>/AGENTS.md`), and the exec fallback, when the chat
+  has no explicit `CODEX_HOME` and is not exam-isolated, stages a private
+  `/tmp/cc-<chat_id>.codex-home` whose `sessions` links
+  `$HOME/.codex/sessions` and whose `AGENTS.md` links `<view>/AGENTS.md`,
+  exports `CODEX_HOME` for the launch, and removes the private home on wrapper
+  exit. An explicit `CODEX_HOME` (benchmark/exam isolation) keeps its existing
+  staging and receives no injection; a failed `AGENTS.md` link or exec staging
+  logs a warning and the launch continues. The dsh, claude_code and codex
+  launch specs carry the worker's kernel root, and the shared detached launch
+  reads the node's `VERSION` and `CHANGELOG.md` over SFTP once before staging,
+  validates them with the publisher's `read_version` / `validate_changelog`,
+  and prepends `[y-agent] Kernel version: <version>` to the fresh or resumed
+  prompt ahead of the language directive and skill preamble; Codex app-server's
+  `after_initial` `turn/start` reuses that same prompt. A missing, malformed or
+  mismatched pair omits the line after a warning instead of injecting a wrong
+  value. The version is never a repository or `AGENTS.md` constant; pi and agy
+  launches are unchanged.
 - **A dead stdout reader ends the turn instead of hanging** (todo 4451): the
   Claude Code launch wrapper pipes the CLI through a `grep` that drops
   thinking-token lines into `/tmp/cc-<chat>.stdout`. If that reader exits while

@@ -558,9 +558,26 @@ resolves a separate combined view root (`_agents_view_root()`, default
 Fresh Codex/pi/agy skill preambles name the absolute
 `<view>/skills/<name>/SKILL.md` (never `~`), and dsh sets `DSH_AGENTS_HOME` to
 that same view root so its native discovery reads the composed `AGENTS.md` and
-both zones' skills. Claude Code reads the `~/.claude` links. The CLI `--skill`
-preflight accepts the union of the view, kernel, and user-zone skill
-directories, so personal skills are valid and unknown names are rejected.
+both zones' skills. Claude Code reads the `~/.claude` links. Codex reads the
+same composed global instructions through `$CODEX_HOME/AGENTS.md`: the
+app-server harness's staged private home links `<home>/AGENTS.md` to
+`<view>/AGENTS.md`, and the exec fallback, when the chat did not set an
+explicit `CODEX_HOME` and is not exam-isolated, stages a private
+`/tmp/cc-<chat_id>.codex-home` whose `sessions` links `$HOME/.codex/sessions`
+and whose `AGENTS.md` links `<view>/AGENTS.md`, exporting `CODEX_HOME` for the
+launch and removing that private home on wrapper exit. Explicit `CODEX_HOME`
+(benchmark/exam isolation) and `--ignore-user-config` are unchanged; a failed
+`AGENTS.md` link or exec staging logs a warning and the launch continues. The
+dsh, claude_code and codex launches also read the node's `<agents_root>/VERSION`
+and `CHANGELOG.md` (SFTP, validated with the publisher's `read_version` /
+`validate_changelog`) and prepend `[y-agent] Kernel version: <version>` to the
+fresh or resumed launch prompt before the language directive and skill
+preamble; a missing, malformed or mismatched pair logs a warning and omits the
+line. The version is never stored in `AGENTS.md`, repository docs or code:
+runtime always reads and validates it on the node. pi and agy are unchanged.
+The CLI `--skill` preflight accepts the union of the view, kernel, and
+user-zone skill directories, so personal skills are valid and unknown names
+are rejected.
 
 **Manager conversation.** Each admitted account, not just the maintainer, has
 one manager role: its own root conversation, pinned in the web UI and the DM

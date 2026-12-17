@@ -403,6 +403,10 @@ class DetachBackendSpec:
     # Free bytes the launch requires under the node's run dir after the GC.
     # A backend that stages its own runtime raises it (codex app-server).
     free_space_floor_bytes: int = DISK_FLOOR_BYTES
+    # Node kernel root (`agents/VERSION` + `CHANGELOG.md`). dsh, claude_code
+    # and codex set it so the launch prompt carries the validated kernel
+    # version; other backends leave it None (todo 4851).
+    kernel_version_root: Optional[str] = None
 
 
 def _upload_images(client, chat_id: str, images: Optional[List[str]]) -> Optional[List[str]]:
@@ -614,6 +618,19 @@ async def _start_detached_tmux(
         stdout_file = f"/tmp/cc-{chat_id}.stdout"
         stderr_file = f"/tmp/cc-{chat_id}.stderr"
         exit_file = f"/tmp/cc-{chat_id}.exit"
+
+        # Read the node's validated kernel version once before taking the chat
+        # lock, then prefix the launch prompt before setup and exec building
+        # (todo 4851). The same prompt reaches app-server's after_initial
+        # turn/start.
+        if spec.kernel_version_root:
+            from agent.kernel_version import kernel_version_prefix, read_kernel_version
+
+            prefix = kernel_version_prefix(
+                read_kernel_version(client, spec.kernel_version_root)
+            )
+            if prefix:
+                prompt = f"{prefix}\n\n{prompt}"
 
         # Everything that touches this chat's shared paths runs only after the
         # lock is confirmed: the host-wide reaper, the stale-session teardown,
