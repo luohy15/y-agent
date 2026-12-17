@@ -390,7 +390,9 @@ entity + controller + service + CLI slices, and most have a web panel.
   conventional `common` (vendored at publish). Rollback/activate change code only;
   delete removes deployed metadata/bytes, not source/tables. No worker half:
   deterministic work is `routine` `vm_command`; judgment stays chat dispatch.
-  Backend host contract (`agent.module_host`) is **v49** (v49 adds owner-bound
+  Backend host contract (`agent.module_host`) is **v50** (v50 adds owner-bound
+  `voice_put_speech` / `voice_get_speech` for single speech objects, todo 4857;
+  v49 adds owner-bound
   `english_vocab_capture`, todo 4833; v48 adds redundant note-todo relation handling,
   todo 4792; v47 returns the assembled WAV `data` from a fresh
   `voice_finalize_parts`, todo 4700; v46 makes `chat_list`

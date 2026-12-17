@@ -272,6 +272,12 @@ normalization, filtering, soft-ignore blocking, and per-source context.
 `dry_run=True` classifies the candidate without writing. Apply
 `migration/4833_english_word_capture.sql` before deploying this host; the
 English module raises its floor to 49 when it calls this capability.
+Todo 4857 bumps 49 to 50: owner-bound `voice_put_speech` / `voice_get_speech`
+store and read one immutable speech object (up to 16 MB, `audio/mpeg` or
+`audio/wav`) under the caller's own `voice/{public}/{speech_id}/original` key,
+reusing the voice store's version pinning, tenant sealing and prefix deletion.
+Deploy this host before publishing the Voice module that declares
+`min_backend_version: 50`.
 """
 
 from __future__ import annotations
@@ -290,7 +296,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 49
+BACKEND_CONTRACT_VERSION = 50
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -1901,6 +1907,24 @@ def voice_delete_objects(user_id: int, take_id: str) -> dict[str, Any]:
     from storage.service import voice_store
 
     return voice_store.delete_all_versions(user_id, take_id)
+
+
+def voice_put_speech(
+    user_id: int, speech_id: str, *, data: bytes, content_type: str,
+) -> dict[str, Any]:
+    """Store one immutable speech object (16 MB maximum); identical retries do not write."""
+    _require_tag_owner(user_id)
+    from storage.service import voice_store
+
+    return voice_store.put_speech(user_id, speech_id, data=data, content_type=content_type)
+
+
+def voice_get_speech(user_id: int, speech_id: str, *, version_id: str) -> bytes:
+    """Read bytes from the exact version pinned by the module's speech row."""
+    _require_tag_owner(user_id)
+    from storage.service import voice_store
+
+    return voice_store.get_speech(user_id, speech_id, version_id=version_id)
 
 
 def _require_json_caller(user_id: int) -> Optional[int]:

@@ -15,7 +15,9 @@ VOICE_MAX_BYTES = 4_000_000
 VOICE_MAX_DURATION_MS = 120_000
 VOICE_MAX_PART_BYTES = 1_000_000
 VOICE_MAX_PARTS = 300
+VOICE_SPEECH_MAX_BYTES = 16_000_000
 _AUDIO_FORMATS = {"wav": "audio/wav", "pcm": "application/octet-stream"}
+_SPEECH_CONTENT_TYPES = {"audio/mpeg", "audio/wav"}
 _WAV_HEADER_BYTES = 44
 _BUCKET_AUDIT_TTL = 60
 _bucket_audits: dict[str, float] = {}
@@ -499,6 +501,100 @@ def get_object(user_id: int, take_id: str, *, version_id: str, client=None) -> b
     opened = _open_voice(user_id, take_id, data, sealed=sealed)
     if len(opened) > VOICE_MAX_BYTES:
         raise VoiceStoreError("The stored voice object exceeds the byte limit.", "unavailable")
+    return opened
+
+
+def _speech_result(speech_id: str, head) -> dict[str, Any]:
+    meta = head.get("Metadata", {})
+    try:
+        _validate_version(head.get("VersionId"))
+        content_type = meta["content_type"]
+        if content_type not in _SPEECH_CONTENT_TYPES:
+            raise ValueError()
+        size = int(meta["byte_count"])
+        digest = meta["sha256"]
+        stored_size = int(meta["stored_byte_count"]) if meta.get("yenc") == "1" else size
+        if meta.get("yenc") not in (None, "1") or not 1 <= stored_size <= VOICE_SPEECH_MAX_BYTES * 2 + 4096:
+            raise ValueError()
+        if not 1 <= size <= VOICE_SPEECH_MAX_BYTES or stored_size != head["ContentLength"]:
+            raise ValueError()
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError, VoiceStoreError) as exc:
+        raise VoiceStoreError("Stored speech metadata is invalid.", "unavailable") from exc
+    return {"id": speech_id, "version_id": head["VersionId"], "byte_count": size,
+            "sha256": digest, "content_type": content_type}
+
+
+def put_speech(
+    user_id: int, speech_id: str, *, data: bytes, content_type: str, client=None,
+) -> dict[str, Any]:
+    """Store one immutable speech object, or acknowledge an identical retry."""
+    prefix = _object_prefix(user_id, speech_id)
+    if not isinstance(content_type, str) or content_type not in _SPEECH_CONTENT_TYPES:
+        raise VoiceStoreError("The speech content type is unsupported.")
+    if not isinstance(data, bytes) or not 1 <= len(data) <= VOICE_SPEECH_MAX_BYTES:
+        raise VoiceStoreError("The speech must contain 1 to 16,000,000 bytes.")
+    s3, bucket = _store(client)
+    digest = hashlib.sha256(data)
+    metadata = {"sha256": digest.hexdigest(), "byte_count": str(len(data)), "content_type": content_type}
+    key = prefix + "original"
+    existing = _head(s3, bucket, key)
+    if existing is None:
+        stored, extra = _seal_voice(user_id, speech_id, data)
+        metadata = {**metadata, **extra}
+        try:
+            written = s3.put_object(
+                Bucket=bucket, Key=key, Body=stored, IfNoneMatch="*",
+                ContentType=content_type, CacheControl="no-store",
+                ChecksumSHA256=base64.b64encode(hashlib.sha256(stored).digest()).decode("ascii"),
+                Metadata=metadata,
+            )
+            return _speech_result(speech_id, {**written, "Metadata": metadata, "ContentLength": len(stored)})
+        except Exception as exc:
+            if _error_code(exc) not in {"PreconditionFailed", "412", "ConditionalRequestConflict", "409"}:
+                raise
+            existing = _head(s3, bucket, key)
+            if existing is None:
+                raise VoiceStoreError("The speech changed concurrently; retry it.", "conflict") from exc
+    result = _speech_result(speech_id, existing)
+    if (result["sha256"] != digest.hexdigest() or result["byte_count"] != len(data)
+            or result["content_type"] != content_type):
+        raise VoiceStoreError("The speech already contains different bytes.", "conflict")
+    return result
+
+
+def get_speech(user_id: int, speech_id: str, *, version_id: str, client=None) -> bytes:
+    """Read only the module's pinned speech version, never the current object implicitly."""
+    prefix = _object_prefix(user_id, speech_id)
+    _validate_version(version_id)
+    s3, bucket = _store(client)
+    try:
+        result = s3.get_object(Bucket=bucket, Key=prefix + "original", VersionId=version_id)
+    except Exception as exc:
+        if _error_code(exc) in {"404", "NoSuchKey", "NoSuchVersion", "NotFound"}:
+            raise VoiceStoreError("The speech object was not found.", "not_found") from exc
+        raise
+    expected = _speech_result(speech_id, result)
+    body = result["Body"]
+    meta = result.get("Metadata") or {}
+    sealed = meta.get("yenc") == "1"
+    try:
+        stored_limit = int(meta["stored_byte_count"]) if sealed else VOICE_SPEECH_MAX_BYTES
+        if meta.get("yenc") not in (None, "1") or not 1 <= stored_limit <= VOICE_SPEECH_MAX_BYTES * 2 + 4096:
+            raise ValueError()
+    except (KeyError, TypeError, ValueError) as exc:
+        body.close()
+        raise VoiceStoreError("Stored speech metadata is invalid.", "unavailable") from exc
+    try:
+        data = body.read(stored_limit + 1)
+    finally:
+        body.close()
+    if len(data) > stored_limit:
+        raise VoiceStoreError("The stored speech object exceeds the byte limit.", "unavailable")
+    opened = _open_voice(user_id, speech_id, data, sealed=sealed)
+    if len(opened) != expected["byte_count"] or hashlib.sha256(opened).hexdigest() != expected["sha256"]:
+        raise VoiceStoreError("Stored speech bytes do not match metadata.", "unavailable")
     return opened
 
 
