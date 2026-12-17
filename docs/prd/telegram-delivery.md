@@ -164,7 +164,7 @@ best-effort drop.
   50 and its Telegram-adjacent-subsystem note) to say manager-only DM once
   that file is clear to edit.
 - Migrating the external routine-skill callers
-  (`.agents/skills/{daily-scan,weekly-review,org-review,
+  (`.agents-user/skills/{daily-scan,weekly-review,org-review,
   openrouter-credit-check,news-ingest-monitor}/`) off `--topic` /
   `notify_topic` — those live outside this repository and are delivered as
   todo 3468 sub-task 6 by a separate session.

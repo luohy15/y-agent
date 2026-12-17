@@ -61,8 +61,9 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
   anchor. Other rows run Claude Code through Paramiko `direct-tcpip`, with tmux,
   stdin, stdout and the exit file on the node, through the same chat interface.
   `vm_name` stores `[ssh:]user@host:port`; an empty node `api_token` inherits the
-  anchor key. `platform` derives binaries/PATH, `namespace` is the publish scope
-  (NULL means `default`; not isolation), and `enabled` gates admission/launch.
+  anchor key. `platform` derives binaries/PATH, `enabled` gates admission/launch,
+  and `namespace` is a retired legacy display label kept nullable for existing
+  rows and old clients; it no longer selects published files or isolates a node.
   Stop/monitor can resolve disabled rows. Unknown or unusable nodes fail closed, with no default or Mac
   environment fallback. Generic file/git/terminal commands remain default-only;
   non-default rows are chat-only and excluded from their picker. Jump nodes have
@@ -74,6 +75,14 @@ Other top-level dirs: `scripts/` (deploy, DNS, IAM), `template.yaml` / `samconfi
   ineligible bots re-pool (contract v32).
   See
   `docs/prd/multi-machine-execution.md`.
+
+- **Agents kernel and dual-zone view (todo 4836)**: the maintainer publishes one
+  versioned kernel tree (`global-instructions.md`, `references/`, `skills/`,
+  `bin/`, date `VERSION`, English `CHANGELOG.md`, `KERNEL.sha256`) to
+  `~/.agents/`; each node keeps its own `~/.agents-user/` user zone, and
+  `compose-zones` builds the combined `$HOME/.agents-view/` entrypoint and
+  skills. Namespace selection and the `namespace` module are retired. See
+  `docs/prd/module-system.md`.
 
 - **Idle-stop (todo 4407)**: the scheduled worker groups SSH endpoints across
   owners. `vm_config.last_active_at` is runtime activity, not the `last_up`
@@ -913,19 +922,39 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   `chat.handoff_dispatch_at` keeps it to one per chat.
 - **Tools** — `agent/tools/` holds shims for `bash`, `file_read/write/edit`, `local_exec`,
   `ssh_exec`. These are surfaced to Claude Code as JSON tool descriptors.
-- **Skills** — each skill is a directory with `SKILL.md` under the canonical agents
-  root `Y_AGENTS_ROOT`, which is the workspace's `$Y_AGENT_WORKSPACE/.agents`
-  (`~/.agents` is only an alias). The worker resolves that root once per launch:
-  a fresh skill preamble names the absolute `<agents root>/skills/<name>/SKILL.md`
-  (never `~`) and dsh sets `DSH_AGENTS_HOME` to the same root, so Linux host and
-  Mac nodes load the same path. Host `agent/agents_publish.py` and built-in `y skills publish|check`
-  deliver the EC2 tree with the existing tar/manifest receiver format (todo 4240).
-  `publish` defaults to dry-run and node `mac`; explicit nodes use SSH-config aliases
-  and scope from `/api/vm-config/list`. Only selected namespaces are built/uploaded.
-  Work rules come from `/api/module/namespace/rules`, fail closed, and normalize
-  skill names to directory prefixes. Personal needs no module. Dry-run performs
-  read-only API calls but no upload/SSH/target writes. Rule CRUD belongs to the
-  namespace module; scope is a delivery filter, not a runtime sandbox.
+- **Skills** — the agent configuration has two zones: the kernel at the canonical
+  agents root `Y_AGENTS_ROOT` (the workspace's `$Y_AGENT_WORKSPACE/.agents`,
+  `~/.agents` is only an alias) and the user zone at `~/.agents-user`. Each skill
+  is a directory with `SKILL.md`; the kernel also carries `global-instructions.md`,
+  `references/`, `bin/`, a date `VERSION` (`YYYY.MM.DD`, same-day reissue
+  `YYYY.MM.DD.N`), an English `CHANGELOG.md` whose latest heading matches
+  `VERSION`, and a `KERNEL.sha256` manifest. The worker resolves `Y_AGENTS_ROOT`
+  once per launch as the kernel reference root and a separate combined view root
+  `_agents_view_root()` (default `/home/roy/.agents-view`, overridable with
+  `Y_AGENTS_VIEW` or `AGENTS_VIEW`). `compose-zones` builds that view: `AGENTS.md`
+  is the user-zone `global-instructions.md` first, then the overlay marker, then
+  the kernel entrypoint verbatim (user rules take precedence; with no user file
+  it is the kernel entrypoint), and `skills/` links both zones' skills with
+  kernel names reserved. It also points `~/.claude/CLAUDE.md` and
+  `~/.claude/skills` at the view. A fresh skill preamble names the absolute
+  `<view>/skills/<name>/SKILL.md` (never `~`) for Codex/pi/agy, and dsh sets
+  `DSH_AGENTS_HOME` to that same view root so Linux host and Mac nodes load the
+  same path; Claude Code reads the `~/.claude` links. The CLI `--skill` preflight
+  accepts the union of the view, kernel, and user-zone skill directories.
+  `check-zones` verifies the installed kernel against `KERNEL.sha256`, the
+  composed entry, view ownership/mode, and both zones' skill links, printing
+  `version=`, `source_digest=`, and `changelog=`. Host `agent/agents_publish.py`
+  and built-in `y skills check|export|publish` validate that kernel tree
+  (entrypoint, version/changelog match, leak scan from `--denylist` defaulting to
+  `~/.agents-user/private-denylist.txt`, reference closure, no symlinks/caches)
+  and publish it as one archive under `s3:luohy15/.agents-archive/kernel/` to
+  every selected target (`--node`, `--host`, or `--local-target`; default
+  dry-run and node `mac`). `--namespace` and `--full-tree` are retired and fail
+  with a migration error. Install swaps only `~/.agents`, preserves
+  `~/.agents-user`, refuses a same-version different-digest tree, and prints
+  `old_version -> new_version` with changed files. The former namespace
+  selection rules, `/api/module/namespace/rules`, and the namespace module are
+  retired; see `docs/prd/module-system.md`.
 
 ## Key Files
 
@@ -1007,8 +1036,9 @@ exceptions noted):
   a version also carries its own `dispatch_scope` and `ui_surfaces` (legacy inert `ui_public` column retained), so
   exposure and claimed host slots roll back with the code)
 - **Configuration**: `bot_config`, `bot_route_state`, `vm_config` (execution-node
-  registry with `platform`, `namespace`, `enabled`; legacy physical column
-  `vm_config.finance_config` is intentionally retained for a later contract).
+  registry with `platform`, `enabled`, and the retired legacy display column
+  `namespace`; legacy physical column `vm_config.finance_config` is intentionally
+  retained for a later contract).
   `bot_config` and `bot_route_state` are runtime kernel tables on the worker
   dispatch path; bot *management* is module-owned (see `code/y-module/bot/README.md`).
 - **Email**: `email`, `email_account`

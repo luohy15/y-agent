@@ -511,38 +511,56 @@ revised set. There is no separate host allowlist.
 ### Tenant skill set for an admitted node
 
 An admitted node has two zones: the maintainer publishes the **kernel** to
-`~/.agents/`; the tenant edits the **user zone** at `~/.agents-user/`.
-Catalog access grants neither namespace administration nor kernel edit rights.
+`~/.agents/`; the runtime user owns the **user zone** at `~/.agents-user/`.
+Catalog access grants no kernel edit rights; namespace selection is retired
+(todo 4836).
 
-**Kernel selection.** The `tenant-public` parent selects the former `public`
-skill and reference set from y-history, plus the kernel tools:
-
-- Skills: `artifact`, `chat`, `convert`, `dev`, `entity`, `git`, `hr`, `leader`,
-  `learning`, `manager`, `note`, `people`, `prd`, `research`, `site`, `test`.
-- Instructions: `global-instructions.md` and
-  `references/{dispatch,engineering,long-running,publication,todo,work-states}.md`.
-- Tools: `bin/compose-zones` and `bin/check-zones`.
-
-Only the child, `tenant-base`, is `node_deliverable`. It adds no selection
-rules: `private/approved-roots.tsv` binds the `tenant` overlay to that scope,
-and `private/tenant-allowlist.txt` admits only `tenant/global-instructions.md`.
-That maintainer-owned overlay supplies the installed `global-instructions.md`.
-The maintainer edits kernel sources in y-history and publishes upgrades. The
-overlay separately permits the admin account `luohycs@gmail.com` to edit the
-installed kernel. This exception does not grant publish rights: `check-zones`
-reports an in-place edit as drift until the maintainer republishes. For an
-admitted non-admin, even `hr` edits only the user zone.
+**Kernel tree.** The kernel is one self-contained tree: `global-instructions.md`,
+`references/`, `skills/`, `bin/`, a date `VERSION` (`YYYY.MM.DD`; same-day
+reissue `YYYY.MM.DD.N`), an English `CHANGELOG.md` whose first `##` heading
+carries the same version, and a `KERNEL.sha256` manifest. The maintainer edits
+kernel sources in y-history and publishes upgrades. `y skills check` validates
+the tree (entrypoint, version/changelog match, leak scan from `--denylist`
+defaulting to `~/.agents-user/private-denylist.txt`, reference closure, no
+symlinks or cache files) and `y skills publish` builds the deterministic
+archive. Publish is dry-run by default and defaults to node `mac`; `--node`,
+`--host`, or `--local-target` selects the delivery, and `--run` uploads the
+single kernel archive under `s3:luohy15/.agents-archive/kernel/` and installs it
+on every selected target. `--namespace` and `--full-tree` are retired and fail
+with a migration error. There is no per-node selection: every target receives
+the same kernel tree. Install swaps only `~/.agents/`, preserves `~/.agents-user/`,
+refuses a same-version tree with a different digest (bump `VERSION`), is a no-op
+for an identical tree, and prints `old_version -> new_version` with the changed
+files. The former `namespace` module, its `/api/module/namespace/*` routes and
+selection rules are retired; `migration/4836_drop_namespace.sql` drops the
+`namespace_scope` and `namespace_rule` tables by hand. `vm_config.namespace`
+remains a nullable legacy display label only.
 
 **User zone and composition.** The runtime user owns `~/.agents-user/` (0700)
-and may freely edit `global-instructions.md` and `skills/<name>/` there.
-This zone is node-local, outside y-history and publish; backup is the user's
-choice. `~/.claude/CLAUDE.md` remains a symlink to the kernel entrypoint,
-which directs each new session to read `~/.agents-user/global-instructions.md`
-if present. User instructions add to kernel rules; they cannot override them.
-Run `~/.agents/bin/compose-zones` after changing the skill set. It builds the
-user-owned `~/.claude/skills/` directory with symlinks to skill directories
-from both zones. Kernel names are reserved: a user-name collision is an
-error, never a way to shadow the kernel skill.
+and may freely edit `global-instructions.md`, `references/`, `skills/<name>/`,
+`hooks/` and other node-local files there. This zone is node-local, outside
+y-history and publish; backup is the user's choice. `compose-zones` builds the
+runtime view at `$HOME/.agents-view/` (0700, user-owned): its `AGENTS.md` is the
+user-zone `global-instructions.md` first, then the marker
+`<!-- user overlay: user rules take precedence; kernel rules follow verbatim -->`,
+then the kernel entrypoint verbatim. With no user-zone entrypoint the composed
+`AGENTS.md` is the kernel entrypoint byte-for-byte. User rules take precedence
+on conflict. The view's `skills/` links skill directories from both zones;
+kernel skill names are reserved, and a user-name collision is an error, never a
+way to shadow the kernel skill. `compose-zones` also points
+`~/.claude/CLAUDE.md` at `<view>/AGENTS.md` and `~/.claude/skills` at
+`<view>/skills`. `AGENTS_KERNEL`, `AGENTS_USER`, `AGENTS_VIEW`, and
+`AGENTS_CLAUDE` override the paths for temporary drills.
+
+**Loading.** The worker keeps `Y_AGENTS_ROOT` as the kernel reference root and
+resolves a separate combined view root (`_agents_view_root()`, default
+`/home/roy/.agents-view`, overridable with `Y_AGENTS_VIEW` or `AGENTS_VIEW`).
+Fresh Codex/pi/agy skill preambles name the absolute
+`<view>/skills/<name>/SKILL.md` (never `~`), and dsh sets `DSH_AGENTS_HOME` to
+that same view root so its native discovery reads the composed `AGENTS.md` and
+both zones' skills. Claude Code reads the `~/.claude` links. The CLI `--skill`
+preflight accepts the union of the view, kernel, and user-zone skill
+directories, so personal skills are valid and unknown names are rejected.
 
 **Manager conversation.** Each admitted account, not just the maintainer, has
 one manager role: its own root conversation, pinned in the web UI and the DM
@@ -555,7 +573,7 @@ new permission is needed. A launch from a traced session can still inherit
 
 **Upgrade and drift.** Upgrades are user-requested and maintainer-executed,
 never automatic. On tenant59 (no rclone), dry-run `y skills publish --host tenant59`
-to inspect the selection. Install the resulting archive with `install_archive`
+to inspect the kernel summary. Install the resulting archive with `install_archive`
 under sudo: atomically replace only `~/.agents/`, set root ownership and modes
 0555 for directories and executables, 0444 for other files, then recompose
 as the runtime user. At install, remove the runtime user's blanket passwordless
@@ -563,40 +581,28 @@ sudo. The root-owned modes prevent ordinary kernel edits; for maintainer-run
 upgrades, a command-scoped sudoers rule permits only the kernel install/swap
 command. A tenant node has no deployment overlay file. The user zone survives
 the swap unchanged.
-`~/.agents/bin/check-zones` reports the `source_digest` from `COMPOSITION.sha256`
-as the kernel version and checks manifest hashes, ownership, modes, extra
-files, composed links and name collisions. Report drift rather than trusting
-a modified kernel; restore it from a maintainer-published archive.
+`~/.agents/bin/check-zones` verifies the installed kernel against
+`KERNEL.sha256` (hashes, modes, owner, no extra files), the `VERSION` and
+`CHANGELOG.md` match, the composed entrypoint, view ownership/mode, both zones'
+skill links and collisions, and the `~/.claude` links; it prints `version=`,
+`source_digest=`, and `changelog=`. Report drift rather than trusting a modified
+kernel; restore it from a maintainer-published archive. The tenant node's local
+version surface is `check-zones`; `y skills check` is the maintainer-side
+validation command and expects the maintainer denylist.
 
-`y skills publish --local-target` requires an explicit `--namespace`.
-`--namespace default` also requires `--full-tree`; omitting either flag is a
-usage error and does not build the unrestricted tree. Remote delivery still
-takes the namespace from the node registry. `--namespace` cannot override
-`--node` or `--host`.
-
-`--host <ssh-alias>` delivers one enabled node from the maintainer's
-registry. The alias is that node's registry name and the SSH target. The
-maintainer registry row for this node is `tenant59`: enabled,
-`ssh:ec2-user@10.2.1.152:22`, namespace `tenant-base`, with its API key
-inherited from `default`. The SSH alias `tenant59` uses `~/.ssh/id_rsa`. The
-instance launch key remains, and the inherited default key is not the proven
-publish path. The tenant user's own node is `default` and is not this row.
-An unset namespace, the `default` scope, and any scope that is not
-`node_deliverable` are refused before a build or upload. Dry-run prints the
-alias and scope and does not upload or SSH. `--run` reuses the existing
-archive upload and `install_archive` receiver. `--node` is unchanged: an empty
-stored namespace still means `default`, and the default target remains `mac`.
-When the alias cannot be used, stage the same selection with
-`--run --local-target <dir> --namespace tenant-base` (a direct tree write, not
-the archive receiver). Set `tenant59`'s `vm_config.namespace` to `tenant-base`
-before `--host` delivery. Do not install maintainer hooks.
-
-On the tenant node, `y skills check` is the host command and returns 403,
-because namespace dispatch stays maintainer-only. `y namespace` is a module
-command. While `code/y-module/namespace` is present, `y namespace rule list`
-loads that checkout in-process and does not call the API. On this node the
-checkout's database is uninitialized, so the command exits without printing
-rules and is not a 403. That local result is not access to the namespace rules.
+`--host <ssh-alias>` delivers one enabled node from the maintainer's registry.
+The alias is that node's registry name and the SSH target. The maintainer
+registry row for this node is `tenant59`: enabled,
+`ssh:ec2-user@10.2.1.152:22`, legacy namespace label `tenant-base` (display-only,
+ignored for publish), with its API key inherited from `default`. The SSH alias
+`tenant59` uses `~/.ssh/id_rsa`. The instance launch key remains, and the
+inherited default key is not the proven publish path. The tenant user's own node
+is `default` and is not this row. Dry-run prints the target and does not upload
+or SSH. `--run` reuses the existing archive upload and `install_archive`
+receiver. `--node` is unchanged: the default target remains `mac`. When the
+alias cannot be used, stage the same kernel tree with
+`--run --local-target <dir>` (a direct tree write, not the archive receiver).
+Do not install maintainer hooks.
 
 ### Per-user activity-bar pins
 

@@ -54,19 +54,20 @@ anchor wake. A failed probe never authorizes hibernation.
    for the actual memory size. Verify `/swap` is active after boot and the
    runtime Ed25519 identity can log in. As maintainer set both `--ec2-instance-id` and
    `--ec2-region` on EC2 jump nodes. Read the existing row first: `node add`
-   also writes platform, namespace and work directory. For the current tenant59
+   also writes platform and work directory. For the current tenant59
    registration, check the values before and after enrollment:
 
    ```sh
    y node show tenant59
    y node add tenant59 --host 10.2.1.152 --port 22 --user ec2-user \
-     --platform linux --namespace tenant-base --work-dir /home/ec2-user \
+     --platform linux --work-dir /home/ec2-user \
      --ec2-instance-id i-07540a3a6724eacac --ec2-region us-east-1
    y node show tenant59
    ```
 
-   If the existing SSH address, platform, namespace or work directory differs,
-   use its current values instead. Only the two EC2 fields should change.
+   If the existing SSH address, platform or work directory differs, use its
+   current values instead. Omitting `--namespace` preserves the stored legacy
+   namespace label. Only the two EC2 fields should change.
 3. Invoke `idle_stop_nodes` with `"dry_run":true` and inspect decisions.
    No stop or wake is issued in dry run. Retire the node-local timer and cron
    entry before the sweep runs. `IdleStopNodesEnabled` defaults to `ENABLED`,

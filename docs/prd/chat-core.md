@@ -323,18 +323,21 @@ mode (`-i`) serves a human at a terminal.
      CLI-local and does not change the backend's own empty-pool tier
      fallback.
 36b. As a dispatcher, I want an explicit `--skill` value checked against the
-     locally installed skills (immediate child directories of
-     `~/.agents/skills` that contain a `SKILL.md`) before image staging or
-     any network call, so that a misspelled skill name fails at my terminal
-     instead of silently producing a session with no skill loaded on the
-     receiving end (todo 3597 / A5). This is a caller-local preflight, not
-     proof of remote capability: it does not validate an omitted skill,
-     role-inferred skill selection, project/plugin skills, or an
+     locally installed skills (immediate child directories containing a
+     `SKILL.md` under the combined view `~/.agents-view/skills`, the kernel
+     `~/.agents/skills`, and the user zone `~/.agents-user/skills`) before image
+     staging or any network call, so that a misspelled skill name fails at my
+     terminal instead of silently producing a session with no skill loaded on
+     the receiving end (todo 3597 / A5, todo 4836). This is a caller-local
+     preflight, not proof of remote capability: it does not validate an omitted
+     skill, role-inferred skill selection, project/plugin skills, or an
      unsynchronized remote installation. Model-visible skill paths use the
-     absolute canonical agents root `Y_AGENTS_ROOT` (the workspace's
-     `$Y_AGENT_WORKSPACE/.agents`), never `~`: the worker injects that absolute
-     `<agents root>/skills/<name>/SKILL.md` into every fresh skill preamble and
-     dsh sets `DSH_AGENTS_HOME` to the same root (todo 4820).
+     absolute combined view root (`_agents_view_root()`, default
+     `/home/roy/.agents-view`, overridable with `Y_AGENTS_VIEW` or
+     `AGENTS_VIEW`), never `~`: the worker injects that absolute
+     `<view>/skills/<name>/SKILL.md` into every fresh skill preamble and dsh
+     sets `DSH_AGENTS_HOME` to the same view root (todo 4836). `Y_AGENTS_ROOT`
+     remains the kernel reference root.
 
 36c. A dispatcher may repeat `y chat --new -m ... --env KEY=VALUE` to set
      per-chat launch environment variables, including `CODEX_HOME` and package
@@ -604,22 +607,25 @@ mode (`-i`) serves a human at a terminal.
   the backend's own empty-pool fallback to `tier2` for an unmatched tier is
   unchanged, and choosing which tier to use is out of scope (a B-class,
   judgment-shaped classifier per `pages/audit-3595-closed-choice-decisions.md`).
-  An explicit `--skill` is checked against the immediate child directories of
-  `Path.home() / '.agents' / 'skills'` that contain a `SKILL.md`, resolved
+  An explicit `--skill` is checked against the immediate child directories
+  containing a `SKILL.md` under the combined view `~/.agents-view/skills`, the
+  kernel `~/.agents/skills`, and the user zone `~/.agents-user/skills`, resolved
   fresh on every invocation (not frozen at CLI import), before image staging
   or any network call; an unknown/empty name or an unreadable inventory root
-  raises `click.BadParameter` naming the option, the resolved root, and (when
+  raises `click.BadParameter` naming the option, the resolved roots, and (when
   available) the installed names. This repo carries no server-side or
   Python skill-discovery helper, so the CLI owns a small local directory
   scan rather than calling into one. It is a caller-local preflight, not
   proof that the receiving process can actually load the skill: an omitted
   `--skill`, role-inferred skill selection, project/plugin skills, and an
   unsynchronized remote installation remain unverified. The worker's
-  model-visible skill root is separate and canonical (todo 4820): a fresh skill
-  preamble names the absolute `<agents root>/skills/<name>/SKILL.md` under
-  `Y_AGENTS_ROOT` (the workspace's `$Y_AGENT_WORKSPACE/.agents`, never `~`),
-  and dsh's `DSH_AGENTS_HOME` is set to that same root so its native skill
-  discovery and the preamble agree on Linux and Mac nodes.
+  model-visible skill root is separate and canonical (todo 4836): a fresh skill
+  preamble names the absolute `<view>/skills/<name>/SKILL.md` under the combined
+  view root (`_agents_view_root()`, default `/home/roy/.agents-view`, overridable
+  with `Y_AGENTS_VIEW` or `AGENTS_VIEW`, never `~`), and dsh's
+  `DSH_AGENTS_HOME` is set to that same view root so its native skill discovery
+  and the preamble agree on Linux and Mac nodes. `Y_AGENTS_ROOT` remains the
+  kernel reference root.
 - **Trace/role dispatch env precedence, confined to the `-m` dispatch path
   (todo 3597 / A1).** `--trace-id`, `--from-role`, and the pre-existing
   `--from-chat-id` all resolve as nonempty explicit flag > nonempty
