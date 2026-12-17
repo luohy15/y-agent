@@ -69,8 +69,8 @@ def node_show(name):
 @click.option('--platform', type=click.Choice(['linux', 'darwin']), default='linux', show_default=True,
               help='Derives binaries and PATH on the node.')
 @click.option('--namespace', type=str, default=None,
-              help='Namespace token. Omit, empty, or default to store the default namespace. '
-                   'personal and work are rejected. Not runtime isolation.')
+              help='Retired legacy display label (deprecated). Accepted for old clients; '
+                   'omit to keep the stored value. It no longer selects published files.')
 @click.option('--key-file', type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help='Private key for this node. Omit to inherit the default node key.')
 @click.option('--inherit-key', is_flag=True, help='Explicitly inherit the default node key.')
@@ -94,9 +94,11 @@ def node_add(name, host, user, port, platform, namespace, key_file, inherit_key,
         'name': name,
         'vm_name': f'ssh:{user}@{host}:{port}',
         'platform': platform,
-        'namespace': None if namespace in (None, '', 'default') else namespace,
         'work_dir': work_dir,
     }
+    if namespace is not None:
+        click.echo('Deprecation: --namespace is retired and no longer selects published files.', err=True)
+        payload['namespace'] = None if namespace in ('', 'default') else namespace
     if auth_mode:
         payload['auth_mode'] = auth_mode
     if ec2_instance_id is not None:

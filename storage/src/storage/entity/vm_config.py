@@ -16,10 +16,11 @@ class VmConfigEntity(Base, BaseEntity):
     ec2_region = Column(String, nullable=False, default="")
     last_up = Column(Integer, nullable=True)
     last_active_at = Column(Integer, nullable=True)
-    # Execution-node metadata (todo 4204). A NULL platform means linux. A NULL
-    # namespace is the default namespace (`default` is accepted on input and
-    # stored NULL). Every row is a node in the registry; `default` is the
-    # orchestrator and the SSH jump anchor.
+    # Execution-node metadata (todo 4204). A NULL platform means linux. Every
+    # row is a node in the registry; `default` is the orchestrator and the SSH
+    # jump anchor. `namespace` is a retired legacy display label kept nullable
+    # for existing rows and old clients; it no longer selects published files
+    # (todo 4836).
     platform = Column(String, nullable=True)
     namespace = Column(String, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=text("true"), default=True)

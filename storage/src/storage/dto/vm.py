@@ -12,7 +12,7 @@ class VmConfig:
     ec2_region: str = ""
     last_up: Optional[int] = None  # unix timestamp
     platform: Optional[str] = None  # NULL means linux
-    namespace: Optional[str] = None  # NULL means the default namespace
+    namespace: Optional[str] = None  # retired legacy label; display-only compatibility
     enabled: bool = True
     auth_mode: Optional[str] = None  # NULL means relay
     last_active_at: Optional[int] = None

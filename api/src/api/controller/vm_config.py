@@ -22,6 +22,7 @@ class VmConfigRequest(BaseModel):
     ec2_instance_id: str = ""
     ec2_region: str = ""
     platform: Optional[str] = None
+    # Retired legacy display label (todo 4836); accepted for old clients.
     namespace: Optional[str] = None
     enabled: Optional[bool] = None
     # None means omitted: keep the stored mode. A new row defaults to relay.
@@ -38,6 +39,7 @@ def _node_dict(config: VmConfig) -> dict:
         "vm_name": config.vm_name,
         "work_dir": config.work_dir,
         "platform": config.platform,
+        # Retired display-only label; kept in the payload for old clients.
         "namespace": config.namespace,
         "enabled": config.enabled,
         # NULL is relay. The response always names the mode the next launch uses.
@@ -86,6 +88,8 @@ async def set_vm_config(req: VmConfigRequest, request: Request):
             config.api_token = existing.api_token if existing else ""
         if "idle_guard" not in req.model_fields_set:
             config.idle_guard = existing.idle_guard if existing else None
+        if "namespace" not in req.model_fields_set:
+            config.namespace = existing.namespace if existing else None
         try:
             vm_service.preserve_ec2(config, existing, req.model_fields_set)
             vm_service.assign_auth_mode(config, existing, provided=req.auth_mode is not None)
@@ -105,6 +109,7 @@ async def set_vm_config(req: VmConfigRequest, request: Request):
             ec2_fields=req.model_fields_set,
             auth_mode_provided=req.auth_mode is not None,
             idle_guard_provided="idle_guard" in req.model_fields_set,
+            namespace_provided="namespace" in req.model_fields_set,
         )
     except vm_service.NodeProtected as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

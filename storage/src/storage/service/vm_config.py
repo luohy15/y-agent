@@ -76,9 +76,14 @@ def validate_node_name(name: str) -> str:
 
 
 def validate_node_namespace(value: Optional[str]) -> Optional[str]:
-    """Return the stored namespace. Empty and ``default`` store NULL.
+    """Normalize the retired legacy ``vm_config.namespace`` label.
 
-    ``personal`` and ``work`` are retired and rejected. There is no read-time alias.
+    The column and field stay nullable for existing rows and old clients, but
+    the label no longer selects published files (todo 4836). Empty and
+    ``default`` still normalize to NULL. Other values keep the database CHECK
+    constraint shape (``migration/4235_vm_config_namespace.sql``) so legacy
+    tokens such as ``tenant-base`` stay writable and bad input is a 422 rather
+    than a constraint error.
     """
     if value is None or value == "" or value == "default":
         return None
@@ -154,7 +159,7 @@ def assign_auth_mode(config: VmConfig, existing: Optional[VmConfig], *, provided
 
 def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
              enabled_provided: bool = True, auth_mode_provided: bool = False,
-             idle_guard_provided: bool = True,
+             idle_guard_provided: bool = True, namespace_provided: bool = True,
              ec2_fields=("ec2_instance_id", "ec2_region")) -> VmConfig:
     """Create or update a non-default node.
 
@@ -163,7 +168,8 @@ def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
     keeps the stored value, so `y node add` does not re-enable a disabled node.
     An omitted `auth_mode` keeps the stored value; a new row defaults to relay.
     An omitted `idle_guard` keeps the stored one; an explicit empty list clears
-    it (todo 4754).
+    it (todo 4754). An omitted `namespace` keeps the stored legacy label; the
+    label no longer selects published files (todo 4836).
     """
     canonical = validate_node_name(normalize_node_name(config.name))
     if canonical == DEFAULT_NODE:
@@ -182,6 +188,8 @@ def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
     assign_auth_mode(config, existing, provided=auth_mode_provided)
     if not idle_guard_provided:
         config.idle_guard = existing.idle_guard if existing else None
+    if not namespace_provided:
+        config.namespace = existing.namespace if existing else None
     return set_config(user_id, config)
 
 

@@ -173,6 +173,7 @@ interface VmConfigItem {
   vm_name: string;
   work_dir: string;
   platform?: string | null;
+  // Retired legacy display label (todo 4836); no publishing effect.
   namespace?: string | null;
   enabled?: boolean;
   is_default?: boolean;
