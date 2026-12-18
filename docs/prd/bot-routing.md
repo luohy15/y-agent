@@ -26,61 +26,92 @@ data, and principled about where the expensive models go.
 
 ## Solution
 
-Bots carry a nonempty set of capability tiers as data: a four-level ladder from tier0
-(strongest, most expensive) to tier3 (baseline). Bot targeting on a dispatch
-is a set of filters: bot name, backend, and tier, all of the same kind.
-Resolution is one simple rule: intersect the given filters over the pool of
-runnable bot configs to get candidates; exactly one candidate is used directly;
-multiple-candidate tier pools use smooth weighted round-robin, while other
-multiple-candidate pools use weighted random selection; no filters at all, or
-filters that produce an empty set, fall back to tier2,
-the system default. Skills are never statically bound to tiers. An empty
-tier2 fallback pool falls back to the global default bot with a warning
-rather than failing.
+A new chat's bot is chosen explicitly by its dispatcher, not implicitly at
+creation. The dispatcher runs `y bot resolve` with the target chat's metadata
+(`--role`, `--skill`, `--trace-id`, `--on`) and passes the printed bot name as
+`--bot`, omitting `--tier`; an empty answer (`source=none`) means omit `--bot`.
+The resolver reads one owner preference row, `bot_resolution`, holding exactly
+three pairwise-different bot names: `default`, `fast`, and `slow`. Routing is
+by the trace alone (todos 4643 / 4727): a new chat on a trace whose open todo
+(pending / active / awaiting) carries the reserved tag `urgent` resolves to
+`fast`, one carrying `not-urgent` resolves to `slow`, and no tag, no trace, a
+closed todo or an unreadable todo resolves to `default`; `urgent` wins when
+both tags are present. The chat class (`manager` / `leader` / `dev` /
+`interactive`) no longer selects a bot and remains only a diagnostic (`class`
+in `--json`), so a tagless manager also gets `default`. Only the user's
+explicit instruction adds either tag; an agent never guesses urgency. The
+resolver is clock-independent: there is no peak window and no speed/nitro route
+split. It always names a bot: the policy bot (`source=policy`) when the policy
+is valid and its bot is enabled and runnable, otherwise `deepseek`
+(`source=default`) when the policy is absent, legacy, malformed, cleared, or
+its bot is missing or disabled. `source=none` is returned on a subscription
+node; the resolver function also returns no answer when a stored bot/backend
+or an explicit tier/effort/backend already decides the chat, or when an
+explicit bot differs from the policy answer. Creation paths call no resolution
+code; the worker runs the stored bot or the default pool. Existing chats keep
+their stored bot, and `y bot resolve` is for new chats only.
 
-Which tier to request is governed by a documented dispatch policy, not code.
-Tier1 and tier2 are the daily workhorses: tier2 is the default that
-unfiltered dispatches inherit, and judgment-heavy dispatches (planning,
-review, complex coding) explicitly request tier1. Tier0 is explicit user
-escalation only: an agent never chooses it on its own; it is used when the
-user asks for it, typically after tier1 underperforms on a task. Tier3
-serves cheap high-volume, low-stakes work such as scheduled routines and
-simple one-shot queries. New bots are graded
-into the ladder empirically via a
-standardized onboarding exam, not by intuition. Tier membership stays data:
-inspectable and editable through the bot CLI, never memorized in instructions.
+Underneath that advisory resolver, bots carry a nonempty set of capability
+tiers as data: a four-level ladder from tier0 (strongest, most expensive) to
+tier3 (baseline). Explicit targeting (bot name, backend, and tier) remains a
+set of filters, all of the same kind. Resolution is one simple rule: intersect
+the given filters over the pool of runnable bot configs to get candidates;
+exactly one candidate is used directly; multiple-candidate tier pools use
+smooth weighted round-robin, while other multiple-candidate pools use weighted
+random selection; no filters at all, or filters that produce an empty set,
+fall back to tier2, the system default. Skills are never statically bound to
+tiers. An empty tier2 fallback pool falls back to the global default bot with
+a warning rather than failing. These filters still serve an explicit `--tier`
+/ `--bot` / `--backend` request, continuation substitution, and the worker's
+no-bot default; they are no longer the dispatch policy agents choose by task
+shape.
+
+Tier membership stays data: inspectable and editable through the bot CLI, never
+memorized in instructions. The tier ladder remains a reference classification
+of capability and cost, but agents no longer select a tier from task shape.
+The previous task-shape policy (planning/review request tier1, cheap routines
+request tier3) is retired in favor of the trace-tag resolver above; only the
+user's explicit request or a capability pin changes the resolved bot, and
+tier0 remains explicit user escalation only. New bots are graded into the
+ladder empirically via a standardized onboarding exam, not by intuition.
 
 ## Resume context limit
 
 `bot_config.resume_context_limit` is nullable: NULL inherits the global limit
 (`Y_AGENT_RESUME_CONTEXT_LIMIT`, default 100000) that applies to every agentic
-bot (`claude_code`, `codex`, `pi`). `agy` is not gated: its `result.usage` totals
-the conversation rather than measuring a final request (todo 4460). 0 disables
-the gate for that bot; a positive
-value overrides the global limit. This does not change routing weights or
-tiers. The derived read-only state and continuation contract are defined in
+bot (`claude_code`, `codex`, `pi`, `dsh`). `agy` is not gated: its
+`result.usage` totals the conversation rather than measuring a final request
+(todo 4460). 0 disables the gate for that bot; a positive value overrides the
+global limit. This does not change routing weights or tiers. The derived
+read-only state and continuation contract are defined in
 `pages/feature-y-agent-chat-resume-gate.md`. Admission checks the persisted bot
 first: a requested bot switch cannot unlock an already-gated chat. Continue via
 the offered new-chat handoff. Only a complete measured final request can trigger
 the gate: the Claude main request, the Codex rollout's final `last_token_usage`,
-or Pi's assistant usage. Launch averages, the Codex turn delta and cumulative
-spend remain display-only.
+Pi's assistant usage, or dsh's final observed `step_end` counters
+(`dsh_request`, approximated: a retried step reads high). Launch averages, the
+Codex turn delta and cumulative spend remain display-only. The gate refuses
+only when the trusted measurement is at or above the effective limit and
+strictly older than the warm window (`Y_AGENT_RESUME_WARM_WINDOW_SECONDS`,
+default 300; 0 disables the grace period).
 
 ## User Stories
 
-1. As a dispatching agent, I want to request a capability tier instead of a
-   bot name, so that my dispatch keeps working when the bot roster changes.
+1. As a user, I want to explicitly request a capability tier instead of a
+   bot name, so that I can target a tier when I ask for one without relying on
+   the bot roster.
 2. As a user, I want naming a bot to narrow the candidates to exactly that
    bot, so that my explicit pick is used whenever it is runnable.
 3. As a user, I want a backend filter (for example perplexity) to narrow
    candidates to enabled configs with that effective backend, so that I can
    choose the runtime family without knowing config names. Agentic backends are
-   `claude_code`, `codex`, `pi`, and `agy` (todo 4357; todo 4460). `gemini_cli`, `grok_build`, and
+   `claude_code`, `codex`, `pi`, `agy`, and `dsh` (todos 4357, 4460, 4579).
+   `gemini_cli`, `grok_build`, and
    `pi_cli` stay removed (todo 2930). The filter also separates those from the
    inline query backends (`perplexity`, `openai`, `xai_web`, `xai_x`).
-4. As a user, I want a chat with no bot, backend, or tier specified to
-   resolve as a tier2 request, so that unspecified dispatches land on a
-   capable mid-range bot by default without any routing knowledge.
+4. As a user, I want a chat that reaches the worker with no bot, backend, or
+   tier specified to resolve as a tier2 request, so that a dispatch omitting
+   `--bot` still lands on a capable mid-range bot by default.
 5. As a dispatching agent, I want multiple filters to intersect (for
    example backend plus tier), so that targeting signals compose instead of
    one silently overriding another.
@@ -100,15 +131,15 @@ spend remain display-only.
     candidacy, and model-type entries excluded from tier-based candidacy, so
     that auto-routing only ever lands on a real, runnable agent backend while
     explicit pins can reach inline models.
-12. As a dispatching agent, I want skills never statically bound to tiers,
-    so that tier choice reflects each dispatch's task shape instead of a
-    stale per-skill label.
+12. As a user, I want skills never statically bound to tiers or bots, so that
+    dispatch follows explicit user signals and the resolver instead of a
+    stale per-skill or per-topic label.
 13. As a user, I want the top tier reachable only when I explicitly escalate
     to it (bot pin or tier request), so that the most expensive model is
     never chosen by a default or by an agent's own judgment call.
-14. As a dispatching agent, I want an explicit tier request to override the
-    tier2 default, so that I can escalate or downgrade any dispatch
-    per-instance.
+14. As a user, I want my explicit tier request to override the tier2 default,
+    so that I can escalate or downgrade a dispatch per instance when I ask for
+    it.
 15. As a user, I want filters that produce no candidates to fall back to
     tier2, and an empty tier2 to fall back to the default bot, each with a
     logged warning, so that a data gap degrades service quality instead of
@@ -120,10 +151,11 @@ spend remain display-only.
 17. As an examiner, I want to grade a new bot through a standardized exam
     before placing it on the ladder, so that tier assignment reflects
     measured behavior in this system rather than reputation.
-18. As a dispatching agent, I want a documented policy assigning each tier a
-    role (tier2 default, tier1 judgment work, tier0 user escalation, tier3
-    cheap volume), so that dispatch decisions follow one shared model
-    instead of static topic bindings or per-agent intuition.
+18. As a user, I want the dispatch policy to be the trace-tag resolver
+    (`urgent` to `fast`, `not-urgent` to `slow`, otherwise `default`) rather
+    than agents choosing tiers by task shape, so that dispatch follows
+    explicit owner signals instead of per-agent intuition or static topic
+    bindings.
 19. As a dispatching agent, I want one-shot web fact-checks pinned to the
     web-search bot with a synchronous wait, so that grounded single-turn
     queries bypass tier routing and return their answer inline.
@@ -161,6 +193,22 @@ spend remain display-only.
     a continuation may draw a substitute from that chat's own backend pool
     only (the requested tier, otherwise tier2). It never draws the global
     default, which may be another backend.
+26. As a dispatching agent, I want `y bot resolve` to name the bot for a new
+    chat from the target chat metadata and its trace, so that I pass the
+    printed name as `--bot` and never pick a tier or bot name by task shape.
+27. As a user, I want the trace's open todo tags to route every new chat on
+    that trace (`urgent` to the policy `fast` bot, `not-urgent` to `slow`,
+    anything else to `default`, with `urgent` winning a dual-tagged todo), so
+    that only my explicit urgency choice changes the route.
+28. As a user, I want `y bot resolve` to fail open to `deepseek` when the
+    policy is absent, malformed, or its bot is missing or disabled, and the
+    resolver to return no answer on a subscription node or when a stored bot,
+    explicit tier/effort/backend, or differing explicit bot already decides
+    the chat, so that a preview never overrides an existing choice.
+29. As a user, I want agents never to choose a tier or effort level by task
+    shape, so that only my explicit `--bot`, `--tier`, `--effort` or a
+    capability pin changes the resolved bot, and existing chats keep their
+    stored bot.
 
 ## Implementation Decisions
 
@@ -192,9 +240,11 @@ spend remain display-only.
   `allow_empty_tier` / `--allow-empty-tier` is explicit. A viable pool has an
   enabled, agent-type, non-pointer member and either one candidate or a
   positive-weight candidate. Existing empty pools do not block unrelated
-  edits. The host's usage-driven enable/disable primitive bypasses this guard.
-  Host contract v29 exposes pure `bot_tier_pools(configs)` with the names that
-  can win each tier's draw, including weightless sole candidates.
+  edits. The host's direct `bot_config_set_enabled` capability bypasses this
+  guard; usage refresh no longer drives enable/disable (todo 4138). Host
+  contract v29 exposes pure `bot_tier_pools(configs)` with the names that can
+  win each tier's draw, including weightless sole candidates; v31 adds the
+  `auth_mode` argument.
 - **Chat tier stays singular.** On first routing or accepted re-bot, record the
   requested tier if the bot serves it, otherwise tier2 if served, otherwise
   its strongest tier. Existing chats retain their persisted tier. A multi-tier
@@ -203,7 +253,30 @@ spend remain display-only.
   tier1 = strong general model, tier2 = capable mid-range (multiple members),
   tier3 = everything else. The ladder is per-user data maintained via the bot
   CLI; the PRD fixes the ladder's semantics, not its membership.
-- **Unified filter resolution.** All targeting signals are filters of the
+- **Explicit new-chat resolution (`y bot resolve`, todos 4588 / 4593 / 4643 /
+  4727).** A new chat is never auto-routed at creation: the dispatcher calls
+  `y bot resolve` (bot module CLI over `GET /api/chat/bot-resolution`, backed
+  by `resolve_new_chat` in `storage.service.bot_resolution`) and passes the
+  printed name as `--bot`. The owner preference `bot_resolution` must be a
+  JSON object with exactly the keys `default`, `fast`, `slow`, each a nonempty
+  bot name and pairwise different; any other row (a missing key, an extra
+  key, a duplicate name, or the legacy two-key or five-key rows) reads as
+  policy off. Routing reads only the trace: an open todo (pending / active /
+  awaiting) tagged `urgent` selects `fast`, `not-urgent` selects `slow`, and
+  both tags select `urgent`; no tag, no trace, a closed todo or a failed read
+  selects `default`. The resolver is clock-independent (no DeepSeek peak
+  window or speed/nitro split), and the chat class is diagnostic only
+  (`--json` `class`), never routing. A valid policy whose selected bot is
+  missing, disabled, or behind a circular or too-deep pointer chain falls
+  back to `deepseek` (`source=default`); an absent, legacy or malformed policy
+  does the same. `source=none` is returned on a subscription node; the
+  function also returns no answer when a stored bot/backend or an explicit
+  tier/effort/backend already decides the chat, or when an explicit bot
+  differs from the policy answer (an explicit bot equal to the policy answer
+  keeps `source=policy`). `y bot policy show|set|clear` manages the row;
+  clearing it is the kill switch. Creation paths call no resolution code; the
+  worker runs the stored bot or the default pool.
+- **Unified filter resolution.** All explicit targeting signals are filters of the
   same kind over one candidate universe; there is no precedence chain. This
   replaces the earlier most-specific-wins chain (bot-name pin beating a
   backend pin beating a tier request), including the backend pin's special
@@ -249,7 +322,7 @@ spend remain display-only.
   pool whose total weight is zero counts as empty). A sole
   candidate is used regardless of weight. A draw happens when a new chat is
   resolved; later turns reuse that chat's persisted bot unless explicitly
-  re-botted. Weight therefore does not equalize turns, relay requests, tokens,
+  re-botted. Weight therefore does not equalize turns, provider requests, tokens,
   or cost, and old or explicitly pinned chats do not consume a pool draw. This
   supersedes the earlier contract where unset
   weight excluded a bot from tier pools entirely (itself decided after
@@ -260,24 +333,25 @@ spend remain display-only.
   This reverses the phase-0 design (a hard-coded static allowlist mapping
   cheap-safe routine skills to tier2, everything else to tier3), which is
   removed entirely: a per-skill label ignores task shape, the same reason
-  static topic-to-bot bindings were rejected. Bot targeting on a dispatch is
-  expressed only as filters (bot name, backend, tier), never derived from
-  the skill.
-- **Tier2 is the dispatch-side default.** When a dispatch carries no
-  filters, or its filters produce no candidates, it resolves as
-  `--tier tier2`. Note the asymmetry with the bot-side default: an
-  unlabeled bot config still counts as tier3 (bottom of the ladder), while
-  an unfiltered dispatch requests tier2 (capable mid-range). Nothing
-  defaults to tier0: the top tier is explicit user escalation only.
-- **Tier roles.** Tier1 and tier2 are the daily workhorses: tier2 is the
-  default, tier1 the explicit request for judgment-heavy dispatches
-  (planning, review, complex coding). Tier0 and tier3 are low-frequency.
-  Tier0 is used only when the user explicitly requests it (typically
-  escalating after tier1 underperforms on a task); a dispatching agent
-  never selects tier0 on its own judgment. This demotes tier0 from its
-  earlier role as the tier judgment-heavy dispatches self-selected. Tier3
-  serves cheap high-volume, low-stakes work: scheduled routines and simple
-  one-shot queries.
+  static topic-to-bot bindings were rejected. A dispatch's bot comes from
+  `y bot resolve` or from an explicit user choice (bot name, backend, tier),
+  never derived from the skill.
+- **Tier2 remains the underlying default.** When a chat reaches the worker
+  with no explicit bot or filters, or its explicit filters produce no
+  candidates, resolution uses tier2. Note the asymmetry with the bot-side
+  default: an unlabeled bot config still counts as tier3 (bottom of the
+  ladder), while an unfiltered resolution requests tier2 (capable mid-range).
+  Nothing defaults to tier0: the top tier is explicit user escalation only.
+  The dispatch-time choice itself is the trace-tag resolver above; tiers are
+  no longer picked by task shape.
+- **Tier roles.** The ladder remains a reference classification of capability
+  and cost: tier0 = strongest/frontier flagship, tier1 = strong general model,
+  tier2 = capable mid-range, tier3 = baseline. It no longer drives agent
+  dispatch: the earlier policy asking agents to pick tier1 for judgment-heavy
+  work (planning, review, complex coding) and tier3 for cheap routines is
+  retired in favor of `y bot resolve`. Tier0 remains explicit user escalation
+  only (bot pin or tier request); an agent never selects a tier or raises one
+  on its own judgment.
 - **Pointer (ref) bots** resolve recursively to their target with a maximum
   depth and cycle detection, both raising errors. Pointers are excluded from
   candidacy; the conventional use is the `default` config aiming at
@@ -301,13 +375,13 @@ spend remain display-only.
   a backend from `external_id`. A message into a running chat skips the API
   check and steers the in-flight turn. The refusal exists because the inline
   query backends (`perplexity`, `openai`, `xai_web`, `xai_x`) have no
-  session at all, and because `claude_code`, `codex`, `pi`, and `agy`
-  (todo 4357; todo 4460) each
-  resume a different native session. `gemini_cli`, `grok_build`, and
-  `pi_cli` stay removed (todo 2930).
+  session at all, and because `claude_code`, `codex`, `pi`, `agy`, and `dsh`
+  (todos 4357, 4460, 4579) each resume a different native session.
+  `gemini_cli`, `grok_build`, and `pi_cli` stay removed (todo 2930).
 - **Connection entries (todo 4349).** `bot_config.backends` is a nullable
   ordered array of `{backend, base_url, model?}`. Only `claude_code`,
-  `codex`, and `pi` may appear, at most three, and `backend` values are unique. Entry 0
+  `codex`, `pi`, and `dsh` may appear, at most three, and `backend` values are
+  unique. Entry 0
   is preferred and is mirrored into row `backend`, `base_url`, and `model`
   for legacy readers and effort binding. NULL derives one entry from those
   columns, so existing rows need no backfill. A malformed array falls back
@@ -317,8 +391,8 @@ spend remain display-only.
   a single-row backend that a name or backend filter can select (todo 4460).
   `api_key` stays row-level.
   Launch reads the entry for `chat.backend` and uses that entry's base URL
-  and model. Subscription auth is `claude_code` only, so codex/pi entries and
-  subscription tiers cannot be set together. A new chat may pass `backend`
+  and model. Subscription auth is `claude_code` only, so codex/pi/dsh entries
+  and subscription tiers cannot be set together. A new chat may pass `backend`
   (`y chat --new --backend`); a later send that includes it is a 400.
 - **A bot change takes effect on the chat's next run.** Bot resolution
   happens when a message enqueues a worker task, so a message sent into a
@@ -343,59 +417,59 @@ spend remain display-only.
   asymmetry is deliberate: for a live conversation a silent permanent
   downgrade is worse than ignoring the request, which is exactly the
   pre-2930 behavior.
-- **Usage-driven Fable admission (todo 3573, owned by bot-usage).** The
-  owner's named `fable` bot is enabled or disabled by the subscription
-  refresh success path when Claude usage crosses 95% (see
-  [`bot-usage.md`](bot-usage.md)). This feature still owns routing:
+- **No usage-driven bot toggling (todo 4138, owned by bot-usage).** The
+  earlier subscription-usage gate that enabled or disabled the owner's named
+  `fable` bot is removed: a usage refresh leaves its enabled bit unchanged
+  (see [`bot-usage.md`](bot-usage.md)). This feature still owns routing:
   `_universe` filters `cfg.enabled` before tier or name selection, so a
-  disabled Fable is out of normal tier pools and is not an affirmative name
+  disabled bot is out of normal tier pools and is not an affirmative name
   pin (the pin falls back to tier2; `resolve_pinned_bot_config` returns
   none). Alias dereference (`_resolve_filters`) and `_global_default` still
   do not re-check the final target's enabled bit; that remaining bypass is
-  an admission boundary, not a 3573 fix.
+  an admission boundary, not a routing change.
 - **Re-bot continuity is free** because for claude_code the model and the
-  relay credentials are per-invocation flags/env while the session lives in
+  provider credentials are per-invocation flags/env while the session lives in
   Claude Code's own store keyed by `external_id` + work dir: a re-botted chat
-  resumes the same session under a different `--model` and relay key.
+  resumes the same session under a different `--model` and provider key.
   Smoke-tested in todo
-  2930 across a three-model chain (Anthropic → a different provider behind
-  another relay key → back), with the session id and the full transcript
+  2930 across a three-model chain (Anthropic → a different provider with a
+  different key → back), with the session id and the full transcript
   preserved. What that test did *not* cover: all three turns used the same
-  relay host, because every claude_code bot points at one CRS endpoint, so
-  only the auth token and the upstream model varied. Host independence is
+  provider host, so only the auth token and the upstream model varied. Host
+  independence is
   argued rather than measured, and the argument is that resume state is a
-  local JSONL on the VM while base-url, token and model are all rebuilt from
+  local JSONL on the VM while base-url, key and model are all rebuilt from
   the bot config on every invocation, so a different host can cost at most a
   prompt-cache miss. No context-window guard either: resuming a long session
   on a smaller-context model is a known theoretical footgun judged not worth
   code.
-- **The tier request travels the whole dispatch path**: CLI flag, API
+- **Explicit tier requests travel the whole dispatch path**: CLI flag, API
   payloads on chat creation, message send, and cross-skill notify, through
-  the queue message, to the worker where the effective tier (explicit
-  request, else the tier2 default) feeds resolution.
-- **Dispatch policy lives in agent instructions, not code.** The framework,
-  derived from Anthropic's advisor-tool guidance ("judgment concentrates in
-  a few moments while most turns are mechanical"), with tier1 as the
-  judgment tier (these dispatches previously self-selected tier0):
-  - Judgment-concentrated sessions (planning, review, architecture verdicts,
-    root-cause analysis, multi-stage coordination) request tier1; their
-    artifacts are the quality lever for the whole trace.
-  - Mechanical execution under an approved upstream plan omits the flag and
-    inherits the tier2 default; quality is carried by the plan artifact.
-  - Every-turn-hard tasks with no clean plan/execute split (deep debugging)
-    run tier1 throughout.
-  - Tier0 is requested only on explicit user escalation, typically after
-    tier1 underperforms on a task; agents never self-select it, so
-    uncertainty about difficulty resolves to tier1, never tier0.
-  - Cheap high-volume, low-stakes dispatches (scheduled routines, simple
-    one-shot queries) request tier3; web fact-checks pin the web-search bot
-    with a synchronous wait, bypassing tiers; ordinary one-off Q&A takes
-    the tier2 default.
+  the queue message, to the worker where the explicit tier feeds filter
+  resolution. The normal dispatch path instead passes the name printed by
+  `y bot resolve` as `--bot` and omits `--tier`; no resolution runs at
+  creation, and a chat that omits `--bot` keeps the worker's tier2 default.
+- **Dispatch policy lives in agent instructions, not code.** The concrete
+  dispatch guidance lands in the shared agent instructions, maintained
+  separately from this PRD. The current policy:
+  - Every new chat resolves explicitly first: run `y bot resolve` describing
+    the target chat (`--role leader` for a leader, no `--role` for a
+    role-free `--skill` child, `--trace-id` of the trace, `--on` for a
+    non-default node) and pass the printed name as `--bot`, omitting
+    `--tier`. If it prints nothing, omit `--bot`.
+  - Routing input is the trace alone: an open todo tagged `urgent` gets the
+    policy `fast` bot, `not-urgent` gets `slow`, and everything else gets
+    `default`. Only the user's explicit instruction adds either tag; an
+    agent never adds one on its own judgment.
+  - Agents never choose a tier or effort level by task shape (the earlier
+    tier1-for-judgment and tier3-for-cheap-routines policy is retired). Only
+    an explicit user `--bot` / `--tier` / `--effort` / `--backend` request
+    or a capability pin (the search bots `px` / `grok-web` / `grok-x` with
+    `--wait`) changes the resolved bot; an existing chat keeps its stored
+    bot.
   - The user's explicit bot pick always wins.
-  - Static topic-to-bot bindings are rejected as a pass-through anti-pattern:
-    the binding ignores task shape.
-  The concrete dispatch guidance lands in the shared agent instructions,
-  maintained separately from this PRD.
+  - Static topic-to-bot and skill-to-bot bindings are rejected as a
+    pass-through anti-pattern: the binding ignores task shape.
 - **Exam-based grading**: a new bot is placed on the ladder only after
   running the onboarding exam (a single end-to-end task with planted
   contradictions and traps, scored on process: context reading, command
@@ -411,6 +485,13 @@ spend remain display-only.
 - Test at the resolution seam: given a set of bot configs, assert which
   config a (bot name, backend, tier) request resolves to. This is the
   external contract; do not assert on internal helper structure.
+- Test explicit new-chat resolution: given a `bot_resolution` policy row and
+  a todo's open/closed state and tags, assert `resolve_new_chat` returns the
+  bot, `source` and `tag` (`urgent` to `fast`, `not-urgent` to `slow`, both
+  tags to `urgent`, untagged / no trace / closed / unreadable to `default`;
+  absent, legacy or malformed policy and a missing or disabled route bot fall
+  back to `deepseek`; a subscription node returns none; an explicit bot equal
+  to the policy answer keeps `policy` while a differing one returns none).
 - Candidate eligibility is the highest-value target: disabled and pointer
   configs stay out of the universe; model-type configs stay out of tier
   candidacy regardless of backend; explicit model-type name/backend pins
@@ -459,15 +540,19 @@ Declared levels are effective only while the stored binding still matches the
 row. A model, base URL, or backend change makes the declaration stale. A name
 pin that points at another bot uses the target row's declaration. The only
 writer is `set_effort_capability`; a full bot-config update does not touch
-these columns. The host contract is v27:
+these columns. Host contract v27 introduced
 `bot_config_set_effort_capability(user_id, name, levels|None, evidence)`.
 Levels are a nonempty subset of low, medium, high, xhigh, and max, and evidence
 is required when levels are set. None clears the declaration.
 
-Codex and agy accept low, medium, high, and xhigh; only `claude_code` accepts
-max, so an explicit `max` on either fails the launch. agy receives the level as
+Codex and agy accept low, medium, high, and xhigh; `claude_code` and `dsh` also
+accept max, so an explicit `max` on either Codex or agy fails the launch. Pi
+does not support reasoning effort. agy receives the level as
 a separate `--effort` flag next to the plain model id (`gemini-4-neon`); a
 suffixed id such as `gemini-4-neon-low` conflicts with `--effort` (todo 4460).
+dsh maps the level into its launch patch (the official DeepSeek route maps
+medium to high and xhigh to max; the OpenRouter route sends adaptive thinking
+with the requested effort).
 
 The gate runs only when effort is explicit, and it runs before routing is
 persisted. A fresh chat with no bot pin filters the candidate pool by the
@@ -478,9 +563,9 @@ launch fails. The chat is not switched to another bot, and the previous bot is
 not kept running with the effort. The
 failure is a launch error (`running` false, assistant error text) and does not
 reach the synthetic fallback bot. No effort leaves candidate selection, weighted
-round-robin writes, and argv as they are today. An inline backend that is given
-effort still raises the existing "only supported for claude_code, codex, or
-agy" error.
+round-robin writes, and argv as they are today. An unsupported backend that is given
+effort still raises the existing "only supported for claude_code, codex, agy,
+or dsh" error (pi and inline backends are unsupported).
 
 The same check runs at admission, before any message is appended and before
 any chat is created. The API answers 422 with the check's detail and writes
@@ -498,20 +583,21 @@ still the model observed in the 2026-10-28 client/wire scan. They are not
 provider confirmation, and they do not include xhigh, max, or fable. `--effort
 xhigh` fails closed until a declaration is recorded with evidence.
 
-Dispatch policy, kept in agent instructions rather than code: re-pass
-`--effort medium` on every mechanical leaf launch, including fix resumes.
-`xhigh` is only for a reasoning failure on a bot that declares it, one step per
-sub-task, inside the review round cap. Tool, credential, and VM errors do not
-escalate effort. `max` and `low` are used only when the user asks.
+Dispatch policy, kept in agent instructions rather than code: `--effort` is not
+passed by default on a dispatch (the current bot declarations do not include
+medium, so `--effort medium` would fail the whole dispatch); only an explicit
+user request carries it. The one self-escalation exception is a reasoning
+failure on a bot that declares `xhigh`: one step per sub-task, inside the review
+round cap, without resetting the repair budget. Tool, credential, and VM errors
+do not escalate effort. `max` and `low` are used only when the user asks.
 
 ## Out of Scope
 
 - Per-topic or per-skill bot bindings: explicitly rejected as the
   pass-through anti-pattern this feature replaces.
-- Populating the tier3 pool: most baseline bots are currently disabled, so
-  an explicit tier3 request falls back to tier2. Known data follow-up, not
-  a routing defect (the no-flag path defaults to tier2, so this gap does
-  not sit on the default path).
+- Populating tier pools: membership is owner data, not a code behavior; an
+  explicit tier3 request with an empty pool falls back to tier2 as described
+  above.
 - Automatic escalation or retry on a failed run (re-dispatching to a higher
   tier): tier choice is made at dispatch time only.
 - Cost- or budget-aware routing and load balancing beyond static per-bot
@@ -519,9 +605,11 @@ escalate effort. `max` and `low` are used only when the user asks.
 - Any skill-to-tier mapping, static or learned: skills are not routing
   signals; the phase-0 static allowlist was removed, not to be replaced by
   a smarter variant.
-- In-code enforcement of the dispatch policy: which tier a dispatcher asks
-  for remains an agent-instruction convention; the code only honors the
-  request.
+- In-code enforcement of the dispatch policy: the agent instruction to call
+  `y bot resolve` and pass its printed name remains an agent-instruction
+  convention; the resolver is an advisory preview (`policy` / `default` /
+  `none`), creation paths run no resolution, and the worker still honors an
+  explicit request.
 - Cross-backend chat continuity: moving a chat between backends (transcript
   handoff or session translation) stays out. A bot change is honored only
   within the chat's own backend.
