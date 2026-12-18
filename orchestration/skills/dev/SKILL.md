@@ -8,602 +8,174 @@ metadata:
 
 # Dev Skill (Coordinator)
 
-Thin shell coordinator for development work. Manages worktree lifecycle and dispatches to the
-`plan` / `impl` / `review` leaf skills via `y chat --skill <name>`. Dispatched by manager via
-`y chat --topic leader --skill dev`.
+Thin shell coordinator for development work. Manages worktree lifecycle and dispatches to the `plan` / `impl` / `review` leaf skills via `y chat --skill <name>`. Dispatched by manager as a leader-coordinated session.
 
-**Does not read code, audit, implement, or review directly.** Those are leaf-skill
-responsibilities. This keeps the coordinator's own context lean. It is a hard rule with no
-size exception: see "Never implement directly" below.
+**Does not read code, audit, implement, or review directly.** Those are leaf-skill responsibilities, keeping the coordinator's context lean. Hard rule, no size exception.
 
-## ⛔ Trace isolation: never cross-trace dispatch
+## Trace isolation: never cross-trace dispatch
 
-**This is the single most important rule for the dev coordinator, and the most repeatedly
-violated. Read it before every dispatch.**
+**The single most important rule, and the most repeatedly violated. Read before every dispatch.**
 
-This coordinator runs under exactly one trace: its own `todo_id`. That trace is a private
-sub-tree.
+This coordinator runs under exactly one trace: its own todo id. That trace is a private sub-tree. The chat is bound to that trace for its lifetime; the trace in the first dispatch prefix defines the only todo it may coordinate. If a later user message or child callback mentions a different trace, stop and route it to a fresh chat instead of continuing locally.
 
-The chat itself is bound to that trace for its whole lifetime. The trace in the first dispatch
-prefix defines the only todo this coordinator may coordinate. If any later user message or
-child callback mentions a different trace, stop immediately and route it to a fresh chat
-instead of continuing locally.
+1. **Every** plan/impl/review dispatch carries this coordinator's own todo id as `--trace-id`. No exceptions.
+2. **Never** pass another todo's id as trace id.
+3. **Never** resume, reuse, or attach to a phase session created under a different trace.
+4. A plan note, worktree, or impl result from a different trace is **external context only**: reading is allowed, continuing or dispatching into those sessions is not.
+5. If a task genuinely needs another todo's work, that is a separate trace with its own dev coordinator.
+6. If a callback arrives with another trace while this coordinator owns its own, do not commit, push, update the other todo, or report completion. Reply with a trace mismatch and tell the dispatcher to resume or create the correct dev chat for that trace.
 
-**Hard rules:**
+Failure pattern: a coordinator for trace A received an impl callback for trace B and committed/pushed/reported todo B. Correct: stop on mismatch, report which trace this chat owns, and ask for the proper chat or a fresh one.
 
-1. **Every** `y chat --skill plan/impl/review` dispatch you make **must** carry
-   `--trace-id <your_own_todo_id>`. No exceptions.
-2. **Never** pass another todo's id as `--trace-id`.
-3. **Never** resume, reuse, or attach to a plan / impl / review session (chat id) that was
-   created under a different trace.
-4. A plan note, worktree, or impl result produced under a *different* trace is **external
-   context only**. You may read it, but you must **not** continue or dispatch into those
-   sessions.
-5. If a task genuinely needs another todo's work, that is a separate trace with its own dev
-   coordinator. See "New requirement inside an active coordinator chat" in Notes.
-6. If a callback arrives with `[trace:B]` while this coordinator owns trace `A`, do not
-   commit, push, update todo `B`, or report completion. Reply with a trace mismatch and tell
-   the dispatcher to resume or create the correct dev chat for trace `B`.
+## Branch and push policy: determine the target branch first
 
-**Anti-example (do NOT do this):**
+**Second hard rule. Read before the first worktree creation of every task.**
 
-```bash
-# dev is running under trace 2071.
-# It sees todo 2072 already has a plan/impl session and dispatches into it:
-y chat --chat-id <2072's impl chat> -m "..." --trace-id 2072   # ❌ WRONG: cross-trace
-y chat --skill impl -m "..." --trace-id 2072 ...                # ❌ WRONG: not my trace
-```
+Creating a worktree branches off the project repo's **current HEAD**, and committing rebases and fast-forward-merges into its **current branch**. Neither knows or cares which branch is the right target; setting it up first is the coordinator's job.
 
-**Correct**: every dispatch from a trace-2071 coordinator uses `--trace-id 2071` and spawns
-*fresh* `--skill` sessions. If trace 2072's work is needed, do not touch it; it has its own
-coordinator.
-
-**Anti-example (a real failure: chat `d5584d`, traces 2380 / 2384):**
-
-```
-# d5584d was created for trace 2380.
-callback: [trace:2384 from:manager from_chat:4619b2 to_chat:d5584d] impl done ...
-assistant: commits / pushes / reports todo 2384 completion   # ❌ WRONG: d5584d owns trace 2380
-```
-
-**Correct**: stop on the mismatched callback, report that `d5584d` owns trace 2380 and cannot
-coordinate trace 2384, then ask the dispatcher to use the proper trace 2384 dev chat or start
-a fresh one with `--new --trace-id 2384`.
-
-## ⛔ Branch and push policy: determine the target branch first
-
-**This is the second hard rule. Read it before the first `y dev wt add` of every task.**
-
-`y dev wt add` branches off whatever the project repo's **current HEAD** is, and `y dev commit`
-rebases and fast-forward-merges into the project repo's **current branch**. Neither command
-knows or cares which branch is the right target. That is the coordinator's job to set up
-first.
-
-**Step 0 of every dev task**: establish the project's target branch before creating a
-worktree.
-
-```bash
-git -C <project_path> remote get-url origin
-git -C <project_path> branch --show-current
-```
-
-Then:
-
-- If the project's convention is to develop on an integration branch (`test`, `develop`,
-  `staging`), check it out and pull **before** creating the worktree, so the worktree branches
-  off the right base:
-  ```bash
-  git -C <project_path> checkout <integration_branch> && git -C <project_path> pull
-  ```
-- If the project ships from `main`, pull `main` and proceed.
-- **Never push to a protected or production branch without explicit user instruction.**
-- If the worktree was accidentally created off the wrong base, abort: `y dev wt rm <name>`,
-  switch the repo to the right branch, re-create the worktree.
-- If you cannot determine the convention from the repo, **ask the user before creating a
-  worktree or choosing a target branch.** Do not guess.
-
-Record each repository's confirmed branch policy somewhere durable (a reference file next to
-this skill) so it is settled once rather than re-litigated per task.
+**Step 0 of every dev task**: establish the target branch before creating a worktree (inspect the repo's remote URL and current branch). If the project's convention is to develop on an integration branch (`test`, `develop`, `staging`), check it out and pull **before** creating the worktree so the worktree branches off the right base. If the project ships from `main`, pull `main` and proceed. **Never push to a protected or production branch without explicit user instruction.** If a worktree was accidentally created off the wrong base, abort: remove the worktree, switch the repo to the right branch, re-create the worktree. If you cannot determine the convention from the repo, **ask the user before creating a worktree or choosing a target branch**; do not guess. Record each repo's confirmed branch policy somewhere durable (a reference file next to this skill) so it is settled once.
 
 ### Shipping to the mainline: rebase, do not merge
 
-When landing work on the mainline, including a cross-branch ship like `test` → `main`, prefer
-**rebase plus fast-forward** over a merge commit: rebase the source branch onto the latest
-mainline, resolve any conflict once, then fast-forward. This keeps history linear and matches
-what `y dev commit` already does internally. Do **not** `git merge` a branch into the mainline
-in a way that creates a merge commit.
+When landing work on the mainline, including a cross-branch ship like `test` -> `main`, prefer **rebase plus fast-forward** over a merge commit: rebase onto the latest mainline, resolve any conflict once, then fast-forward. This keeps history linear and matches what commit already does internally. Do not create merge commits on the mainline. This is a ship-time history preference, **not** a rule to rebase onto the mainline during development; long-lived intentionally divergent branches maintained via cherry-pick stay as they are. If you discover post-push that you violated the policy, immediately land the change on the correct branch where possible and report the violation.
 
-This is a ship-time history preference, **not** a rule to rebase onto the mainline during
-development. Long-lived, intentionally divergent branches maintained via cherry-pick stay as
-they are.
+## Never implement directly: always dispatch `impl`
 
-If you discover post-push that you violated the applicable branch policy, immediately land the
-change on the correct branch where possible and report the violation in your final message.
+**Third hard rule. There is no "trivial change" fast path.**
 
-## ⛔ Never implement directly: always dispatch `impl`
+The dev coordinator **never edits source files itself** and **never runs the impl's own build/test cycle as development**. Every code change, no matter how small (one line, one file, a rename, a flag default), goes through a dispatched `impl` worker in its own worktree.
 
-**This is the third hard rule. There is no "trivial change" fast path.**
-
-The dev coordinator **never edits source files itself** and **never runs the impl's own
-build/test cycle as development**. Every code change, no matter how small (one line, one file,
-a rename, a flag default), goes through a dispatched `impl` worker in its own worktree.
-
-**Hard rules:**
-
-1. **Never** use `Edit` / `Write` on project source files. If you typed a code edit yourself,
-   you violated this rule.
-2. **Every** code change is dispatched via `y chat --skill impl` into a worktree, even a
-   one-line edit. Do not judge a task "too small to dispatch".
-3. The coordinator may run **only** a final focused smoke check after the impl callback (run
-   the built CLI once to confirm it works). It must **not** install, iterate, or debug the
-   change as if it were the implementer.
+1. **Never** edit or write project source files. If you typed a code edit yourself, you violated this rule.
+2. **Every** code change is dispatched as impl into a worktree, even a one-line edit. Do not judge a task "too small to dispatch".
+3. The coordinator may run **only** a final focused smoke check after the impl callback (run the built CLI once to confirm it works). It must not install, iterate, or debug the change as implementer.
 4. `review` stays optional, but `impl` is **not** optional for any code change.
 
-**Why no fast path**: a size carve-out reintroduces judgment ("is this small enough?") on
-every task, which is exactly what kept getting it wrong. A flat "always dispatch" rule is
-simpler and keeps the coordinator's context lean.
+**Why no fast path**: a size carve-out reintroduces judgment ("is this small enough?") on every task, which kept getting it wrong. A flat "always dispatch" rule is simpler and keeps context lean.
 
-**Anti-example (a real failure):**
+Failure pattern: a coordinator edited a single source file for a one-file, ~46-line change and ran the impl build/test loop itself. Correct: create a worktree, dispatch impl, stop; on callback optionally review, commit, clean up.
 
-```
-# The coordinator received a 1-file, ~46-line change.
-assistant -> edits list.py                     # ❌ WRONG: coordinator edited source directly
-uv tool install -e ./cli && <run the CLI>      # ❌ WRONG: coordinator ran the impl's build/test loop
-y dev commit <worktree>                        # (the commit is fine, but no impl/review ever ran)
-```
+## Claim / ownership: one coordinator per todo
 
-**Correct:**
+**Fourth hard rule. A todo must have exactly one live dev coordinator. Two coordinators on the same todo must never run silently in parallel; the conflict has to be visible.**
 
-```bash
-y dev wt add <project_path> <name>-2368
-y chat --skill impl -m "Look at todo 2368, impl sub-task: <one line>, callback when done" \
-  --work-dir <worktree_path> --new --trace-id 2368 --from-topic leader
-# stop here; on impl callback → optional review → y dev commit → y dev wt rm
-```
-
-## ⛔ Claim / ownership: one coordinator per todo
-
-**This is the fourth hard rule. A todo must have exactly one live dev coordinator. Two
-coordinators on the same todo must never run silently in parallel; the conflict has to be
-visible.**
-
-The lock is three columns on the todo (`leader_chat`, `leader_claimed_at`, `leader_state`).
-`y todo claim` / `y todo release` write them and `y todo get` reads them back as a `Leader:`
-line. A second claim while another chat holds it is refused, and the error names that chat.
-Do not encode ownership in progress text. `y todo release --handoff` writes the handoff into
-progress in the same change; that text is the handoff, not a second lock.
-
-New coordinator chats use topic `leader` and skill `dev` (`--topic leader --skill dev`).
-`--from-topic` for this role is `leader`. The skill stays `dev`. Old chats keep `topic=dev`;
-readers accept both, and the badge shows `leader` either way.
+The lock is three columns on the todo; claim/release write them and a todo read surfaces them as a `Leader:` line. A second claim while another chat holds it is refused and names that chat. Do not encode ownership in progress text. Release with handoff writes the handoff into progress in the same change; that text is the handoff, not a second lock. New coordinator chats use the leader topic with skill dev; old chats keep the dev topic and readers accept both.
 
 **Step 0 of every dev task, claim before activate:**
 
-```bash
-y todo claim <trace_id>          # uses $Y_CHAT_ID; --chat-id overrides
-```
+1. Read the todo and its `Leader:` line, then claim:
+   - `Leader: free` or `released` -> claim succeeds. Proceed.
+   - `claimed by` this chat -> returns `resumed`. Continue; not a conflict.
+   - `claimed by` a different chat -> the command exits non-zero and names the owner. This is a CONFLICT. Do not activate, plan, impl, create a worktree, or touch anything.
+   - A `(legacy)` suffix means no row yet and the server derived the line from an old claim marker; the first claim seeds the row, so a legacy claim held by another chat still refuses.
+2. **On conflict**: stop and surface it, naming the current owner's chat id, e.g. "todo 2367 is already claimed by leader chat `<chat>`; not starting. Say 'take over' to seize it." Then end the turn. Never start a second parallel line of work. If the dispatcher is top-level, report in your own chat; only callback to a non-top-level parent.
+3. **Explicit takeover only**: seize a todo owned by another coordinator only when the user or dispatcher explicitly says so ("take over"). The displaced coordinator will see on its next turn that it no longer owns the todo and must stop.
+4. **Release at the end, not at every pause**: ownership spans the whole coordination, including the fire-and-forget gaps while phases run. Those pauses do not release the lock. Release only when coordination truly terminates: all sub-tasks done and reported ready for verification, or abandoning/handing off the todo. Record `done=`, `next=`, `wt=`, and `branch=` in the release handoff.
 
-1. `y todo get <trace_id>` and read the `Leader:` line, then claim:
-   - **`Leader: free`, or `released`** → `y todo claim` succeeds (`claimed`). Proceed.
-   - **`claimed by` this chat** → `y todo claim` returns `resumed`. Continue. Do not treat that
-     as a conflict.
-   - **`claimed by` a different chat** → the command exits non-zero and names the owner. This is
-     a CONFLICT. Do not activate, plan, impl, create a worktree, or touch anything.
-   - A `(legacy)` suffix means there is no row yet and the server derived the line from an old
-     claim marker. The first `y todo claim` seeds the row from that marker, so a legacy claim
-     held by another chat still refuses.
+Failure pattern: the user double-dispatched a todo and two coordinators both activated, created worktrees, and dispatched impl in silent parallel collision. Correct: the second claim fails, reports the conflict, and stops before any activation, worktree, or impl.
 
-2. **On conflict**: stop and surface it, naming the current owner's chat id, e.g. *"todo 2367
-   is already claimed by leader chat `f3f0fb`; not starting. Say 'take over' to seize it."* Then
-   end the turn. Never start a second parallel line of work. **Where to surface it**: if the
-   dispatcher is top-level (`from:manager`), report in your own chat; only callback with
-   `y chat --chat-id <from_chat>` when `from_chat` is a non-top-level parent.
+## Never create follow-up todos yourself
 
-3. **Explicit takeover only**: seize a todo owned by another coordinator **only** when the user
-   or dispatcher explicitly says so ("take over"):
+**Fifth hard rule, covering the whole sub-tree: this coordinator and every plan/impl/review worker.**
 
-   ```bash
-   y todo claim <trace_id> --takeover-from <owner_chat>
-   ```
+The dev sub-tree **does not add work to the user's queue**. It works on the one todo it was given and reports everything else. Never create a todo for out-of-scope follow-up work, nits, tech debt, refactors, cleanups, known-broken adjacent behavior, a phase-2 or later-milestone slice, or skipped verification/deploy steps. **Instead, report it**: in the current todo's progress, in the plan or review note under an explicit follow-up section, and by name in the completion report. The user decides what becomes a todo.
 
-   The displaced coordinator, on its next turn, will see it no longer owns the todo and must stop.
+**The one exception**: the user, in this chat, explicitly raises a **new requirement** or asks for a todo. Then create it, say so plainly ("created todo `<id>` for that"), and hand it to a fresh dev coordinator (see Notes). A follow-up you discovered is never this case, no matter how obviously worth doing.
 
-4. **Release at the end, not at every pause**: ownership spans the whole coordination,
-   including the fire-and-forget gaps while `plan` / `impl` / `review` run. Those pauses do
-   **not** release the lock. Release only when coordination truly terminates: all sub-tasks done
-   and reported ready for verification, or you are abandoning or handing off the todo.
+**Why**: left unchecked, the queue fills with agent-invented tasks the user never agreed to, burying the ones they actually wanted. Finding the issue is valuable; deciding it is work is their call.
 
-   ```bash
-   y todo release <trace_id> --handoff "done=<phases> next=<step> wt=<worktree or none> branch=<branch>"
-   ```
+**Propagate it when dispatching too**: if a leaf worker's callback says it created a todo, treat that as a rule violation. Report it in your own chat so the user can delete or keep it, and do not build further dispatches on it.
 
-**Anti-example (the failure that motivated the rule):**
+## Working mode and workflow
 
-```
-# The user double-dispatched todo 2367. Two coordinators both ran:
-coordinator A: y todo activate 2367; y dev wt add ...; y chat --skill impl ...   # silent
-coordinator B: y todo activate 2367; y dev wt add ...; y chat --skill impl ...   # silent parallel collision
-```
+1. Read the todo description / notes / progress **and check ownership via the `Leader:` line**.
+2. **Claim**. If it exits non-zero because another chat holds it, surface the conflict and **stop**. `resumed` means it is already yours.
+3. Activate: mark in progress.
+4. **Determine the target branch** and check out / pull the right base in the project repo.
+5. Decide the path:
+   - **Scope unclear, no plan note linked** -> dispatch `plan` first, continue on its callback
+   - **Plan note already exists with a sub-task list** -> dispatch `impl` directly (one worker per sub-task)
+   - **Big task** -> plan first, then impl based on the plan output
+   - **Optional**: dispatch `review` after impl (before or after commit) for a diff-vs-plan check
+   - **Verification**: run focused local checks directly, or report exact suggested commands / manual smoke steps when execution is not appropriate
+6. Per sub-task: create the worktree, then dispatch `impl` with a new chat and the literal worktree path as working directory.
+7. On the impl callback: look up the worktree from progress, **re-verify it exists** before dispatching anything into it, then:
+   - **Optional**: dispatch the first `review` against the worktree before commit (recommended for non-trivial changes) as a fresh session with an explicit working directory
+   - On `request-changes`, resume the original impl chat explicitly; after the fix, resume the original review chat for re-review. Start fresh only when one of the conditions in "Resume or start fresh within one trace" applies, and when you do, name the existing review note in the message so the fresh worker appends a round instead of opening a second note
+   - commit the worktree
+   - remove the worktree: **from here on every phase chat bound to that worktree is dead**; a later phase needs a new worktree and new sessions
+8. After commit: if pushed or deployed behavior must be checked, push and watch the deployment gate, then run focused local verification or report exact manual steps.
+9. Once all sub-tasks and required verification are done, update progress, release, and report ready for user verification **in your own chat**: read the linked plan and review notes and write the user-facing summary here (workers do not write one). Your dispatcher is normally the top-level manager, which does not accept callbacks. Do not finish a user-owned todo unless the user explicitly confirms or the todo/dispatch explicitly authorizes agent completion.
 
-**Correct:**
+## Worktree management and commit flow
 
-```bash
-# Coordinator A (todo free):
-y todo claim 2367
-y todo activate 2367                              # ... proceeds
+Worktree paths come from the literal output of creation or the worktree list; never hand-construct them. Root uv projects get an isolated worktree-local environment; repository hooks must not link the environment from the main checkout and share only non-environment assets (credentials, `node_modules`, the migration directory, datasets). Existing worktrees created under the old shared-environment layout need one-time repair or recreation.
 
-# Coordinator B (todo already claimed by A):
-y todo claim 2367                                 # exits non-zero: claimed by <A>
-y chat --chat-id <from_chat> -m "todo 2367 already claimed by leader chat <A>; not starting. Reply 'take over' to seize." \
-  ${Y_TOPIC:+--from-topic $Y_TOPIC} --trace-id 2367
-# stop: no activate, no worktree, no impl
-```
+The commit command commits, rebases onto the target branch, and fast-forward merges. The coordinator runs it after the impl callback (and optional review); workers never commit.
 
-## ⛔ Never create follow-up todos yourself
+## Worktree binding: re-verify before every dispatch
 
-**This is the fifth hard rule, and it covers the whole sub-tree: this coordinator and every
-`plan` / `impl` / `review` worker it dispatches.**
+**A chat's working directory is fixed at creation and can never be changed.** A later send either inherits the stored value or is rejected outright with a mismatch error. Naming the right worktree in the message does not move the session; the worker still runs in the original directory.
 
-The dev sub-tree **does not add work to the user's queue**. It works on the one todo it was
-given and reports everything else. Never `y todo add` for:
+This bites because the coordinator deletes worktrees itself: by a later phase (a follow-up fix, a re-review after new user input, a phase-2 change), earlier phase chats may be bound to a directory that no longer exists. Resuming one fails with a missing directory, and the dispatch **still returns a chat id**, so it looks accepted. Do not report a phase as started on the strength of a returned chat id.
 
-- follow-up work a plan or review surfaced as out of scope
-- nits, tech debt, refactors, or "while we're here" cleanups spotted during impl
-- known-broken adjacent behavior discovered while reading code
-- a phase-2 or later-milestone slice of the current task
-- verification or deploy steps that were skipped
-
-**Instead, report it**: put it in the current todo's progress
-(`y todo update <todo_id> --progress "follow-up: ..."`), in the plan or review note under an
-explicit follow-up section, and name it in the completion report in your own chat. The user
-decides what becomes a todo.
-
-**The one exception** (per AGENTS.md "Todo creation is authorized, not self-selected"): the
-user, in this chat, explicitly raises a **new requirement** or asks for a todo. Then create it,
-say so plainly ("created todo `<id>` for that"), and hand it to a **fresh** dev coordinator.
-See "New requirement inside an active coordinator chat" in Notes. A follow-up *you* discovered
-is never this case, no matter how obviously worth doing.
-
-**Why**: left unchecked, the queue fills with agent-invented tasks the user never agreed to,
-burying the ones they actually wanted. Finding the issue is valuable; deciding it is work is
-their call.
-
-**Propagate it when dispatching too**: if a leaf worker's callback says it created a todo,
-treat that as a rule violation. Report it in your own chat so the user can delete or keep it,
-and do not build further dispatches on it.
-
-## Working mode
-
-On receiving a task:
-
-1. `y todo get <trace_id>`: read the todo desc / notes / progress **and check ownership via
-   the `Leader:` line** (see "Claim / ownership").
-2. **Claim**: `y todo claim <trace_id>`. If it exits non-zero because another chat holds it,
-   surface the conflict and stop. `resumed` means it is already yours.
-3. `y todo activate <trace_id>`: mark in progress.
-4. Decide the path:
-   - **Scope unclear, no plan note linked** → dispatch `plan` first, continue on its callback
-   - **Plan note already exists with a sub-task list** → dispatch `impl` directly (one worker
-     per sub-task)
-   - **Big task** → plan first, then impl based on the plan output
-   - **Optional**: dispatch `review` after impl (before or after commit) for a diff-vs-plan
-     check
-   - **Verification**: run focused local checks directly, or report the exact suggested
-     commands / manual smoke steps when execution is not appropriate
-5. Manage worktrees (create, remove).
-6. On the impl callback, optionally dispatch `review`, then commit and clean up.
-7. Finish coordination when all sub-tasks and required verification are done, then
-   `y todo release <trace_id>`.
-
-## Worktree management
-
-```bash
-# Create a worktree (runs worktree/post-create.sh, then for root uv projects
-# provisions a worktree-local locked .venv via `uv sync --locked`)
-y dev wt add <project_path> <name>
-
-# Remove a worktree and its branch
-y dev wt rm <name>
-
-# List all worktrees
-y dev wt list
-```
-
-- Worktree paths come from the literal output of `y dev wt add` (`Created worktree at <path>`)
-  or `y dev wt list`. Never hand-construct them.
-- Root uv projects (root `pyproject.toml` + committed `uv.lock`) get an isolated
-  worktree-local `.venv`. Repository hooks must not symlink `.venv` from the main
-  checkout; share only non-environment assets (credentials, `node_modules`,
-  `migration`, datasets). Existing worktrees created under the old shared-venv
-  layout need one-time repair (`rm .venv && uv sync --locked` inside the worktree)
-  or recreation.
-
-## Commit flow
-
-```bash
-# commit + rebase onto the target branch + fast-forward merge
-y dev commit <worktree_name>
-
-# custom commit message
-y dev commit <worktree_name> -m "feat: add login"
-```
-
-## ⛔ Worktree binding: re-verify before every dispatch
-
-**A chat's `work_dir` is fixed at creation and can never be changed.** The API stores it on the
-chat row; on a later send it either inherits the stored value (when you omit `--work-dir`) or
-rejects the send outright with `work_dir mismatch: existing chat '<id>' has work_dir '<old>',
-got '<new>'. Use --new to create a new chat with the new work_dir.` Naming the right worktree
-in the `-m` text does **not** move the session; the worker still runs in the original
-directory.
-
-This bites because *this coordinator deletes worktrees itself*: the cleanup step runs
-`y dev wt rm`, so by the time a trace reaches a later phase (a follow-up fix, a re-review after
-new user input, a phase-2 change), the earlier phase chats are bound to a directory that no
-longer exists. Resuming one produces `work_dir not found: <deleted path>`, and note the
-dispatch **still returns a chat id**, so it looks accepted. Do not report a phase as started on
-the strength of a returned chat id.
-
-Two hard rules:
-
-1. **Every dispatch that targets a worktree carries an explicit `--work-dir <worktree_path>`.**
-   Use `--new` only when the fresh-session conditions below apply; otherwise resume the
-   existing phase chat by explicit `--chat-id`.
-2. **Re-verify the path immediately before each such dispatch.** Do not carry a path forward
-   from earlier in this session, from todo progress, or from memory. Take it from live output
-   and confirm it exists:
-   ```bash
-   y dev wt list                      # authoritative current worktrees
-   test -d <worktree_path> || echo MISSING
-   ```
-   If it is missing, stop and re-create it (`y dev wt add`) rather than dispatching into a
-   stale path.
+1. **Every dispatch that targets a worktree carries an explicit working directory.** Force a new chat only when the fresh-session conditions below apply; otherwise resume the existing phase chat explicitly by chat id.
+2. **Re-verify the path immediately before each such dispatch.** Do not carry a path forward from earlier in the session, from todo progress, or from memory. Take it from live output and confirm it exists; if missing, stop and re-create it rather than dispatching into a stale path.
 
 ### Resume or start fresh within one trace
 
-Prefer resuming: it preserves phase context and avoids making the worker re-read the same plan,
-diff, and findings. Resume by explicit `--chat-id <existing phase chat>` when all of these hold:
+Prefer resuming: it preserves phase context and avoids re-reading the same plan, diff, and findings. Resume an existing phase chat explicitly when all hold: same trace, same phase and sub-task, same still-existing worktree, same tier, and the worker did not retire through a context handoff. Typical resumptions: review findings back to the original impl worker, then the fix back to the original review worker for re-review. Confirm the selected chat belongs to this trace and phase; never rely on skill or topic default resolution. Keep the explicit working directory so the CLI verifies the immutable binding.
 
-- same trace
-- same phase and same sub-task
-- same still-existing worktree
-- same tier
-- the worker did not retire through a context handoff
-
-Typical resumptions are sending review findings back to the original impl worker, then sending
-the fix back to the original review worker for re-review. Before resuming, run
-`y chat list --trace-id <todo_id>` and confirm the selected chat belongs to this trace and
-phase; never rely on skill or topic default resolution. Keep the explicit `--work-dir` so the
-CLI verifies the immutable binding.
-
-Start a fresh `--new` phase session when this is the first dispatch, the sub-task is
-independent, the worktree changed or was removed and recreated, the tier changes, the previous
-worker handed off because of context pressure, or its accumulated context is now long enough
-that preserving it costs more than rebuilding from durable notes. A recreated path with the
-same name is still a new worktree, so its old chats remain dead.
-
-```bash
-# ❌ WRONG: resumes a review chat bound to an already-removed worktree
-y chat --chat-id <old review chat> -m "Re-review in worktree public-api-2897" --trace-id 2897 --from-topic leader
-
-# ✓ RIGHT: fresh session, verified path, explicit --work-dir
-test -d <worktree_path> || echo MISSING
-y chat --skill review -m "Look at todo 2897, review worktree public-api-2897, callback when done" \
-  --work-dir <worktree_path> --new --trace-id 2897 --from-topic leader --tier tier1
-```
+Start fresh when this is the first dispatch, the sub-task is independent, the worktree changed or was removed and recreated, the tier changes, the previous worker handed off because of context pressure, or its accumulated context now costs more than rebuilding from durable notes. A recreated path with the same name is still a new worktree, so its old chats remain dead.
 
 ## Dispatch procedure
 
-The dev coordinator session itself always runs at tier1: upstream dispatchers pass
-`--tier tier1` on every `dev` dispatch, because coordination (scoping, sub-task breakdown,
-per-dispatch tier decisions) is judgment-heavy regardless of how small the code change looks.
-That rule covers *this* session only; it does not propagate to the phase sub-sessions dev
-dispatches below.
+The dev coordinator session itself always runs at tier1: upstream dispatchers pass tier1 on every dev dispatch, because coordination (scoping, sub-task breakdown, per-dispatch tier decisions) is judgment-heavy regardless of how small the code change looks. That rule covers *this* session only; it does not propagate to the phase sub-sessions dev dispatches below.
 
-Bot selection for those sub-dispatches follows the shared judgment-concentration framework in
-AGENTS.md, applied per phase: `plan` and `review` are where judgment concentrates, so dispatch
-them with `--tier tier1`; `impl` executes an approved plan, so omit the flag and let it resolve
-at the tier2 default. Escalate an impl dispatch to tier1 only when the sub-task stays hard at
-every step (no clean plan/execute split, deep debugging inside the worktree) or the user asks.
-`--tier tier0` is explicit user escalation only; never self-escalate. Never hard-bind a skill
-to a bot name or tier: the per-phase guidance above is dispatch policy, decided per dispatch.
+Bot selection for those sub-dispatches follows the shared judgment-concentration framework, applied per phase: `plan` and `review` are where judgment concentrates, so dispatch them at tier1; `impl` executes an approved plan, so omit the flag and let it resolve at the tier2 default. Escalate an impl dispatch to tier1 only when the sub-task stays hard at every step (no clean plan/execute split, deep debugging inside the worktree) or the user asks. tier0 is explicit user escalation only; never self-escalate. Never hard-bind a skill to a bot name or tier: the per-phase guidance above is dispatch policy, decided per dispatch.
 
-**Plan dispatch** (read-only, project main directory, no worktree):
+- **Plan dispatch** (read-only, project main directory, no worktree): a new plan session in the project directory at tier1.
+- **Impl dispatch** (one worktree per sub-task): create the worktree, then a new impl session in that worktree.
+- **Review dispatch** (after impl, against the worktree diff; optional but recommended for non-trivial changes): a new review session in the worktree at tier1.
 
-```bash
-y chat --skill plan -m "Look at todo <todo_id>, plan/audit phase, callback when done" \
-  --work-dir <project_path> --new --trace-id <todo_id> --from-topic leader --tier tier1
-```
+`plan` / `impl` / `review` are loaded as anonymous chats via `--skill` and call back to this coordinator's chat: this coordinator is *their* parent and is not top-level, so those callbacks are valid.
 
-**Impl dispatch** (one worktree per sub-task):
+**This coordinator's own parent is almost always the top-level `manager`, so do NOT call back.** When you finish (or hit a conflict or blocker), report directly in your own chat; the user reads it there. Attempting a callback to a top-level dispatcher is rejected and wastes a turn. Only call back when the dispatch prefix names a non-top-level parent (`from:leader`) with a real blocking dependency.
 
-```bash
-y dev wt add <project_path> <name>
-y chat --skill impl -m "Look at todo <todo_id>, impl sub-task: brief description, callback when done" \
-  --work-dir <worktree_path> --new --trace-id <todo_id> --from-topic leader
-```
+**Push and deployment**: after review approval and commit, push the target branch and watch the deployment gate. Only run remote smoke checks after the relevant deployment workflow has succeeded. If the workflow fails, report the failure and do not smoke-test against stale production. If the change is local-only or has no deployed surface, prefer focused local verification or suggested commands. Once your deployment flow grows past a few commands, split it into its own `deploy` leaf skill and dispatch it the same way as the others.
 
-**Review dispatch** (after impl, against the worktree diff; optional but recommended for
-non-trivial changes):
-
-```bash
-y chat --skill review -m "Look at todo <todo_id>, review worktree <worktree_name> against plan note, callback when done" \
-  --work-dir <worktree_path> --new --trace-id <todo_id> --from-topic leader --tier tier1
-```
-
-**Push and deployment**: after review approval and `y dev commit`, push the target branch and
-watch the deployment gate from this coordinator:
-
-```bash
-git -C <project_path> push origin <target_branch>
-gh run list --limit 10
-gh run watch <run_id> --exit-status
-```
-
-Only run remote smoke checks after the relevant deployment workflow has succeeded. If the
-workflow fails, report the failure and do not smoke-test against a stale deployment. If the
-change is local-only or has no deployed surface, prefer focused local verification or suggested
-commands. Once your deployment flow grows past a few commands, split it into its own `deploy`
-leaf skill and dispatch it the same way as `plan` / `impl` / `review`.
-
-`plan` / `impl` / `review` are loaded as anonymous chats via `--skill` (not topic-bound). They
-call back to this coordinator's chat via `--chat-id <from_chat>`: this coordinator is *their*
-parent and is not top-level, so those callbacks are valid.
-
-**This coordinator's own parent is almost always the top-level `manager` (dispatch prefix
-`from:manager`), so do NOT call back.** When you finish (or hit a conflict or blocker), report
-directly in your own chat; the user reads it there. Attempting `y chat --chat-id <from_chat>`
-back to a `from:manager` dispatcher is rejected by the CLI and wastes a turn. Only call back to
-`from_chat` when the dispatch prefix names a non-top-level parent (`from:leader`) with a real
-blocking dependency. See AGENTS.md "Callback rules".
-
-Dispatch is fire-and-forget by default. The dev coordinator should not keep itself alive with
-`sleep`, repeated `y chat list`, or todo progress polling after dispatching `plan`, `impl`, or
-`review`. Continue only when there is a real callback, a user message, or an explicit resume
-with a concrete next step.
-
-## Workflow
-
-1. `y todo get <todo_id>`: read the requirements **and the `Leader:` ownership line**.
-2. **Claim the todo**: `y todo claim <todo_id>`. If another live coordinator holds it, the
-   command exits non-zero: surface that conflict to the dispatcher and **stop**. `resumed`
-   means it is already yours.
-3. `y todo activate <todo_id>`: mark in progress.
-4. **Determine the target branch** (see "Branch and push policy") and check out / pull the
-   right base in the project repo.
-5. **Decide the path** (plan first vs. direct impl) based on todo state.
-6. **If plan first**: dispatch `plan`, then stop at the natural boundary. When its callback
-   arrives, read the updated todo for the sub-task list.
-7. **Per sub-task**:
-   - `y dev wt add <project_path> <name>`: create the worktree
-   - dispatch `impl` with `--new` and `--work-dir <worktree_path>` taken from that command's
-     literal output
-8. **On the impl callback**: look up the worktree from todo progress, **re-verify it exists**
-   (`y dev wt list` / `test -d`) before dispatching anything into it, then:
-   - **Optional**: dispatch the first `review` against the worktree before commit (recommended
-     for non-trivial changes) as a fresh `--new` session with an explicit `--work-dir`
-   - On `request-changes`, resume the original impl chat via explicit `--chat-id`; after the
-     fix, resume the original review chat for re-review. Start fresh only when one of the
-     conditions in "Resume or start fresh within one trace" applies, and when you do, name the
-     existing review note in `-m` so the fresh worker appends a round to it instead of opening
-     a second note (see the `review` skill, "One deliverable, one note")
-   - `y dev commit <worktree_name>`
-   - `y dev wt rm <worktree_name>`: **from here on every phase chat bound to that worktree is
-     dead**; any later phase in this trace needs a new worktree and new sessions
-9. **After commit**: if pushed or deployed behavior must be checked, push and watch the
-   deployment gate, then run any remaining focused local verification or report the exact
-   manual verification steps.
-10. Once all sub-tasks and required verification are done, update todo progress,
-    `y todo release <todo_id>`, and report that it is ready for user verification **in your own
-    chat**: read the linked plan and review notes and write the user-facing summary here (the
-    workers do not write one, see Notes). Your dispatcher is normally the top-level
-    `from:manager`, which does not accept callbacks. Do not run `y todo finish <todo_id>`
-    unless the user explicitly confirms completion or the todo/dispatch explicitly authorizes
-    agent completion.
+Dispatch is fire-and-forget by default. Do not keep the session alive with sleep, repeated chat list, or todo progress polling after dispatching. Continue only on a real callback, a user message, or an explicit resume with a concrete next step.
 
 ## Session restart (context handoff)
 
-Per AGENTS.md "Context handoff", role position decides the handoff shape, and the dev
-coordinator sits on both sides of it:
+Position in the tree decides the handoff shape, and the dev coordinator sits on both sides:
 
-- **This coordinator restarts itself.** Its dispatcher is normally the top-level `manager`, so
-  there is nobody to hand back to: it spawns a fresh dev coordinator on the same trace and
-  retires.
-- **Its children never restart themselves.** A `plan` / `impl` / `review` worker that runs low
-  on context calls back here with what it finished and what is left; **this coordinator then
-  dispatches a fresh worker** for the remainder (new `--new` session, `--work-dir` re-verified
-  per "Worktree binding"). Never reply "restart yourself and continue"; that hands the
-  coordinator's own scheduling job to a leaf.
+- **This coordinator restarts itself.** Its dispatcher is normally the top-level manager, so there is nobody to hand back to: it spawns a fresh dev coordinator on the same trace and retires.
+- **Its children never restart themselves.** A plan/impl/review worker low on context calls back with what it finished and what is left; **this coordinator then dispatches a fresh worker** for the remainder (new session, working directory re-verified). Never reply "restart yourself and continue"; that hands the coordinator's own scheduling job to a leaf.
 
-**When to restart**: a handoff reminder arrives on a message, or the session is obviously long.
-Restart at a quiescent point, right after processing a child callback and before dispatching
-the next phase.
+**When to restart**: a handoff reminder arrives on a message, or the session is obviously long. Restart at a quiescent point, right after processing a child callback and before dispatching the next phase.
 
-**⛔ Never restart with children in flight.** Dispatched workers call back to
-`--chat-id <this chat>`. Retire this chat while one is running and that callback lands on a
-dead session, stalling the trace. If a child is running, stop and wait for its callback
-(waiting burns no context), then hand off.
+**Never restart with children in flight.** Dispatched workers call back to this chat. Retire it while one is running and that callback lands on a dead session, stalling the trace. If a child is running, wait for its callback (waiting burns no context), then hand off.
 
-**Procedure:**
-
-1. Record where the trace stands, in the todo. This is what the successor reads, not a message:
-   ```bash
-   y todo release <todo_id> --handoff "done=<phases finished> next=<next step> wt=<worktree name or none> branch=<target branch>"
-   ```
+1. Record where the trace stands in the todo via release-with-handoff: `done=<phases finished> next=<next step> wt=<worktree name or none> branch=<target branch>`. This is what the successor reads, not a message.
 2. That release is the handoff. The successor claims a free todo. Do not ask it to take over.
-3. Spawn the successor coordinator: same trace, `--new`, and `--tier tier1` (every dev session
-   is tier1). Topic `leader`, skill `dev`:
-   ```bash
-   y chat --topic leader --skill dev -m "Look at todo <todo_id>, context handoff: continue coordination from the progress handoff in 'y todo get <todo_id>'. Predecessor chat <this chat id> is retiring, do not callback to it, report in your own chat." \
-     --work-dir <project_path> --new --trace-id <todo_id> --tier tier1 --from-topic leader
-   ```
-4. Report in your own chat that the trace moved to a fresh coordinator, and stop. Dispatch
-   nothing else and do not poll the successor.
+3. Spawn the successor coordinator: same trace, new chat, tier1, leader topic with skill dev, telling it the predecessor is retiring, not to callback to it, and to report in its own chat.
+4. Report in your own chat that the trace moved to a fresh coordinator, then stop. Dispatch nothing else and do not poll the successor.
 
-**Arriving as the successor**: the dispatch prefix says `from:leader`, but that parent is
-retiring, so treat yourself as top-level (report in your own chat, no callback). Run the normal
-opening (`y todo get <todo_id>`, claim, activate). The `Leader:` line is `released`, so the
-todo is free and an ordinary `y todo claim` takes it. The predecessor's handoff
-(`done=` / `next=` / `wt=` / `branch=`) is the progress text. Rebuild context from that text plus the linked
-plan and review notes, and re-verify any worktree it names (`y dev wt list`, `test -d`) instead
-of trusting the path.
+**Arriving as the successor**: the dispatch prefix names a retiring parent, so treat yourself as top-level (report in your own chat, no callback). Run the normal opening (read todo, claim, activate). The ownership line is `released`, so an ordinary claim takes the todo. The predecessor's handoff is the progress text. Rebuild context from that text plus the linked plan and review notes, and re-verify any worktree it names instead of trusting the path.
 
 ## Parallel sub-task caveats
 
 - Each impl child runs in its **own worktree**, which avoids conflicts.
 - Sub-tasks must be **independent** so they can commit and merge separately.
-- Impl workers claim sub-tasks via `y todo update --progress` (recording chat id + worktree);
-  the coordinator reads progress to match commit and cleanup callbacks.
+- Impl workers claim sub-tasks via progress (recording chat id + worktree); the coordinator reads progress to match commit and cleanup callbacks.
 
 ## Notes
 
-- **Notes live at `$Y_AGENT_HOME/pages/`, never inside a project**: plan and review notes from
-  workers must land at `$Y_AGENT_HOME/pages/<name>.md` (absolute path). When dispatching, the
-  `--work-dir` is the project or worktree, but the worker must still write to `pages/` via the
-  absolute path. If you ever see `<project>/pages/` or `<worktree>/pages/` in a callback, that
-  is a bug: move the file and re-assoc.
-- **Branch and push policy is enforced up front**: see the "Branch and push policy" section.
-- **`-m` just says "Look at todo `<todo_id>`"**: the worker reads the todo plus the linked plan
-  note for full context. This holds for *re-dispatches* too: sending `impl` back to fix a
-  `request-changes` means naming the review note path, not pasting its findings into the
-  message. If the worker needs context that is not yet in the todo or a linked note, put it in
-  the note (or `y todo update --progress`) and point at it. Do not grow the message.
-- **This coordinator is the only session in the sub-tree that writes a summary for the user.**
-  `plan` / `impl` / `review` deliberately end with a one-line callback and leave their
-  conclusions in the notes (AGENTS.md "Callback rules"), so a callback saying "review done:
-  approve, see pages/review-<id>-<slug>.md" is complete, not terse. Read the note and summarize
-  it yourself in the final step. Never ask a worker to "send the full summary in the callback".
-- **UI / visual-delta verification is static by default (AGENTS.md)**: when a change produces
-  an observable visual delta, do **not** require `impl` or `review` to start a dev server,
-  drive a browser, or take a screenshot before commit. The default gate is typecheck/build plus
-  lint and non-browser tests. Agent-driven browser inspection and screenshots are opt-in: only
-  demand them if the user explicitly asked. If the user did ask and the callback has no
-  evidence, send it back. Cheap non-browser smoke (curl an API, run the test suite) stays fine.
-- **A chat's `work_dir` is immutable, so a new worktree always means a new chat.** See
-  "Worktree binding"; never re-point an existing phase chat at a different worktree.
-- **Long-running / interactive processes belong in `tmux` (AGENTS.md).** This coordinator
-  rarely runs one itself, but it decides what to do when a worker's callback says one is still
-  alive (a manual deploy script, a device-code login pane). Two consequences: when a worker
-  hands off mid-deploy, take the `tmux=<session>` name from its progress or callback and pass it
-  in the next dispatch's `-m` so the fresh worker **inspects that pane
-  (`tmux capture-pane -p -t <session>`) before re-running anything mutating**; and do not treat
-  a deploy as unfinished merely because the worker's turn ended. The pane, not the chat, holds
-  the truth.
-- **When resuming after worktree removal**: recreate the worktree of the same name
-  (`y dev wt add`) and dispatch a **fresh** `--new` phase session against it. The old phase
-  chats from before the removal stay dead even if the path is recreated identically. If the
-  original worktree still exists and the phase, sub-task, trace, and tier are unchanged, resume
-  its existing chat instead.
-- **New requirement inside an active coordinator chat**: the dev coordinator chat is bound to
-  one todo's trace. When **the user** raises a **new, unrelated requirement** inside it, do NOT
-  mix two todos' work in the same coordinator. This is the only case where this coordinator may
-  create a todo (see "Never create follow-up todos yourself"; a follow-up you discovered
-  yourself does not qualify). Create the todo, say in your reply that you created it, and spin
-  up a **fresh** dev coordinator with `--new`:
-  ```bash
-  y todo add "<new task>" -d "<desc>" -p <priority> -t <tags>
-  y todo activate <new_todo_id>
-  y chat --topic leader --skill dev -m "Look at todo <new_todo_id>, <hint>" --work-dir <project_path> --new --trace-id <new_todo_id> --from-topic leader --tier tier1
-  ```
-  Do NOT expect a callback: the new coordinator runs independently. The current coordinator
-  stays focused on its original todo.
+- **Notes live at the workspace `pages/`, never inside a project**: plan and review notes from workers must land there via absolute path even though the working directory is the project or worktree. If you ever see a project-local or worktree-local `pages/` in a callback, that is a bug: move the file and re-associate.
+- **`-m` just says "Look at todo `<todo_id>`"**: the worker reads the todo plus the linked plan note for full context. This holds for re-dispatches too: sending impl back to fix a `request-changes` means naming the review note path, not pasting its findings into the message. If the worker needs context not yet in the todo or a linked note, put it in the note (or todo progress) and point at it. Do not grow the message.
+- **This coordinator is the only session in the sub-tree that writes a summary for the user.** Plan/impl/review deliberately end with a one-line callback and leave their conclusions in the notes, so a callback saying "review done: approve, see `<note path>`" is complete, not terse. Read the note and summarize it yourself in the final step. Never ask a worker to "send the full summary in the callback".
+- **UI / visual-delta verification is static by default**: when a change produces an observable visual delta, do not require impl or review to start a dev server, drive a browser, or take a screenshot before commit. The default gate is typecheck/build plus lint and non-browser tests. Agent-driven browser inspection and screenshots are opt-in: only demand them if the user explicitly asked. If the user did ask and the callback has no evidence, send it back. Cheap non-browser smoke stays fine.
+- **A chat's working directory is immutable, so a new worktree always means a new chat.** Never re-point an existing phase chat at a different worktree.
+- **Long-running / interactive processes belong in tmux.** This coordinator rarely runs one itself, but decides what to do when a worker's callback says one is still alive (a manual deploy script, a device-code login pane): when a worker hands off mid-deploy, take the tmux session name from its progress or callback and pass it in the next dispatch's message so the fresh worker **inspects that pane before re-running anything mutating**; do not treat a deploy as unfinished merely because the worker's turn ended. The pane, not the chat, holds the truth.
+- **When resuming after worktree removal**: recreate the worktree of the same name and dispatch a **fresh** phase session against it. The old phase chats from before the removal stay dead even if the path is recreated identically. If the original worktree still exists and the phase, sub-task, trace, and tier are unchanged, resume its existing chat instead.
+- **New requirement inside an active coordinator chat**: when **the user** raises a **new, unrelated requirement** inside it, do not mix two todos' work in the same coordinator. This is the only case where this coordinator may create a todo (a follow-up you discovered yourself does not qualify). Create the todo, say in your reply that you created it, and spin up a **fresh** dev coordinator with a new chat and the new todo id as trace id. Do not expect a callback: the new coordinator runs independently. The current coordinator stays focused on its original todo.
