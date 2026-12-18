@@ -611,7 +611,7 @@ new permission is needed. A launch from a traced session can still inherit
 `Y_TRACE_ID`; the root role is not itself a trace worker.
 
 **Upgrade and drift.** Upgrades are user-requested and maintainer-executed,
-never automatic. Dry-run `y skills publish --host tenant59` to inspect the
+never automatic. Dry-run `y skills publish --host <ssh-alias>` to inspect the
 kernel summary. `y skills publish --run` uploads the archive to
 `s3:luohy15/.agents-archive/kernel/{tree.tar.gz,sha256}` with the publisher's
 local rclone (kept for history and manual recovery), then delivers the same
@@ -621,14 +621,15 @@ an unchanged target prints `unchanged` and exits 0, a changed target exits 3,
 and any other non-zero aborts that target. On exit 3 the publisher streams the
 archive bytes on stdin to `python3 -I -c <receiver> --receive <digest>`, which
 verifies the byte digest and calls `install_archive`. Targets need no rclone
-and no S3 credentials, including tenant59; `receiver_source()` and the archive
-format are unchanged.
+and no S3 credentials; `receiver_source()` and the archive format are unchanged.
 
 `install_archive` atomically replaces only `/Users/roy/luohy15/.agents/`, creates
 missing base, kernel, metadata, user, and view directories, and normalizes
 kernel directories to `0755` regardless of umask while files keep their manifest
-modes (`0644`, or `0755` for executables; never group/world-writable), then
-recompose as the runtime user with `compose-zones`. The default install runs as
+modes (`0644`, or `0755` for executables; never group/world-writable). It does
+not run `compose-zones`. After an upgrade, the runtime user runs
+`/Users/roy/luohy15/.agents/bin/compose-zones` and then
+`/Users/roy/luohy15/.agents/bin/check-zones`. The default install runs as
 the runtime user, so the kernel is owned by that user and `check-zones` passes
 without extra flags. A root/sudo install is an optional variant: base/user/view
 are chowned to `SUDO_UID` when present, the kernel stays root-owned, and
@@ -665,13 +666,12 @@ check` is the maintainer-side validation command and expects the maintainer
 denylist.
 
 `--host <ssh-alias>` delivers one enabled node from the maintainer's registry.
-The alias is that node's registry name and the SSH target. The maintainer
-registry row for this node is `tenant59`: enabled,
-`ssh:ec2-user@10.2.1.152:22`, legacy namespace label `tenant-base` (display-only,
-ignored for publish), with its API key inherited from `default`. The SSH alias
-`tenant59` uses `~/.ssh/id_rsa`. The instance launch key remains, and the
-inherited default key is not the proven publish path. The tenant user's own node
-is `default` and is not this row. Dry-run prints the target and does not upload
+The alias is that node's registry name and the SSH target. The current kernel
+publish targets are `mac` (default), `macmini`, and `wu-4490`; each `<ssh-alias>`
+names one of them in the maintainer registry. The registry row carries the SSH
+target, enabled state, and inherited API key, while its legacy namespace label is
+display-only and ignored for publish. The node's SSH config alias supplies the
+key. Dry-run prints the target and does not upload
 or SSH. `--run` uploads the archive to S3 with the publisher's local rclone,
 then runs the SSH precheck and streams the archive to the receiver on stdin; the
 target needs no rclone binary and no S3 credentials. `--node` is unchanged: the

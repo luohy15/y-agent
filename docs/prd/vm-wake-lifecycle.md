@@ -54,15 +54,15 @@ anchor wake. A failed probe never authorizes hibernation.
    for the actual memory size. Verify `/swap` is active after boot and the
    runtime Ed25519 identity can log in. As maintainer set both `--ec2-instance-id` and
    `--ec2-region` on EC2 jump nodes. Read the existing row first: `node add`
-   also writes platform and work directory. For the current tenant59
-   registration, check the values before and after enrollment:
+   also writes platform and work directory. For each EC2 jump node, check the
+   values before and after enrollment:
 
    ```sh
-   y node show tenant59
-   y node add tenant59 --host 10.2.1.152 --port 22 --user ec2-user \
-     --platform linux --work-dir /home/ec2-user \
-     --ec2-instance-id i-07540a3a6724eacac --ec2-region us-east-1
-   y node show tenant59
+   y node show <node-name>
+   y node add <node-name> --host <ssh-host> --port 22 --user <ssh-user> \
+     --platform linux --work-dir <remote-work-dir> \
+     --ec2-instance-id <instance-id> --ec2-region <region>
+   y node show <node-name>
    ```
 
    If the existing SSH address, platform or work directory differs, use its
