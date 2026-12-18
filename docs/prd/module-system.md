@@ -642,7 +642,19 @@ overlay file. The user zone survives the swap unchanged.
 `CHANGELOG.md` match, the composed entrypoint, view ownership/mode, both zones'
 skill links and collisions, and the `~/.claude/CLAUDE.md`, `~/.claude/skills`,
 and (when `~/.codex` exists) `~/.codex/skills` view links; it prints `version=`,
-`source_digest=`, `changelog=`, and `clean`. The expected kernel owner defaults
+`source_digest=`, `changelog=`, and `clean`. When `KERNEL.sha256`,
+`COMPOSITION.sha256`, and the sibling `.agents-sync/KERNEL.sha256` are all
+absent and `git -C <kernel> ls-files --error-unmatch bin/check-zones` succeeds,
+`check-zones` treats the kernel directory as the maintainer's y-history source
+tree instead: it applies the publisher's `iter_files` / `compute_source_digest`
+rules (skipping dot-prefixed entries, rejecting symlinks, caches, non-regular
+files, and reserved manifest names, requiring `global-instructions.md`,
+`VERSION`, and `CHANGELOG.md`), validates `VERSION` and `CHANGELOG.md`, checks
+owner and no group/world-writable modes without enforcing manifest file modes
+(the source tree can contain `0600` reference files), computes the same
+`source_digest` as `y skills check`, and still runs the view checks; it adds
+`mode=source` to the four output lines. An installed kernel missing
+`KERNEL.sha256` still fails with `missing kernel manifest`. The expected kernel owner defaults
 to the current effective user id when `AGENTS_KERNEL_OWNER` is unset or blank,
 so a non-root install owned by the installing user checks clean; an explicit
 `AGENTS_KERNEL_OWNER` still overrides, and `AGENTS_KERNEL_OWNER=0` (or running

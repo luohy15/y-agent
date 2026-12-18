@@ -952,7 +952,11 @@ The repo no longer contains an in-process agent loop — the worker shells out.
   accepts the union of the view, kernel, and user-zone skill directories.
   `check-zones` verifies the installed kernel against `KERNEL.sha256`, the
   composed entry, view ownership/mode, and both zones' skill links, printing
-  `version=`, `source_digest=`, and `changelog=`. Host `agent/agents_publish.py`
+  `version=`, `source_digest=`, and `changelog=`. At a git-tracked maintainer
+  source tree with no `KERNEL.sha256`, `COMPOSITION.sha256`, or sibling
+  `.agents-sync/KERNEL.sha256`, it validates the source-tree rules and digest
+  like `y skills check` and prints `mode=source`; an installed kernel missing
+  its manifest still fails. Host `agent/agents_publish.py`
   and built-in `y skills check|export|publish` validate that kernel tree
   (entrypoint, version/changelog match, leak scan from `--denylist` defaulting to
   `/Users/roy/luohy15/.agents-user/private-denylist.txt`, reference closure, no
