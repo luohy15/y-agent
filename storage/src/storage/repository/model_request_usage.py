@@ -6,6 +6,7 @@ NOTHING`, never an overwrite. Reads are bounded by the caller's window.
 
 from datetime import datetime
 
+from sqlalchemy import func as sa_func
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -69,6 +70,33 @@ def list_between(user_id: str, start: datetime, end: datetime, sources=None) -> 
         rows = session.execute(query).scalars().all()
         session.expunge_all()
         return list(rows)
+
+
+def counter_totals_between(user_id: str, start: datetime, end: datetime,
+                           sources=None) -> dict:
+    """Summed token counters for one public user id in `[start, end)`.
+
+    NULL counters contribute zero, matching the window rollup's reading.
+    """
+    columns = (
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_write_tokens",
+    )
+    query = select(*(
+        sa_func.coalesce(sa_func.sum(getattr(ModelRequestUsageEntity, name)), 0)
+        for name in columns
+    )).where(
+        ModelRequestUsageEntity.user_id == user_id,
+        ModelRequestUsageEntity.occurred_at >= start,
+        ModelRequestUsageEntity.occurred_at < end,
+    )
+    if sources:
+        query = query.where(ModelRequestUsageEntity.source.in_(list(sources)))
+    with get_db() as session:
+        row = session.execute(query).one()
+    return {name: int(value or 0) for name, value in zip(columns, row, strict=True)}
 
 
 def count_between(user_id: str, start: datetime, end: datetime) -> int:

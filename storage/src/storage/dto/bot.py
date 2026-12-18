@@ -325,6 +325,12 @@ _PROVIDER_PATHS = {
     "openrouter.ai": {"claude_code": "/api", "pi": "/api", "codex": "/api/v1", "openai": "/api/v1"},
     "api.fireworks.ai": {"claude_code": "/inference", "dsh": "/inference", "codex": "/inference/v1"},
     "inference.baseten.co": {"claude_code": "", "dsh": "", "codex": "/v1"},
+    "opencode.ai": {
+        "claude_code": "/inference/go/anthropic",
+        "pi": "/inference/go/anthropic",
+        "dsh": "/inference/go/anthropic",
+        "codex": "/inference/go/openai/v1",
+    },
 }
 
 
@@ -357,7 +363,8 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
 
     ``openrouter`` for the stock OpenRouter API and the Cloudflare AI Gateway
     passthrough, ``deepseek`` for the DeepSeek official Anthropic mount,
-    ``fireworks`` / ``baseten`` for a per-provider route (todo 4727), ``relay``
+    ``fireworks`` / ``baseten`` for a per-provider route (todo 4727),
+    ``opencode`` for the OpenCode Go subscription gateway (todo 4891), ``relay``
     for a legacy ``cr_`` relay key still in a bot config, else None.
     This is the transcript/turn ledger `source`. The relay value only labels
     traffic that has not been repointed yet; no relay deployment is assumed.
@@ -376,6 +383,8 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
         return "fireworks"
     if host == "inference.baseten.co":
         return "baseten"
+    if host == "opencode.ai":
+        return "opencode"
     if (api_key or "").strip().startswith("cr_"):
         return "relay"
     return None

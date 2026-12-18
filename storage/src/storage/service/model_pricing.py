@@ -21,7 +21,8 @@ CATALOG_TTL_SECONDS = 600
 # warning on read so a malformed row never breaks a usage write.
 PRICING_PREFERENCE_KEY = "model_pricing"
 _PRICE_KEYS = ("prompt", "completion", "cache_read", "cache_write")
-_OVERRIDE_KEYS = ("aliases", "provider_prices")
+_OVERRIDE_KEYS = ("aliases", "provider_prices", "flat_subscriptions")
+_FLAT_ENTRY_KEYS = ("monthly_fee_usd",)
 
 _catalog_cache: dict | None = None
 _catalog_cached_at = 0.0
@@ -176,11 +177,43 @@ def validate_overrides(value) -> dict:
             entries[model.strip()] = _validate_price_entry(
                 price, f"provider_prices.{source}.{model}")
         provider_prices[source.strip()] = entries
-    return {"aliases": aliases, "provider_prices": provider_prices}
+    raw_flat = value.get("flat_subscriptions", {})
+    if raw_flat is None:
+        raw_flat = {}
+    if not isinstance(raw_flat, dict):
+        raise ValueError("flat_subscriptions must be an object")
+    flat_subscriptions = {}
+    for source, entry in raw_flat.items():
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("flat_subscriptions keys must be nonempty source names")
+        if not isinstance(entry, dict):
+            raise ValueError(f"flat_subscriptions.{source} must be an object")
+        unknown_flat = set(entry) - set(_FLAT_ENTRY_KEYS)
+        if unknown_flat:
+            raise ValueError(
+                f"flat_subscriptions.{source} has unknown keys: "
+                f"{', '.join(sorted(unknown_flat))}")
+        if set(entry) != set(_FLAT_ENTRY_KEYS):
+            raise ValueError(
+                f"flat_subscriptions.{source} must have exactly the key monthly_fee_usd")
+        fee = entry["monthly_fee_usd"]
+        if isinstance(fee, bool) or not isinstance(fee, (int, float)):
+            raise ValueError(
+                f"flat_subscriptions.{source}.monthly_fee_usd must be a number")
+        fee = float(fee)
+        if not math.isfinite(fee) or fee < 0:
+            raise ValueError(
+                f"flat_subscriptions.{source}.monthly_fee_usd must be a finite non-negative number")
+        flat_subscriptions[source.strip()] = {"monthly_fee_usd": fee}
+    return {
+        "aliases": aliases,
+        "provider_prices": provider_prices,
+        "flat_subscriptions": flat_subscriptions,
+    }
 
 
 def _empty_overrides() -> dict:
-    return {"aliases": {}, "provider_prices": {}}
+    return {"aliases": {}, "provider_prices": {}, "flat_subscriptions": {}}
 
 
 def load_overrides(user_id: int) -> dict:

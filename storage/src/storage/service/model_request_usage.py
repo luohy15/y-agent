@@ -76,7 +76,8 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
               cache_write_tokens=None, duration_ms=None, estimate: bool = True,
               reported_cost_usd=None, provider=None, catalog: dict | None = None,
               aliases: dict | None = None, provider_aliases: dict | None = None,
-              provider_prices: dict | None = None) -> dict | None:
+              provider_prices: dict | None = None,
+              flat_subscriptions: dict | None = None) -> dict | None:
     """One normalized ledger row, or None when required identity is unusable.
 
     A NULL counter stays NULL. `reported_cost_usd` is a provider-reported cost
@@ -85,9 +86,13 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
     the bare catalog id before pricing; `provider_aliases` and
     `provider_prices` are the owner's `model_pricing` overrides (todo 4785).
-    `duration_ms` is a locally derived per-request duration when the source can
-    derive one (todo 4577). `provider` is the upstream provider observed on the
-    request itself (todo 4758); None when the source cannot see one.
+    `flat_subscriptions` lists the flat-fee sources whose catalog estimate must
+    be suppressed (todo 4891): a flat source's request keeps `reported_cost_usd`
+    as `real`, otherwise cost stays `unknown`; the monthly unit price is applied
+    when windows are rolled up. `duration_ms` is a locally derived per-request
+    duration when the source can derive one (todo 4577). `provider` is the
+    upstream provider observed on the request itself (todo 4758); None when the
+    source cannot see one.
     """
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
@@ -104,7 +109,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     if reported_cost_usd is not None:
         cost_usd = reported_cost_usd
         cost_basis = "real"
-    elif estimate:
+    elif estimate and not (source and flat_subscriptions and source in flat_subscriptions):
         cost_usd = model_pricing.estimate_cost_usd(
             model,
             counters["input_tokens"],
@@ -194,7 +199,8 @@ def record_rows(rows: list[dict]) -> int:
 def record_transcript_rows(user_id: int, kept: list[dict],
                            aliases: dict | None = None,
                            provider_aliases: dict | None = None,
-                           provider_prices: dict | None = None) -> int:
+                           provider_prices: dict | None = None,
+                           flat_subscriptions: dict | None = None) -> int:
     """Ledger rows for transcript-upload rows that passed attribution.
 
     The caller may pass the alias map and `model_pricing` overrides it already
@@ -207,10 +213,14 @@ def record_transcript_rows(user_id: int, kept: list[dict],
     catalog = model_pricing.fetch_catalog()
     if aliases is None:
         aliases = used_aliases(catalog)
-    if provider_aliases is None and provider_prices is None:
+    if provider_aliases is None or provider_prices is None or flat_subscriptions is None:
         overrides = model_pricing.load_overrides(user_id)
-        provider_aliases = overrides["aliases"]
-        provider_prices = overrides["provider_prices"]
+        if provider_aliases is None:
+            provider_aliases = overrides["aliases"]
+        if provider_prices is None:
+            provider_prices = overrides["provider_prices"]
+        if flat_subscriptions is None:
+            flat_subscriptions = overrides["flat_subscriptions"]
     rows = []
     for row in kept:
         rows.append(build_row(
@@ -231,6 +241,7 @@ def record_transcript_rows(user_id: int, kept: list[dict],
             aliases=aliases,
             provider_aliases=provider_aliases,
             provider_prices=provider_prices,
+            flat_subscriptions=flat_subscriptions,
         ))
     return record_rows(rows)
 
@@ -267,6 +278,7 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         aliases=used_aliases(catalog),
         provider_aliases=overrides["aliases"],
         provider_prices=overrides["provider_prices"],
+        flat_subscriptions=overrides["flat_subscriptions"],
     )
     return record_rows([row])
 
@@ -366,6 +378,7 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
             aliases=aliases,
             provider_aliases=provider_aliases,
             provider_prices=provider_prices,
+            flat_subscriptions=overrides["flat_subscriptions"],
         ))
     return record_rows(rows)
 
@@ -414,5 +427,6 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
         aliases=used_aliases(catalog),
         provider_aliases=overrides["aliases"],
         provider_prices=overrides["provider_prices"],
+        flat_subscriptions=overrides["flat_subscriptions"],
     )
     return record_rows([row])

@@ -9,7 +9,10 @@ from storage.service.user import get_cli_user_id
 @click.command("sync")
 @click.option(
     "--source",
-    type=click.Choice(["openrouter", "deepseek", "agy", "inline", "relay"]),
+    type=click.Choice([
+        "openrouter", "deepseek", "agy", "inline", "relay",
+        "baseten", "fireworks", "opencode", "unknown",
+    ]),
     default=None,
     help="Limit to one source (default: all)",
 )
@@ -20,8 +23,9 @@ def sync(source: str | None, user_id: int | None, as_json: bool):
 
     With no `--source`, OpenRouter Analytics owns `openrouter` and the request
     ledger rolls up every other source (deepseek, agy, inline, a legacy relay
-    pipe). Without a management key, `openrouter` falls back to the estimated
-    ledger rows instead of a blank panel.
+    pipe, and each configured flat subscription such as opencode). Without a
+    management key, `openrouter` falls back to the estimated ledger rows
+    instead of a blank panel.
     """
     target_user_id = user_id or get_cli_user_id()
     result = usage_service.sync(target_user_id, source=source)

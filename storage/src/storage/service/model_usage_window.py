@@ -39,6 +39,7 @@ SOURCE_INLINE = "inline"
 SOURCE_RELAY = "relay"
 SOURCE_BASETEN = "baseten"
 SOURCE_FIREWORKS = "fireworks"
+SOURCE_OPENCODE = "opencode"
 SOURCE_UNKNOWN = "unknown"
 
 # Sources that have no provider analytics endpoint and are therefore rolled up
@@ -46,7 +47,7 @@ SOURCE_UNKNOWN = "unknown"
 # no rows (analytics wins when it did).
 LEDGER_ROLLUP_SOURCES = (
     SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
-    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_UNKNOWN,
+    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_OPENCODE, SOURCE_UNKNOWN,
 )
 
 # Go-forward window: yesterday + today, so the previous day's final hours are
@@ -446,7 +447,8 @@ def _openrouter_falls_back(analytics_skipped: bool, status: str | None,
 def sync(user_id: int, source: str | None = None,
          if_stale_seconds: int | None = None,
          *, activity_synced: bool = False,
-         provider_aliases: dict | None = None) -> dict:
+         provider_aliases: dict | None = None,
+         flat_subscriptions: dict | None = None) -> dict:
     """Run the enabled source writers.
 
     OpenRouter Analytics owns `openrouter`; the request-ledger rollup owns
@@ -459,10 +461,14 @@ def sync(user_id: int, source: str | None = None,
     estimate.
     """
     del activity_synced  # activity no longer feeds the rollup; kept for callers
-    if provider_aliases is None:
+    if provider_aliases is None or flat_subscriptions is None:
         from storage.service import model_pricing
 
-        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
+        overrides = model_pricing.load_overrides(user_id)
+        if provider_aliases is None:
+            provider_aliases = overrides["aliases"]
+        if flat_subscriptions is None:
+            flat_subscriptions = overrides["flat_subscriptions"]
     synced_at = get_utc_iso8601_timestamp()
     stored_last = _stored_last_synced_at(user_id)
     last_synced_at = stored_last
@@ -493,6 +499,9 @@ def sync(user_id: int, source: str | None = None,
     rollup_sources: list[str] = []
     if source is None:
         rollup_sources = list(LEDGER_ROLLUP_SOURCES)
+        for flat_source in (flat_subscriptions or {}):
+            if flat_source not in rollup_sources:
+                rollup_sources.append(flat_source)
         if _openrouter_falls_back(analytics_skipped, analytics_status, analytics_rows):
             rollup_sources.append(SOURCE_OPENROUTER)
     elif source != SOURCE_OPENROUTER:
@@ -504,6 +513,7 @@ def sync(user_id: int, source: str | None = None,
         try:
             results.append(model_usage_backend.sync_backend(
                 user_id, sources=rollup_sources, synced_at=synced_at,
+                flat_subscriptions=flat_subscriptions,
             ))
         except Exception as exc:  # noqa: BLE001 - isolate the rollup from analytics
             logger.opt(exception=exc).error(

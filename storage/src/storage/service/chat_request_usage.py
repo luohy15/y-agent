@@ -379,7 +379,8 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
     # logged inside the service and never fails the upload.
     ledger.record_transcript_rows(
         user_id, kept, aliases=aliases,
-        provider_aliases=provider_aliases, provider_prices=provider_prices)
+        provider_aliases=provider_aliases, provider_prices=provider_prices,
+        flat_subscriptions=overrides["flat_subscriptions"])
     return {
         "accepted": stored["accepted"],
         "rejected": checked["rejected"],
