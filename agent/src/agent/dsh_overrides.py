@@ -176,6 +176,22 @@ OPENROUTER_CONFIGURED_ROWS = (
     ("session-log-deepseek", "@deepseek-ai/dsh-session-log-deepseek", (("enabled", False),)),
 )
 
+# Rows this host reconfigures on the OpenCode Go route only, `(id, name,
+# config)`. OpenCode rejects the two DeepSeek-only request extension fields with
+# a 400 (`requires a native Anthropic Messages target`), so both contributing
+# plugins are disabled there while the official and OpenRouter routes keep
+# their existing behavior (todo 4890). The route rows keep the official native
+# shape: OpenCode speaks the same DeepSeek adapter contract, so no thinking
+# override or extra model catalog row is added for it.
+OPENCODE_CONFIGURED_ROWS = (
+    ("session-log-deepseek", "@deepseek-ai/dsh-session-log-deepseek", (("enabled", False),)),
+    (
+        "plugin-package-inventory-deepseek",
+        "@deepseek-ai/dsh-plugin-package-inventory-deepseek",
+        (("enabled", False),),
+    ),
+)
+
 # The plugin rows the host wires into every launch, in insertion order, with
 # the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`). The
 # replay repair is host-owned and always first: it repairs the outbound request
@@ -1017,12 +1033,17 @@ def render(
     image_input: bool = False,
     context_window: Optional[int] = None,
     started_at: Optional[int] = None,
+    pipe: Optional[str] = None,
 ) -> str:
     """Render one chat's launch patch from a validated bundle.
 
     Route rows, the tool-scope rows and the launch-disabled rows are always
-    host-generated; the OpenRouter route additionally disables the session-log
-    upload (`OPENROUTER_CONFIGURED_ROWS`). `image_input` is the resolved model's
+    host-generated; `pipe` (`deepseek`, `openrouter` or `opencode`) selects the
+    route variant, with the legacy `openrouter` boolean kept for module
+    callers (an explicit `pipe` wins). The OpenRouter route disables the
+    session-log upload (`OPENROUTER_CONFIGURED_ROWS`); the OpenCode route
+    disables both DeepSeek request-extension plugins
+    (`OPENCODE_CONFIGURED_ROWS`). `image_input` is the resolved model's
     declared image capability: on the OpenRouter route it widens the host model
     catalog row to `[text, image]`, which is what lets `read_image` hand an
     image to the adapter (todo 4590). Whether a plugin is inserted is the launch's own decision
@@ -1079,11 +1100,14 @@ def render(
         parsed = _template(bundle)
     directives = parsed["directives"]
     banner = _comment(parsed["comments"])
+    resolved_pipe = pipe or ("openrouter" if openrouter else "deepseek")
+    is_openrouter = resolved_pipe == "openrouter"
+    is_opencode = resolved_pipe == "opencode"
     args: Dict[str, str] = {
         "chat_id": chat_id or "",
         "model": model or "",
         "effort": effort or "",
-        "route": "openrouter" if openrouter else "deepseek",
+        "route": resolved_pipe,
         "spool": spool_dir(chat_id),
         "date": date.today().isoformat(),
     }
@@ -1097,15 +1121,16 @@ def render(
     # and the base patch get the same rows, except the OpenRouter-only
     # reconfigured row.
     lines = (
-        _route_rows(model, effort, openrouter, image_input)
+        _route_rows(model, effort, is_openrouter, image_input)
         + _tool_scope_rows()
         + _disabled_rows(LAUNCH_DISABLED_ROWS)
-        + (_configured_rows(OPENROUTER_CONFIGURED_ROWS) if openrouter else [])
+        + (_configured_rows(OPENROUTER_CONFIGURED_ROWS) if is_openrouter else [])
+        + (_configured_rows(OPENCODE_CONFIGURED_ROWS) if is_opencode else [])
     )
     present = {plugin.id for plugin in bundle.plugins}
     wired = [
         role_id for role_id in PLUGIN_ROLES
-        if role_id in present and not (role_id in ROUTE_GATED_ROLES and not openrouter)
+        if role_id in present and not (role_id in ROUTE_GATED_ROLES and not is_openrouter)
     ]
     if wired:
         # A bundle with no plugin (an unavailable module) renders the base

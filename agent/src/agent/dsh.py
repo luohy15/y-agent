@@ -142,6 +142,28 @@ def _reason_text(reason) -> Tuple[bool, str]:
     return False, f"dsh turn ended: {kind if kind else 'unknown'}"
 
 
+def _reason_error_fields(reason) -> Dict[str, object]:
+    """The provider error code and status carried by a final turn reason.
+
+    `_reason_text` keeps only the human message for display, which drops the
+    provider's structured fault fields. Provider failover needs them when the
+    message is empty or does not name the fault (todo 4890).
+    """
+    if not isinstance(reason, dict):
+        return {}
+    error = reason.get("error")
+    if not isinstance(error, dict):
+        return {}
+    fields: Dict[str, object] = {}
+    code = error.get("code")
+    if isinstance(code, str) and code:
+        fields["error_code"] = code
+    status = error.get("status")
+    if isinstance(status, (int, str)) and status != "":
+        fields["error_status"] = status
+    return fields
+
+
 def _tool_error_text(error) -> str:
     if isinstance(error, dict):
         message = error.get("message")
@@ -322,7 +344,11 @@ class DshStreamConverter:
         if completed:
             self.final_data = {"is_error": False, "result": text if isinstance(text, str) else ""}
         else:
-            self.error_data = {"is_error": True, "result": error_text}
+            self.error_data = {
+                "is_error": True,
+                "result": error_text,
+                **_reason_error_fields(obj.get("reason")),
+            }
         # `final` is the only lossless event in the stream; the bounded `text`
         # blocks that followed the last tool boundary are replaced by it rather
         # than emitted twice. Without a terminal text, the held batch is all this
@@ -470,7 +496,7 @@ def _dsh_parse_initial(obj: Dict) -> Optional[str]:
 
 
 def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
-                     openrouter: bool = False) -> None:
+                     openrouter: bool = False, pipe: Optional[str] = None) -> None:
     """Stage the plugin bytes of every plugin the launch patch inserts.
 
     The patch is written first, and only the plugins it names are staged: the
@@ -481,6 +507,7 @@ def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
     file left from an earlier launch can never be loaded in place of a plugin
     this launch does not insert.
     """
+    resolved_pipe = pipe or ("openrouter" if openrouter else "deepseek")
     selected = {plugin.id: plugin for plugin in bundle.plugins}
     installers = {
         "dsh-replay-repair": dsh_replay.install,
@@ -491,7 +518,9 @@ def _stage_overrides(client, chat_id: str, bundle: dsh_overrides.DshOverrides,
     }
     for role_id, install_fn in installers.items():
         plugin = selected.get(role_id)
-        inserted = not (role_id in dsh_overrides.ROUTE_GATED_ROLES and not openrouter)
+        inserted = not (
+            role_id in dsh_overrides.ROUTE_GATED_ROLES and resolved_pipe != "openrouter"
+        )
         source = (plugin.source or "").encode("utf-8") if plugin is not None and inserted else b""
         install_fn(client, chat_id, source)
 
@@ -502,8 +531,11 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
               image_input: bool = False,
               context_window: Optional[int] = None,
               started_at: Optional[int] = None,
-              kernel_version_root: Optional[str] = None) -> "DetachBackendSpec":
+              kernel_version_root: Optional[str] = None,
+              pipe: Optional[str] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
+
+    resolved_pipe = pipe or ("openrouter" if openrouter else "deepseek")
 
     def setup(client, chat_id, prompt, images):
         selected = bundle if bundle is not None else dsh_overrides.empty_bundle()
@@ -517,8 +549,9 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         # 4599): every launch, both routes and the base patch, carries it.
         selected = dsh_overrides.ensure_replay_plugin(selected)
         payload = dsh_overrides.render(
-            selected, model=model, effort=effort, openrouter=openrouter, chat_id=chat_id,
+            selected, model=model, effort=effort, chat_id=chat_id,
             image_input=image_input, context_window=context_window, started_at=started_at,
+            pipe=resolved_pipe,
         )
         # Rendering validates and degrades a bad bundle (prose dropped, each
         # valid plugin kept), so nothing reaches the node from an unvalidated
@@ -529,7 +562,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
                 f.write(payload)
         finally:
             sftp.close()
-        _stage_overrides(client, chat_id, selected, openrouter)
+        _stage_overrides(client, chat_id, selected, pipe=resolved_pipe)
 
     return DetachBackendSpec(
         build_exec=_dsh_build_exec,
@@ -558,12 +591,17 @@ async def start_detached_dsh_ssh(
     context_window: Optional[int] = None,
     started_at: Optional[int] = None,
     kernel_version_root: Optional[str] = None,
+    pipe: Optional[str] = None,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
-    `openrouter` disables thinking and inserts the usage normalizer in the
-    launch patch; the official DeepSeek route keeps the requested effort and
-    needs neither. `bundle` is the caller-loaded overrides bundle; the
+    `pipe` selects the route variant (`deepseek`, `openrouter` or `opencode`);
+    the legacy `openrouter` flag is kept for callers that still pass it. The
+    OpenRouter route disables thinking and inserts the usage normalizer; the
+    official DeepSeek route keeps the requested effort and needs neither; the
+    OpenCode route keeps the official native route rows, disables the two
+    DeepSeek request-extension plugins, and does not insert the usage
+    normalizer. `bundle` is the caller-loaded overrides bundle; the
     host-generated base patch plus the OpenRouter fallback applies when it is
     None. `image_input` is the resolved model's declared image capability: it
     widens the host model catalog row so `read_image` may hand the adapter an
@@ -581,7 +619,7 @@ async def start_detached_dsh_ssh(
         node=node,
         spec=_dsh_spec(model, effort, openrouter, bundle, image_input,
                        context_window, started_at,
-                       kernel_version_root=kernel_version_root),
+                       kernel_version_root=kernel_version_root, pipe=pipe),
         env=env,
         images=images,
         ssh_client=ssh_client,

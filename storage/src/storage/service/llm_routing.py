@@ -160,12 +160,16 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
 
 
 # A terminal provider error that may move to the other route: 5xx, 429 / rate
-# limit, or a dropped connection. Configuration errors (400/401/403/404/413/422)
-# never match, so they surface instead of burning the other provider.
+# limit, quota or usage allowance exhaustion, payment required, or a dropped
+# connection. Configuration errors (400/401/403/404/413/422) never match, so
+# they surface instead of burning the other provider; a plain context-window
+# overflow or model-not-found also stays local.
 _RETRYABLE = re.compile(
     r"""
-      \b(?:429|500|502|503|504|529)\b
+      \b(?:402|429|500|502|503|504|529)\b
     | rate[ _-]?limit
+    | quota
+    | payment[ _-]required
     | too\ many\ requests
     | throttl
     | overloaded
@@ -178,6 +182,12 @@ _RETRYABLE = re.compile(
     | timed?\ ?out
     | timeout
     | eai_again
+    | (?:monthly|weekly|daily|usage|allowance)[ _-]?limit
+    | limit\ (?:reached|exceeded)
+    | insufficient[ _-](?:quota|balance|credits?)
+    | credits?[ _-](?:exhausted|depleted)
+    | transport\ failed
+    | fetch\ failed
     """,
     re.IGNORECASE | re.VERBOSE,
 )

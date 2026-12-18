@@ -1809,10 +1809,10 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     ))
     # OpenRouter rejects the adapter's enabled thinking block (no budget_tokens),
     # so the launch patch disables thinking only on that pipe. Official
-    # DeepSeek keeps the requested effort unchanged.
-    patch_openrouter = provider_pipe_of(
-        env.get("DEEPSEEK_BASE_URL"), dsh_api_key,
-    ) == "openrouter"
+    # DeepSeek keeps the requested effort unchanged. The OpenCode route uses
+    # the official native rows and disables the DeepSeek extension plugins.
+    patch_pipe = provider_pipe_of(env.get("DEEPSEEK_BASE_URL"), dsh_api_key)
+    patch_openrouter = patch_pipe == "openrouter"
     # Only the OpenRouter route needs a host model catalog: dsh follows the
     # provider's `/models` listing on api.deepseek.com alone, so the official
     # route keeps its built-in catalog and discovers modalities there (todo
@@ -1853,6 +1853,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "last_message_id": last_message_id, "model": model,
         "patch_model": patch_model, "patch_effort": reasoning_effort,
         "patch_openrouter": patch_openrouter,
+        "patch_pipe": patch_pipe,
         "patch_image_input": patch_image_input,
         "patch_overrides": overrides,
         "patch_context_window": dev_context_window,
@@ -2051,7 +2052,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"),
             model=params.get("patch_model"), effort=params.get("patch_effort"),
-            openrouter=bool(params.get("patch_openrouter")),
+            pipe=params.get("patch_pipe"),
             bundle=params.get("patch_overrides"),
             image_input=bool(params.get("patch_image_input")),
             context_window=params.get("patch_context_window"),

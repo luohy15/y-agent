@@ -1105,13 +1105,24 @@ def _provider_failover_error(result: dict, proc: dict, backend_type: str) -> boo
         return False
     result_data = result.get("result_data")
     text = result_data.get("result") if isinstance(result_data, dict) else None
-    if not isinstance(text, str) or not text.strip():
-        text = result.get("attempt_stderr") or result.get("startup_diagnostic")
+    parts = [text] if isinstance(text, str) and text.strip() else []
+    if isinstance(result_data, dict):
+        # dsh keeps the provider code/status beside the display text (todo
+        # 4890): an empty message still names the fault through them.
+        for key in ("error_code", "error_status"):
+            value = result_data.get(key)
+            if value is not None and str(value).strip():
+                parts.append(str(value))
+    text = " ".join(parts) if parts else (
+        result.get("attempt_stderr") or result.get("startup_diagnostic")
+    )
+    from storage.service.llm_routing import is_retryable_provider_error
+    if is_retryable_provider_error(text):
+        return True
     if backend_type == "claude_code":
         from agent.claude_code import _is_retryable_api_error_text
         return _is_retryable_api_error_text(text)
-    from storage.service.llm_routing import is_retryable_provider_error
-    return is_retryable_provider_error(text)
+    return False
 
 
 def _provider_failover_target(user_id: int, chat, proc: dict):
