@@ -90,6 +90,7 @@ class CreateChatRequest(BaseModel):
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
     backend: Optional[str] = None
+    provider_route: Optional[str] = None
     chat_id: Optional[str] = None
     vm_name: Optional[str] = None
     work_dir: Optional[str] = None
@@ -112,6 +113,7 @@ class SendMessageRequest(BaseModel):
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
     backend: Optional[str] = None
+    provider_route: Optional[str] = None
     # vm_name / post_hooks are honored on the non-dispatch arm only (matching
     # the pre-unification /message route); the dispatch arm silently ignores
     # them, matching the pre-unification /notify route (which never accepted
@@ -384,6 +386,15 @@ def _reject_backend_on_existing(backend: Optional[str]) -> None:
         )
 
 
+def _reject_provider_on_existing(provider_route: Optional[str]) -> None:
+    """A send that names a provider route is creating a pin, never changing one."""
+    if provider_route is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="provider is only allowed when creating a chat; this chat keeps its recorded provider route",
+        )
+
+
 def _creation_auth_mode(user_id: int, execution_target: Optional[str]) -> str:
     from agent.chat_target import layout
     return layout(user_id, execution_target).auth_mode or "relay"
@@ -399,6 +410,31 @@ def _new_chat_backend(user_id: int, *, bot_name: Optional[str], bot_tier: Option
             auth_mode=_creation_auth_mode(user_id, execution_target),
         )
     except (BackendRequestError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _admit_provider_pin(user_id: int, provider: Optional[str], *, bot_name: Optional[str],
+                        bot_tier: Optional[str], backend: Optional[str],
+                        execution_target: Optional[str]) -> Optional[str]:
+    """Validate a creation-time provider pin before any chat write."""
+    if provider is None:
+        return None
+    from agent.config import resolve_bot_config, resolve_pinned_bot_config
+    from storage.dto.bot import preferred_backend
+    from storage.service.llm_routing import resolve_provider_pin
+    auth_mode = _creation_auth_mode(user_id, execution_target)
+    try:
+        if bot_name:
+            config = resolve_pinned_bot_config(user_id, bot_name, tier=bot_tier, auth_mode=auth_mode)
+            if config is None:
+                raise ValueError(f"bot '{bot_name}' is unknown, disabled, or outside the requested tier")
+        else:
+            config = resolve_bot_config(
+                user_id, None, backend=backend, tier=bot_tier, auth_mode=auth_mode,
+            )
+        effective_backend = backend or preferred_backend(config)
+        return resolve_provider_pin(config, provider, effective_backend)
+    except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -569,6 +605,10 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
         user_id, bot_name=req.bot_name, bot_tier=req.bot_tier, requested=req.backend,
         execution_target=req.execution_target,
     )
+    pinned_provider = _admit_provider_pin(
+        user_id, req.provider_route, bot_name=req.bot_name, bot_tier=req.bot_tier,
+        backend=pinned_backend or req.backend, execution_target=req.execution_target,
+    )
     from agent.config import resolve_vm_config
     vm_config = resolve_vm_config(user_id, req.vm_name, work_dir=req.work_dir)
     images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
@@ -591,6 +631,8 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     chat.running = True
     if pinned_backend:
         chat.backend = pinned_backend
+    if pinned_provider:
+        chat.provider_route = pinned_provider
     stored_target = stored_execution_target(admitted)
     if stored_target:
         chat.execution_target = stored_target
@@ -722,6 +764,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         if chat is None:
             raise HTTPException(status_code=404, detail="chat not found")
         _reject_backend_on_existing(req.backend)
+        _reject_provider_on_existing(req.provider_route)
         _admit_chat_backend(user_id, chat, req.bot_name, req.bot_tier)
 
         # Resolve work_dir: use existing chat.work_dir if not provided, validate if provided
@@ -792,6 +835,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
     if existing_chat is not None:
         _reject_backend_on_existing(req.backend)
+        _reject_provider_on_existing(req.provider_route)
     _admit_launch_effort(
         user_id, reasoning_effort, chat=existing_chat, bot_name=req.bot_name, bot_tier=req.bot_tier,
         backend=None if existing_chat else req.backend,
@@ -816,6 +860,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
     async def deliver_existing(target):
         _reject_backend_on_existing(req.backend)
+        _reject_provider_on_existing(req.provider_route)
         _admit_chat_backend(user_id, target, req.bot_name, req.bot_tier)
         if req.launch_env is not None:
             raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
@@ -898,6 +943,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         user_id, bot_name=req.bot_name, bot_tier=req.bot_tier, requested=req.backend,
         execution_target=req.execution_target,
     )
+    pinned_provider = _admit_provider_pin(
+        user_id, req.provider_route, bot_name=req.bot_name, bot_tier=req.bot_tier,
+        backend=pinned_backend or req.backend, execution_target=req.execution_target,
+    )
     images = resolve_message_image_paths(req.images, req.image_uploads, prefix="chat-upload", vm_config=vm_config)
     files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
     voice = _message_voice(req.voice_takes)
@@ -918,6 +967,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             execution_target=stored_execution_target(admitted),
             launch_env=req.launch_env,
             backend=pinned_backend,
+            provider_route=pinned_provider,
             running=True,
         )
         return chat
@@ -1168,14 +1218,9 @@ def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
     if not chat.bot_name:
         return None
     config = bot_service.get_config(user_id, chat.bot_name)
-    if config is None or not getattr(config, "routes", None):
-        return None
-    from storage.dto.bot import preferred_backend
-    from storage.service.llm_routing import resolve_chat_provider
+    from storage.service.llm_routing import chat_provider_route
 
-    backend = chat.backend or preferred_backend(config)
-    resolved = resolve_chat_provider(config, chat.id, chat.provider_route, backend)
-    return resolved.route.provider if resolved.route is not None else None
+    return chat_provider_route(config, chat.id, chat.provider_route, chat.backend)
 
 
 @router.get("/detail")

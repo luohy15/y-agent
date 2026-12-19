@@ -284,6 +284,11 @@ normalized subscription-limit snapshot items for every backend, including
 attempt, with one deterministic item per backend (newest `observed_at`).
 Deploy this host v51 before publishing the Bot module that declares
 `min_backend_version: 51`.
+Todo 4912 bumps 51 to 52: `chat_get` also returns `backend` (the chat's stored
+backend, nullable) and `provider_route` (the provider name the chat currently
+resolves to, nullable), so a module can verify which provider actually served
+a chat. A field addition; deploy this host v52 before publishing the Benchmark
+module that declares `min_backend_version: 52`.
 """
 
 from __future__ import annotations
@@ -302,7 +307,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 51
+BACKEND_CONTRACT_VERSION = 52
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -782,6 +787,17 @@ async def chat_list(
     ]
 
 
+def _chat_provider_route(user_id: int, chat) -> Optional[str]:
+    """Resolved provider route name for one chat, or None without routes."""
+    if not chat.bot_name:
+        return None
+    from storage.service import bot_config as bot_service
+    from storage.service.llm_routing import chat_provider_route
+
+    config = bot_service.get_config(user_id, chat.bot_name)
+    return chat_provider_route(config, chat.id, chat.provider_route, chat.backend)
+
+
 async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
     """Get one owner-scoped chat's browser content, or None when it is absent."""
     _require_chat_owner(user_id)
@@ -795,6 +811,8 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
         "messages": [message.to_dict() for message in chat.messages],
         "create_time": chat.create_time,
         "update_time": chat.update_time,
+        "backend": chat.backend,
+        "provider_route": _chat_provider_route(user_id, chat),
     }
 
 

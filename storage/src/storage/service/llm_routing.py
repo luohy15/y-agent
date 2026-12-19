@@ -137,6 +137,50 @@ def routed_entry(entry: Optional[dict], route: ProviderRoute) -> dict:
     return {**(entry or {}), **(connection or {})}
 
 
+def resolve_provider_pin(config, provider: Optional[str], backend: Optional[str]) -> str:
+    """Validate and normalize an explicit creation-time provider pin.
+
+    The bot must carry a stored route named ``provider`` (case-insensitive) that
+    serves ``backend``. Returns the normalized provider name; raises ValueError
+    for a missing route, an unknown provider, or a route that does not serve
+    the chat's backend. Pure: no database.
+    """
+    name = (provider or "").strip().lower()
+    if not name:
+        raise ValueError("provider is required")
+    bot_name = getattr(config, "name", None)
+    routes = routes_of(config)
+    if not routes:
+        raise ValueError(f"bot '{bot_name}' has no provider routes")
+    route = next((item for item in routes if item.provider == name), None)
+    if route is None:
+        available = ", ".join(item.provider for item in routes)
+        raise ValueError(f"provider '{name}' is not a route of bot '{bot_name}' (routes: {available})")
+    if backend not in route.backends:
+        served = ", ".join(route.backends)
+        raise ValueError(
+            f"provider '{name}' does not serve backend '{backend}' on bot '{bot_name}' (backends: {served})"
+        )
+    return name
+
+
+def chat_provider_route(config, chat_id: str, pinned: Optional[str] = None,
+                        backend: Optional[str] = None) -> Optional[str]:
+    """The provider name a chat runs on now, or None when its bot has no routes.
+
+    A stored pin wins; otherwise the deterministic chat-id hash applies. The
+    chat's stored backend is used, falling back to the bot's preferred backend
+    while the first run has not persisted one yet.
+    """
+    if config is None or not getattr(config, "routes", None):
+        return None
+    from storage.dto.bot import preferred_backend
+
+    effective = backend or preferred_backend(config)
+    resolved = resolve_chat_provider(config, chat_id, pinned, effective)
+    return resolved.route.provider if resolved.route is not None else None
+
+
 def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
                           backend: Optional[str] = None,
                           excluded_providers: Optional[Iterable[str]] = None) -> ChatProvider:
