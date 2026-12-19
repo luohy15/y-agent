@@ -333,6 +333,7 @@ _PROVIDER_PATHS = {
         "dsh": "/inference/go/anthropic",
         "codex": "/inference/go/openai/v1",
     },
+    "ai-gateway.vercel.sh": {"claude_code": "/claude-code", "codex": "/codex/v1", "dsh": ""},
 }
 
 
@@ -366,7 +367,8 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
     ``openrouter`` for the stock OpenRouter API and the Cloudflare AI Gateway
     passthrough, ``deepseek`` for the DeepSeek official Anthropic mount,
     ``fireworks`` / ``baseten`` for a per-provider route (todo 4727),
-    ``opencode`` for the OpenCode Go subscription gateway (todo 4891), ``relay``
+    ``opencode`` for the OpenCode Go subscription gateway (todo 4891),
+    ``vercel`` for the Vercel AI Gateway (todo 4897), ``relay``
     for a legacy ``cr_`` relay key still in a bot config, else None.
     This is the transcript/turn ledger `source`. The relay value only labels
     traffic that has not been repointed yet; no relay deployment is assumed.
@@ -387,6 +389,8 @@ def provider_pipe_of(base_url: Optional[str], api_key: Optional[str] = None) -> 
         return "baseten"
     if host == "opencode.ai":
         return "opencode"
+    if host == "ai-gateway.vercel.sh":
+        return "vercel"
     if (api_key or "").strip().startswith("cr_"):
         return "relay"
     return None
