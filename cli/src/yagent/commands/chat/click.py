@@ -495,7 +495,7 @@ def _interactive(
 @click.option('--latest', '-l', is_flag=True, help='[interactive] Continue from the latest chat via the active chat module list route. This can fail when the module is unavailable; use -c for an explicit chat or -m for dispatch.')
 @click.option('--bot', '-b', default=None, help="Bot name to use (e.g. sonnet, opus, px). On an existing chat it switches that chat to the new bot, which must still have a connection for the chat's recorded backend; the switch applies on the chat's next run (a message sent into a running chat steers it and keeps the current bot).")
 @click.option('--backend', type=click.Choice(['claude_code', 'codex', 'pi', 'agy', 'dsh']), default=None, help='Backend to pin on a new chat. Requires --new. Later turns keep the recorded backend and reject this flag.')
-@click.option('--provider', default=None, help="Provider route to pin on a new chat (a provider name from the bot's routes). Requires --new, and the route must serve the chat's backend. Later turns keep the pin.")
+@click.option('--provider', default=None, help="Provider route to pin on a new chat (a provider name from the bot's routes). Requires --new and an explicit --bot, and the route must serve the chat's backend. Later turns keep the pin.")
 @click.option('--tier', type=click.Choice(['tier0', 'tier1', 'tier2', 'tier3']), default=None, help='Bot tier for tier-based selection (no filter or empty match defaults to tier2)')
 @click.option('--reasoning-effort', '--effort', type=click.Choice(['low', 'medium', 'high', 'xhigh', 'max'], case_sensitive=False), default=None, help='Per-dispatch reasoning effort override')
 @click.option('--prompt', '-p', default=None, help='[interactive] Run a one-off query and exit')
@@ -622,6 +622,8 @@ def chat_group(
         raise click.UsageError("--backend is only allowed with --new, and not with --chat-id, --at, or -i")
     if provider and (not (force_new or fresh) or chat_id or interactive or at):
         raise click.UsageError("--provider is only allowed with --new, and not with --chat-id, --at, or -i")
+    if provider and not bot:
+        raise click.UsageError("--provider requires an explicit --bot")
 
     if message is not None:
         _fire_and_forget(

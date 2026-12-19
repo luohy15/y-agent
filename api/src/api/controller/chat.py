@@ -416,22 +416,22 @@ def _new_chat_backend(user_id: int, *, bot_name: Optional[str], bot_tier: Option
 def _admit_provider_pin(user_id: int, provider: Optional[str], *, bot_name: Optional[str],
                         bot_tier: Optional[str], backend: Optional[str],
                         execution_target: Optional[str]) -> Optional[str]:
-    """Validate a creation-time provider pin before any chat write."""
+    """Validate a creation-time provider pin against the explicitly named bot."""
     if provider is None:
         return None
-    from agent.config import resolve_bot_config, resolve_pinned_bot_config
+    if not bot_name:
+        raise HTTPException(
+            status_code=400,
+            detail="provider is only allowed with an explicit bot (bot_name)",
+        )
+    from agent.config import resolve_pinned_bot_config
     from storage.dto.bot import preferred_backend
     from storage.service.llm_routing import resolve_provider_pin
     auth_mode = _creation_auth_mode(user_id, execution_target)
     try:
-        if bot_name:
-            config = resolve_pinned_bot_config(user_id, bot_name, tier=bot_tier, auth_mode=auth_mode)
-            if config is None:
-                raise ValueError(f"bot '{bot_name}' is unknown, disabled, or outside the requested tier")
-        else:
-            config = resolve_bot_config(
-                user_id, None, backend=backend, tier=bot_tier, auth_mode=auth_mode,
-            )
+        config = resolve_pinned_bot_config(user_id, bot_name, tier=bot_tier, auth_mode=auth_mode)
+        if config is None:
+            raise ValueError(f"bot '{bot_name}' is unknown, disabled, or outside the requested tier")
         effective_backend = backend or preferred_backend(config)
         return resolve_provider_pin(config, provider, effective_backend)
     except ValueError as exc:
@@ -1210,10 +1210,11 @@ async def get_share_chat(share_id: str = Query(...), password: Optional[str] = Q
 def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
     """The provider route this chat runs on now, or None when its bot has none.
 
-    `chat.provider_route` stores only a failover pin (todo 4727), so a chat that
-    never failed over has NULL there: its route is the deterministic chat-id
-    hash. The detail surface shows one value, the pin when present and the
-    hashed route otherwise. Bots without routes keep their payload unchanged.
+    `chat.provider_route` stores the chat's provider pin: a creation-time pin
+    (todo 4912) or a failover/quota pin (todos 4727 / 4893). A chat without a
+    pin uses its deterministic chat-id hash. The detail surface shows one
+    value, the pin when present and the hashed route otherwise. Bots without
+    routes keep their payload unchanged.
     """
     if not chat.bot_name:
         return None
