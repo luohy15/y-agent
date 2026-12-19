@@ -278,6 +278,11 @@ store and read one immutable speech object (up to 16 MB, `audio/mpeg` or
 reusing the voice store's version pinning, tenant sealing and prefix deletion.
 Deploy this host before publishing the Voice module that declares
 `min_backend_version: 50`.
+Todo 4906 bumps 50 to 51: owner-bound `usage_limits_snapshot` returns
+normalized subscription-limit snapshot items for every backend, including
+`opencode` from its newest persisted observation in any attempt, with one
+deterministic item per backend (newest `observed_at`). Deploy this host v51
+before publishing the Bot module that declares `min_backend_version: 51`.
 """
 
 from __future__ import annotations
@@ -296,7 +301,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 50
+BACKEND_CONTRACT_VERSION = 51
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2207,6 +2212,31 @@ def dev_worktree_update(user_id: int, worktree_id: str, /, **fields: Any) -> dic
 def dev_worktree_remove(user_id: int, worktree_id: str) -> dict[str, Any]:
     _require_dev_worktree_owner(user_id)
     return _dev_worktree_public(_dev_worktree_service().remove_worktree(user_id, worktree_id))
+
+
+# ---------------------------------------------------------------------------
+# Subscription usage snapshot (v51, todo 4906)
+# ---------------------------------------------------------------------------
+
+
+def usage_limits_snapshot(user_id: int) -> list[dict[str, Any]]:
+    """Owner-bound normalized subscription-limit items for every backend.
+
+    Returns the same item shape as `read_snapshot` providers (backend,
+    provider, account_id, observed_at, source, availability, freshness, error,
+    windows, and optional plan / limit_reached). Includes opencode from its
+    newest persisted observation in any attempt, so a sleeping VM does not
+    hide it; one deterministic item per backend, newest `observed_at` wins.
+    """
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"usage limits snapshot for user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); snapshot access is request-bound"
+        )
+    from storage.service import model_usage_limits as limits_service
+
+    return limits_service.read_all_backends_snapshot(user_id)
 
 
 # ---------------------------------------------------------------------------

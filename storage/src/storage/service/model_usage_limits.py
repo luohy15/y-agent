@@ -42,6 +42,7 @@ _WINDOW_KINDS = ("five_hour", "one_week", "billing_period", "monthly")
 # Providers kept out of the Live Usage cards. OpenCode Go is read for route
 # health and limit history only (todo 4893); its rows stay in history tables.
 _NON_LIVE_BACKENDS = frozenset({"opencode"})
+_OPENCODE_BACKEND = "opencode"
 
 # --- persisted snapshot (todo 3226, derived in todo 4570) -----------------
 #
@@ -323,3 +324,88 @@ def read_snapshot(user_id: int) -> dict:
         "last_attempt_status": stored.get("last_attempt_status"),
         "last_attempt_error": stored.get("last_attempt_error"),
     }
+
+
+def _snapshot_item_from_observation(observation: dict | None) -> dict | None:
+    """Normalize one `latest_observed_provider` row into a snapshot item."""
+    if not isinstance(observation, dict):
+        return None
+    reader = observation.get("reader") or observation.get("backend") or ""
+    item = {
+        "backend": reader,
+        "provider": observation.get("provider"),
+        "account_id": observation.get("account_key") or None,
+        "account_name": observation.get("account_name"),
+        "observed_at": observation.get("observed_at"),
+        "source": reader,
+        "availability": observation.get("state") or "unavailable",
+        "freshness": "unavailable",
+        "error": observation.get("error"),
+        "windows": observation.get("windows") or {},
+    }
+    plan = observation.get("plan")
+    if isinstance(plan, str) and plan:
+        item["plan"] = plan
+    if isinstance(observation.get("limit_reached"), bool):
+        item["limit_reached"] = observation["limit_reached"]
+    return item
+
+
+def _snapshot_item_rank(item: dict) -> tuple:
+    """Deterministic rank: newest observed_at wins, then stable lexical fields."""
+    return (
+        _observed_timestamp(item.get("observed_at")),
+        item.get("availability") == "available",
+        _has_required_window(item.get("windows") or {}),
+        tuple(
+            tuple(-ord(character) for character in str(value or ""))
+            for value in (
+                item.get("account_id"),
+                item.get("account_name"),
+                item.get("provider"),
+                item.get("source"),
+            )
+        ),
+    )
+
+
+def combine_all_backend_providers(
+    providers: list[dict], opencode_observation: dict | None
+) -> list[dict]:
+    """Merge snapshot providers with the newest opencode observation.
+
+    One deterministic item per backend, preferring the newest `observed_at`,
+    so a newer opencode read is not shadowed by an older successful VM
+    snapshot (or vice versa).
+    """
+    candidates = [item for item in providers or [] if isinstance(item, dict)]
+    opencode = _snapshot_item_from_observation(opencode_observation)
+    if opencode is not None:
+        candidates.append(opencode)
+    selected: dict[str, dict] = {}
+    for item in candidates:
+        backend = item.get("backend") or ""
+        current = selected.get(backend)
+        if current is None or _snapshot_item_rank(item) > _snapshot_item_rank(current):
+            selected[backend] = item
+    return [selected[backend] for backend in sorted(selected)]
+
+
+def read_all_backends_snapshot(user_id: int) -> list[dict]:
+    """Normalized snapshot items for every subscription backend.
+
+    The VM readers come from the newest successful attempt; opencode comes
+    from its newest persisted observation in any attempt, so a sleeping VM
+    does not hide its meter. Freshness is recomputed at read time and only one
+    deterministic item per backend is returned.
+    """
+    from storage.service import model_usage_limit_history as history
+
+    stored = history.latest_snapshot(user_id)
+    providers = list((stored or {}).get("providers") or [])
+    opencode = history.latest_observed_provider(
+        user_id, _OPENCODE_BACKEND, provider=_OPENCODE_BACKEND,
+    )
+    return history.with_read_freshness(
+        combine_all_backend_providers(providers, opencode)
+    )

@@ -399,20 +399,72 @@ def latest_provider_observation(user_id: int, reader: str, *,
         )
         if account is None:
             return None
-        windows = (
-            session.query(SubscriptionLimitObservationEntity)
-            .filter(
-                SubscriptionLimitObservationEntity.attempt_id == account.attempt_id,
-                SubscriptionLimitObservationEntity.user_id == user_id,
-                SubscriptionLimitObservationEntity.provider == account.provider,
-                SubscriptionLimitObservationEntity.reader == account.reader,
-                SubscriptionLimitObservationEntity.account_key == account.account_key,
-                SubscriptionLimitObservationEntity.window_kind.isnot(None),
-            )
-            .all()
-        )
+        result = _observation_dict(session, user_id, account)
         session.expunge_all()
+    return result
 
+
+def latest_observed_provider(user_id: int, reader: str, *,
+                             provider: str | None = None) -> dict | None:
+    """The newest observed account-level observation for one reader.
+
+    Reads observations from any attempt and orders by the source `observed_at`
+    first (null last), then attempt stamp and row id, so a newer meter reading
+    wins deterministically even when it arrived on a later failed attempt.
+    """
+    from storage.database.base import get_db
+    from storage.entity.subscription_limit_attempt import SubscriptionLimitAttemptEntity
+    from storage.entity.subscription_limit_observation import SubscriptionLimitObservationEntity
+
+    with get_db() as session:
+        query = (
+            session.query(SubscriptionLimitObservationEntity)
+            .join(
+                SubscriptionLimitAttemptEntity,
+                SubscriptionLimitAttemptEntity.attempt_id
+                == SubscriptionLimitObservationEntity.attempt_id,
+            )
+            .filter(
+                SubscriptionLimitObservationEntity.user_id == user_id,
+                SubscriptionLimitObservationEntity.reader == reader,
+                SubscriptionLimitObservationEntity.window_kind.is_(None),
+            )
+        )
+        if provider is not None:
+            query = query.filter(
+                SubscriptionLimitObservationEntity.provider == provider,
+            )
+        account = (
+            query.order_by(
+                SubscriptionLimitObservationEntity.observed_at.desc().nullslast(),
+                SubscriptionLimitAttemptEntity.attempted_at.desc(),
+                SubscriptionLimitAttemptEntity.attempt_id.desc(),
+                SubscriptionLimitObservationEntity.id.desc(),
+            )
+            .first()
+        )
+        if account is None:
+            return None
+        result = _observation_dict(session, user_id, account)
+        session.expunge_all()
+    return result
+
+
+def _observation_dict(session, user_id: int, account) -> dict:
+    from storage.entity.subscription_limit_observation import SubscriptionLimitObservationEntity
+
+    windows = (
+        session.query(SubscriptionLimitObservationEntity)
+        .filter(
+            SubscriptionLimitObservationEntity.attempt_id == account.attempt_id,
+            SubscriptionLimitObservationEntity.user_id == user_id,
+            SubscriptionLimitObservationEntity.provider == account.provider,
+            SubscriptionLimitObservationEntity.reader == account.reader,
+            SubscriptionLimitObservationEntity.account_key == account.account_key,
+            SubscriptionLimitObservationEntity.window_kind.isnot(None),
+        )
+        .all()
+    )
     return {
         "provider": account.provider,
         "reader": account.reader,
