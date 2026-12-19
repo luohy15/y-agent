@@ -437,8 +437,15 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     names the agent backend (`codex` / `agy` / `dsh`) for the non-Claude usage
     source. `ledger=False` suppresses the turn-level request-ledger row when the
     caller writes its own per-step rows (dsh), so one turn is never counted
-    twice.
+    twice. `model` is canonicalized with the owner aliases before storage, the
+    same way `store_rows` and the request ledger record it.
     """
+    from storage.service import model_pricing
+    from storage.service import model_request_usage as ledger_service
+
+    aliases = ledger_service.used_aliases()
+    provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
+    model = model_pricing.canonical_usage_model(model, aliases, provider_aliases)
     counters = {name: usage.get(name) for name in COUNTERS}
     state = usage.get("usage_state")
     if state not in ("observed", "missing"):
@@ -461,8 +468,6 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     # step instead. A ledger failure is logged inside the service and never
     # fails the turn.
     if ledger:
-        from storage.service import model_request_usage as ledger_service
-
         ledger_service.record_turn(
             user_id, chat_id, backend or "", model, requested_at, request_id, counters,
         )
