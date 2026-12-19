@@ -6,7 +6,10 @@ observation (`window_kind IS NULL`, carrying state / plan / limit_reached /
 error) per provider account, plus one observation per reported window
 (`used_percent`, `reset_at`, `window_minutes`). A provider that reports an
 error or no windows still gets its account row; an expected reader absent from
-the envelope is recorded as `state='missing'`.
+the envelope is recorded as `state='missing'`. A failed attempt may still
+carry provider observations supplied explicitly (the server-side OpenCode Go
+read runs even when the VM is asleep); those rows are readable history but do
+not participate in the derived Live snapshot.
 
 Freshness describes the source against the attempt stamp, at read time, and
 is never stored. It is not "how fresh is this row right now".
@@ -51,7 +54,7 @@ _ERROR_ORIGIN_READER = {
     "xai_billing_credits": "grok",
 }
 
-_WINDOW_KINDS = ("five_hour", "one_week", "billing_period")
+_WINDOW_KINDS = ("five_hour", "one_week", "billing_period", "monthly")
 _WINDOW_MINUTES = {"five_hour": 300, "one_week": 10080, "daily": 1440, "monthly": 43200}
 
 MAX_RANGE_DAYS = 31
@@ -177,7 +180,7 @@ def build_rows(user_id: int, attempt_id: str, attempted_at: str, trigger: str,
         "trigger": trigger,
         "error": error,
     }
-    if status != "ok" or not isinstance(envelope, dict):
+    if not isinstance(envelope, dict):
         return attempt, []
 
     providers = [p for p in (envelope.get("providers") or []) if isinstance(p, dict)]
@@ -201,26 +204,27 @@ def build_rows(user_id: int, attempt_id: str, attempted_at: str, trigger: str,
                 "limit_reached": None,
             })
 
-    for reader in EXPECTED_READERS:
-        if reader in seen_readers:
-            continue
-        observations.append({
-            "attempt_id": attempt_id,
-            "user_id": user_id,
-            "provider": _READER_PROVIDER.get(reader, ""),
-            "reader": reader,
-            "account_key": "",
-            "account_name": None,
-            "state": "missing",
-            "error": _error_for_reader(errors, reader),
-            "observed_at": None,
-            "window_kind": None,
-            "window_minutes": None,
-            "used_percent": None,
-            "reset_at": None,
-            "plan": None,
-            "limit_reached": None,
-        })
+    if status == "ok":
+        for reader in EXPECTED_READERS:
+            if reader in seen_readers:
+                continue
+            observations.append({
+                "attempt_id": attempt_id,
+                "user_id": user_id,
+                "provider": _READER_PROVIDER.get(reader, ""),
+                "reader": reader,
+                "account_key": "",
+                "account_name": None,
+                "state": "missing",
+                "error": _error_for_reader(errors, reader),
+                "observed_at": None,
+                "window_kind": None,
+                "window_minutes": None,
+                "used_percent": None,
+                "reset_at": None,
+                "plan": None,
+                "limit_reached": None,
+            })
     return attempt, observations
 
 
@@ -345,6 +349,75 @@ def with_read_freshness(providers: list[dict]) -> list[dict]:
         )}
         for item in providers
     ]
+
+
+def latest_provider_observation(user_id: int, reader: str) -> dict | None:
+    """The newest account-level observation for one reader, with its windows.
+
+    Reads observations from any attempt (successful or failed) because the
+    server-side OpenCode Go read persists its observations even when the VM
+    read fails. Ordering follows the attempt stamp so a later failed VM attempt
+    still carries the newest OpenCode meter reading.
+    """
+    from storage.database.base import get_db
+    from storage.entity.subscription_limit_attempt import SubscriptionLimitAttemptEntity
+    from storage.entity.subscription_limit_observation import SubscriptionLimitObservationEntity
+
+    with get_db() as session:
+        account = (
+            session.query(SubscriptionLimitObservationEntity)
+            .join(
+                SubscriptionLimitAttemptEntity,
+                SubscriptionLimitAttemptEntity.attempt_id
+                == SubscriptionLimitObservationEntity.attempt_id,
+            )
+            .filter(
+                SubscriptionLimitObservationEntity.user_id == user_id,
+                SubscriptionLimitObservationEntity.reader == reader,
+                SubscriptionLimitObservationEntity.window_kind.is_(None),
+            )
+            .order_by(
+                SubscriptionLimitAttemptEntity.attempted_at.desc(),
+                SubscriptionLimitAttemptEntity.attempt_id.desc(),
+                SubscriptionLimitObservationEntity.id.desc(),
+            )
+            .first()
+        )
+        if account is None:
+            return None
+        windows = (
+            session.query(SubscriptionLimitObservationEntity)
+            .filter(
+                SubscriptionLimitObservationEntity.attempt_id == account.attempt_id,
+                SubscriptionLimitObservationEntity.user_id == user_id,
+                SubscriptionLimitObservationEntity.provider == account.provider,
+                SubscriptionLimitObservationEntity.reader == account.reader,
+                SubscriptionLimitObservationEntity.account_key == account.account_key,
+                SubscriptionLimitObservationEntity.window_kind.isnot(None),
+            )
+            .all()
+        )
+        session.expunge_all()
+
+    return {
+        "provider": account.provider,
+        "reader": account.reader,
+        "account_key": account.account_key,
+        "account_name": account.account_name,
+        "state": account.state,
+        "error": account.error,
+        "observed_at": _iso(account.observed_at),
+        "plan": account.plan,
+        "limit_reached": account.limit_reached,
+        "windows": {
+            row.window_kind: {
+                "used_percent": row.used_percent,
+                "remaining_percent": _remaining_percent(row.used_percent),
+                "reset_at": _iso(row.reset_at),
+            }
+            for row in windows if row.window_kind
+        },
+    }
 
 
 # --- bounded history read ---------------------------------------------------

@@ -169,6 +169,33 @@ def _is_global_id_conflict(exc: IntegrityError) -> bool:
     return constraint == "uq_todo_global_id" or "uq_todo_global_id" in str(orig or exc)
 
 
+def _auto_route_tag_for(user_id: int, tags, priority: Optional[str]) -> Optional[str]:
+    """Best-effort auto routing tag; a failed check must never block a todo write."""
+    try:
+        from storage.service import bot_resolution
+        return bot_resolution.auto_routing_tag(user_id, tags, priority)
+    except Exception as exc:
+        logger.warning(
+            "todo auto routing tag skipped for user {}: {}: {}",
+            user_id, type(exc).__name__, exc,
+        )
+        return None
+
+
+def _transition_with_auto_tag(session, row, fields, auto_tag: Optional[str] = None) -> bool:
+    if not auto_tag:
+        return _transition_locked(session, row, fields)
+    try:
+        return _transition_locked(session, row, fields, auto_tag=auto_tag)
+    except tag_repo.UnknownTagError as exc:
+        logger.warning(
+            "todo auto routing tag {} rejected for user {} todo {}: {}; applying without it",
+            auto_tag, row.user_id, row.todo_id, exc,
+        )
+        fallback_fields = {key: value for key, value in fields.items() if key != "tags"}
+        return _transition_locked(session, row, fallback_fields)
+
+
 def create_todo(
     user_id: int,
     name: str,
@@ -196,26 +223,52 @@ def create_todo(
     while next_id in used:
         next_id += 1
 
-    history = [TodoHistoryEntry(timestamp=get_utc_iso8601_timestamp(), unix_timestamp=get_unix_timestamp(), action="created",
-                                note=f"pinned={pinned!r}, sla_due_at={sla_due_at!r}")]
-    last_error: Optional[IntegrityError] = None
-    for _ in range(_GLOBAL_ID_ATTEMPTS):
-        todo = Todo(
+    auto_tag = _auto_route_tag_for(user_id, tags, priority)
+    created_at = get_utc_iso8601_timestamp()
+    created_unix = get_unix_timestamp()
+
+    def make_todo(auto_route_tag: Optional[str]) -> Todo:
+        todo_tags = tags
+        note = f"pinned={pinned!r}, sla_due_at={sla_due_at!r}"
+        if auto_route_tag:
+            todo_tags = [*tag_repo.normalize_tags(tags), auto_route_tag]
+            note = f"{note}, auto_route_tag={auto_route_tag}"
+        return Todo(
             todo_id=str(next_id),
             name=name,
             global_id=generate_id(),
             desc=desc,
-            tags=tags,
+            tags=todo_tags,
             due_date=due_date,
             priority=priority,
             language=task_language,
             status="pending",
             pinned=pinned,
             sla_due_at=sla_due_at,
-            history=history,
+            history=[TodoHistoryEntry(
+                timestamp=created_at, unix_timestamp=created_unix, action="created", note=note,
+            )],
         )
+
+    last_error: Optional[IntegrityError] = None
+    for _ in range(_GLOBAL_ID_ATTEMPTS):
+        todo = make_todo(auto_tag)
         try:
             return todo_repo.save_todo(user_id, todo)
+        except tag_repo.UnknownTagError as exc:
+            if not auto_tag:
+                raise
+            logger.warning(
+                "create_todo: auto routing tag {} rejected for user {}: {}; creating without it",
+                auto_tag, user_id, exc,
+            )
+            auto_tag = None
+            try:
+                return todo_repo.save_todo(user_id, make_todo(None))
+            except IntegrityError as inner_exc:
+                if not _is_global_id_conflict(inner_exc):
+                    raise
+                last_error = inner_exc
         except IntegrityError as exc:
             if not _is_global_id_conflict(exc):
                 raise
@@ -288,13 +341,15 @@ def _status_side_effects(row, fields, status: str) -> None:
         fields["pinned"] = False
 
 
-def _transition_locked(session, row, fields, *, action="updated", extra_note=None, notice=None):
+def _transition_locked(session, row, fields, *, action="updated", extra_note=None, notice=None,
+                       auto_tag=None):
     """Owner-locked status/pointer transition. Returns whether the row changed.
 
     `extra_note` is bounded fault evidence (watchdog/death claims only) folded
     into the same history entry as the status change, never a separate reason
     field or a synthetic agent progress message. `notice` is a writer-supplied
     awaiting summary, labelled separately so the DM's content is auditable.
+    `auto_tag` records the server-side routing tag added on this transition.
     """
     fields = dict(fields)
     _legacy_awaiting_rejected(fields)
@@ -326,6 +381,8 @@ def _transition_locked(session, row, fields, *, action="updated", extra_note=Non
     for key, value in changed.items():
         setattr(row, key, value)
     note = f"changed: {', '.join(f'{k}={v!r}' for k, v in changed.items())}"
+    if auto_tag:
+        note = f"{note}; auto_route_tag={auto_tag}"
     if extra_note:
         note = f"{note}; fault: {extra_note[:FAULT_TEXT_LIMIT]}"
     if notice and "status" in changed:
@@ -402,9 +459,22 @@ def update_todo(user_id: int, todo_id: str, **fields) -> Optional[Todo]:
         fields["language"] = user_pref_service.normalize_task_language(fields["language"])
 
     def apply(session, row):
-        return _transition_locked(session, row, fields)
+        transition_fields = dict(fields)
+        auto_tag = None
+        if (
+            transition_fields.get("status") == "active"
+            and row.status != "active"
+            and "tags" not in transition_fields
+        ):
+            auto_tag = _auto_route_tag_for(
+                user_id, row.tags, transition_fields.get("priority", row.priority),
+            )
+            if auto_tag:
+                transition_fields["tags"] = [*(row.tags or []), auto_tag]
+        return _transition_with_auto_tag(session, row, transition_fields, auto_tag)
 
-    todo, entered, _changed = _mutate_transition(user_id, todo_id, apply, lock_tags="tags" in fields)
+    lock_tags = "tags" in fields or fields.get("status") == "active"
+    todo, entered, _changed = _mutate_transition(user_id, todo_id, apply, lock_tags=lock_tags)
     return _maybe_notice(user_id, todo_id, todo, entered)
 
 
@@ -565,9 +635,16 @@ def update_status(
         fields = {"status": status}
         if closing:
             fields["progress"] = _append_progress_result(row.progress, closing)
-        return _transition_locked(session, row, fields)
+        auto_tag = None
+        if status == "active" and row.status != "active":
+            auto_tag = _auto_route_tag_for(user_id, row.tags, row.priority)
+            if auto_tag:
+                fields["tags"] = [*(row.tags or []), auto_tag]
+        return _transition_with_auto_tag(session, row, fields, auto_tag)
 
-    todo, entered, _changed = _mutate_transition(user_id, todo_id, apply)
+    todo, entered, _changed = _mutate_transition(
+        user_id, todo_id, apply, lock_tags=status == "active",
+    )
     return _maybe_notice(user_id, todo_id, todo, entered, extra=summary)
 
 

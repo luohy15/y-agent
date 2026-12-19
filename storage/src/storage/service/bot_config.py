@@ -11,6 +11,10 @@ def list_configs(user_id: int) -> List[BotConfig]:
     return bot_repo.list_configs(user_id)
 
 
+def list_user_ids_with_route_provider(provider: str) -> List[int]:
+    return bot_repo.list_user_ids_with_route_provider(provider)
+
+
 def get_config(user_id: int, name: str = "default") -> Optional[BotConfig]:
     return bot_repo.get_config(user_id, name=name)
 

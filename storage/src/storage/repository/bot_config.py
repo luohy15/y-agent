@@ -80,6 +80,18 @@ def list_configs(user_id: int) -> List[BotConfig]:
         return [_entity_to_dto(row) for row in rows]
 
 
+def list_user_ids_with_route_provider(provider: str) -> List[int]:
+    """Owners of an enabled bot carrying a valid route from this provider."""
+    with get_db() as session:
+        rows = session.query(BotConfigEntity).filter(BotConfigEntity.enabled.is_(True)).all()
+        user_ids = set()
+        for row in rows:
+            routes = stored_routes_of(row) or []
+            if any(route.get("provider") == provider for route in routes):
+                user_ids.add(row.user_id)
+        return sorted(user_ids)
+
+
 def list_all_configs() -> List[BotConfig]:
     """Global inventory for the admin model context-window sync."""
     with get_db() as session:

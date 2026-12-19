@@ -514,16 +514,24 @@ async def get_bot_resolution(
     trace_id: Optional[str] = None,
     on: Optional[str] = None,
 ):
-    """Preview the recommended bot for a new chat (todos 4578 / 4588 / 4727).
+    """Preview the recommended bot for a new chat (todos 4578 / 4588 / 4727 / 4893).
 
     A dispatcher that would otherwise assess a tier calls this first; when a
     bot name comes back it passes it as --bot and omits --tier. This is an
     explicit resolution step: a new chat that does not pass --bot keeps the
     worker default. The probe carries the chat metadata the resolver reads; the
-    bot follows only the trace's open todo tag (``urgent`` / ``not-urgent``),
-    which is echoed as ``tag`` next to the diagnostic ``class``.
+    bot follows the trace's open todo tag: ``urgent`` selects ``fast``,
+    ``not-urgent`` selects ``slow``, and no tag (including no trace, a closed
+    todo or an unreadable todo) resolves to ``default``; ``default`` is also
+    the fallback when the policy is off or invalid or the selected policy bot is
+    unavailable. The tag is echoed as ``tag`` next to the diagnostic ``class``.
     ``source`` says where the name came from (``policy`` / ``default``), or
-    ``none`` for the empty answer a subscription node keeps.
+    ``none`` for the empty answer a subscription node keeps. The subscription
+    meter never changes the bot name; new or newly active untagged todos may
+    receive ``urgent``/``not-urgent`` from the server-side auto-tagging rule
+    (priority high -> urgent, other priorities -> not-urgent, only with a valid
+    policy and a healthy OpenCode Go meter on the target policy bot), while an
+    untagged todo still resolves to ``default``.
     """
     from storage.service import bot_resolution
 

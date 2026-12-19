@@ -195,6 +195,68 @@ def _route_bot_config(user_id: int, name: str):
     return None
 
 
+def _tag_known(user_id: int, tag: str) -> bool:
+    from storage.repository.entity_tag import normalize_tags
+    from storage.service import tag as tag_service
+
+    canonical = normalize_tags([tag])[0]
+    names = {name for name, _count in tag_service.list_vocabulary(user_id)}
+    return canonical in names
+
+
+def auto_routing_tag(user_id: int, tags: Any, priority: Optional[str]) -> Optional[str]:
+    """The deterministic routing tag for a newly created or newly active todo.
+
+    Returns ``urgent`` (priority ``high``) or ``not-urgent`` (all other
+    priorities) only when the policy is valid, the target policy bot
+    (``urgent`` -> ``fast``, ``not-urgent`` -> ``slow``) has a healthy OpenCode
+    Go route, and the tag is already in the owner's vocabulary. A todo that
+    already carries either routing tag is left alone. Missing prerequisites or
+    any read failure skip tagging with a warning; this function never creates
+    vocabulary and never raises.
+    """
+    try:
+        from storage.repository.entity_tag import normalize_tags
+        from storage.service.subscription_quota import opencode_route_healthy
+
+        if set(normalize_tags(tags)) & {URGENT_TAG, NOT_URGENT_TAG}:
+            return None
+        policy = load_policy(user_id)
+        if policy is None:
+            return None
+        if isinstance(priority, str) and priority.strip().lower() == "high":
+            tag, policy_key = URGENT_TAG, "fast"
+        else:
+            tag, policy_key = NOT_URGENT_TAG, "slow"
+        name = policy[policy_key]
+        config = _route_bot_config(user_id, name)
+        if config is None:
+            logger.info(
+                "auto routing tag skipped: policy bot {} is unavailable for user {}",
+                name, user_id,
+            )
+            return None
+        if not opencode_route_healthy(user_id, config):
+            logger.info(
+                "auto routing tag skipped: opencode meter unhealthy for user {} bot {}",
+                user_id, config.name,
+            )
+            return None
+        if not _tag_known(user_id, tag):
+            logger.warning(
+                "auto routing tag skipped: tag {} is not in vocabulary for user {}",
+                tag, user_id,
+            )
+            return None
+        return tag
+    except Exception as exc:
+        logger.warning(
+            "auto routing tag skipped for user {}: {}: {}",
+            user_id, type(exc).__name__, exc,
+        )
+        return None
+
+
 def resolve_new_chat(user_id: int, chat: Any, *, explicit_bot: Optional[str] = None,
                      bot_tier: Optional[str] = None, effort: Optional[str] = None,
                      backend: Optional[str] = None) -> Optional[Dict[str, Any]]:

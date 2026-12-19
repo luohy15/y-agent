@@ -1,9 +1,12 @@
-"""Orchestrates the live subscription limit-window read (Codex, Grok)
-that backs the persisted snapshot: resolve the user's VM, SSH-exec
-`y usage limits --json` (mirroring worker/downloaders/ssh.py), and normalize
-the result via storage.service.model_usage_limits. Lives in `agent` (not
-`storage`) because it needs agent.vm_command / agent.ec2_wake, and storage
-must not depend on agent (agent already depends on storage).
+"""Orchestrates the live subscription limit-window read (Codex, Grok, agy)
+and the server-side OpenCode Go usage read (todo 4893) that back the
+persisted snapshot: resolve the user's VM, SSH-exec `y usage limits --json`
+(mirroring worker/downloaders/ssh.py), and normalize the result via
+storage.service.model_usage_limits. OpenCode Go reads its usage endpoint with
+the bot route API key from the worker, so VM sleep no longer blocks meter
+refresh. Lives in `agent` (not `storage`) because it needs agent.vm_command /
+agent.ec2_wake, and storage must not depend on agent (agent already depends
+on storage).
 
 todo 3226: ordinary `GET /api/usage/limits` reads no longer land here at all
 — they read the persisted snapshot directly (storage.service.model_usage_
@@ -35,13 +38,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 from loguru import logger
 
+from agent import opencode_usage
 from agent.ec2_wake import is_vm_asleep
 from agent.vm_command import execute_vm_command
 from storage.database.base import statement_timeout
+from storage.service import bot_config as bot_service
 from storage.service import model_usage_limit_history as limit_history
 from storage.service import model_usage_limits as limits
 from storage.service import pipeline_lock as pipeline_lock_service
 from storage.service import vm_config as vm_service
+from storage.service.subscription_quota import OPENCODE_PROVIDER
 from storage.util import get_utc_iso8601_timestamp
 
 # --- off-loop dispatch for this module's bookkeeping ---------------------
@@ -156,10 +162,16 @@ def resolve_usage_vm_config(user_id: int):
 
 
 def list_refresh_user_ids() -> list[int]:
-    """The users the scheduled sweep may refresh: exactly those who own a
-    usage VM config. Explicit and owner-scoped, in one query, so the sweep
-    never probes a user who would only inherit the global fallback."""
-    return sorted(vm_service.list_user_ids_with_config(USAGE_VM_NAME))
+    """The users the scheduled sweep may refresh: owners of a `default` VM
+    config plus owners of an enabled bot carrying an `opencode` route. Explicit
+    and owner-scoped, so the sweep never probes a user who would only inherit
+    the global VM fallback, and OpenCode-only users still refresh their
+    server-side meter."""
+    vm_ids = set(vm_service.list_user_ids_with_config(USAGE_VM_NAME))
+    opencode_ids = set(
+        bot_service.list_user_ids_with_route_provider(OPENCODE_PROVIDER)
+    )
+    return sorted(vm_ids | opencode_ids)
 
 
 def _lock_name(user_id: int) -> str:
@@ -182,6 +194,31 @@ def _error_code(e: Exception) -> str:
     if isinstance(e, json.JSONDecodeError):
         return _ERROR_BAD_PAYLOAD
     return _ERROR_CLI_FAILED
+
+
+def _opencode_envelope(user_id: int) -> dict:
+    """Server-side OpenCode Go usage fragment for this user; never raises.
+
+    An empty fragment means the user has no OpenCode route key. A failed key
+    read still returns an unavailable provider row, so the route gate fails
+    closed without inventing a zero meter.
+    """
+    try:
+        return opencode_usage.probe_user_usage(user_id)
+    except Exception as e:
+        logger.warning(
+            "refresh_and_persist_snapshot: opencode probe failed for user {}: {}",
+            user_id, type(e).__name__,
+        )
+        return {"providers": [], "errors": []}
+
+
+def _envelope_or_none(fragment: dict | None) -> dict | None:
+    if not isinstance(fragment, dict):
+        return None
+    if fragment.get("providers") or fragment.get("errors"):
+        return fragment
+    return None
 
 
 async def _persist_attempt(user_id: int, attempt_id: str, attempt_at: str, trigger: str,
@@ -229,6 +266,10 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
     cache: Codex and Grok always run fresh. A stopped EC2 instance is never
     woken to serve a refresh; it answers
     `vm_unreachable` immediately, same as an ordinary SSH/CLI failure.
+
+    todo 4893: the server-side OpenCode Go probe runs first and its
+    observations are attached to the attempt even when the VM is absent or
+    asleep (the attempt stays `failed` and stays out of the Live snapshot).
     """
     lock_name = _lock_name(user_id)
     if not await offload(
@@ -244,15 +285,18 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
     # force=True is the explicit user retry; the scheduled sweep passes False.
     trigger = "manual" if force else "scheduled"
     try:
+        opencode_fragment = await offload(_opencode_envelope, user_id)
         try:
             vm_config = await offload(resolve_usage_vm_config, user_id)
             if vm_config is None:
                 return await _persist_attempt(
-                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_NO_USAGE_VM, None,
+                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_NO_USAGE_VM,
+                    _envelope_or_none(opencode_fragment),
                 )
             if await offload(is_vm_asleep, vm_config):
                 return await _persist_attempt(
-                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_VM_UNREACHABLE, None,
+                    user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_VM_UNREACHABLE,
+                    _envelope_or_none(opencode_fragment),
                 )
             output = await _run_usage_limits_cli(vm_config, refresh=force)
             raw = json.loads(output.strip())
@@ -260,7 +304,8 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
             logger.warning("refresh_and_persist_snapshot: CLI read failed for user {}: {}", user_id, e)
             error_code = _error_code(e)
             return await _persist_attempt(
-                user_id, attempt_id, attempt_at, trigger, "failed", error_code, None,
+                user_id, attempt_id, attempt_at, trigger, "failed", error_code,
+                _envelope_or_none(opencode_fragment),
             )
 
         envelope = limits.normalize_envelope(raw, limits.DEFAULT_TTL_SECONDS)
@@ -272,14 +317,27 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
             # card.
             error_code = envelope["errors"][0].get("error") or _ERROR_BAD_PAYLOAD
             return await _persist_attempt(
-                user_id, attempt_id, attempt_at, trigger, "failed", error_code, None,
+                user_id, attempt_id, attempt_at, trigger, "failed", error_code,
+                _envelope_or_none(opencode_fragment),
             )
 
         # The incoming envelope is the evidence for this attempt; the read
         # path derives the snapshot from it (todo 4570 dropped the separate
-        # merged preference snapshot).
+        # merged preference snapshot). OpenCode Go rows are appended as
+        # already-normalized provider items so they stay isolated from the
+        # VM payload's per-backend ranking.
+        combined = {
+            "providers": [
+                *envelope["providers"],
+                *(opencode_fragment.get("providers") or []),
+            ],
+            "errors": [
+                *envelope["errors"],
+                *(opencode_fragment.get("errors") or []),
+            ],
+        }
         return await _persist_attempt(
-            user_id, attempt_id, attempt_at, trigger, "ok", None, envelope,
+            user_id, attempt_id, attempt_at, trigger, "ok", None, combined,
         )
     finally:
         # Shielded *and* bounded, in that order. Shielded because the caller's

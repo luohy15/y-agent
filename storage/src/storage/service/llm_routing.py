@@ -6,7 +6,11 @@ one route per turn, chosen deterministically from `chat_id` (no write on the
 happy path); a retryable upstream failure pins the other route on
 `chat.provider_route` and keeps it there for the chat's lifetime. Both
 providers cache prompt prefixes implicitly, so a chat must not alternate
-routes on its own.
+routes on its own. A zero-weight route is failover-only (todo 4893): it is
+never drawn while a positive-weight route exists, and an all-zero pool picks
+the deterministic first route. When the launch passes excluded providers (the
+subscription quota gate found the OpenCode meter unhealthy), the draw skips
+them and reports `source="quota"` so the worker persists the paid-route pin.
 
 This module is pure: no HTTP, no database. The worker applies the result to
 a launch entry, and the ledger derives its `source` from the same resolver.
@@ -15,7 +19,7 @@ a launch entry, and the ledger derives its `source` from the same resolver.
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 from loguru import logger
 
@@ -41,6 +45,7 @@ class ChatProvider:
     route: Optional[ProviderRoute]
     pinned: bool
     # `pin` (chat.provider_route won), `hash` (deterministic assignment),
+    # `quota` (excluded unhealthy provider skipped; paid-route fallback),
     # `none` (no routes) or `unsupported` (routes exist, none serves backend).
     source: str
 
@@ -70,20 +75,24 @@ def pick_route(routes: List[ProviderRoute], chat_id: str,
     """Deterministic weighted assignment of `chat_id` over the eligible routes.
 
     Weights are relative, so 40/60, 4/6 and 0.4/0.6 all give the same split.
+    Zero-weight routes are failover-only: they are excluded from the draw while
+    any positive-weight route exists. An all-zero pool picks the deterministic
+    first route (provider-name order).
     """
     chosen = eligible_routes(routes, backend)
     if not chosen:
         return None
-    total = sum(route.weight for route in chosen)
-    if total <= 0:
+    positive = [route for route in chosen if route.weight > 0]
+    if not positive:
         return chosen[0]
+    total = sum(route.weight for route in positive)
     bucket = _bucket(chat_id)
     cumulative = 0.0
-    for route in chosen:
+    for route in positive:
         cumulative += route.weight
         if bucket * total < cumulative * BUCKETS:
             return route
-    return chosen[-1]
+    return positive[-1]
 
 
 def other_route(routes: List[ProviderRoute], provider: str,
@@ -124,19 +133,26 @@ def routed_entry(entry: Optional[dict], route: ProviderRoute) -> dict:
 
 
 def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
-                          backend: Optional[str] = None) -> ChatProvider:
+                          backend: Optional[str] = None,
+                          excluded_providers: Optional[Iterable[str]] = None) -> ChatProvider:
     """The chat's route for `backend`: a pin wins, else the hashed assignment.
 
     An unknown provider in the pin (the bot was edited) or a pin that does not
     serve this backend falls back to the hash with a log line, never a failed
-    launch.
+    launch. `excluded_providers` names route providers the subscription quota
+    gate found unhealthy: when an eligible route is excluded and another
+    remains, the draw skips them and reports `quota` (the unpaid/subscription
+    route falls back to the paid one). An already-pinned chat keeps its pin,
+    and a bot whose every eligible route is excluded still hashes its only
+    candidates rather than failing the launch.
     """
     routes = routes_of(config)
     if not routes:
         return ChatProvider(None, False, "none")
     name = (pinned or "").strip().lower()
+    eligible = eligible_routes(routes, backend)
     if name:
-        for route in eligible_routes(routes, backend):
+        for route in eligible:
             if route.provider == name:
                 return ChatProvider(route, True, "pin")
         if any(route.provider == name for route in routes):
@@ -149,6 +165,15 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
                 "provider pin {} is not a route of bot {}; using the hashed route",
                 name, getattr(config, "name", None),
             )
+    excluded = {
+        item.strip().lower() for item in (excluded_providers or ())
+        if isinstance(item, str) and item.strip()
+    }
+    if excluded and eligible:
+        remaining = [route for route in eligible if route.provider not in excluded]
+        if remaining and len(remaining) < len(eligible):
+            route = pick_route(remaining, chat_id, backend)
+            return ChatProvider(route, False, "quota")
     route = pick_route(routes, chat_id, backend)
     if route is None:
         logger.error(

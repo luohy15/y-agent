@@ -54,7 +54,7 @@ def _print_table(payload: dict) -> None:
 @click.option("--time", "time_expr", default=None, help="Shared time grammar (today, ytd, a range)")
 @click.option("--from", "from_date", default=None, help="Inclusive start date, YYYY-MM-DD")
 @click.option("--to", "to_date", default=None, help="Inclusive end date, YYYY-MM-DD")
-@click.option("--backend", default=None, help="Only this backend (claude_code, codex, grok)")
+@click.option("--backend", default=None, help="Only this backend (claude_code, codex, grok, opencode)")
 @click.option("--json", "as_json", is_flag=True, help="Print the raw response instead of a table")
 def limit_history(time_expr, from_date, to_date, backend, as_json):
     """Show recorded subscription limit-window history, one row per local hour."""

@@ -181,7 +181,9 @@ def stored_backends_of(config) -> Optional[List[dict]]:
 
 
 # In-process provider routes (todo 4727). A route may only serve backends whose
-# protocol mount is known; default is all three agentic relay backends.
+# protocol mount is known; default is all three agentic relay backends. A
+# nonnegative weight of 0 marks a failover-only route (todo 4893): it takes no
+# share of the deterministic draw while a positive-weight route exists.
 ROUTE_BACKENDS = ("claude_code", "codex", "dsh")
 _ROUTE_KEYS = {"provider", "base_url", "model", "api_key", "weight", "backends"}
 
@@ -215,8 +217,8 @@ def _parse_routes(value, *, strict: bool) -> Optional[List[dict]]:
             if not isinstance(model, str) or not model.strip():
                 raise ValueError("model is required")
             if isinstance(weight, bool) or not isinstance(weight, (int, float)) or (
-                    weight <= 0 or not math.isfinite(weight)):
-                raise ValueError("weight must be a finite positive number")
+                    weight < 0 or not math.isfinite(weight)):
+                raise ValueError("weight must be a finite nonnegative number")
             backends = item.get("backends")
             if backends is None:
                 backends = list(ROUTE_BACKENDS)

@@ -37,7 +37,11 @@ DEFAULT_TTL_SECONDS = 300
 _DROPPED_BACKEND = "claude_code"
 _DROPPED_ERROR_ORIGINS = frozenset({"claude_code", "anthropic"})
 
-_WINDOW_KINDS = ("five_hour", "one_week", "billing_period")
+_WINDOW_KINDS = ("five_hour", "one_week", "billing_period", "monthly")
+
+# Providers kept out of the Live Usage cards. OpenCode Go is read for route
+# health and limit history only (todo 4893); its rows stay in history tables.
+_NON_LIVE_BACKENDS = frozenset({"opencode"})
 
 # --- persisted snapshot (todo 3226, derived in todo 4570) -----------------
 #
@@ -307,8 +311,12 @@ def read_snapshot(user_id: int) -> dict:
         snapshot = _empty_snapshot()
         snapshot["errors"] = [{"origin": "snapshot", "error": _SNAPSHOT_UNAVAILABLE}]
         return snapshot
+    providers = [
+        provider for provider in (stored.get("providers") or [])
+        if provider.get("backend") not in _NON_LIVE_BACKENDS
+    ]
     return {
-        "providers": history.with_read_freshness(stored.get("providers") or []),
+        "providers": history.with_read_freshness(providers),
         "errors": stored.get("errors") or [],
         "last_attempt_at": stored.get("last_attempt_at"),
         "last_success_at": stored.get("last_success_at"),

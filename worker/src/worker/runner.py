@@ -12,6 +12,7 @@ from loguru import logger
 from agent.telegram_delivery import send_telegram_photo_reference
 from storage.dto.bot import provider_base_url, provider_pipe_of
 from storage.service.llm_routing import resolve_chat_provider, routed_entry
+from storage.service.subscription_quota import excluded_providers_for_bot
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
@@ -1862,14 +1863,20 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     }
 
 
-def _persist_routing(chat_id, user_id, backend, bot_name, tier):
-    """Write the accepted bot only after the last refusal check has passed."""
+def _persist_routing(chat_id, user_id, backend, bot_name, tier, provider_route=None):
+    """Write the accepted bot only after the last refusal check has passed.
+
+    `provider_route`, when supplied, pins a chat that had no pin yet (the
+    quota-gated paid-route fallback, todo 4893). An existing pin is kept.
+    """
     from storage.repository import chat as chat_repo
 
     def patch(current):
         current.backend = backend
         current.bot_name = bot_name
         current.tier = tier
+        if provider_route and not current.provider_route:
+            current.provider_route = provider_route
     return chat_repo.mutate_chat_locked(chat_id, patch, user_id=user_id)
 
 
@@ -1898,14 +1905,33 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     # In-process provider routing (todo 4727): one chat, one upstream. The pin
     # is authoritative; otherwise the hash picks deterministically. Routes are
     # authoritative over the entry's base_url/model/key while the bot has them.
+    # The subscription quota gate (todo 4893) excludes an unhealthy OpenCode
+    # route so the bot's paid route takes over and is pinned once.
+    try:
+        excluded_providers = await asyncio.to_thread(
+            excluded_providers_for_bot, user_id, bot_config,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Subscription quota check failed for bot {} (chat {}): {}; using the normal route draw",
+            bot_config.name, chat_id, type(exc).__name__,
+        )
+        excluded_providers = set()
     routing = resolve_chat_provider(
         bot_config, chat_id, getattr(chat, "provider_route", None), effective_backend,
+        excluded_providers=excluded_providers,
     )
     if routing.source == "unsupported":
         raise ValueError(
             f"bot {bot_config.name!r} has provider routes but none serves backend "
             f"{effective_backend!r} (no host config fallback)"
         )
+    quota_pin_provider = (
+        routing.route.provider
+        if routing.source == "quota" and routing.route is not None
+        and not getattr(chat, "provider_route", None)
+        else None
+    )
     if routing.route is not None:
         entry = routed_entry(entry, routing.route)
         logger.info(
@@ -1973,6 +1999,10 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         next_backend or chat.backend,
         next_bot or chat.bot_name,
         next_tier or chat.tier,
+        provider_route=quota_pin_provider,
+    )
+    quota_pin_persisted = bool(
+        quota_pin_provider and chat and chat.provider_route == quota_pin_provider
     )
 
     if not params["prompt"]:
@@ -2115,7 +2145,9 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             resume_thread_id=params.get("thread_id") if params.get("resume") else None,
             codex_harness=params.get("harness") if effective_backend == "codex" else None,
             provider_route=routing.route.provider if routing.route is not None else None,
-            provider_route_pinned=bool(routing.route is not None and routing.pinned),
+            provider_route_pinned=bool(
+                routing.route is not None and (routing.pinned or quota_pin_persisted)
+            ),
         )
     except Exception as e:
         if mcp_material is not None:
