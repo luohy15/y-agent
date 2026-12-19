@@ -3,7 +3,7 @@
 The policy is three bots in one row in ``user_preference`` key
 ``bot_resolution``::
 
-    {"default": "deepseek", "fast": "deepseek-fast", "slow": "deepseek-slow"}
+    {"default": "default", "fast": "fast", "slow": "slow"}
 
 Routing is by the trace alone (todo 4727): every new chat on a trace whose open
 todo carries ``urgent`` resolves to ``fast``, one carrying ``not-urgent``
@@ -22,7 +22,7 @@ remains: ``resolve_new_chat`` backs ``y bot resolve`` and
 ``GET /api/chat/bot-resolution``. Creation sites call no resolution code.
 
 Resolution always answers (todo 4593, contract V3): the policy bot when one
-applies, ``deepseek`` (the documented tier2 default) when the policy is absent
+applies, ``DEFAULT_BOT`` (the global default bot name ``default``) when the policy is absent
 or malformed, or when the selected bot is missing, disabled or a pointer chain
 too deep. ``None`` is the one permitted empty answer, returned only when the
 execution node is a subscription node (its bots are per-tier subscription maps,
@@ -54,9 +54,9 @@ CLASSES = ("manager", "interactive", "leader", "dev")
 # Relay pointer chains longer than this are treated as unrunnable.
 _MAX_REF_DEPTH = 5
 
-# The documented tier2 default bot: what ``y bot resolve`` names when no policy
-# bot applies, so a dispatcher always has a concrete name to pass as --bot.
-DEFAULT_BOT = "deepseek"
+# The global default bot name: what ``y bot resolve`` names when no policy bot
+# applies, so a dispatcher always has a concrete name to pass as --bot.
+DEFAULT_BOT = "default"
 
 # Reserved owner-vocabulary tags on the trace's open todo. ``urgent`` selects
 # the policy ``fast`` bot, ``not-urgent`` the ``slow`` one; ``urgent`` wins when

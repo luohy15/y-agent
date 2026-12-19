@@ -630,7 +630,7 @@ def bot_config_upsert(user_id: int, config: BotConfig) -> BotConfig:
 
 
 def bot_config_delete(user_id: int, name: str) -> bool:
-    """Delete a bot-config value (except "default"); returns False when it did not exist."""
+    """Delete a bot-config value (except non-pointer "default"); returns False when it did not exist."""
     return _bot_service(user_id).delete_config(user_id, name)
 
 

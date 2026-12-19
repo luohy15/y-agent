@@ -114,7 +114,9 @@ def set_subscription_tiers(user_id: int, name: str, tiers: Optional[dict[str, Op
 
 def delete_config(user_id: int, name: str) -> bool:
     if name == "default":
-        return False
+        existing = bot_repo.get_config(user_id, name)
+        if existing is None or not existing.ref_bot_name:
+            return False
     return bot_repo.delete_config(user_id, name)
 
 
