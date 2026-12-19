@@ -40,9 +40,13 @@ _DROPPED_ERROR_ORIGINS = frozenset({"claude_code", "anthropic"})
 _WINDOW_KINDS = ("five_hour", "one_week", "billing_period", "monthly")
 
 # Providers kept out of the Live Usage cards. OpenCode Go is read for route
-# health and limit history only (todo 4893); its rows stay in history tables.
-_NON_LIVE_BACKENDS = frozenset({"opencode"})
-_OPENCODE_BACKEND = "opencode"
+# health and limit history only (todo 4893); Vercel AI Gateway feeds the
+# Provider tab only (todo 4906); their rows stay in history tables.
+_NON_LIVE_BACKENDS = frozenset({"opencode", "vercel"})
+
+# Backends whose newest persisted observation is merged into the all-backend
+# snapshot used by the module host (todo 4906).
+_OBSERVATION_BACKENDS = ("opencode", "vercel")
 
 # --- persisted snapshot (todo 3226, derived in todo 4570) -----------------
 #
@@ -370,18 +374,19 @@ def _snapshot_item_rank(item: dict) -> tuple:
 
 
 def combine_all_backend_providers(
-    providers: list[dict], opencode_observation: dict | None
+    providers: list[dict], observations: list[dict | None] | None = None
 ) -> list[dict]:
-    """Merge snapshot providers with the newest opencode observation.
+    """Merge snapshot providers with the newest server-side observations.
 
     One deterministic item per backend, preferring the newest `observed_at`,
-    so a newer opencode read is not shadowed by an older successful VM
+    so a newer server-side read is not shadowed by an older successful VM
     snapshot (or vice versa).
     """
     candidates = [item for item in providers or [] if isinstance(item, dict)]
-    opencode = _snapshot_item_from_observation(opencode_observation)
-    if opencode is not None:
-        candidates.append(opencode)
+    for observation in observations or []:
+        item = _snapshot_item_from_observation(observation)
+        if item is not None:
+            candidates.append(item)
     selected: dict[str, dict] = {}
     for item in candidates:
         backend = item.get("backend") or ""
@@ -394,18 +399,19 @@ def combine_all_backend_providers(
 def read_all_backends_snapshot(user_id: int) -> list[dict]:
     """Normalized snapshot items for every subscription backend.
 
-    The VM readers come from the newest successful attempt; opencode comes
-    from its newest persisted observation in any attempt, so a sleeping VM
-    does not hide its meter. Freshness is recomputed at read time and only one
-    deterministic item per backend is returned.
+    The VM readers come from the newest successful attempt; opencode and
+    vercel come from their newest persisted observation in any attempt, so a
+    sleeping VM does not hide their meters. Freshness is recomputed at read
+    time and only one deterministic item per backend is returned.
     """
     from storage.service import model_usage_limit_history as history
 
     stored = history.latest_snapshot(user_id)
     providers = list((stored or {}).get("providers") or [])
-    opencode = history.latest_observed_provider(
-        user_id, _OPENCODE_BACKEND, provider=_OPENCODE_BACKEND,
-    )
+    observations = [
+        history.latest_observed_provider(user_id, backend, provider=backend)
+        for backend in _OBSERVATION_BACKENDS
+    ]
     return history.with_read_freshness(
-        combine_all_backend_providers(providers, opencode)
+        combine_all_backend_providers(providers, observations)
     )

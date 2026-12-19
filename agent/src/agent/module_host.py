@@ -280,9 +280,10 @@ Deploy this host before publishing the Voice module that declares
 `min_backend_version: 50`.
 Todo 4906 bumps 50 to 51: owner-bound `usage_limits_snapshot` returns
 normalized subscription-limit snapshot items for every backend, including
-`opencode` from its newest persisted observation in any attempt, with one
-deterministic item per backend (newest `observed_at`). Deploy this host v51
-before publishing the Bot module that declares `min_backend_version: 51`.
+`opencode` and `vercel` from their newest persisted observation in any
+attempt, with one deterministic item per backend (newest `observed_at`).
+Deploy this host v51 before publishing the Bot module that declares
+`min_backend_version: 51`.
 """
 
 from __future__ import annotations
@@ -2224,9 +2225,10 @@ def usage_limits_snapshot(user_id: int) -> list[dict[str, Any]]:
 
     Returns the same item shape as `read_snapshot` providers (backend,
     provider, account_id, observed_at, source, availability, freshness, error,
-    windows, and optional plan / limit_reached). Includes opencode from its
-    newest persisted observation in any attempt, so a sleeping VM does not
-    hide it; one deterministic item per backend, newest `observed_at` wins.
+    windows, and optional plan / limit_reached). Includes opencode and vercel
+    from their newest persisted observation in any attempt, so a sleeping VM
+    does not hide them; one deterministic item per backend, newest
+    `observed_at` wins.
     """
     owner = _request_owner.get()
     if owner is None or owner != user_id:
