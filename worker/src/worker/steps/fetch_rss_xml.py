@@ -29,11 +29,13 @@ from xml.etree import ElementTree as ET
 import httpx
 from loguru import logger
 
+from storage.service import link as link_service
 from storage.service import pipeline_lock as pipeline_lock_service
 from storage.service import rss_feed as rss_feed_service
 
 from worker.link_downloader import s3_get, s3_put
 from worker.steps._scrape_extract import BROWSER_HEADERS, extract_scrape_items, fetch_html
+from worker.steps._wechat_original import extract_wechat_original_url, resolve_scrape_items
 
 
 LOCK_NAME = "fetch_rss_xml"
@@ -82,11 +84,12 @@ def _build_rss_xml(feed, items: list[dict]) -> bytes:
         url = it.get("url")
         if not url:
             continue
+        guid = it.get("guid") or url
         item_el = ET.SubElement(channel, "item")
         title = it.get("title") or url
         ET.SubElement(item_el, "title").text = title
         ET.SubElement(item_el, "link").text = url
-        ET.SubElement(item_el, "guid", {"isPermaLink": "true"}).text = url
+        ET.SubElement(item_el, "guid", {"isPermaLink": "true"}).text = guid
         published_at = it.get("published_at")
         if published_at:
             dt = datetime.fromtimestamp(published_at / 1000, tz=timezone.utc)
@@ -397,7 +400,63 @@ async def _fetch_rss_xml(client: httpx.AsyncClient, url: str) -> Optional[bytes]
     return resp.content
 
 
-async def _scrape_to_xml(client: httpx.AsyncClient, feed) -> Optional[bytes]:
+async def _resolve_wechat_originals(client: httpx.AsyncClient, user_id: int, feed, items: list[dict]) -> list[dict]:
+    """Rewrite new scrape items to their canonical original WeChat links."""
+    previous_items: list[dict] = []
+    try:
+        previous_xml = s3_get(_xml_s3_key(user_id, feed.rss_feed_id))
+        previous_items = _xml_previous_items(previous_xml)
+    except Exception:
+        logger.exception("fetch_rss_xml feed={} staged xml read failed", feed.rss_feed_id)
+    previous_guids = {
+        (item.get("guid") or item.get("url"))
+        for item in previous_items
+        if item.get("guid") or item.get("url")
+    }
+    existing_urls = set()
+    unresolved = []
+    for item in items:
+        original = item.get("url")
+        if not original:
+            continue
+        guid = item.get("guid") or original
+        if guid in previous_guids:
+            continue
+        try:
+            found = bool(link_service.resolve_url(user_id, original).get("found"))
+        except Exception:
+            logger.exception(
+                "fetch_rss_xml feed={} resolve_url failed url={}",
+                feed.rss_feed_id, original,
+            )
+            found = False
+        if found:
+            existing_urls.add(original)
+        else:
+            unresolved.append(original)
+
+    resolved_urls: dict[str, Optional[str]] = {}
+    if unresolved:
+        async def resolve_one(original: str):
+            try:
+                article_html = await fetch_html(client, original)
+                if article_html is None:
+                    return original, None
+                return original, extract_wechat_original_url(article_html)
+            except Exception:
+                logger.exception(
+                    "fetch_rss_xml feed={} wechat original resolve failed url={}",
+                    feed.rss_feed_id, original,
+                )
+                return original, None
+
+        pairs = await asyncio.gather(*(resolve_one(url) for url in unresolved))
+        resolved_urls = {url: wechat for url, wechat in pairs if wechat}
+
+    return resolve_scrape_items(items, previous_items, existing_urls, resolved_urls)
+
+
+async def _scrape_to_xml(client: httpx.AsyncClient, user_id: int, feed) -> Optional[bytes]:
     if not feed.scrape_config or not feed.scrape_config.get('item_selector'):
         logger.error("fetch_rss_xml feed={} missing item_selector", feed.rss_feed_id)
         return None
@@ -411,6 +470,9 @@ async def _scrape_to_xml(client: httpx.AsyncClient, feed) -> Optional[bytes]:
     except Exception:
         logger.exception("fetch_rss_xml feed={} parse error", feed.rss_feed_id)
         raise
+
+    if feed.scrape_config.get("resolve_wechat_original") is True:
+        items = await _resolve_wechat_originals(client, user_id, feed, items)
 
     return _build_rss_xml(feed, items)
 
@@ -426,7 +488,7 @@ async def _process_feed(client: httpx.AsyncClient, user_id: int, feed) -> dict:
         if feed_type == 'rss':
             xml = await _fetch_rss_xml(client, feed.url)
         elif feed_type == 'scrape':
-            xml = await _scrape_to_xml(client, feed)
+            xml = await _scrape_to_xml(client, user_id, feed)
         elif feed_type == 'x':
             bearer = (os.environ.get("X_API_BEARER_TOKEN") or "").strip()
             if not bearer:

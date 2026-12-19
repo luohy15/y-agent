@@ -20,6 +20,9 @@ def parse_weixin(html: str, url: str) -> dict:
     publish_time = time_elem.get_text(strip=True) if time_elem else ''
 
     content_elem = soup.find('div', id='js_content') or soup.find('div', class_='rich_media_content')
+    if content_elem is None or not content_elem.get_text(strip=True):
+        if '环境异常' in html or '完成验证后即可继续访问' in html:
+            raise RuntimeError("WeChat article blocked by verification page")
     if content_elem:
         for elem in content_elem(['script', 'style']):
             elem.decompose()

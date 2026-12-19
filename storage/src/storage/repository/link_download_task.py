@@ -246,7 +246,8 @@ def _queued_tasks_query(session):
 def _base_url_for_task(url: Optional[str], link_base_url: Optional[str]) -> str:
     if link_base_url:
         return link_base_url
-    return (url or "").split("#")[0].split("?")[0]
+    from storage.repository.link import strip_query
+    return strip_query((url or "").split("#")[0])
 
 
 def list_queued_tasks(limit: int) -> List[dict]:

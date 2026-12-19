@@ -20,8 +20,12 @@ from yagent.api_client import api_request
 @click.option("--date-selector", default=None, help="(scrape) CSS selector for item date within item")
 @click.option("--date-attr", default=None, help="(scrape) attribute holding the date value")
 @click.option("--date-format", default=None, help="(scrape) strptime format for the date string")
+@click.option(
+    "--resolve-wechat-original", is_flag=True, default=False,
+    help="(scrape) rewrite new items to their canonical original WeChat article link",
+)
 def rss_add(url, title, feed_type, item_selector, title_selector, link_selector,
-            link_attr, date_selector, date_attr, date_format):
+            link_attr, date_selector, date_attr, date_format, resolve_wechat_original):
     """Add a new RSS feed. Use --type scrape with --item-selector for HTML scraping."""
     payload = {"url": url, "feed_type": feed_type}
     if title:
@@ -41,6 +45,8 @@ def rss_add(url, title, feed_type, item_selector, title_selector, link_selector,
         ]:
             if val:
                 cfg[key] = val
+        if resolve_wechat_original:
+            cfg["resolve_wechat_original"] = True
         payload["scrape_config"] = cfg
     else:
         scrape_opts = {
@@ -51,6 +57,7 @@ def rss_add(url, title, feed_type, item_selector, title_selector, link_selector,
             "--date-selector": date_selector,
             "--date-attr": date_attr,
             "--date-format": date_format,
+            "--resolve-wechat-original": resolve_wechat_original,
         }
         used = [flag for flag, val in scrape_opts.items() if val]
         if used:

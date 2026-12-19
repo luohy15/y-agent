@@ -1055,8 +1055,64 @@ def find_youtube_link(user_id: int, video_id: str) -> Optional[dict]:
         return matches[0][2]
 
 
+_WEIXIN_ORIGINAL_HOST = "mp.weixin.qq.com"
+_WEIXIN_IDENTITY_PARAMS = ("__biz", "mid", "idx", "sn")
+
+
+def _canonical_weixin_url(url: str) -> Optional[str]:
+    """Canonical WeChat article URL, or None when the URL is not mp.weixin.qq.com.
+
+    Short links keep `/s/<token>`; long links keep only the identity query
+    parameters in a fixed order, dropping `chksm`, tracking params and `#rd`.
+    """
+    try:
+        parsed = urlsplit(url or "")
+    except ValueError:
+        return None
+    if (parsed.hostname or "").lower() != _WEIXIN_ORIGINAL_HOST:
+        return None
+    path = parsed.path or ""
+    if path.startswith("/s/"):
+        token = path[len("/s/"):].strip("/")
+        if token:
+            return f"https://{_WEIXIN_ORIGINAL_HOST}/s/{token}"
+        return f"https://{_WEIXIN_ORIGINAL_HOST}/s"
+    if path.rstrip("/") == "/s":
+        raw_params = {}
+        for pair in parsed.query.split("&"):
+            if "=" not in pair:
+                continue
+            key, value = pair.split("=", 1)
+            if key in _WEIXIN_IDENTITY_PARAMS and key not in raw_params:
+                raw_params[key] = value
+        ordered = [
+            f"{key}={raw_params[key]}"
+            for key in _WEIXIN_IDENTITY_PARAMS
+            if raw_params.get(key)
+        ]
+        if ordered:
+            return f"https://{_WEIXIN_ORIGINAL_HOST}/s?{'&'.join(ordered)}"
+        return f"https://{_WEIXIN_ORIGINAL_HOST}/s"
+    return None
+
+
+def is_query_identity_url(url: str) -> bool:
+    """True when URL identity lives in its canonical query (WeChat long links)."""
+    canonical = _canonical_weixin_url(url)
+    if canonical is None:
+        return False
+    return bool(urlsplit(canonical).query)
+
+
 def _strip_query(url: str) -> str:
-    """Return URL without query string and fragment."""
+    """Return canonical URL without query string and fragment.
+
+    WeChat article links keep their identity: short links keep `/s/<token>`,
+    long links keep the canonical `__biz`/`mid`/`idx`/`sn` query.
+    """
+    canonical_weixin = _canonical_weixin_url(url)
+    if canonical_weixin is not None:
+        return canonical_weixin
     idx = url.find('?')
     if idx != -1:
         return url[:idx]

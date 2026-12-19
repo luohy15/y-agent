@@ -89,6 +89,14 @@ def _validate_scrape_config(
             status_code=400,
             detail="scrape_config.date_format requires date_selector",
         )
+    if (
+        'resolve_wechat_original' in scrape_config
+        and not isinstance(scrape_config.get('resolve_wechat_original'), bool)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="scrape_config.resolve_wechat_original must be a boolean",
+        )
 
 
 class CreateFeedRequest(BaseModel):

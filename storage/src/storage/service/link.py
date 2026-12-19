@@ -236,6 +236,16 @@ def extract_youtube_video_id(url: str) -> Optional[str]:
     return link_repo.extract_youtube_video_id(url)
 
 
+def strip_query(url: str) -> str:
+    """Canonical URL base: strip query/fragment, keeping WeChat identity."""
+    return link_repo.strip_query(url)
+
+
+def is_query_identity_url(url: str) -> bool:
+    """True when URL identity lives in its canonical query (WeChat long links)."""
+    return link_repo.is_query_identity_url(url)
+
+
 def canonical_youtube_url(url: str) -> str:
     """Canonical `https://youtu.be/<id>` for video URLs; `/shorts/<id>` stays unchanged."""
     video_id = link_repo.extract_youtube_video_id(url)
@@ -311,8 +321,8 @@ def update_download_status(
         return
     if url is not None:
         url = url.split('#')[0]  # strip fragment
-        base_url = url.split('?')[0]
-        if url != base_url:
+        base_url = link_repo.strip_query(url)
+        if url != base_url and not link_repo.is_query_identity_url(url):
             link_repo.update_link_activity_download_status(
                 url, status, content_key=content_key, user_id=user_id, link_id=link_id,
             )
@@ -338,8 +348,9 @@ def get_content_key_for_url(
 ) -> Optional[str]:
     """Get content_key, checking activity-level first if url has query params."""
     if url:
-        base_url = url.split('?')[0].split('#')[0]
-        if url.split('#')[0] != base_url:
+        fragless = url.split('#')[0]
+        base_url = link_repo.strip_query(fragless)
+        if fragless != base_url and not link_repo.is_query_identity_url(fragless):
             key = link_repo.get_activity_content_key(url, user_id=user_id, link_id=link_id)
             if key:
                 return key

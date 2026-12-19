@@ -21,12 +21,18 @@ from yagent.api_client import api_request
 @click.option("--date-attr", default=None, help="(scrape) attribute holding the date value")
 @click.option("--date-format", default=None, help="(scrape) strptime format for the date string")
 @click.option(
+    "--resolve-wechat-original/--no-resolve-wechat-original",
+    "resolve_wechat_original", default=None,
+    help="(scrape) rewrite new items to their canonical original WeChat article link",
+)
+@click.option(
     "--reset-x-since", is_flag=True, default=False,
     help="(x) clear the stored since_id so the next poll re-reads the latest posts "
          "(used to backfill thread order onto existing rows).",
 )
 def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, link_selector,
-               link_attr, date_selector, date_attr, date_format, reset_x_since):
+               link_attr, date_selector, date_attr, date_format, resolve_wechat_original,
+               reset_x_since):
     """Update an existing RSS feed (title, type, scrape selectors)."""
     payload = {"rss_feed_id": rss_feed_id}
     if title is not None:
@@ -44,10 +50,11 @@ def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, lin
         ("date_format", date_format),
     ]
     cfg = {k: v for k, v in scrape_opts if v}
+    has_scrape_update = bool(cfg) or resolve_wechat_original is not None
     if reset_x_since:
-        if cfg:
+        if has_scrape_update:
             raise click.UsageError(
-                "--reset-x-since cannot be combined with scrape selector options"
+                "--reset-x-since cannot be combined with scrape options"
             )
         feeds = api_request("GET", "/api/rss-feed/list").json()
         feed = next((f for f in feeds if f["rss_feed_id"] == rss_feed_id), None)
@@ -59,12 +66,20 @@ def rss_update(rss_feed_id, title, feed_type, item_selector, title_selector, lin
             k: v for k, v in (feed.get("scrape_config") or {}).items()
             if k != "x_since_id"
         }
-    elif cfg:
+    elif has_scrape_update:
         if feed_type in ("rss", "x"):
             raise click.UsageError(
                 f"scrape selector options cannot be combined with --type {feed_type}"
             )
-        payload["scrape_config"] = cfg
+        feeds = api_request("GET", "/api/rss-feed/list").json()
+        feed = next((f for f in feeds if f["rss_feed_id"] == rss_feed_id), None)
+        if feed is None:
+            raise click.ClickException(f"feed not found: {rss_feed_id}")
+        merged = dict(feed.get("scrape_config") or {})
+        merged.update(cfg)
+        if resolve_wechat_original is not None:
+            merged["resolve_wechat_original"] = resolve_wechat_original
+        payload["scrape_config"] = merged
     elif feed_type == "scrape":
         raise click.UsageError(
             "switching to --type scrape requires at least --item-selector"

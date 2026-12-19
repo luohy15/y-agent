@@ -87,8 +87,9 @@ def _entry_int(value) -> Optional[int]:
 
 
 def _article_url(url: str) -> str:
-    parsed = urlsplit(url)
-    return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip('/'), '', ''))
+    canonical = link_service.strip_query(url)
+    parsed = urlsplit(canonical)
+    return urlunsplit((parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip('/'), parsed.query, ''))
 
 
 def _host_slug(url: str) -> tuple[str, str]:
@@ -128,9 +129,14 @@ def _resolve_redirect(client, url: str) -> Optional[str]:
 
 
 def _find_alias(user_id, url, title, published_at, client) -> Optional[str]:
+    # Query-keyed identities (WeChat long links) must upsert by base_url only;
+    # host+slug matching would collapse every /s article onto one row.
+    if link_service.is_query_identity_url(url):
+        return None
     candidates = link_service.find_rss_links_by_host_slug(url, user_id)
     # An exact row wins over any historical alias. The ordinary upsert owns it.
-    if any(c.base_url == url.split('#', 1)[0].split('?', 1)[0] for c in candidates):
+    base_url = link_service.strip_query(url)
+    if any(c.base_url == base_url for c in candidates):
         return None
     for candidate in candidates:
         if _is_rss_alias(candidate, url, title, published_at):
