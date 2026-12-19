@@ -9,8 +9,11 @@ providers cache prompt prefixes implicitly, so a chat must not alternate
 routes on its own. A zero-weight route is failover-only (todo 4893): it is
 never drawn while a positive-weight route exists, and an all-zero pool picks
 the deterministic first route. When the launch passes excluded providers (the
-subscription quota gate found the OpenCode meter unhealthy), the draw skips
-them and reports `source="quota"` so the worker persists the paid-route pin.
+subscription quota gate found a subscription route's meter unhealthy), the
+draw skips them and reports `source="quota"` so the worker persists the
+paid-route pin; if no eligible route remains, it selects none and reports
+`source="quota_row"` so the launch falls back to the bot's row-level connection
+without selecting the unhealthy route.
 
 This module is pure: no HTTP, no database. The worker applies the result to
 a launch entry, and the ledger derives its `source` from the same resolver.
@@ -46,7 +49,9 @@ class ChatProvider:
     pinned: bool
     # `pin` (chat.provider_route won), `hash` (deterministic assignment),
     # `quota` (excluded unhealthy provider skipped; paid-route fallback),
-    # `none` (no routes) or `unsupported` (routes exist, none serves backend).
+    # `quota_row` (all eligible routes excluded; no route, use the bot row
+    # connection), `none` (no routes) or `unsupported` (routes exist, none
+    # serves backend).
     source: str
 
 
@@ -142,9 +147,10 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
     launch. `excluded_providers` names route providers the subscription quota
     gate found unhealthy: when an eligible route is excluded and another
     remains, the draw skips them and reports `quota` (the unpaid/subscription
-    route falls back to the paid one). An already-pinned chat keeps its pin,
-    and a bot whose every eligible route is excluded still hashes its only
-    candidates rather than failing the launch.
+    route falls back to the paid one). An already-pinned chat keeps its pin.
+    When excluding providers leaves no eligible route, no unhealthy route is
+    selected: the result carries no route and reports `quota_row` so the launch
+    falls back to the bot's row-level connection.
     """
     routes = routes_of(config)
     if not routes:
@@ -171,7 +177,14 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
     }
     if excluded and eligible:
         remaining = [route for route in eligible if route.provider not in excluded]
-        if remaining and len(remaining) < len(eligible):
+        if not remaining:
+            logger.warning(
+                "all eligible provider routes for backend {} on bot {} are excluded; "
+                "using the bot row connection",
+                backend, getattr(config, "name", None),
+            )
+            return ChatProvider(None, False, "quota_row")
+        if len(remaining) < len(eligible):
             route = pick_route(remaining, chat_id, backend)
             return ChatProvider(route, False, "quota")
     route = pick_route(routes, chat_id, backend)

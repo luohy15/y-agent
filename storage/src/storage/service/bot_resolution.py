@@ -207,27 +207,31 @@ def _tag_known(user_id: int, tag: str) -> bool:
 def auto_routing_tag(user_id: int, tags: Any, priority: Optional[str]) -> Optional[str]:
     """The deterministic routing tag for a newly created or newly active todo.
 
-    Returns ``urgent`` (priority ``high``) or ``not-urgent`` (all other
-    priorities) only when the policy is valid, the target policy bot
-    (``urgent`` -> ``fast``, ``not-urgent`` -> ``slow``) has a healthy OpenCode
-    Go route, and the tag is already in the owner's vocabulary. A todo that
-    already carries either routing tag is left alone. Missing prerequisites or
-    any read failure skip tagging with a warning; this function never creates
-    vocabulary and never raises.
+    Only the two extremes are tagged: priority ``high`` returns ``urgent`` when
+    the policy ``fast`` bot carries a healthy positive-weight subscription
+    route, and priority ``low`` returns ``not-urgent`` when the policy ``slow``
+    bot does. Priority ``medium`` / ``none`` / unset receives no tag and stays
+    on ``default``. The tag must already be in the owner's vocabulary; a todo
+    that already carries either routing tag is left alone. Missing
+    prerequisites or any read failure skip tagging with a warning; this
+    function never creates vocabulary and never raises.
     """
     try:
         from storage.repository.entity_tag import normalize_tags
-        from storage.service.subscription_quota import opencode_route_healthy
+        from storage.service.subscription_quota import has_healthy_subscription_route
 
         if set(normalize_tags(tags)) & {URGENT_TAG, NOT_URGENT_TAG}:
+            return None
+        priority_key = priority.strip().lower() if isinstance(priority, str) else None
+        if priority_key == "high":
+            tag, policy_key = URGENT_TAG, "fast"
+        elif priority_key == "low":
+            tag, policy_key = NOT_URGENT_TAG, "slow"
+        else:
             return None
         policy = load_policy(user_id)
         if policy is None:
             return None
-        if isinstance(priority, str) and priority.strip().lower() == "high":
-            tag, policy_key = URGENT_TAG, "fast"
-        else:
-            tag, policy_key = NOT_URGENT_TAG, "slow"
         name = policy[policy_key]
         config = _route_bot_config(user_id, name)
         if config is None:
@@ -236,9 +240,10 @@ def auto_routing_tag(user_id: int, tags: Any, priority: Optional[str]) -> Option
                 name, user_id,
             )
             return None
-        if not opencode_route_healthy(user_id, config):
+        if not has_healthy_subscription_route(user_id, config):
             logger.info(
-                "auto routing tag skipped: opencode meter unhealthy for user {} bot {}",
+                "auto routing tag skipped: no healthy positive-weight subscription route "
+                "for user {} bot {}",
                 user_id, config.name,
             )
             return None

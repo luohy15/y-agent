@@ -12,7 +12,11 @@ from loguru import logger
 from agent.telegram_delivery import send_telegram_photo_reference
 from storage.dto.bot import provider_base_url, provider_pipe_of
 from storage.service.llm_routing import resolve_chat_provider, routed_entry
-from storage.service.subscription_quota import excluded_providers_for_bot
+from storage.service.subscription_quota import (
+    SUBSCRIPTION_PROVIDERS,
+    excluded_providers_for_bot,
+    subscription_providers_of,
+)
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.service import chat as chat_service
@@ -1905,18 +1909,23 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     # In-process provider routing (todo 4727): one chat, one upstream. The pin
     # is authoritative; otherwise the hash picks deterministically. Routes are
     # authoritative over the entry's base_url/model/key while the bot has them.
-    # The subscription quota gate (todo 4893) excludes an unhealthy OpenCode
-    # route so the bot's paid route takes over and is pinned once.
+    # The subscription quota gate (todo 4893) excludes an unhealthy
+    # subscription route so the bot's paid route takes over and is pinned once.
+    # A health-check failure fails closed by excluding the bot's subscription
+    # providers rather than drawing normally.
     try:
         excluded_providers = await asyncio.to_thread(
             excluded_providers_for_bot, user_id, bot_config,
         )
     except Exception as exc:
         logger.warning(
-            "Subscription quota check failed for bot {} (chat {}): {}; using the normal route draw",
+            "Subscription quota check failed for bot {} (chat {}): {}; failing closed to non-subscription routes",
             bot_config.name, chat_id, type(exc).__name__,
         )
-        excluded_providers = set()
+        try:
+            excluded_providers = subscription_providers_of(bot_config)
+        except Exception:
+            excluded_providers = set(SUBSCRIPTION_PROVIDERS)
     routing = resolve_chat_provider(
         bot_config, chat_id, getattr(chat, "provider_route", None), effective_backend,
         excluded_providers=excluded_providers,
@@ -1937,6 +1946,12 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         logger.info(
             "Provider route for chat {}: provider={} source={} model={}",
             chat_id, routing.route.provider, routing.source, routing.route.model,
+        )
+    elif routing.source == "quota_row":
+        logger.warning(
+            "Provider route fallback for chat {}: all subscription routes excluded for bot {}; "
+            "using the bot row connection without a pin",
+            chat_id, bot_config.name,
         )
     if effective_backend == "codex":
         params = _build_codex_params(chat, chat_id, user_id, bot_config,

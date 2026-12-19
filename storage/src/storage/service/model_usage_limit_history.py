@@ -351,20 +351,24 @@ def with_read_freshness(providers: list[dict]) -> list[dict]:
     ]
 
 
-def latest_provider_observation(user_id: int, reader: str) -> dict | None:
+def latest_provider_observation(user_id: int, reader: str, *,
+                                provider: str | None = None,
+                                account_key: str | None = None) -> dict | None:
     """The newest account-level observation for one reader, with its windows.
 
     Reads observations from any attempt (successful or failed) because the
     server-side OpenCode Go read persists its observations even when the VM
     read fails. Ordering follows the attempt stamp so a later failed VM attempt
-    still carries the newest OpenCode meter reading.
+    still carries the newest OpenCode meter reading. `provider` and
+    `account_key` narrow the read to one route provider and one account
+    fingerprint, so multiple keys or per-bot accounts never cross-read.
     """
     from storage.database.base import get_db
     from storage.entity.subscription_limit_attempt import SubscriptionLimitAttemptEntity
     from storage.entity.subscription_limit_observation import SubscriptionLimitObservationEntity
 
     with get_db() as session:
-        account = (
+        query = (
             session.query(SubscriptionLimitObservationEntity)
             .join(
                 SubscriptionLimitAttemptEntity,
@@ -376,7 +380,17 @@ def latest_provider_observation(user_id: int, reader: str) -> dict | None:
                 SubscriptionLimitObservationEntity.reader == reader,
                 SubscriptionLimitObservationEntity.window_kind.is_(None),
             )
-            .order_by(
+        )
+        if provider is not None:
+            query = query.filter(
+                SubscriptionLimitObservationEntity.provider == provider,
+            )
+        if account_key is not None:
+            query = query.filter(
+                SubscriptionLimitObservationEntity.account_key == account_key,
+            )
+        account = (
+            query.order_by(
                 SubscriptionLimitAttemptEntity.attempted_at.desc(),
                 SubscriptionLimitAttemptEntity.attempt_id.desc(),
                 SubscriptionLimitObservationEntity.id.desc(),

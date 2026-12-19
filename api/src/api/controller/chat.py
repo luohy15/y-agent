@@ -529,9 +529,11 @@ async def get_bot_resolution(
     ``none`` for the empty answer a subscription node keeps. The subscription
     meter never changes the bot name; new or newly active untagged todos may
     receive ``urgent``/``not-urgent`` from the server-side auto-tagging rule
-    (priority high -> urgent, other priorities -> not-urgent, only with a valid
-    policy and a healthy OpenCode Go meter on the target policy bot), while an
-    untagged todo still resolves to ``default``.
+    (priority ``high`` -> ``urgent`` only when the policy ``fast`` bot has a
+    healthy positive-weight subscription route; priority ``low`` ->
+    ``not-urgent`` only when the ``slow`` bot does; ``medium`` / ``none`` /
+    unset stay untagged), while an untagged todo still resolves to ``default``.
+    Each policy bot uses its own subscription or paid routes internally.
     """
     from storage.service import bot_resolution
 
