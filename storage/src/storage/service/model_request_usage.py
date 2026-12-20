@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from loguru import logger
 
 from storage.repository import model_request_usage as repo
-from storage.service import model_pricing
+from storage.service import model_flat_usage, model_pricing
 
 
 BASIS_TRANSCRIPT = "transcript_request"
@@ -86,10 +86,11 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     pricing (agy / subscription turns). `aliases` canonicalizes the model id to
     the bare catalog id before pricing; `provider_aliases` and
     `provider_prices` are the owner's `model_pricing` overrides (todo 4785).
-    `flat_subscriptions` lists the flat-fee sources whose catalog estimate must
-    be suppressed (todo 4891): a flat source's request keeps `reported_cost_usd`
-    as `real`, otherwise cost stays `unknown`; the monthly unit price is applied
-    when windows are rolled up. `duration_ms` is a locally derived per-request
+    `flat_subscriptions` lists the owner's configured flat-fee sources; together
+    with the known subscription sources (`model_flat_usage.SUBSCRIPTION_SOURCES`)
+    their catalog estimate is suppressed (todos 4891, 4918): a subscription
+    request keeps `reported_cost_usd` as `real`, otherwise cost stays `unknown`.
+    `duration_ms` is a locally derived per-request
     duration when the source can derive one (todo 4577). `provider` is the
     upstream provider observed on the request itself (todo 4758); None when the
     source cannot see one.
@@ -109,7 +110,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     if reported_cost_usd is not None:
         cost_usd = reported_cost_usd
         cost_basis = "real"
-    elif estimate and not (source and flat_subscriptions and source in flat_subscriptions):
+    elif estimate and not model_flat_usage.is_subscription_source(source, flat_subscriptions):
         cost_usd = model_pricing.estimate_cost_usd(
             model,
             counters["input_tokens"],

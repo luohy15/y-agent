@@ -29,7 +29,7 @@ class ModelFlatUsageEntity(Base):
     user_id = Column(String, nullable=False)
     source = Column(String, nullable=False)
     period_start = Column(Date, nullable=False)
-    monthly_fee_usd = Column(Numeric(20, 10), nullable=False)
+    monthly_fee_usd = Column(Numeric(20, 10), nullable=True)
     input_tokens = Column(BigInteger, nullable=False, default=0)
     output_tokens = Column(BigInteger, nullable=False, default=0)
     cache_read_tokens = Column(BigInteger, nullable=False, default=0)

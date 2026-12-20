@@ -7,19 +7,21 @@ those rows into `model_usage_window` rows at both grains over a two-day local
 window, deleting and rewriting its own window so a re-run is a pure function
 of the ledger.
 
-Flat subscriptions (`model_pricing.flat_subscriptions`, todo 4891) use a
-month-level writer instead: each sync recomputes the current local month's
-snapshot (`model_flat_usage`) and rewrites the whole month's windows from the
-ledger at `bucket_tokens x monthly unit price`, and a month that closed since
-the previous sync is finalized from its stored fee snapshot and rewritten.
+Subscription sources (`model_flat_usage.subscription_sources`: configured
+`model_pricing.flat_subscriptions` keys plus the known subscription backends,
+todos 4891, 4918) use a month-level writer instead: each sync recomputes the
+current local month's token snapshot (`model_flat_usage`) and rewrites the
+whole month's windows from the ledger with cost 0 and `unknown` basis, and a
+month that closed since the previous sync is finalized from its stored fee
+snapshot and rewritten token-only. Subscription usage never enters spend.
 
 Honesty rules:
 - `requests` counts ledger rows: one measured request per row. This replaces
   the old agy "one per attributed assistant message" count.
-- `cost_usd` is only ever the ledger's estimate from the public catalog, or for
-  a flat source the month's effective unit price. A window with any unpriced
-  request records `cost_basis='unknown'` rather than presenting the priced
-  remainder as a complete figure.
+- `cost_usd` is only ever the ledger's estimate from the public catalog for a
+  non-subscription source. A window with any unpriced request records
+  `cost_basis='unknown'` rather than presenting the priced remainder as a
+  complete figure. Subscription windows are cost 0 with `unknown` basis.
 - `provider` is derived from `model` at read time; nothing provider-specific
   is stored here.
 """
@@ -83,21 +85,16 @@ def _fold(rows: list, tz) -> dict[tuple, dict]:
 
 
 def _rows_for(source: str, buckets: dict[tuple, dict], *,
-              flat: bool = False, unit_price: float | None = None) -> list[dict]:
+              subscription: bool = False) -> list[dict]:
     out = []
     for (grain, start, model), totals in buckets.items():
         duration_ms = totals["duration_ms"] or None
         throughput = None
         if duration_ms and totals["timed_output_tokens"]:
             throughput = round(totals["timed_output_tokens"] / (duration_ms / 1000.0), 4)
-        if flat:
-            tokens = sum(totals[name] for name in _COUNTERS)
-            if unit_price is None:
-                cost = 0.0
-                cost_basis = "unknown"
-            else:
-                cost = round(tokens * unit_price, 10)
-                cost_basis = "estimated"
+        if subscription:
+            cost = 0.0
+            cost_basis = "unknown"
         else:
             cost = round(totals["cost"], 10)
             cost_basis = windows.rollup_basis(totals["basis"])
@@ -120,14 +117,12 @@ def _rows_for(source: str, buckets: dict[tuple, dict], *,
     return out
 
 
-def _rewrite_flat_period(public: str, source: str, period_start, unit_price,
-                         tz, updated_at) -> list[dict]:
-    """Replace one flat source's windows for a whole local calendar month."""
+def _rewrite_subscription_period(public: str, source: str, period_start,
+                                 tz, updated_at) -> list[dict]:
+    """Replace one subscription source's windows for a whole calendar month."""
     start, end = flat_usage.period_bounds(period_start)
     rows = ledger_repo.list_between(public, start, end, sources=[source])
-    rows_out = _rows_for(
-        source, _fold(rows, tz), flat=True, unit_price=unit_price,
-    )
+    rows_out = _rows_for(source, _fold(rows, tz), subscription=True)
     window_repo.delete_window(public, source, start, end)
     if rows_out:
         window_repo.upsert_rows(public, rows_out, updated_at)
@@ -139,12 +134,13 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
                  flat_subscriptions: dict | None = None) -> dict:
     """Rewrite the ledger-rollup windows for `sources`.
 
-    Non-flat sources keep the two-day (yesterday + today) rewrite. A flat
-    source from `flat_subscriptions` gets a monthly snapshot recomputed and its
-    whole current-month windows rewritten; any earlier unfinalized month is
-    finalized from its stored fee snapshot and rewritten too. `refresh_activity`
-    is accepted for callers from the old agy recompute and ignored: the rollup
-    reads the ledger directly, not the activity table.
+    Non-subscription sources keep the two-day (yesterday + today) rewrite. A
+    subscription source (`flat_subscriptions` keys plus known subscription
+    backends) gets a monthly token snapshot recomputed and its whole
+    current-month windows rewritten token-only; any earlier unfinalized month
+    is finalized from its stored fee snapshot and rewritten too.
+    `refresh_activity` is accepted for callers from the old agy recompute and
+    ignored: the rollup reads the ledger directly, not the activity table.
     """
     del refresh_activity
     synced_at = synced_at or get_utc_iso8601_timestamp()
@@ -163,6 +159,7 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
         if isinstance(fee, bool) or not isinstance(fee, (int, float)):
             continue
         flat_fees[source] = float(fee)
+    subscription_set = flat_usage.subscription_sources(user_id, flat_subscriptions)
 
     tz = windows._tz()
     today = local_today()
@@ -176,8 +173,9 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
     else:
         requested = list(dict.fromkeys([
             *windows.LEDGER_ROLLUP_SOURCES,
-            *flat_fees.keys(),
+            *sorted(subscription_set),
         ]))
+    subscription_requested = [source for source in requested if source in subscription_set]
 
     updated_at = windows._parse_iso(synced_at)
     total = 0
@@ -193,30 +191,26 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
             else:
                 hourly += 1
 
-    for source in requested:
+    for source in subscription_requested:
         for pending in flat_usage.pending_periods(user_id, source, current_period):
-            record = flat_usage.recompute_period(
+            flat_usage.recompute_period(
                 user_id, source, pending["period_start"],
                 pending["monthly_fee_usd"], finalized=True, updated_at=updated_at,
             )
-            unit_price = record["unit_price_usd_per_token"] if record else None
-            _count(_rewrite_flat_period(
-                public, source, pending["period_start"], unit_price, tz, updated_at,
+            _count(_rewrite_subscription_period(
+                public, source, pending["period_start"], tz, updated_at,
             ))
 
-    for source in requested:
-        if source not in flat_fees:
-            continue
-        record = flat_usage.recompute_period(
-            user_id, source, current_period, flat_fees[source],
+    for source in subscription_requested:
+        flat_usage.recompute_period(
+            user_id, source, current_period, flat_fees.get(source),
             finalized=False, updated_at=updated_at,
         )
-        unit_price = record["unit_price_usd_per_token"] if record else None
-        _count(_rewrite_flat_period(
-            public, source, current_period, unit_price, tz, updated_at,
+        _count(_rewrite_subscription_period(
+            public, source, current_period, tz, updated_at,
         ))
 
-    normal_sources = [source for source in requested if source not in flat_fees]
+    normal_sources = [source for source in requested if source not in subscription_set]
     rows = ledger_repo.list_between(public, start, end, sources=normal_sources) \
         if normal_sources else []
     by_source: dict[str, list] = {source: [] for source in normal_sources}

@@ -1,11 +1,12 @@
-"""Flat subscription monthly unit-price records (todo 4891).
+"""Subscription monthly usage records (todos 4891, 4918).
 
-A flat-fee provider bills a fixed monthly fee regardless of token volume, so
-its effective unit price is `monthly_fee_usd / total_tokens` over the calendar
-month in the deployment timezone: heavier use lowers the price per token. This
-service owns the month bounds, the pure unit-price calculation, and the
-ledger-derived monthly snapshot (`model_flat_usage`). Window cost allocation
-lives in `model_usage_backend`.
+A subscription provider bills a fixed monthly fee regardless of token volume,
+so its effective unit price is `monthly_fee_usd / total_tokens` over the
+calendar month in the deployment timezone: heavier use lowers the price per
+token. This service owns the subscription source set, the month bounds, the
+pure unit-price calculation, and the ledger-derived monthly snapshot
+(`model_flat_usage`). Subscription usage is token-only in the usage windows;
+the snapshot is an independent cost record and never feeds window cost.
 """
 
 from datetime import date, datetime, time, timezone
@@ -16,6 +17,38 @@ from storage.repository import model_request_usage as ledger_repo
 from storage.util import _time_filter_tz, format_utc_iso8601
 
 _PRICE_SCALE = Decimal("1e-18")
+
+# Sources backed by a subscription provider rather than pay-as-you-go billing.
+# A known backend is token-only even before the owner configures a monthly fee
+# (todo 4918); new subscription backends must be added here.
+SUBSCRIPTION_SOURCES = frozenset({"agy", "codex", "grok", "opencode", "vercel"})
+
+
+def subscription_sources(user_id: int | None = None,
+                         flat_subscriptions: dict | None = None) -> set[str]:
+    """Subscription ledger sources: the known backends plus configured flat keys.
+
+    `flat_subscriptions` lets a caller that already loaded the owner's
+    `model_pricing` overrides avoid a second preference read.
+    """
+    if flat_subscriptions is None and user_id is not None:
+        from storage.service import model_pricing
+
+        flat_subscriptions = model_pricing.load_overrides(user_id)["flat_subscriptions"]
+    keys = {
+        source.strip() for source in (flat_subscriptions or {})
+        if isinstance(source, str) and source.strip()
+    }
+    return set(SUBSCRIPTION_SOURCES) | keys
+
+
+def is_subscription_source(source, flat_subscriptions: dict | None = None) -> bool:
+    """True when `source` is a known subscription backend or a configured flat source."""
+    if not isinstance(source, str) or not source:
+        return False
+    if source in SUBSCRIPTION_SOURCES:
+        return True
+    return bool(flat_subscriptions and source in flat_subscriptions)
 
 
 def period_bounds(period_start: date) -> tuple[datetime, datetime]:
@@ -80,7 +113,9 @@ def _serialize(row) -> dict:
         "source": row.source,
         "month": period.strftime("%Y-%m"),
         "period_start": period.isoformat(),
-        "monthly_fee_usd": float(row.monthly_fee_usd),
+        "monthly_fee_usd": (
+            float(row.monthly_fee_usd) if row.monthly_fee_usd is not None else None
+        ),
         "input_tokens": int(row.input_tokens or 0),
         "output_tokens": int(row.output_tokens or 0),
         "cache_read_tokens": int(row.cache_read_tokens or 0),
@@ -108,7 +143,9 @@ def recompute_period(user_id: int, source: str, period_start: date,
         public, start, end, sources=[source],
     )
     total_tokens = sum(counters.values())
-    fee = Decimal(str(monthly_fee_usd))
+    fee = None if monthly_fee_usd is None else Decimal(str(monthly_fee_usd))
+    if fee is None and total_tokens == 0 and repo.get_one(public, source, period_start) is None:
+        return None
     unit = _unit_price_decimal(fee, total_tokens)
     row = {
         "source": source,

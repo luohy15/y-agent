@@ -26,6 +26,7 @@ from loguru import logger
 
 from storage.dto.model_usage_window import ModelUsageWindow
 from storage.repository import model_usage_window as repo
+from storage.service import model_flat_usage as flat_usage
 from storage.service import user_preference as user_pref_service
 from storage.util import _time_filter_tz, get_utc_iso8601_timestamp, local_today
 
@@ -151,9 +152,10 @@ def rollup_basis(bases: set[str]) -> str:
     """One cost_basis label for a set of contributing rows.
 
     `unknown` wins (an unpriced request is in the window), then `estimated`
-    when every contribution is an estimate, else `real`.
+    when every contribution is an estimate, else `real`. An empty set (no
+    priced rows, e.g. a subscription-only day) is `unknown`, never `real`.
     """
-    if "unknown" in bases:
+    if not bases or "unknown" in bases:
         return "unknown"
     if bases == {"estimated"}:
         return "estimated"
@@ -196,13 +198,15 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
     )
 
 
-def payload_row(row, tz=None) -> dict:
+def payload_row(row, tz=None, subscription_sources=frozenset()) -> dict:
     """One window row as the API payload dict.
 
     Keys and key order match `ModelUsageWindow.to_dict()` minus the internal
-    `id` / `user_id`, so the endpoint can encode the rows as-is (todo 4674).
-    `row` is a `repository.list_columns_between` row; `tz` lets a batch resolve
-    the display timezone once.
+    `id` / `user_id`, plus the derived `subscription` boolean (todo 4918), so
+    the endpoint can encode the rows as-is (todo 4674). `row` is a
+    `repository.list_columns_between` row; `tz` lets a batch resolve the
+    display timezone once; `subscription_sources` is the owner's subscription
+    source set.
     """
     local = row.window_start.astimezone(tz or _tz())
     input_tokens = int(row.input_tokens or 0)
@@ -229,6 +233,7 @@ def payload_row(row, tz=None) -> dict:
         ),
         "cost": float(row.cost or 0.0),
         "cost_basis": row.cost_basis or "unknown",
+        "subscription": row.source in (subscription_sources or ()),
         "synced_at": _iso_z(row.updated_at) or get_utc_iso8601_timestamp(),
     }
 
@@ -282,7 +287,8 @@ def list_payload_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str]
     start, end = _window_bounds(from_date, to_date)
     rows = repo.list_columns_between(public, start, end, source=source, grain=grain, limit=limit)
     tz = _tz()
-    return [payload_row(row, tz) for row in rows]
+    subs = flat_usage.subscription_sources(user_id)
+    return [payload_row(row, tz, subs) for row in rows]
 
 
 def count_for(user_id: int, grain: str, source: Optional[str] = None,
@@ -367,10 +373,11 @@ def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = 
         return []
     from_date, to_date = _heatmap_window(year)
     start, end = _window_bounds(from_date, to_date)
+    subs = flat_usage.subscription_sources(user_id)
     tz_name = _sql_tz_name()
     if tz_name is None:
         rows = repo.list_between(public, start, end, source=source, grain=GRAIN_DAY, limit=1000000)
-        return _rollup_daily([_entity_to_dto(row) for row in rows])
+        return _rollup_daily([_entity_to_dto(row) for row in rows], subs)
     return [
         {
             "usage_date": usage_date.isoformat(),
@@ -380,19 +387,28 @@ def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = 
             "cost_basis": cost_basis,
         }
         for usage_date, all_tokens, cost, requests, cost_basis
-        in repo.daily_totals_between(public, start, end, tz_name, source=source)
+        in repo.daily_totals_between(
+            public, start, end, tz_name, source=source, subscription_sources=subs,
+        )
     ]
 
 
-def _rollup_daily(rows: list[ModelUsageWindow]) -> list[dict]:
-    """In-Python daily rollup, kept for a database with no resolvable zone name."""
+def _rollup_daily(rows: list[ModelUsageWindow],
+                  subscription_sources=frozenset()) -> list[dict]:
+    """In-Python daily rollup, kept for a database with no resolvable zone name.
+
+    Tokens and requests include subscription rows; cost and cost_basis come
+    only from non-subscription rows (todo 4918).
+    """
+    subs = set(subscription_sources or ())
     by_day: dict[str, dict] = {}
     for row in rows:
         agg = by_day.setdefault(row.usage_date, {"all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set()})
         agg["all_tokens"] += row.all_tokens or 0
-        agg["cost"] += row.cost or 0.0
         agg["requests"] += row.requests or 0
-        agg["bases"].add(row.cost_basis or "unknown")
+        if row.source not in subs:
+            agg["cost"] += row.cost or 0.0
+            agg["bases"].add(row.cost_basis or "unknown")
     return [
         {
             "usage_date": day,
@@ -499,9 +515,9 @@ def sync(user_id: int, source: str | None = None,
     rollup_sources: list[str] = []
     if source is None:
         rollup_sources = list(LEDGER_ROLLUP_SOURCES)
-        for flat_source in (flat_subscriptions or {}):
-            if flat_source not in rollup_sources:
-                rollup_sources.append(flat_source)
+        for sub_source in sorted(flat_usage.subscription_sources(user_id, flat_subscriptions)):
+            if sub_source not in rollup_sources:
+                rollup_sources.append(sub_source)
         if _openrouter_falls_back(analytics_skipped, analytics_status, analytics_rows):
             rollup_sources.append(SOURCE_OPENROUTER)
     elif source != SOURCE_OPENROUTER:

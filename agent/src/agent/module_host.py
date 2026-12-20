@@ -294,6 +294,12 @@ request owner's validated `model_pricing.flat_subscriptions` source→monthly fe
 (USD) mapping, so a module can display configured subscription prices without
 reading host preferences. Deploy this host v53 before publishing the Bot module
 that declares `min_backend_version: 53`.
+Todo 4918 bumps 53 to 54: owner-bound `flat_subscription_monthly_usage` returns
+the current deployment-timezone calendar month's `model_flat_usage` snapshot as
+`source → total_tokens`, omitting sources with no snapshot, so modules can show
+subscription monthly usage beside the configured fee. Deploy this host v54
+before publishing the Bot module that declares `min_backend_version: 54`; the
+bot bundle publishes after the host (todo 4918).
 """
 
 from __future__ import annotations
@@ -313,7 +319,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 53
+BACKEND_CONTRACT_VERSION = 54
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2294,6 +2300,32 @@ def flat_subscription_fees(user_id: int) -> dict[str, float]:
         if math.isfinite(fee_value) and fee_value >= 0:
             fees[source] = fee_value
     return fees
+
+
+def flat_subscription_monthly_usage(user_id: int) -> dict[str, int]:
+    """Owner-bound current-month subscription usage per source (v54, todo 4918).
+
+    Returns `{source: total_tokens}` from the `model_flat_usage` snapshots for
+    the current deployment-timezone calendar month (all four token counters
+    summed). A source without a snapshot for this month is absent, never 0.
+    """
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"flat subscription monthly usage for user_id={user_id} does not "
+            f"match the authenticated request owner (bound={owner}); usage "
+            "access is request-bound"
+        )
+    from storage.service import model_flat_usage as flat_service
+
+    usage: dict[str, int] = {}
+    for record in flat_service.list_records(user_id):
+        source = record.get("source")
+        if not isinstance(source, str) or not source:
+            continue
+        total = record.get("total_tokens")
+        usage[source] = int(total) if isinstance(total, (int, float)) else 0
+    return usage
 
 
 # ---------------------------------------------------------------------------

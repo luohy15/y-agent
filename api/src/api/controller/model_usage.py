@@ -38,7 +38,9 @@ async def list_model_daily(
 ):
     """Per-model daily usage rows. Defaults to every source (`openrouter`,
     `deepseek`, `agy`, `inline`, and imported legacy `relay` rows) and today's
-    date when no range is given. When `time` is given it
+    date when no range is given. Rows carry a boolean `subscription` flag
+    (owner subscription sources are token-only and excluded from spend); when
+    `time` is given it
     is parsed server-side with the shared finance time grammar (specific dates,
     quarters, ranges, ytd/mtd/etc.); the parser's exclusive end boundary is converted
     to the repo's inclusive `<=` semantics via −1 day. `tz` (a client's browser
@@ -120,7 +122,8 @@ async def list_model_hourly(
 ):
     """Per-model hourly usage rows. Defaults to every source and today's date
     when no range is given (same raw-grain convention as model-daily), with
-    the same `tz`-overrides-default-today behavior. Marks `partial: true` on
+    the same `tz`-overrides-default-today behavior and `subscription` flag.
+    Marks `partial: true` on
     rows whose (usage_date, usage_hour) equals the server's current
     configured-timezone hour; the browser clock never decides this (todo
     3165) -- `tz` only affects which bucket dates are fetched, not the
@@ -186,8 +189,11 @@ async def list_daily_totals(
     """Per-day usage totals (tokens / cost / requests) over the contribution
     heatmap's window, independent of the Live time-range filter. A specific
     4-digit `year` returns that calendar year's daily totals; otherwise the
-    rolling month-aligned past 12 months. Used so the heatmap always renders its
-    full historical window regardless of the donut/table time selection."""
+    rolling month-aligned past 12 months. Tokens/requests include all sources;
+    cost and cost_basis aggregate only non-subscription rows (a subscription-
+    only day is cost 0 with `unknown` basis, todo 4918). Used so the heatmap
+    always renders its full historical window regardless of the donut/table
+    time selection."""
     user_id = request.state.user_id
     return usage_service.daily_totals(user_id, year=year, source=source)
 

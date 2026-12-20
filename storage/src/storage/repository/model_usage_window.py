@@ -157,13 +157,16 @@ def list_columns_between(user_id: str, start: datetime, end: datetime,
 
 
 def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: str,
-                         source: str | None = None):
+                         source: str | None = None,
+                         subscription_sources=None):
     """Per-local-day token / cost / request sums for the day grain.
 
     The local date comes from PostgreSQL (`timezone(tz_name, window_start)`),
     so the daily rows are folded in one query instead of in Python (todo 4674).
     `cost_basis` follows the same rule as `rollup_basis`: `unknown` wins, then
-    `estimated`, else `real`.
+    `estimated`, else `real`. Tokens and requests include every source; cost
+    and `cost_basis` aggregate only non-subscription rows (todo 4918), so a
+    subscription-only day is cost 0 with `unknown` basis.
     """
     local_day = sa_func.cast(
         sa_func.timezone(tz_name, ModelUsageWindowEntity.window_start), Date,
@@ -182,17 +185,41 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
     ]
     if source:
         clauses.append(ModelUsageWindowEntity.source == source)
+    subs = [name for name in (subscription_sources or ()) if isinstance(name, str)]
+    if subs:
+        non_subscription = ModelUsageWindowEntity.source.notin_(subs)
+        cost_sum = sa_func.sum(sa_case(
+            (non_subscription, sa_func.coalesce(ModelUsageWindowEntity.cost, 0.0)),
+            else_=0.0,
+        ))
+        basis = sa_case(
+            (sa_func.count().filter(non_subscription) == 0, "unknown"),
+            (
+                sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "unknown")
+                .filter(non_subscription),
+                "unknown",
+            ),
+            (
+                sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated")
+                .filter(non_subscription),
+                "estimated",
+            ),
+            else_="real",
+        )
+    else:
+        cost_sum = sa_func.sum(ModelUsageWindowEntity.cost)
+        basis = sa_case(
+            (sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "unknown"), "unknown"),
+            (sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated"), "estimated"),
+            else_="real",
+        )
     query = (
         select(
             local_day.label("usage_date"),
             sa_func.coalesce(sa_func.sum(all_tokens), 0).label("all_tokens"),
-            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cost), 0.0).label("cost"),
+            sa_func.coalesce(cost_sum, 0.0).label("cost"),
             sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.requests), 0).label("requests"),
-            sa_case(
-                (sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "unknown"), "unknown"),
-                (sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated"), "estimated"),
-                else_="real",
-            ).label("cost_basis"),
+            basis.label("cost_basis"),
         )
         .where(*clauses)
         .group_by(local_day)
