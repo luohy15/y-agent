@@ -65,11 +65,16 @@ ATTACHED_IMAGES_FOOTER = (
 TRUNCATION_SUFFIX = "[dsh output truncated: 8 KiB json cap]"
 
 PATCH_SUFFIX = ".dsh-patch.yml"
+STDIN_SUFFIX = ".stdin"
 MAX_COUNTER = 2_147_483_647
 
 
 def patch_path(chat_id: str) -> str:
     return f"/tmp/cc-{chat_id}{PATCH_SUFFIX}"
+
+
+def stdin_path(chat_id: str) -> str:
+    return f"/tmp/cc-{chat_id}{STDIN_SUFFIX}"
 
 
 def normalize_usage(usage) -> dict:
@@ -480,12 +485,32 @@ def attached_images_block(images: List[str]) -> str:
     return "\n".join(lines)
 
 
+def _dsh_stdin_text(prompt: str, images: Optional[List[str]] = None) -> str:
+    """The task text dsh reads from stdin, with staged images named in it."""
+    return prompt if not images else f"{prompt}\n\n{attached_images_block(list(images))}"
+
+
+def _dsh_write_stdin(client, chat_id: str, prompt: str,
+                     images: Optional[List[str]] = None) -> None:
+    """Write the task text to /tmp/cc-<chat_id>.stdin via SFTP.
+
+    The prompt can exceed the tmux command limit, so it never enters the tmux
+    command; the exec string only redirects this file into `dsh -`.
+    """
+    payload = _dsh_stdin_text(prompt, images).encode("utf-8")
+    sftp = client.open_sftp()
+    try:
+        with sftp.open(stdin_path(chat_id), "wb") as f:
+            f.write(payload)
+    finally:
+        sftp.close()
+
+
 def _dsh_build_exec(cmd: List[str], chat_id: str, prompt: str, images: Optional[List[str]] = None) -> str:
-    """`printf '%s' <prompt> | dsh ... -`, with staged images named in it."""
-    text = prompt if not images else f"{prompt}\n\n{attached_images_block(list(images))}"
+    """`dsh ... - < /tmp/cc-<chat_id>.stdin`; the task text is staged in setup."""
     argv = list(cmd) or ["dsh", "--profile", "headless", "--json", "-"]
     quoted = " ".join(_shell_quote(part) for part in argv)
-    return f"printf '%s' {_shell_quote(text)} | {quoted}"
+    return f"{quoted} < {_shell_quote(stdin_path(chat_id))}"
 
 
 def _dsh_parse_initial(obj: Dict) -> Optional[str]:
@@ -562,6 +587,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
                 f.write(payload)
         finally:
             sftp.close()
+        _dsh_write_stdin(client, chat_id, prompt, images)
         _stage_overrides(client, chat_id, selected, pipe=resolved_pipe)
 
     return DetachBackendSpec(
