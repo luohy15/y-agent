@@ -418,6 +418,24 @@ def _order_link_query(q, order: str, group_threads: bool):
     return q.order_by(LinkActivityEntity.timestamp.desc(), LinkActivityEntity.id.desc())
 
 
+def list_rss_activities_created_between(
+    user_id: int, start_ms: int, end_ms: int,
+) -> List[LinkActivity]:
+    with get_db() as session:
+        q = (
+            session.query(LinkActivityEntity, LinkEntity)
+            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+            .filter(
+                LinkActivityEntity.user_id == user_id,
+                LinkActivityEntity.source == "rss",
+                LinkActivityEntity.created_at_unix >= start_ms,
+                LinkActivityEntity.created_at_unix < end_ms,
+            )
+            .order_by(LinkActivityEntity.created_at_unix.asc(), LinkActivityEntity.id.asc())
+        )
+        return [_row_to_dto(act, lnk) for act, lnk in q.all()]
+
+
 def list_links(
     user_id: int,
     query: Optional[str] = None,

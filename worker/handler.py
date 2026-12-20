@@ -50,6 +50,9 @@ def _handle_scheduled_action(action: str, event: dict) -> dict:
     if action == "batch_download_links":
         from worker.steps.batch_download_links import handle_batch_download_links
         return asyncio.run(handle_batch_download_links())
+    if action == "generate_link_digest":
+        from worker.steps.generate_link_digest import handle_generate_link_digest
+        return asyncio.run(handle_generate_link_digest())
     if action == "sync_model_usage":
         from worker.steps.sync_model_usage import handle_sync_model_usage
         return asyncio.run(handle_sync_model_usage())
@@ -90,6 +93,19 @@ async def _process_record(body: dict) -> str:
         logger.info("[worker] SQS trigger for batch_download_links")
         from worker.steps.batch_download_links import handle_batch_download_links
         await handle_batch_download_links()
+        return "done"
+
+    if task_type == "generate_link_digest":
+        logger.info(
+            "[worker] SQS trigger for generate_link_digest user={} date={}",
+            body.get("user_id"), body.get("date"),
+        )
+        from worker.steps.generate_link_digest import handle_generate_link_digest
+        await handle_generate_link_digest(
+            user_id=body.get("user_id"),
+            date_str=body.get("date"),
+            notify=bool(body.get("notify", False)),
+        )
         return "done"
 
     if task_type == "remote_job":

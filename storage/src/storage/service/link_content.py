@@ -90,7 +90,7 @@ def read_s3_text(key: str) -> str:
         raise LinkObjectUnavailable() from exc
 
 
-def put_s3_bytes(key: str, body: bytes) -> None:
+def put_s3_bytes(key: str, body: bytes, content_type: str = "text/markdown; charset=utf-8") -> None:
     bucket = _s3_bucket()
     if not bucket:
         raise LinkObjectUnavailable()
@@ -100,20 +100,38 @@ def put_s3_bytes(key: str, body: bytes) -> None:
             Bucket=bucket,
             Key=key,
             Body=seal_body(key, body),
-            ContentType="text/markdown; charset=utf-8",
+            ContentType=content_type,
         )
     except (ClientError, BotoCoreError) as exc:
         raise LinkObjectUnavailable() from exc
 
 
-def put_link_object(key: str, content: str) -> None:
+def put_link_object(key: str, content: str, content_type: str = "text/markdown; charset=utf-8") -> None:
     if not is_s3_link_key(key):
         raise LinkContentInvalidKey("Invalid content key")
     body = encode_link_body(content)
     try:
-        put_s3_bytes(key, body)
+        put_s3_bytes(key, body, content_type=content_type)
     except LinkObjectUnavailable as exc:
         raise LinkContentUnavailable("Link content storage is temporarily unavailable") from exc
+
+
+def list_s3_keys(prefix: str) -> list[str]:
+    bucket = _s3_bucket()
+    if not bucket:
+        raise LinkObjectUnavailable()
+    try:
+        client = boto3.client("s3")
+        paginator = client.get_paginator("list_objects_v2")
+        keys: list[str] = []
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for item in page.get("Contents") or []:
+                key = item.get("Key")
+                if key:
+                    keys.append(key)
+        return keys
+    except (ClientError, BotoCoreError) as exc:
+        raise LinkObjectUnavailable() from exc
 
 
 def link_meta(obj) -> dict:

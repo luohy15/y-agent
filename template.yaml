@@ -604,6 +604,12 @@ Resources:
           Properties:
             Schedule: rate(3 minutes)
             Input: '{"action": "batch_download_links"}'
+        GenerateLinkDigestSchedule:
+          # Daily Chinese RSS digest (todo 4927): 00:30 UTC = 08:30 Asia/Shanghai.
+          Type: Schedule
+          Properties:
+            Schedule: cron(30 0 * * ? *)
+            Input: '{"action": "generate_link_digest"}'
         SyncModelUsageSchedule:
           # Every 5 minutes (todo 4465): keeps crs, agy, and chat activity fresh
           # even when the web UI is closed, so Live no longer needs a manual

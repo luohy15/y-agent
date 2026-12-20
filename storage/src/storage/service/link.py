@@ -11,7 +11,8 @@ from storage.service import tag as tag_service
 LINK_STORAGE_PREFIX = "lifelog/link"
 
 
-def _link_prefix(user_id: Optional[int]) -> str:
+def link_prefix(user_id: Optional[int]) -> str:
+    """Tenant-wrapped link storage prefix (public helper for sibling link data)."""
     if user_id is None:
         return LINK_STORAGE_PREFIX
     from storage.crypto.tenant import encryption_active
@@ -24,7 +25,7 @@ def _link_prefix(user_id: Optional[int]) -> str:
 
 def build_content_key(link_id: str, activity_id: Optional[str] = None, user_id: Optional[int] = None) -> str:
     """Relative content_key for a link (and optional per-activity content)."""
-    prefix = _link_prefix(user_id)
+    prefix = link_prefix(user_id)
     if activity_id:
         return f"{prefix}/{link_id}/{activity_id}/content.md"
     return f"{prefix}/{link_id}/content.md"
@@ -32,7 +33,7 @@ def build_content_key(link_id: str, activity_id: Optional[str] = None, user_id: 
 
 def build_summary_key(link_id: str, activity_id: Optional[str] = None, user_id: Optional[int] = None) -> str:
     """Relative summary_content_key for a link (and optional per-activity summary)."""
-    prefix = _link_prefix(user_id)
+    prefix = link_prefix(user_id)
     if activity_id:
         return f"{prefix}/{link_id}/{activity_id}/summary.md"
     return f"{prefix}/{link_id}/summary.md"
@@ -115,6 +116,11 @@ def upsert_link_info(
 
 def get_link(user_id: int, activity_id: str) -> Optional[LinkActivity]:
     return link_repo.get_link(user_id, activity_id)
+
+
+def list_rss_activities_created_between(user_id: int, start_ms: int, end_ms: int) -> List[LinkActivity]:
+    """RSS activities by ingest time in the half-open [start_ms, end_ms) window."""
+    return link_repo.list_rss_activities_created_between(user_id, start_ms, end_ms)
 
 
 def list_links(

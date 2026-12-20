@@ -82,3 +82,15 @@ def trigger_batch_download():
         asyncio.run(handle_batch_download_links())
     except Exception as e:
         logger.exception("trigger_batch_download failed: {}", e)
+
+
+@app.task(name="worker.tasks.generate_link_digest")
+def generate_link_digest(user_id=None, date=None, notify=False):
+    """Local scheduling twin of the `generate_link_digest` Lambda action."""
+    try:
+        from worker.steps.generate_link_digest import handle_generate_link_digest
+        asyncio.run(handle_generate_link_digest(
+            user_id=user_id, date_str=date, notify=notify,
+        ))
+    except Exception as e:
+        logger.exception("generate_link_digest failed: {}", e)

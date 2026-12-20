@@ -13,6 +13,7 @@ from storage.service import bot_config as bot_service
 from storage.service import link as link_service
 from storage.service import link_content as link_content_service
 from storage.service import link_cookie as link_cookie_service
+from storage.service import link_digest as link_digest_service
 from storage.service import link_download as link_download_service
 from storage.service.time_range import describe_time_range
 
@@ -85,6 +86,11 @@ class TldrRequest(BaseModel):
     link_id: Optional[str] = None
     activity_id: Optional[str] = None
     force: bool = False
+
+
+class DigestGenerateRequest(BaseModel):
+    date: Optional[str] = None
+    notify: bool = False
 
 
 class ActivityIdRequest(BaseModel):
@@ -313,6 +319,70 @@ async def link_analytics(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+def _validate_digest_date(value: str) -> str:
+    try:
+        link_digest_service.parse_report_date(value)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="date must be YYYY-MM-DD") from exc
+    return value
+
+
+@router.get("/digest/days")
+async def list_link_digest_days(request: Request):
+    user_id = _get_user_id(request)
+    try:
+        days = await asyncio.to_thread(link_digest_service.list_digest_days, user_id)
+    except (link_content_service.LinkObjectUnavailable, link_content_service.LinkContentError) as exc:
+        raise HTTPException(status_code=503, detail="Link content is temporarily unavailable") from exc
+    return {"days": days}
+
+
+@router.get("/digest")
+async def get_link_digest(request: Request, date: Optional[str] = Query(None)):
+    user_id = _get_user_id(request)
+    if date is not None:
+        date = _validate_digest_date(date)
+        try:
+            markdown = await asyncio.to_thread(
+                link_digest_service.get_digest_markdown, user_id, date,
+            )
+        except (link_content_service.LinkObjectUnavailable, link_content_service.LinkContentError) as exc:
+            raise HTTPException(status_code=503, detail="Link content is temporarily unavailable") from exc
+        if markdown is None:
+            raise HTTPException(status_code=404, detail="Digest not found")
+        return {"date": date, "markdown": markdown}
+    try:
+        days = await asyncio.to_thread(link_digest_service.list_digest_days, user_id)
+    except (link_content_service.LinkObjectUnavailable, link_content_service.LinkContentError) as exc:
+        raise HTTPException(status_code=503, detail="Link content is temporarily unavailable") from exc
+    if not days:
+        return {"date": None, "markdown": None}
+    latest = days[0]
+    try:
+        markdown = await asyncio.to_thread(
+            link_digest_service.get_digest_markdown, user_id, latest,
+        )
+    except (link_content_service.LinkObjectUnavailable, link_content_service.LinkContentError) as exc:
+        raise HTTPException(status_code=503, detail="Link content is temporarily unavailable") from exc
+    if markdown is None:
+        return {"date": None, "markdown": None}
+    return {"date": latest, "markdown": markdown}
+
+
+@router.post("/digest/generate", status_code=202)
+async def generate_link_digest(req: DigestGenerateRequest, request: Request):
+    user_id = _get_user_id(request)
+    date_value = _validate_digest_date(req.date) if req.date else None
+    try:
+        await asyncio.to_thread(
+            link_digest_service.trigger_generate_link_digest,
+            user_id, date_value, bool(req.notify),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Could not queue digest generation") from exc
+    return {"status": "queued"}
 
 
 @router.post("")
