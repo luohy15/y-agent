@@ -373,7 +373,7 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
         for key in ("index", "attribution", "trace_id"):
             row.pop(key, None)
         row["model"] = model_pricing.canonical_usage_model(
-            row["model"], aliases, provider_aliases)
+            row["model"], aliases, provider_aliases, at=row.get("requested_at"))
     stored = repo.upsert_rows(user_id, kept)
     # Write-through the durable request ledger (todo 4570). A ledger failure is
     # logged inside the service and never fails the upload.
@@ -445,7 +445,8 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
 
     aliases = ledger_service.used_aliases()
     provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
-    model = model_pricing.canonical_usage_model(model, aliases, provider_aliases)
+    model = model_pricing.canonical_usage_model(
+        model, aliases, provider_aliases, at=requested_at)
     counters = {name: usage.get(name) for name in COUNTERS}
     state = usage.get("usage_state")
     if state not in ("observed", "missing"):

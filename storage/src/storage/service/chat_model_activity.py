@@ -26,14 +26,15 @@ SYNC_OVERLAP_MS = 5 * 60 * 1000
 
 
 def usage_model_id(chat_model: str, aliases: dict | None = None,
-                   provider_aliases: dict | None = None) -> str:
+                   provider_aliases: dict | None = None, at=None) -> str:
     """The usage model id: static chat aliases, then the catalog canonicalizer."""
     resolved = CHAT_MODEL_ALIASES.get(chat_model, chat_model)
-    return model_pricing.canonical_usage_model(resolved, aliases, provider_aliases)
+    return model_pricing.canonical_usage_model(
+        resolved, aliases, provider_aliases, at=at)
 
 
-def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, int] | None:
-    """The message's local (date, hour) bucket, or None when unusable."""
+def _message_time(message: dict, tz_name: str | None = None) -> datetime | None:
+    """The message's local-timezone aware timestamp, or None when unusable."""
     local = None
     unix_timestamp = message.get("unix_timestamp")
     if unix_timestamp is not None:
@@ -52,7 +53,7 @@ def _message_bucket(message: dict, tz_name: str | None = None) -> tuple[date, in
         if local.tzinfo is None:
             local = local.replace(tzinfo=timezone.utc)
         local = local.astimezone(_time_filter_tz(tz_name))
-    return local.date(), local.hour
+    return local
 
 
 def attribute_messages(messages: list[dict], tz_name: str | None = None,
@@ -87,13 +88,13 @@ def attribute_messages(messages: list[dict], tz_name: str | None = None,
         attributed = isinstance(model, str) and bool(model.strip()) and model != "<synthetic>"
         if not attributed:
             continue
-        bucket = _message_bucket(message, tz_name)
-        if bucket is None:
+        when = _message_time(message, tz_name)
+        if when is None:
             continue
-        usage_date, usage_hour = bucket
+        usage_date, usage_hour = when.date(), when.hour
 
         key = (usage_date, usage_hour,
-               usage_model_id(model.strip(), aliases, provider_aliases))
+               usage_model_id(model.strip(), aliases, provider_aliases, at=when))
         fact = facts.setdefault(key, {"turns": 0, "requests": 0})
         fact["requests"] += 1
         if pending_prompt:

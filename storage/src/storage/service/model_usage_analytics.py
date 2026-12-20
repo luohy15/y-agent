@@ -190,7 +190,7 @@ def _fold(rows: list[dict], tz, aliases: dict | None = None,
             continue
         if aliases is not None or provider_aliases:
             model = model_pricing.canonical_usage_model(
-                model, aliases, provider_aliases)
+                model, aliases, provider_aliases, at=when)
         local = when.astimezone(tz)
         output = _int(item.get("tokens_completion"))
         prompt = _int(item.get("tokens_prompt"))

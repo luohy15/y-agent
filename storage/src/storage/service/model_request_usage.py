@@ -98,7 +98,8 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
     when = _parse_occurred(occurred_at)
     if when is None or not model or not request_id or not source:
         return None
-    model = model_pricing.canonical_usage_model(model, aliases, provider_aliases)
+    model = model_pricing.canonical_usage_model(
+        model, aliases, provider_aliases, at=when)
     counters = {
         "input_tokens": _counter(input_tokens),
         "output_tokens": _counter(output_tokens),
@@ -121,6 +122,7 @@ def build_row(*, user_id: str, occurred_at, source: str, basis: str, backend: st
             source=source,
             provider_aliases=provider_aliases,
             provider_prices=provider_prices,
+            at=when,
         )
         if cost_usd is not None:
             cost_basis = "estimated"

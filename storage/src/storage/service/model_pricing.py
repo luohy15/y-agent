@@ -7,10 +7,14 @@ minutes, mirroring the bot module's display-only pricing helper.
 """
 
 import math
+import re
 import time
+from datetime import date, datetime, timezone
 
 import httpx
 from loguru import logger
+
+from storage.util import _time_filter_tz
 
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
@@ -23,6 +27,8 @@ PRICING_PREFERENCE_KEY = "model_pricing"
 _PRICE_KEYS = ("prompt", "completion", "cache_read", "cache_write")
 _OVERRIDE_KEYS = ("aliases", "provider_prices", "flat_subscriptions")
 _FLAT_ENTRY_KEYS = ("monthly_fee_usd",)
+_ALIAS_WINDOW_KEYS = ("from", "to", "model")
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 _catalog_cache: dict | None = None
 _catalog_cached_at = 0.0
@@ -136,6 +142,66 @@ def _validate_price_entry(entry, where: str) -> dict:
     return prices
 
 
+def _parse_alias_bound(value, where: str) -> datetime:
+    """A window bound in UTC: `YYYY-MM-DD` at deployment-local midnight, or an
+    ISO datetime that carries its own timezone."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{where} must be a nonempty date or ISO datetime string")
+    text = value.strip()
+    if _DATE_ONLY_RE.fullmatch(text):
+        try:
+            day = date.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"{where} must be YYYY-MM-DD or an ISO datetime with timezone") from exc
+        start = datetime(day.year, day.month, day.day, tzinfo=_time_filter_tz())
+        return start.astimezone(timezone.utc)
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"{where} must be YYYY-MM-DD or an ISO datetime with timezone") from exc
+    if parsed.tzinfo is None:
+        raise ValueError(f"{where} ISO datetime must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _validate_alias_windows(windows, where: str) -> list[dict]:
+    """Validate an alias time-window list: from inclusive, to exclusive."""
+    if not isinstance(windows, list) or not windows:
+        raise ValueError(f"{where} must be a nonempty string or a nonempty list of windows")
+    normalized = []
+    spans = []
+    for index, window in enumerate(windows):
+        spot = f"{where}[{index}]"
+        if not isinstance(window, dict):
+            raise ValueError(f"{spot} must be an object")
+        unknown = set(window) - set(_ALIAS_WINDOW_KEYS)
+        if unknown:
+            raise ValueError(f"{spot} has unknown keys: {', '.join(sorted(unknown))}")
+        if "model" not in window:
+            raise ValueError(f"{spot} must have the key model")
+        model = window["model"]
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError(f"{spot}.model must be a nonempty canonical model id")
+        if "from" not in window:
+            raise ValueError(f"{spot} must have the key from")
+        start = _parse_alias_bound(window["from"], f"{spot}.from")
+        end = None
+        if window.get("to") is not None:
+            end = _parse_alias_bound(window["to"], f"{spot}.to")
+            if end <= start:
+                raise ValueError(f"{spot}.to must be after from")
+        entry = {"from": window["from"].strip(), "model": model.strip()}
+        if end is not None:
+            entry["to"] = window["to"].strip()
+        normalized.append(entry)
+        spans.append((start, end))
+    spans.sort(key=lambda span: span[0])
+    for previous, current in zip(spans, spans[1:], strict=False):
+        if previous[1] is None or current[0] < previous[1]:
+            raise ValueError(f"{where} windows must not overlap")
+    return normalized
+
+
 def validate_overrides(value) -> dict:
     """Validate and normalize the `model_pricing` preference payload.
 
@@ -156,9 +222,14 @@ def validate_overrides(value) -> dict:
     for provider_id, canonical in raw_aliases.items():
         if not isinstance(provider_id, str) or not provider_id.strip():
             raise ValueError("aliases keys must be nonempty strings")
-        if not isinstance(canonical, str) or not canonical.strip():
-            raise ValueError(f"aliases.{provider_id} must be a nonempty canonical model id")
-        aliases[provider_id.strip()] = canonical.strip()
+        if isinstance(canonical, list):
+            aliases[provider_id.strip()] = _validate_alias_windows(
+                canonical, f"aliases.{provider_id}")
+        elif isinstance(canonical, str) and canonical.strip():
+            aliases[provider_id.strip()] = canonical.strip()
+        else:
+            raise ValueError(
+                f"aliases.{provider_id} must be a nonempty canonical model id or a list of windows")
     raw_prices = value.get("provider_prices", {})
     if raw_prices is None:
         raw_prices = {}
@@ -230,17 +301,59 @@ def load_overrides(user_id: int) -> dict:
         return _empty_overrides()
 
 
-def _lowered_aliases(provider_aliases) -> dict[str, str]:
+def _alias_instant(at) -> datetime | None:
+    if at is None:
+        return None
+    if isinstance(at, datetime):
+        return at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc)
+    if isinstance(at, str) and at:
+        try:
+            parsed = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    return None
+
+
+def _alias_window_match(windows, at: datetime) -> str | None:
+    if not isinstance(windows, list):
+        return None
+    for window in windows:
+        if not isinstance(window, dict):
+            continue
+        model = window.get("model")
+        if not isinstance(model, str) or not model.strip():
+            continue
+        try:
+            start = _parse_alias_bound(window.get("from"), "from")
+            end = None
+            if window.get("to") is not None:
+                end = _parse_alias_bound(window.get("to"), "to")
+        except ValueError:
+            continue
+        if at >= start and (end is None or at < end):
+            return model.strip()
+    return None
+
+
+def _lowered_aliases(provider_aliases) -> dict:
     if not isinstance(provider_aliases, dict):
         return {}
     out = {}
     for key, canonical in provider_aliases.items():
-        if isinstance(key, str) and isinstance(canonical, str) and key and canonical:
+        if not isinstance(key, str) or not key:
+            continue
+        if isinstance(canonical, str) and canonical:
+            out[key.lower()] = canonical
+        elif isinstance(canonical, list) and canonical:
             out[key.lower()] = canonical
     return out
 
 
-def _provider_alias_for(base: str, slug: str | None, provider_aliases) -> str | None:
+def _provider_alias_for(base: str, slug: str | None, provider_aliases,
+                        at: datetime | None = None) -> str | None:
     table = _lowered_aliases(provider_aliases)
     if not table:
         return None
@@ -251,9 +364,17 @@ def _provider_alias_for(base: str, slug: str | None, provider_aliases) -> str | 
             candidates.append(bare.lower())
     if slug:
         candidates.append(slug.lower())
+    if at is not None:
+        for candidate in candidates:
+            entry = table.get(candidate)
+            if isinstance(entry, list):
+                matched = _alias_window_match(entry, at)
+                if matched is not None:
+                    return matched
     for candidate in candidates:
-        if candidate in table:
-            return table[candidate]
+        entry = table.get(candidate)
+        if isinstance(entry, str):
+            return entry
     return None
 
 
@@ -279,11 +400,12 @@ def _configured_provider_price(provider_prices, source: str, model: str) -> dict
 
 
 def provider_prices_for(source: str | None, model: str, provider_prices=None,
-                        provider_aliases=None) -> dict | None:
+                        provider_aliases=None, at=None) -> dict | None:
     """The routed provider's per-token prices, or None for an unpriced route."""
     if not source or not model:
         return None
-    canonical = canonical_usage_model(model, provider_aliases=provider_aliases)
+    canonical = canonical_usage_model(
+        model, provider_aliases=provider_aliases, at=at)
     configured = _configured_provider_price(provider_prices, source, canonical)
     if configured is not None:
         return configured
@@ -334,13 +456,16 @@ def alias_map(catalog: dict | None) -> dict[str, str]:
 
 
 def canonical_usage_model(model: str, aliases: dict | None = None,
-                           provider_aliases: dict | None = None) -> str:
+                           provider_aliases: dict | None = None,
+                           at=None) -> str:
     """The model id a usage row records.
 
     Routing preset/suffix first (`@preset/<slug>`, `:nitro` / `:floor` /
     `:online` / `:free`), then an owner-configured provider alias (matched on
     the full id, the vendor-less id, or the trailing slug of a Fireworks path,
-    case-insensitively), then the static provider-native alias (Baseten's or
+    case-insensitively): a time-window list only when `at` (the request time)
+    falls inside a window, then a static alias. Without `at` a window list
+    never matches. Then the static provider-native alias (Baseten's or
     Fireworks' own id for a catalog model), then the catalog alias map, then
     the vendor prefix (`vendor/name` -> `name`). `:batch` / `:tee` keep their
     suffix. `*`, `unknown`, an id without `/`, and a `~` moving alias pass
@@ -350,7 +475,7 @@ def canonical_usage_model(model: str, aliases: dict | None = None,
         return model
     base = strip_routing_suffix(model)
     slug = fireworks_model_slug(base)
-    configured = _provider_alias_for(base, slug, provider_aliases)
+    configured = _provider_alias_for(base, slug, provider_aliases, _alias_instant(at))
     if configured is not None:
         base = configured
     else:
@@ -466,7 +591,8 @@ def estimate_cost_usd(model: str, input_tokens, output_tokens,
                       catalog: dict | None = None,
                       source: str | None = None,
                       provider_aliases: dict | None = None,
-                      provider_prices: dict | None = None) -> float | None:
+                      provider_prices: dict | None = None,
+                      at=None) -> float | None:
     """Estimated USD for one request, or None when the model has no price.
 
     A NULL counter contributes nothing. The result is `estimated`, never a
@@ -477,7 +603,7 @@ def estimate_cost_usd(model: str, input_tokens, output_tokens,
     """
     prices = provider_prices_for(
         source, model, provider_prices=provider_prices,
-        provider_aliases=provider_aliases,
+        provider_aliases=provider_aliases, at=at,
     ) or prices_for(model, catalog)
     if prices is None:
         return None
