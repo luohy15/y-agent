@@ -78,6 +78,7 @@ jobs:
         env:
           CONFIG: ${{ secrets.CONFIG }}
           Y_AGENT_WECHAT_BRIDGE_KEY: ${{ secrets.WECHAT_BRIDGE_KEY }}
+          XAI_MANAGEMENT_API_KEY: ${{ secrets.XAI_MANAGEMENT_API_KEY }}
           X_API_BEARER_TOKEN: ${{ secrets.X_API_BEARER_TOKEN }}
         run: |
           echo "$CONFIG" | jq -r 'to_entries | .[] | "\(.key)=\(.value)"' >> $GITHUB_ENV
@@ -87,6 +88,10 @@ jobs:
           if [ -n "$Y_AGENT_WECHAT_BRIDGE_KEY" ]; then
             echo "::add-mask::$Y_AGENT_WECHAT_BRIDGE_KEY"
             echo "Y_AGENT_WECHAT_BRIDGE_KEY=$Y_AGENT_WECHAT_BRIDGE_KEY" >> $GITHUB_ENV
+          fi
+          if [ -n "$XAI_MANAGEMENT_API_KEY" ]; then
+            echo "::add-mask::$XAI_MANAGEMENT_API_KEY"
+            echo "XAI_MANAGEMENT_API_KEY=$XAI_MANAGEMENT_API_KEY" >> $GITHUB_ENV
           fi
           if [ -n "$X_API_BEARER_TOKEN" ]; then
             echo "::add-mask::$X_API_BEARER_TOKEN"
@@ -138,6 +143,7 @@ jobs:
           [ -n "$OPENROUTER_API_KEY" ] && PARAM_OVERRIDES+=("OpenRouterApiKey=$OPENROUTER_API_KEY")
           [ -n "$OPENROUTER_MANAGEMENT_KEY" ] && PARAM_OVERRIDES+=("OpenRouterManagementKey=$OPENROUTER_MANAGEMENT_KEY")
           [ -n "$DEEPSEEK_API_KEY" ] && PARAM_OVERRIDES+=("DeepSeekApiKey=$DEEPSEEK_API_KEY")
+          [ -n "$XAI_MANAGEMENT_API_KEY" ] && PARAM_OVERRIDES+=("XaiManagementApiKey=$XAI_MANAGEMENT_API_KEY")
           [ -n "$X_API_BEARER_TOKEN" ] && PARAM_OVERRIDES+=("XApiBearerToken=$X_API_BEARER_TOKEN")
           [ -n "$Y_AGENT_WECHAT_BRIDGE_KEY" ] && PARAM_OVERRIDES+=("WechatBridgeKey=$Y_AGENT_WECHAT_BRIDGE_KEY")
           [ -n "$Y_AGENT_MCP_GATEWAY_URL" ] && PARAM_OVERRIDES+=("McpGatewayUrl=$Y_AGENT_MCP_GATEWAY_URL")
