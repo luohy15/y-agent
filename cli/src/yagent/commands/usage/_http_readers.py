@@ -67,6 +67,18 @@ XAI_BILLING_CREDITS_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=cre
 XAI_CLIENT_VERSION = "0.2.101"
 XAI_CLIENT_MODE = "cli"
 XAI_SOURCE = "xai_billing_credits"
+_XAI_BILLING_CONFIG_KEYS = (
+    "creditUsagePercent",
+    "used",
+    "monthlyLimit",
+    "billingPeriodEnd",
+    "currentPeriod",
+    "prepaidBalance",
+    "onDemandCap",
+    "onDemandUsed",
+    "additionalUsageLimit",
+    "isUnifiedBillingUser",
+)
 
 
 def _row(*, backend, provider, source, error, availability, windows, extra_windows,
@@ -215,7 +227,10 @@ def read_xai_provider() -> dict:
     plan's per-provider verdict). Requests the plain view first (today's
     steady state: explicit `used`/`monthlyLimit`, no `creditUsagePercent`);
     only on a window-less parse does it fall back to `?format=credits` (the
-    legacy shape, kept for self-healing -- see todo 3001)."""
+    legacy shape, kept for self-healing -- see todo 3001). A recognized
+    billing payload with no exposed percentage returns an unreported
+    `billing_period` window (with its period reset) and no error instead of
+    `parse_failed` (todo 4906)."""
     observed_at = store.now_iso()
     try:
         access_token = ensure_access_token("xai")
@@ -234,6 +249,7 @@ def read_xai_provider() -> dict:
         "x-grok-client-mode": XAI_CLIENT_MODE,
     }
 
+    unreported_candidate = None
     for url in (XAI_BILLING_URL, XAI_BILLING_CREDITS_URL):
         try:
             resp = httpx.get(url, headers=headers, timeout=_TIMEOUT_SECONDS)
@@ -262,6 +278,21 @@ def read_xai_provider() -> dict:
                         error=None, availability="available",
                         windows={"billing_period": window}, extra_windows={}, observed_at=observed_at)
 
+        if isinstance(body, dict):
+            config = body.get("config")
+            if isinstance(config, dict) and _xai_billing_recognized(config):
+                if unreported_candidate is None:
+                    unreported_candidate = {"used_percent": None, "reset_at": None}
+                reset_at = _parse_xai_period_end(config)
+                if reset_at is not None:
+                    unreported_candidate["reset_at"] = reset_at
+
+    if unreported_candidate is not None:
+        return _row(backend="grok", provider="xai", source=XAI_SOURCE,
+                    error=None, availability="unavailable",
+                    windows={"billing_period": unreported_candidate},
+                    extra_windows={}, observed_at=observed_at)
+
     return _row(backend="grok", provider="xai", source=XAI_SOURCE,
                 error=ERROR_PARSE_FAILED, availability="unavailable",
                 windows={}, extra_windows={}, observed_at=observed_at)
@@ -275,7 +306,8 @@ def _parse_xai_window(body) -> dict | None:
     `creditUsagePercent` in the plain payload). `prepaidBalance` /
     `onDemandCap` / `onDemandUsed` / `used` / `monthlyLimit` are all
     `{"val": <number>}` objects, not raw numbers; the period-end field is
-    `config.billingPeriodEnd` (ISO8601)."""
+    `config.currentPeriod.end` (credits view), else `config.billingPeriodEnd`
+    (ISO8601)."""
     if not isinstance(body, dict):
         return None
     config = body.get("config")
@@ -287,13 +319,7 @@ def _parse_xai_window(body) -> dict | None:
     if used_percent is None:
         return None
 
-    reset_at = config.get("billingPeriodEnd")
-    if isinstance(reset_at, str):
-        reset_at = reset_at.replace("+00:00", "Z")
-    else:
-        reset_at = None
-
-    window: dict = {"used_percent": used_percent, "reset_at": reset_at}
+    window: dict = {"used_percent": used_percent, "reset_at": _parse_xai_period_end(config)}
     extra = {}
     for key in ("prepaidBalance", "onDemandCap", "onDemandUsed", "used", "monthlyLimit"):
         value = config.get(key)
@@ -304,6 +330,20 @@ def _parse_xai_window(body) -> dict | None:
     if extra:
         window["extra"] = extra
     return window
+
+
+def _xai_billing_recognized(config: dict) -> bool:
+    return any(key in config for key in _XAI_BILLING_CONFIG_KEYS)
+
+
+def _parse_xai_period_end(config: dict) -> str | None:
+    current_period = config.get("currentPeriod")
+    end = current_period.get("end") if isinstance(current_period, dict) else None
+    if not isinstance(end, str):
+        end = config.get("billingPeriodEnd")
+    if not isinstance(end, str):
+        return None
+    return end.replace("+00:00", "Z")
 
 
 def _derive_xai_used_percent(config: dict) -> float | None:
