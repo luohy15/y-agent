@@ -289,11 +289,17 @@ backend, nullable) and `provider_route` (the provider name the chat currently
 resolves to, nullable), so a module can verify which provider actually served
 a chat. A field addition; deploy this host v52 before publishing the Benchmark
 module that declares `min_backend_version: 52`.
+Todo 4906 bumps 52 to 53: owner-bound `flat_subscription_fees` returns the
+request owner's validated `model_pricing.flat_subscriptions` source→monthly fee
+(USD) mapping, so a module can display configured subscription prices without
+reading host preferences. Deploy this host v53 before publishing the Bot module
+that declares `min_backend_version: 53`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -307,7 +313,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 52
+BACKEND_CONTRACT_VERSION = 53
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2257,6 +2263,37 @@ def usage_limits_snapshot(user_id: int) -> list[dict[str, Any]]:
     from storage.service import model_usage_limits as limits_service
 
     return limits_service.read_all_backends_snapshot(user_id)
+
+
+def flat_subscription_fees(user_id: int) -> dict[str, float]:
+    """Owner-bound configured monthly fees for flat-fee subscription sources.
+
+    Returns `{source: monthly_fee_usd}` from the owner's validated
+    `model_pricing.flat_subscriptions` preference (for example `opencode`,
+    `vercel`). Bad configuration is ignored and yields an empty mapping; only
+    finite non-negative numeric fees are returned.
+    """
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"flat subscription fees for user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); fee access is request-bound"
+        )
+    from storage.service import model_pricing
+
+    overrides = model_pricing.load_overrides(user_id)
+    flat = overrides.get("flat_subscriptions") or {}
+    fees: dict[str, float] = {}
+    for source, entry in flat.items():
+        if not isinstance(source, str) or not isinstance(entry, dict):
+            continue
+        fee = entry.get("monthly_fee_usd")
+        if isinstance(fee, bool) or not isinstance(fee, (int, float)):
+            continue
+        fee_value = float(fee)
+        if math.isfinite(fee_value) and fee_value >= 0:
+            fees[source] = fee_value
+    return fees
 
 
 # ---------------------------------------------------------------------------
