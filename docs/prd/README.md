@@ -3,7 +3,7 @@
 One entry per PRD. Extend an existing PRD instead of creating a near-duplicate.
 
 - [api-latency-monitoring](api-latency-monitoring.md): privacy-safe latency evidence and bounded daily review, one optimization todo per day. [bot-config-detail-modal](bot-config-detail-modal.md): modal bot config editing with authoritative seeding and cache invalidation.
-- [bot-routing](bot-routing.md): trace-tag dispatch resolver, tier pools, resume gate, and effort policy. [bot-usage](bot-usage.md): per-model spend, balances, subscription windows, and context analysis, with Claude limits excluded.
+- [bot-routing](bot-routing.md): trace-tag dispatch resolver, tier pools, resume gate, and effort policy. [bot-usage](bot-usage.md): pay-as-you-go spend with subscription costs separated, balances, subscription windows, and context analysis, with Claude limits excluded.
 - [channel-gateway](channel-gateway.md): inspect bindings and health without sending; confirmed owner-scoped unbind. [chat-core](chat-core.md): durable chat model and lifecycle across GUI, CLI, and Telegram.
 - [chat-steer](chat-steer.md): exactly-once mid-turn delivery into a running session, no duplicate worker. [cli-file-transfer](cli-file-transfer.md): bidirectional Mac-EC2 transfer via rsync over SSH, no personal inventory in the CLI.
 - [design-language](design-language.md): Solarized Light/Dark reference and settled control/table/analytics conventions. [dsh-agent-patch](dsh-agent-patch.md): dsh launch patch and plugins owned by the agent module, host-authoritative safety rows.
