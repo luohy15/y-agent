@@ -442,7 +442,7 @@
   "link.digest.emptyHint": "Generate one with `y link digest generate --wait`.",
   "link.digest.error": "Could not load the daily digest.",
   "link.digest.retry": "Retry",
-  "link.digest.dateLabel": "Date",
+  "link.digest.dateLabel": "Date (window ends 08:00)",
   "link.digest.refresh": "Refresh",
   "link.list.total": "{count} links",
   "link.list.prev": "Previous",

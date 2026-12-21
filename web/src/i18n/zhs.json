@@ -442,7 +442,7 @@
   "link.digest.emptyHint": "可以用 `y link digest generate --wait` 生成一份。",
   "link.digest.error": "无法加载日报。",
   "link.digest.retry": "重试",
-  "link.digest.dateLabel": "日期",
+  "link.digest.dateLabel": "日期（截至当日 08:00）",
   "link.digest.refresh": "刷新",
   "link.list.total": "共 {count} 条链接",
   "link.list.prev": "上一页",

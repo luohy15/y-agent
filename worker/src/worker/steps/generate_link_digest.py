@@ -151,7 +151,7 @@ async def _generate_for_user(user_id: int, report_date: str, notify: bool) -> di
         )
         raw_items = _build_raw_items(activities, feed_titles)
         raw_count = len(raw_items)
-        eligible = [item for item in raw_items if not digest_service.skip_old(item, end_ms)]
+        eligible = [item for item in raw_items if not digest_service.skip_old(item, report_date)]
         skipped_old = raw_count - len(eligible)
         deduped = digest_service.dedupe_entries(eligible)
 

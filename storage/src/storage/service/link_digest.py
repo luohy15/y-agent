@@ -45,7 +45,6 @@ TAG_VOCAB = (
 
 DEFAULT_TIMEZONE = "Asia/Shanghai"
 WINDOW_END_HOUR = 8
-SKIP_OLD_HOURS = 48
 CONTENT_MAX_CHARS = 7000
 CONTENT_HEAD_CHARS = 6000
 CONTENT_TAIL_CHARS = 1000
@@ -95,13 +94,15 @@ def window_bounds(report_date: str, tz_name: Optional[str] = None) -> Tuple[int,
     return int(start_dt.timestamp() * 1000), int(end_dt.timestamp() * 1000)
 
 
-def skip_old(item: dict, window_end_ms: int) -> bool:
-    """True when published_at predates the window end by more than 48 hours."""
+def skip_old(item: dict, report_date: str, tz_name: Optional[str] = None) -> bool:
+    """True when published_at is before D-1 00:00 in the configured timezone."""
     published_at = item.get("published_at")
     if published_at is None:
         return False
-    cutoff = int(window_end_ms) - SKIP_OLD_HOURS * 3600 * 1000
-    return int(published_at) < cutoff
+    day = parse_report_date(report_date)
+    _, tz = _tzinfo(tz_name)
+    cutoff_dt = datetime(day.year, day.month, day.day, tzinfo=tz) - timedelta(days=1)
+    return int(published_at) < int(cutoff_dt.timestamp() * 1000)
 
 
 def normalize_title(title: Optional[str]) -> str:
@@ -221,6 +222,7 @@ def fallback_entry(item: dict) -> dict:
         "tags": [],
         "importance": 1,
         "sources": entry_sources(item),
+        "published_at": item.get("published_at"),
         "created_at_unix": int(item.get("created_at_unix") or 0),
         "degraded": True,
     }
@@ -264,24 +266,37 @@ def _format_sources(entry: dict) -> str:
     return "、".join(labels)
 
 
-def _render_highlights(highlights: List[dict]) -> List[str]:
+def _format_original_date(entry: dict, tz_name: Optional[str] = None) -> str:
+    published_at = entry.get("published_at")
+    if published_at is None:
+        return ""
+    _, tz = _tzinfo(tz_name)
+    published_dt = datetime.fromtimestamp(int(published_at) / 1000, tz=tz)
+    return f"原文 {published_dt.strftime('%m-%d')}"
+
+
+def _render_highlights(highlights: List[dict], tz_name: Optional[str] = None) -> List[str]:
     lines = ["## 今日看点"]
     for index, entry in enumerate(highlights, start=1):
         source = _format_sources(entry)
-        meta = f"{source} · {entry.get('category')}" if source else str(entry.get("category"))
+        original = _format_original_date(entry, tz_name)
+        meta_parts = [part for part in (source, entry.get("category"), original) if part]
+        meta = " · ".join(str(part) for part in meta_parts)
         lines.append(f"{index}. **{entry.get('zh_title')}**（{meta}）")
         lines.append(f"   {entry.get('summary')}")
         lines.append(f"   [原文]({entry.get('url')})")
     return lines
 
 
-def _render_section(category: str, entries: List[dict]) -> List[str]:
+def _render_section(category: str, entries: List[dict], tz_name: Optional[str] = None) -> List[str]:
     lines = [f"## {category}"]
     for entry in entries:
         source = _format_sources(entry)
+        original = _format_original_date(entry, tz_name)
+        meta_parts = [part for part in (source, original) if part]
         prefix = f"- **{entry.get('zh_title')}**"
-        if source:
-            prefix += f"（{source}）"
+        if meta_parts:
+            prefix += f"（{' · '.join(meta_parts)}）"
         line = f"{prefix} {entry.get('summary')} [原文]({entry.get('url')})"
         tags = entry.get("tags") or []
         if tags:
@@ -290,13 +305,15 @@ def _render_section(category: str, entries: List[dict]) -> List[str]:
     return lines
 
 
-def _render_other(entries: List[dict]) -> List[str]:
+def _render_other(entries: List[dict], tz_name: Optional[str] = None) -> List[str]:
     lines = ["## 其他快讯"]
     for entry in entries:
         source = _format_sources(entry)
+        original = _format_original_date(entry, tz_name)
+        meta_parts = [part for part in (source, original) if part]
         line = f"- {entry.get('zh_title')}"
-        if source:
-            line += f"（{source}）"
+        if meta_parts:
+            line += f"（{' · '.join(meta_parts)}）"
         line += f"[原文]({entry.get('url')})"
         lines.append(line)
     return lines
@@ -379,11 +396,11 @@ def assemble_digest(
     if total == 0:
         lines.extend(["", "今日没有新的 RSS 条目。"])
     if highlights:
-        lines.extend([""] + _render_highlights(highlights))
+        lines.extend([""] + _render_highlights(highlights, tz_name))
     for section in sections:
-        lines.extend([""] + _render_section(section["category"], section["entries"]))
+        lines.extend([""] + _render_section(section["category"], section["entries"], tz_name))
     if other:
-        lines.extend([""] + _render_other(other))
+        lines.extend([""] + _render_other(other, tz_name))
     lines.extend([
         "",
         "---",
@@ -415,11 +432,22 @@ def assemble_digest(
 
 
 def build_push_text(digest: Dict[str, Any]) -> str:
-    """Short Chinese gateway notice (<=200 chars): date, count, top highlights."""
+    """Short Chinese gateway notice (<=200 chars): date, window, count, top highlights."""
     report_date = str(digest.get("date") or "")
     total = _digest_entry_count(digest)
     failed = int((digest.get("stats") or {}).get("failed") or 0)
-    prefix = f"RSS 日报 {report_date}：共 {total} 条"
+    window_label = ""
+    try:
+        day = parse_report_date(report_date)
+    except ValueError:
+        day = None
+    if day is not None:
+        prev_day = day - timedelta(days=1)
+        window_label = (
+            f"（{prev_day.strftime('%m-%d')} 08:00"
+            f"–{day.strftime('%m-%d')} 08:00）"
+        )
+    prefix = f"RSS 日报 {report_date}{window_label}：共 {total} 条"
     if failed:
         prefix += f"（{failed} 条摘要暂缺）"
     suffix = "。到 Links → 日报查看。"
@@ -448,18 +476,22 @@ def build_push_text(digest: Dict[str, Any]) -> str:
     return text[:PUSH_MAX_CHARS]
 
 
+def _digest_prefix(user_id: int) -> str:
+    return f"{link_service.link_prefix(user_id)}{DIGEST_DAILY_SUFFIX}{int(user_id)}/"
+
+
 def digest_markdown_key(user_id: int, report_date: str) -> str:
     parse_report_date(report_date)
-    return f"{link_service.link_prefix(user_id)}{DIGEST_DAILY_SUFFIX}{report_date}.md"
+    return f"{_digest_prefix(user_id)}{report_date}.md"
 
 
 def digest_json_key(user_id: int, report_date: str) -> str:
     parse_report_date(report_date)
-    return f"{link_service.link_prefix(user_id)}{DIGEST_DAILY_SUFFIX}{report_date}.json"
+    return f"{_digest_prefix(user_id)}{report_date}.json"
 
 
 def list_digest_days(user_id: int) -> List[str]:
-    prefix = f"{link_service.link_prefix(user_id)}{DIGEST_DAILY_SUFFIX}"
+    prefix = _digest_prefix(user_id)
     keys = link_content_service.list_s3_keys(prefix)
     days: List[str] = []
     for key in keys:
