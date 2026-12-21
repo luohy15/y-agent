@@ -39,11 +39,13 @@ building recording habits).
 
 ### Items and periods
 
-- The daily check-in covers only the most recently ended native periods:
-  Food for yesterday, Sleep for the latest wake day, Exercise for the previous
-  ISO week. Calendar and Ledger are excluded: Calendar looks forward and
-  "answered" is ambiguous, and Ledger's coverage source was removed with todo
-  4613.
+- The published follow-up check-in asks only about Food for yesterday.
+  Coverage statistics and the skip/coverage contract still include all three
+  categories (Food, Sleep, Exercise), but Sleep and Exercise are outside the
+  follow-up scope: Sleep is synced monthly from the Google Health Takeout
+  export and is not asked, and Exercise is not asked for now. Calendar and
+  Ledger are excluded: Calendar looks forward and "answered" is ambiguous,
+  and Ledger's coverage source was removed with todo 4613.
 - The default first ask is 21:30 Asia/Shanghai. Quiet hours are 22:30-08:00
   Asia/Shanghai; nothing is pushed during quiet hours and a due step shifts to
   the first moment after the window.
@@ -137,10 +139,11 @@ building recording habits).
   removed with todo 4613, so Ledger is not a check-in category. Reintroducing
   it would be a later change with its own coverage source.
 - Automatic pause from calendar events is a later optional enhancement.
-- New write routes for Sleep and Exercise recording, automatic imports, and
-  changing coverage expectations (such as two meals per day or
-  any-recorded-day). Recording Sleep or Exercise uses a prefilled CLI command
-  until those write paths exist.
+- Sleep and Exercise follow-up check-ins: the published follow-up scope is
+  Food only. New write routes for Sleep and Exercise recording, other
+  automatic imports beyond the monthly Sleep Takeout sync, and changing
+  coverage expectations (such as two meals per day or any-recorded-day) are
+  also out of scope.
 - Changing the existing weekly `period-summary` work check-in, the weekly
   journal prompt, or the Timeline coverage calculation and view (owner:
   `pages/feature-y-module-life-data-coverage.md`).
