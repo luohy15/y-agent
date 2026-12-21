@@ -153,6 +153,17 @@ def summarize_deliveries(rows: Iterable, *, tz: Optional[str] = None) -> dict:
     }
 
 
+def get_delivery(user_id: int, delivery_id: str) -> Optional[dict]:
+    """One owner-scoped delivery row as a plain dict, or None if absent/foreign."""
+    if not isinstance(delivery_id, str) or not delivery_id or not isinstance(user_id, int):
+        return None
+    with get_db() as db:
+        row = db.get(GatewayDeliveryEntity, delivery_id)
+        if row is None or row.user_id != user_id:
+            return None
+        return delivery_to_dict(row)
+
+
 def delivery_to_dict(row: GatewayDeliveryEntity) -> dict:
     return {
         "delivery_id": row.delivery_id,

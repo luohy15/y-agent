@@ -622,6 +622,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     from storage.service import chat as chats
     from storage.service.inbound_quote import format_quoted_message
     from storage.service.inbound_route import resolve_todo_route, usage_notice
+    from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
     from storage.service.reply_route import split_inbound_route
     from storage.util import get_utc_iso8601_timestamp
 
@@ -657,6 +658,11 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         # The fixed notice is owned by the account so the claim path, which
         # drops a de-admitted peer's rows, can still deliver it.
         enqueue(db, account, peer, NOT_APPROVED, digest(f"denied:{message_id}"), account.user_id)
+        return {"result": "notice"}
+    if is_checkin_command(text):
+        reply = await handle_checkin_inbound(active.user_id, text)
+        enqueue(db, account, peer, reply, digest(f"checkin:{active.generation}:{message_id}"),
+                active.user_id)
         return {"result": "notice"}
     # Only an active, admitted peer's own text is stored for future quotes: a
     # binding PIN, a stranger's message, or a not-admitted row never lands here.

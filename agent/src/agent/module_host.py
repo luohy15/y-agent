@@ -300,6 +300,12 @@ the current deployment-timezone calendar month's `model_flat_usage` snapshot as
 subscription monthly usage beside the configured fee. Deploy this host v54
 before publishing the Bot module that declares `min_backend_version: 54`; the
 bot bundle publishes after the host (todo 4918).
+Todo 4610 bumps 54 to 55: owner-bound `gateway_send` sends one owner-bound
+gateway message with `message_type="checkin"` forced on the delivery ledger,
+and `gateway_delivery_status` reads the owner's delivery row by id so the
+checkin module can reconcile sent/queued/deferred/failed/expired outcomes
+without touching host tables. Deploy this host v55 before publishing the
+checkin module that declares `min_backend_version: 55`.
 """
 
 from __future__ import annotations
@@ -319,7 +325,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 54
+BACKEND_CONTRACT_VERSION = 55
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2464,4 +2470,61 @@ def dsh_patch_validate(manifest: Any) -> dict[str, Any]:
         return {"valid": False, "codes": codes}
     codes = codes + dsh_overrides.schema_check(bundle)
     return {"valid": not codes, "codes": codes}
+
+
+# ---------------------------------------------------------------------------
+# Gateway delivery (v55, todo 4610)
+#
+# Owner-bound notification delivery for the checkin module. `gateway_send`
+# forces `message_type="checkin"` on the durable delivery ledger so check-in
+# pushes stay distinguishable from reminders and routine notices;
+# `gateway_delivery_status` reads one owner-scoped ledger row so the module
+# can reconcile its own idempotent steps without importing host repositories.
+# ---------------------------------------------------------------------------
+
+
+def _require_gateway_owner(user_id: int, action: str) -> None:
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"{action} for user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); gateway access is request-bound"
+        )
+
+
+def gateway_send(user_id: int, text: str, reply_chat: Optional[str] = None) -> dict[str, Any]:
+    """Send one owner-bound gateway message tagged `message_type="checkin"`.
+
+    `text` must be a non-empty string. `reply_chat` optionally routes the
+    message into one of the owner's existing chats (same contract as
+    `y gateway send --reply-chat`). Returns the gateway result as a plain
+    dict (`ok`, `channel`, `delivery_id`, `status`, `error`, `deferred`, ...);
+    `ok=False` still carries the recorded failed `delivery_id` when a channel
+    was tried, and an owner with no available channel returns `ok=False`.
+    """
+    _require_gateway_owner(user_id, "gateway send")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("gateway_send text must be a non-empty string")
+    if reply_chat is not None and not isinstance(reply_chat, str):
+        raise ValueError("gateway_send reply_chat must be a string or None")
+    from storage.service import gateway as gateway_service
+
+    return gateway_service.send(
+        user_id, text, reply_chat, message_type="checkin"
+    ).to_dict()
+
+
+def gateway_delivery_status(user_id: int, delivery_id: str) -> Optional[dict[str, Any]]:
+    """Owned `gateway_delivery` row for one `gateway_send` delivery id.
+
+    Returns `None` when the id is unknown or belongs to another user, so a
+    module can never read or probe someone else's delivery ledger. The dict
+    shape matches `storage.service.gateway_delivery.delivery_to_dict`.
+    """
+    _require_gateway_owner(user_id, "gateway delivery status")
+    if not isinstance(delivery_id, str) or not delivery_id.strip():
+        raise ValueError("gateway_delivery_status delivery_id must be a non-empty string")
+    from storage.service import gateway_delivery as delivery_service
+
+    return delivery_service.get_delivery(user_id, delivery_id.strip())
 

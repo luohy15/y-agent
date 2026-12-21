@@ -2,6 +2,8 @@
 
 import json
 import os
+import urllib.error
+import urllib.request
 
 from loguru import logger
 
@@ -13,6 +15,7 @@ def lambda_handler(event, context):
         init_db: Initialize database tables
         check_reminders: Send due reminders through the gateway
         tick_routines: Fire due routines via the chat dispatch pipeline
+        tick_checkins: Trigger the checkin module tick with the maintainer JWT
         retry_access_notifications: Retry pending homepage-admission notices
         seed_access_rollout: Idempotently approve the maintainer and named account
     """
@@ -43,6 +46,9 @@ def lambda_handler(event, context):
 
     if action == "tick_routines":
         return _tick_routines()
+
+    if action == "tick_checkins":
+        return _tick_checkins()
 
     if action == "retry_access_notifications":
         from storage.service.user_access import retry_notifications
@@ -193,6 +199,49 @@ def _tick_routines():
     if errors:
         result["errors"] = errors
     return result
+
+
+def _tick_checkins():
+    """Trigger the checkin module tick through the authenticated module API.
+
+    Failures are logged only: a gateway or module outage must not surface as a
+    scheduler error, and the module's own ledger reconciliation recovers the
+    pending step on a later tick.
+    """
+    import jwt
+
+    api_url = (os.getenv("Y_AGENT_API_URL") or "").strip().rstrip("/")
+    secret = os.getenv("JWT_SECRET_KEY")
+    if not api_url or not secret:
+        logger.warning("[tick_checkins] skipped: missing Y_AGENT_API_URL or JWT_SECRET_KEY")
+        return {"status": "ok", "action": "tick_checkins", "triggered": False}
+    from storage.service.user import get_module_maintainer_user_id
+
+    maintainer_id = get_module_maintainer_user_id()
+    if maintainer_id is None:
+        logger.warning("[tick_checkins] skipped: no configured maintainer account")
+        return {"status": "ok", "action": "tick_checkins", "triggered": False}
+    token = jwt.encode({"user_id": maintainer_id}, secret, algorithm="HS256")
+    request = urllib.request.Request(
+        f"{api_url}/api/module/checkin/tick",
+        data=b"{}",
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = response.read(512).decode("utf-8", "replace")
+            logger.info("[tick_checkins] status={} body={}", response.status, body)
+            return {"status": "ok", "action": "tick_checkins", "triggered": True}
+    except urllib.error.HTTPError as exc:
+        body = exc.read(512).decode("utf-8", "replace") if exc.fp else ""
+        logger.warning("[tick_checkins] http error status={} body={}", exc.code, body)
+    except Exception as exc:
+        logger.warning("[tick_checkins] failed: {}", type(exc).__name__)
+    return {"status": "ok", "action": "tick_checkins", "triggered": False}
 
 
 if __name__ == "__main__":

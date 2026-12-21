@@ -15,6 +15,7 @@ from storage.service import user_preference as user_pref_service
 from storage.service.inbound_quote import QuoteContext, format_quoted_message
 from storage.service.inbound_route import resolve_todo_route, usage_notice
 from storage.service.reply_route import split_inbound_route
+from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
 from storage.service.telegram import resolve_target
 from storage.entity.dto import Message
 from storage.util import generate_id, generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp, get_telegram_bot_token, send_telegram_message, send_telegram_photo_bytes
@@ -349,6 +350,10 @@ async def telegram_webhook(request: Request):
         logger.info("telegram webhook: empty text")
         return {"ok": True}
 
+    # Handle /checkin command before any chat/route/quote handling
+    if is_checkin_command(text):
+        return await _handle_checkin(telegram_chat_id, telegram_user_id, text)
+
     # Handle /bind command
     if text.startswith("/bind"):
         return await _handle_bind(telegram_chat_id, telegram_user_id, text)
@@ -459,7 +464,7 @@ async def _document_node_block(user, text: str) -> tuple[str, Optional[str]]:
         target, _notice = await resolve_todo_route(user.id, route.ref)
         if not target:
             return "skip", None
-    elif text.startswith("/bind") or text in {"/unbind", "/clear", "/start"}:
+    elif text.startswith("/bind") or text in {"/unbind", "/clear", "/start"} or is_checkin_command(text):
         return "skip", None
     else:
         target = find_latest_chat_by_role(user.id, "manager")
@@ -592,6 +597,18 @@ def _save_telegram_image(content: bytes, ext: str, file_id: str, *, vm_config=No
     safe_file_id = re.sub(r"[^a-zA-Z0-9_-]", "", file_id)[-12:] or generate_id()
     return save_image_bytes(content, prefix=f"telegram-{safe_file_id}", suffix=safe_ext, vm_config=vm_config)
 
+
+
+async def _handle_checkin(telegram_chat_id, telegram_user_id, text: str):
+    user = get_user_by_telegram_id(telegram_user_id)
+    if not user:
+        await _send_message(telegram_chat_id, "Please /bind your account first.")
+        return {"ok": True}
+    if await _refuse_unapproved(telegram_chat_id, user):
+        return {"ok": True}
+    reply = await handle_checkin_inbound(user.id, text)
+    await _send_message(telegram_chat_id, reply)
+    return {"ok": True}
 
 
 async def _handle_bind(telegram_chat_id, telegram_user_id, text: str):

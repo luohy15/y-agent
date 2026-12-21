@@ -2919,6 +2919,7 @@ name = "y-agent-admin"
 version = "0.4.0"
 source = { editable = "admin" }
 dependencies = [
+    { name = "pyjwt" },
     { name = "sqlalchemy" },
     { name = "y-agent-agent" },
     { name = "y-agent-storage" },
@@ -2926,6 +2927,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "pyjwt", specifier = ">=2.8.0" },
     { name = "sqlalchemy", specifier = ">=2.0.0" },
     { name = "y-agent-agent", editable = "agent" },
     { name = "y-agent-storage", editable = "storage" },
