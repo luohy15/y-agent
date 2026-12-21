@@ -10,7 +10,7 @@ status: active
 
 ## Motivation
 
-Roy wants life-data coverage (Food, Sleep, Exercise, Ledger) to capture
+Roy wants life-data coverage (Food, Sleep, Exercise) to capture
 consistently recorded periods. The original request (todo 4610) was a forced
 check-in gate that blocks system use until unanswered items are answered. A
 2026-12-14 follow-up narrowed the near-term ask to a follow-up loop: remind at
@@ -22,7 +22,7 @@ The evaluation
 `period-summary` check-in is fire-and-forget: it has no reply association, no
 answered/unanswered state, never asks about life data, and coverage sits around
 6-8%. Coverage compares recorded units against calendar-based expectations, so
-honest days off (fasting, eating out, no spend) still count as missing. A hard
+honest days off (fasting, eating out) still count as missing. A hard
 gate was deferred for the first phase: it can lock Roy out of his own system
 and its value cannot be judged before real answer, skip and stop rates exist.
 The follow-up layer is fail-open by construction, reuses the item and answer
@@ -41,9 +41,9 @@ building recording habits).
 
 - The daily check-in covers only the most recently ended native periods:
   Food for yesterday, Sleep for the latest wake day, Exercise for the previous
-  ISO week, Ledger for the previous month (asked only during the first week of
-  the month). Calendar is excluded because it looks forward and "answered" is
-  ambiguous.
+  ISO week. Calendar and Ledger are excluded: Calendar looks forward and
+  "answered" is ambiguous, and Ledger's coverage source was removed with todo
+  4613.
 - The default first ask is 21:30 Asia/Shanghai. Quiet hours are 22:30-08:00
   Asia/Shanghai; nothing is pushed during quiet hours and a due step shifts to
   the first moment after the window.
@@ -52,7 +52,7 @@ building recording habits).
   unanswered units open; already answered units are not asked again. For
   example, one of three meals recorded still leaves the day unsettled.
 - An explicit skip is terminal, requires a reason from a short fixed list
-  (not at home, fasting, didn't track, no spend), does not raise coverage, is
+  (not at home, fasting, didn't track), does not raise coverage, is
   visible on the coverage page, and counts in the monthly skipped line.
 - Only record and skip count as answers in the follow-up loop. Defer is not an
   answer; "read", "seen", silence, or a model-generated response are not
@@ -133,6 +133,9 @@ building recording habits).
 - The hard gate that blocks system use until items are answered is deferred
   until the follow-up layer has two weeks of real data; its design stays in
   the evaluation note for that later decision.
+- Ledger check-in is out of scope for this phase: its coverage source was
+  removed with todo 4613, so Ledger is not a check-in category. Reintroducing
+  it would be a later change with its own coverage source.
 - Automatic pause from calendar events is a later optional enhancement.
 - New write routes for Sleep and Exercise recording, automatic imports, and
   changing coverage expectations (such as two meals per day or
