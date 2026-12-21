@@ -189,10 +189,10 @@ export const hostSdk = {
   ChatMessageImages,
   ChatMessageFiles,
 
-  // CodeEditor.tsx (contract v7, todo 3068 H3) — host-owned CodeMirror leaf.
-  // Keeps lazy per-language loading (codeEditorLangs.ts) inside the host so a
-  // module never chooses which grammars to eagerly bundle; only the wrapper
-  // call crosses the boundary.
+  // CodeEditor.tsx (contract v7, todo 3068 H3; `insertRequest` at v46, todo 4930)
+  // — host-owned CodeMirror leaf. Keeps lazy per-language loading
+  // (codeEditorLangs.ts) inside the host so a module never chooses which
+  // grammars to eagerly bundle; only the wrapper call crosses the boundary.
   CodeEditor,
 
   // TraceView.tsx (contract v10, todo 3179 H1) — host-owned authenticated todo

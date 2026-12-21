@@ -490,7 +490,11 @@ declare module "@y/host" {
 
   // CodeEditor.tsx (contract v7, todo 3068 H3) — host-owned CodeMirror leaf.
   // Language grammars stay host-lazy via codeEditorLangs.ts; modules only pass
-  // the file path / value / save callbacks across the boundary.
+  // the file path / value / save callbacks across the boundary. `insertRequest`
+  // (contract v46, todo 4930) replaces the current selection with `text` (or
+  // inserts at the cursor for an empty selection), places the cursor after the
+  // text, focuses and scrolls it into view; each new `id` runs once, including
+  // when the lazy editor mounts after the request was set.
   export function CodeEditor(props: {
     value: string;
     onChange: (value: string) => void;
@@ -500,6 +504,7 @@ declare module "@y/host" {
     className?: string;
     initialLine?: number;
     onInitialLineApplied?: () => void;
+    insertRequest?: { id: number; text: string };
   }): any;
 
   // TagsEditor.tsx (contract v12, todo 3285 S1) — shared chip editor. Todo

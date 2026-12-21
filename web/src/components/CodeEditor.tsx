@@ -8,6 +8,10 @@ import { search, searchKeymap } from "@codemirror/search";
 import { getCodeEditorThemeExtensions, isDark } from "./codeEditorTheme";
 import { loadLanguage, getCachedLanguage, resolveLangKey } from "./codeEditorLangs";
 
+// Survives a remount (e.g. the detail view swapping the editor for a preview)
+// so a request object the consumer still holds is never applied a second time.
+const appliedInsertRequests = new WeakSet<object>();
+
 interface CodeEditorProps {
   value: string;
   onChange: (value: string) => void;
@@ -17,6 +21,7 @@ interface CodeEditorProps {
   className?: string;
   initialLine?: number;
   onInitialLineApplied?: () => void;
+  insertRequest?: { id: number; text: string };
 }
 
 export default function CodeEditor({
@@ -28,6 +33,7 @@ export default function CodeEditor({
   className,
   initialLine,
   onInitialLineApplied,
+  insertRequest,
 }: CodeEditorProps) {
   const langKey = useMemo(() => resolveLangKey(filePath), [filePath]);
   const [langExtension, setLangExtension] = useState<Extension | null>(
@@ -39,6 +45,23 @@ export default function CodeEditor({
 
   const onSaveRef = useRef(onSave);
   const editorViewRef = useRef<EditorView | null>(null);
+  const insertRequestRef = useRef(insertRequest);
+  const lastInsertIdRef = useRef<number | null>(null);
+
+  const applyInsertRequest = useCallback((request: { id: number; text: string } | undefined) => {
+    const view = editorViewRef.current;
+    if (!view || !request) return;
+    if (lastInsertIdRef.current === request.id || appliedInsertRequests.has(request)) return;
+    lastInsertIdRef.current = request.id;
+    appliedInsertRequests.add(request);
+    const { from, to } = view.state.selection.main;
+    view.dispatch({
+      changes: { from, to, insert: request.text },
+      selection: { anchor: from + request.text.length },
+      scrollIntoView: true,
+    });
+    view.focus();
+  }, []);
 
   const jumpToLine = useCallback((line: number | undefined) => {
     const view = editorViewRef.current;
@@ -59,6 +82,11 @@ export default function CodeEditor({
   useEffect(() => {
     jumpToLine(initialLine);
   }, [initialLine, value, jumpToLine]);
+
+  useEffect(() => {
+    insertRequestRef.current = insertRequest;
+    applyInsertRequest(insertRequest);
+  }, [insertRequest, applyInsertRequest]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -139,6 +167,7 @@ export default function CodeEditor({
       onCreateEditor={(view) => {
         editorViewRef.current = view;
         jumpToLine(initialLine);
+        applyInsertRequest(insertRequestRef.current);
       }}
     />
   );
