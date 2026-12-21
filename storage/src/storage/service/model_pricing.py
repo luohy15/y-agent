@@ -65,6 +65,26 @@ def fetch_catalog() -> dict | None:
 # `:batch` and `:tee` are real variant identities and stay as recorded.
 ROUTING_SUFFIXES = (":nitro", ":floor", ":online", ":free")
 
+# AI Ping appends routing directives after the model name as a colon grammar
+# (`model:sort:params`, for example `model:latency:provider=DeepSeek,nofallback`;
+# todo 4929). They select a provider or sort order, not a different model.
+AIPING_SORT_METHODS = frozenset({
+    "latency",
+    "throughput",
+    "price_multiplier",
+    "input_price",
+    "output_price",
+    "input_length",
+})
+_AIPING_PARAM_RE = re.compile(
+    r"^(?:"
+    r"nofallback"
+    r"|allow_fallbacks=(?:true|false)"
+    r"|(?:provider|only|ignore)=[^,=]+"
+    r"|(?:latency|throughput|multiplier|input_length)(?:<=|>=|<|>)\d+(?:\.\d+)?"
+    r")$"
+)
+
 # An OpenRouter preset (`<model>@preset/<slug>`) selects routing config, not a
 # different model; the model before it is the identity.
 PRESET_MARKER = "@preset/"
@@ -84,6 +104,10 @@ PROVIDER_MODEL_ALIASES = {
     # identity (todo 4727).
     "deepseek-v4p1-flash-1017-ultrafast": "deepseek/deepseek-v4.1-flash-1017",
     "deepseek-v4p1-flash-1017": "deepseek/deepseek-v4.1-flash-1017",
+    # AI Ping serves the same DeepSeek V4.1 Flash 1214 weights under its bare
+    # slug; without this alias a leader row storing that slug would split into
+    # an unpriced second model next to the OpenRouter id (todo 4929).
+    "deepseek-v4.1-flash-1214": "deepseek/deepseek-v4.1-flash-1214",
 }
 
 # Fireworks addresses a model by path (`accounts/fireworks/routers/<slug>`,
@@ -412,8 +436,34 @@ def provider_prices_for(source: str | None, model: str, provider_prices=None,
     return PROVIDER_PRICES.get((source, canonical))
 
 
+def _is_aiping_params(segment: str) -> bool:
+    if not segment:
+        return False
+    return all(_AIPING_PARAM_RE.fullmatch(token) for token in segment.split(","))
+
+
+def _aiping_routing_suffix_index(model: str) -> int | None:
+    """The colon index of a trailing AI Ping routing suffix, or None.
+
+    Only the documented sort methods and filter parameters match, so
+    OpenRouter variant ids such as `:batch` and `:tee` stay as recorded.
+    """
+    index = model.find(":")
+    if index <= 0:
+        return None
+    parts = model[index + 1:].lower().split(":")
+    if len(parts) == 1:
+        if parts[0] in AIPING_SORT_METHODS or _is_aiping_params(parts[0]):
+            return index
+        return None
+    if (len(parts) == 2 and (not parts[0] or parts[0] in AIPING_SORT_METHODS)
+            and _is_aiping_params(parts[1])):
+        return index
+    return None
+
+
 def strip_routing_suffix(model: str) -> str:
-    """Drop a trailing OpenRouter preset or routing suffix, case-insensitively."""
+    """Drop a trailing routing preset, OpenRouter suffix, or AI Ping suffix."""
     if not model:
         return model
     lowered = model.lower()
@@ -423,6 +473,9 @@ def strip_routing_suffix(model: str) -> str:
     for suffix in ROUTING_SUFFIXES:
         if lowered.endswith(suffix) and len(model) > len(suffix):
             return model[:-len(suffix)]
+    aiping_at = _aiping_routing_suffix_index(model)
+    if aiping_at is not None:
+        return model[:aiping_at]
     return model
 
 
