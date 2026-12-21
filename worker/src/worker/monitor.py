@@ -530,7 +530,7 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 # An errored agy / dsh launch that still streamed output answered
                 # a prompt, so it keeps its observed Request (todo 4483).
                 if backend_type == "agy":
-                    agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc)
+                    agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc, terminal_at)
                     _record_agy_turn_usage(user_id, fresh, agy_turn)
                     if agy_turn:
                         _rollup_agy_usage(user_id, chat_id)
@@ -553,7 +553,7 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 codex_turn = _prepare_codex_turn_usage(user_id, chat_id, result, proc, client)
             agy_turn = None
             if backend_type == "agy":
-                agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc)
+                agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc, terminal_at)
             dsh_turn = None
             if backend_type == "dsh":
                 dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc, client)
@@ -810,7 +810,8 @@ def _record_codex_turn_usage(user_id: int, chat, codex_turn):
         logger.warning("codex usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
 
 
-def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict):
+def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
+                            terminal_at=None):
     """Turn delta, conversation total and final-request occupancy for one agy launch.
 
     Every launch that produced output is one observed Request, whatever its
@@ -822,6 +823,14 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
     cumulative side and reduced against this thread's previous row. A failure
     or a launch with no usable output returns None and leaves the stored badge
     alone.
+
+    `duration_ms` is the turn's wall-clock span from launch to closeout, used
+    for turn-level throughput in the request ledger. It includes tool wait and
+    multiple requests, never pure decode time. Only a turn with observed
+    positive `output_tokens` records one; a missing-counter turn (steer /
+    interrupt / error without a SUCCESS result) stays untimed so it never
+    enters the throughput denominator, and a missing or non-positive span
+    stays NULL.
 
     A Lambda handoff starts a fresh tail segment with an empty converter, so
     output and the runtime model recorded by an earlier segment live on `proc`.
@@ -841,6 +850,11 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
         if not isinstance(session_id, str) or not session_id or not isinstance(started_at, (int, float)):
             logger.warning("agy usage missing identity: chat_id={}", chat_id)
             return None
+        elapsed_ms = None
+        if isinstance(terminal_at, (int, float)) and not isinstance(terminal_at, bool):
+            candidate_ms = int((terminal_at - started_at) * 1000)
+            if candidate_ms > 0:
+                elapsed_ms = candidate_ms
         runtime_model = result.get("model")
         if not (isinstance(runtime_model, str) and runtime_model.strip()):
             runtime_model = proc.get("model")
@@ -871,10 +885,16 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
         request_usage = result.get("request_usage")
         if not isinstance(request_usage, dict) or request_usage.get("usage_state") != "observed":
             request_usage = None
+        output_tokens = delta.get("output_tokens")
+        timed_output = (
+            isinstance(output_tokens, int) and not isinstance(output_tokens, bool)
+            and output_tokens > 0
+        )
         return {
             "delta": delta,
             "cumulative": counters,
             "request_usage": request_usage,
+            "duration_ms": elapsed_ms if timed_output else None,
             "usage_state": "observed" if any(v is not None for v in delta.values()) else "missing",
             "session_id": session_id,
             "model": model,
@@ -903,6 +923,7 @@ def _record_agy_turn_usage(user_id: int, chat, agy_turn):
             usage={**agy_turn["delta"], "usage_state": agy_turn["usage_state"]},
             cumulative=agy_turn["cumulative"],
             backend="agy",
+            duration_ms=agy_turn.get("duration_ms"),
         )
         if any(outcome["conflicts"].values()):
             logger.warning("agy usage identity conflict: chat_id={}", chat.id)
@@ -1958,7 +1979,7 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
         # segment's conversation id/model; proc holds the pre-handoff output
         # evidence.
         if proc.get("backend_type") == "agy":
-            agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result or {}, proc)
+            agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result or {}, proc, terminal_at)
             _record_agy_turn_usage(user_id, fresh, agy_turn)
             if agy_turn:
                 _rollup_agy_usage(user_id, chat_id)

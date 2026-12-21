@@ -250,8 +250,13 @@ def record_transcript_rows(user_id: int, kept: list[dict],
 
 
 def record_turn(user_id: int, chat_id: str, backend: str, model: str,
-                requested_at, request_id: str, counters: dict) -> int:
-    """Ledger row for a worker result turn (codex or agy)."""
+                requested_at, request_id: str, counters: dict,
+                duration_ms: int | None = None) -> int:
+    """Ledger row for a worker result turn (codex or agy).
+
+    `duration_ms` is the turn-level wall-clock span when the worker can derive
+    one; a missing or negative value records NULL.
+    """
     public = _public_user_id(user_id)
     if not public:
         return 0
@@ -276,6 +281,7 @@ def record_turn(user_id: int, chat_id: str, backend: str, model: str,
         output_tokens=counters.get("output_tokens"),
         cache_read_tokens=counters.get("cache_read_tokens"),
         cache_write_tokens=counters.get("cache_creation_tokens"),
+        duration_ms=duration_ms,
         estimate=estimate,
         catalog=catalog,
         aliases=used_aliases(catalog),

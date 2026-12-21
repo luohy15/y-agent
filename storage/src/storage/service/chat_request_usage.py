@@ -428,7 +428,8 @@ def previous_anchor(user_id: int, chat_id: str, session_id: str, exclude_request
 
 def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
                         requested_at: str, request_id: str, usage: dict,
-                        cumulative=None, backend=None, ledger: bool = True) -> dict:
+                        cumulative=None, backend=None, ledger: bool = True,
+                        duration_ms: int | None = None) -> dict:
     """Persist trusted worker turn usage, not a transcript-upload attribution.
 
     The worker supplies the owned chat and normalized counters. Uploads keep
@@ -437,8 +438,11 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     names the agent backend (`codex` / `agy` / `dsh`) for the non-Claude usage
     source. `ledger=False` suppresses the turn-level request-ledger row when the
     caller writes its own per-step rows (dsh), so one turn is never counted
-    twice. `model` is canonicalized with the owner aliases before storage, the
-    same way `store_rows` and the request ledger record it.
+    twice. `duration_ms`, when given, is the turn's wall-clock span and is
+    written to the request ledger only; the chat request usage row keeps its
+    transcript-derived bounded duration. `model` is canonicalized with the
+    owner aliases before storage, the same way `store_rows` and the request
+    ledger record it.
     """
     from storage.service import model_pricing
     from storage.service import model_request_usage as ledger_service
@@ -471,6 +475,7 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     if ledger:
         ledger_service.record_turn(
             user_id, chat_id, backend or "", model, requested_at, request_id, counters,
+            duration_ms=duration_ms,
         )
     return outcome
 
