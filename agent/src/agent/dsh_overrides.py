@@ -1041,8 +1041,8 @@ def render(
     host-generated; `pipe` (`deepseek`, `openrouter` or `opencode`) selects the
     route variant, with the legacy `openrouter` boolean kept for module
     callers (an explicit `pipe` wins). The OpenRouter route disables the
-    session-log upload (`OPENROUTER_CONFIGURED_ROWS`); the OpenCode route
-    disables both DeepSeek request-extension plugins
+    session-log upload (`OPENROUTER_CONFIGURED_ROWS`); the OpenCode and
+    aiping routes disable both DeepSeek request-extension plugins
     (`OPENCODE_CONFIGURED_ROWS`). `image_input` is the resolved model's
     declared image capability: on the OpenRouter route it widens the host model
     catalog row to `[text, image]`, which is what lets `read_image` hand an
@@ -1102,7 +1102,9 @@ def render(
     banner = _comment(parsed["comments"])
     resolved_pipe = pipe or ("openrouter" if openrouter else "deepseek")
     is_openrouter = resolved_pipe == "openrouter"
-    is_opencode = resolved_pipe == "opencode"
+    # aiping (todo 4929) exposes the same DeepSeek extension-field contract as
+    # OpenCode, so it reuses the same two disabled request-extension rows.
+    disables_deepseek_extensions = resolved_pipe in ("opencode", "aiping")
     args: Dict[str, str] = {
         "chat_id": chat_id or "",
         "model": model or "",
@@ -1125,7 +1127,7 @@ def render(
         + _tool_scope_rows()
         + _disabled_rows(LAUNCH_DISABLED_ROWS)
         + (_configured_rows(OPENROUTER_CONFIGURED_ROWS) if is_openrouter else [])
-        + (_configured_rows(OPENCODE_CONFIGURED_ROWS) if is_opencode else [])
+        + (_configured_rows(OPENCODE_CONFIGURED_ROWS) if disables_deepseek_extensions else [])
     )
     present = {plugin.id for plugin in bundle.plugins}
     wired = [

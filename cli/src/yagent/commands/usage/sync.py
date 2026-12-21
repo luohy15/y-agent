@@ -11,7 +11,7 @@ from storage.service.user import get_cli_user_id
     "--source",
     type=click.Choice([
         "openrouter", "deepseek", "agy", "inline", "relay",
-        "baseten", "fireworks", "opencode", "unknown",
+        "baseten", "fireworks", "opencode", "aiping", "unknown",
     ]),
     default=None,
     help="Limit to one source (default: all)",

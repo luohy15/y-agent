@@ -41,6 +41,7 @@ SOURCE_RELAY = "relay"
 SOURCE_BASETEN = "baseten"
 SOURCE_FIREWORKS = "fireworks"
 SOURCE_OPENCODE = "opencode"
+SOURCE_AIPING = "aiping"
 SOURCE_UNKNOWN = "unknown"
 
 # Sources that have no provider analytics endpoint and are therefore rolled up
@@ -48,7 +49,7 @@ SOURCE_UNKNOWN = "unknown"
 # no rows (analytics wins when it did).
 LEDGER_ROLLUP_SOURCES = (
     SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
-    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_OPENCODE, SOURCE_UNKNOWN,
+    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_OPENCODE, SOURCE_AIPING, SOURCE_UNKNOWN,
 )
 
 # Go-forward window: yesterday + today, so the previous day's final hours are

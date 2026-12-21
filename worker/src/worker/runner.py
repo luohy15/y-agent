@@ -1121,13 +1121,13 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
         # This escape hatch restores the 1M window.
         env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
         pipe = provider_pipe_of(api_base_url, api_key)
-        if pipe in ("openrouter", "fireworks", "baseten", "vercel"):
+        if pipe in ("openrouter", "fireworks", "baseten", "vercel", "aiping"):
             # These providers cache a prompt prefix only when it is byte-stable
             # across turns. Claude Code's attribution block carries a per-turn
             # nonce in system[0], and its own session header is not the sticky
             # key. Drop the block and give the provider the per-chat key (todo
-            # 4585, x-session-affinity for the routed providers in 4727, and
-            # Vercel AI Gateway in 4897).
+            # 4585, x-session-affinity for the routed providers in 4727,
+            # Vercel AI Gateway in 4897, and aiping in 4929).
             env["CLAUDE_CODE_ATTRIBUTION_HEADER"] = "0"
             if chat_id:
                 custom_headers = env.get("ANTHROPIC_CUSTOM_HEADERS")
@@ -1136,11 +1136,12 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
                 env["ANTHROPIC_CUSTOM_HEADERS"] = (
                     f"{custom_headers}\n{sticky_header}" if custom_headers else sticky_header
                 )
-        if pipe == "vercel":
-            # Vercel Token Pass covers featured models only, and a non-empty
-            # ANTHROPIC_API_KEY would outrank ANTHROPIC_AUTH_TOKEN. Pin every
-            # Claude Code model slot to the route model so no fallback Claude
-            # model reaches the gateway (todo 4897).
+        if pipe in ("vercel", "aiping"):
+            # Vercel Token Pass covers featured models only, and aiping serves
+            # third-party models; either way a non-empty ANTHROPIC_API_KEY
+            # would outrank ANTHROPIC_AUTH_TOKEN. Pin every Claude Code model
+            # slot to the route model so no fallback Claude model reaches the
+            # gateway (todos 4897, 4929).
             env["ANTHROPIC_API_KEY"] = ""
             if model:
                 for key in (
