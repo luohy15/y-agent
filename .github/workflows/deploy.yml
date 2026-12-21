@@ -143,6 +143,7 @@ jobs:
           [ -n "$OPENROUTER_API_KEY" ] && PARAM_OVERRIDES+=("OpenRouterApiKey=$OPENROUTER_API_KEY")
           [ -n "$OPENROUTER_MANAGEMENT_KEY" ] && PARAM_OVERRIDES+=("OpenRouterManagementKey=$OPENROUTER_MANAGEMENT_KEY")
           [ -n "$DEEPSEEK_API_KEY" ] && PARAM_OVERRIDES+=("DeepSeekApiKey=$DEEPSEEK_API_KEY")
+          [ -n "$AIPING_API_KEY" ] && PARAM_OVERRIDES+=("AipingApiKey=$AIPING_API_KEY")
           [ -n "$XAI_MANAGEMENT_API_KEY" ] && PARAM_OVERRIDES+=("XaiManagementApiKey=$XAI_MANAGEMENT_API_KEY")
           [ -n "$X_API_BEARER_TOKEN" ] && PARAM_OVERRIDES+=("XApiBearerToken=$X_API_BEARER_TOKEN")
           [ -n "$Y_AGENT_WECHAT_BRIDGE_KEY" ] && PARAM_OVERRIDES+=("WechatBridgeKey=$Y_AGENT_WECHAT_BRIDGE_KEY")
