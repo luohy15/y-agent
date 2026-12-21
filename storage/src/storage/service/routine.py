@@ -382,6 +382,7 @@ def fire_routine(user_id: int, routine_id: str) -> str:
 
     from storage.dto.chat import Chat, Message
     from storage.service import chat as chat_service
+    from storage.service.bot_resolution import routine_bot_name
 
     msg_content = f"[routine:{routine.name}]\n{routine.message}"
     timestamp = get_utc_iso8601_timestamp()
@@ -416,6 +417,7 @@ def fire_routine(user_id: int, routine_id: str) -> str:
     try:
         chat_service.send_chat_message(
             chat_id,
+            bot_name=routine_bot_name(user_id),
             user_id=user_id,
             work_dir=routine.work_dir,
             role=routine.target_role,

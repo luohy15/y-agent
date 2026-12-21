@@ -127,6 +127,20 @@ def load_policy(user_id: int) -> Optional[Dict[str, str]]:
         return None
 
 
+# The bot a routine's directly triggered chat is dispatched with (todo 4945):
+# background scheduled work does not need a fast answer. The policy ``slow``
+# bot wins when the policy is valid; otherwise this literal bot name.
+ROUTINE_BOT_NAME = "slow"
+
+
+def routine_bot_name(user_id: int) -> str:
+    """The bot name a routine's directly triggered chat is dispatched with."""
+    policy = load_policy(user_id)
+    if policy is None:
+        return ROUTINE_BOT_NAME
+    return policy["slow"]
+
+
 def trace_tag(user_id: int, trace_id: Optional[str]) -> Optional[str]:
     """The routing tag of the trace's todo: ``urgent``, ``not-urgent`` or None.
 
