@@ -16,6 +16,7 @@ export default function SidebarModuleHeader({
   onOpenFullView,
   onOpenContext,
   onOpenChat,
+  onPrefetchChat,
   onRefresh,
 }: {
   label: string;
@@ -30,6 +31,7 @@ export default function SidebarModuleHeader({
   onOpenFullView: () => void;
   onOpenContext: () => void;
   onOpenChat: () => void;
+  onPrefetchChat?: () => void;
   onRefresh: () => void;
 }) {
   return (
@@ -66,6 +68,8 @@ export default function SidebarModuleHeader({
       <button
         type="button"
         onClick={onOpenChat}
+        onPointerEnter={onPrefetchChat}
+        onFocus={onPrefetchChat}
         disabled={openingChat}
         title={chatLabel}
         className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"

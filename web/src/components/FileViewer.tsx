@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { API } from "../api";
 import { useI18n } from "../i18n";
 import type { TraceChatsResponse, TraceNote } from "./TraceView";
@@ -202,7 +202,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
 
 export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, onOpenTagContext, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
-  const { opening: ensuringManager, open: openManagerChat } = useOpenModuleManagerChat();
+  const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
   // tab key, not slug: every open tab stays mounted while hidden, so a refresh
@@ -229,6 +229,43 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
     // effect fetches, including diff tabs, also read fresh data.
     tabRefreshChrome.triggerScoped(activeFile);
   }, [activeFile, tabRefreshChrome]);
+
+  // Per-tab detail contexts stay referentially stable across host re-renders
+  // so hidden ArtifactMount tabs can skip rendering (todo 4981).
+  const detailContexts = useMemo(() => {
+    const contexts: Record<string, unknown> = {};
+    for (const filePath of openFiles) {
+      const ordinaryTab = fileTabs[filePath];
+      const fileUiArtifactSlug = artifactSlugFromTab(filePath);
+      const sharedItem = parseSharedItemTab(filePath);
+      const linkId = parseLinkTab(filePath);
+      const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
+      const todoId = parseTodoTab(filePath);
+      const isActive = filePath === activeFile;
+      if (ordinaryTab) {
+        contexts[filePath] = fileDetailContext(ordinaryTab, isActive, fileFocus[ordinaryTab.id]);
+      } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && linkId) {
+        contexts[filePath] = {
+          active: isActive,
+          linkId,
+          activityId: linkMeta?.activityId ?? null,
+          contentKey: linkMeta?.contentKey ?? null,
+          title: linkMeta?.title ?? null,
+          url: linkMeta?.url ?? null,
+        };
+      } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && todoId) {
+        contexts[filePath] = { todoId, active: isActive };
+      } else if (fileUiArtifactSlug) {
+        contexts[filePath] = {
+          active: isActive,
+          vmName: vmName ?? null,
+          workDir: workDir ?? null,
+          defaultWorkDir: defaultWorkDir ?? null,
+        };
+      }
+    }
+    return contexts;
+  }, [openFiles, fileTabs, activeFile, fileFocus, linkTabMeta, vmName, workDir, defaultWorkDir]);
 
   if (mode === "public") {
     return (
@@ -344,6 +381,8 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
     <button
       type="button"
       onClick={() => void openManagerChat(activeModuleSlug)}
+      onPointerEnter={() => prefetchManagerChat(activeModuleSlug)}
+      onFocus={() => prefetchManagerChat(activeModuleSlug)}
       disabled={ensuringManager}
       title={t("module.managerButton", { label: activeModuleLabel })}
       className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
@@ -434,7 +473,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                     version={fileModule.active_version}
                     label={uiArtifactLabel(fileModule)}
                     surface="detail"
-                    detailContext={fileDetailContext(ordinaryTab, isActive, fileFocus[ordinaryTab.id])}
+                    detailContext={detailContexts[filePath]}
                     onRolledBack={onUiArtifactRolledBack}
                   />
                 </div>
@@ -455,14 +494,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                       version={linkModule.active_version}
                       label={uiArtifactLabel(linkModule)}
                       surface="detail"
-                      detailContext={{
-                        active: isActive,
-                        linkId,
-                        activityId: linkMeta?.activityId ?? null,
-                        contentKey: linkMeta?.contentKey ?? null,
-                        title: linkMeta?.title ?? null,
-                        url: linkMeta?.url ?? null,
-                      }}
+                      detailContext={detailContexts[filePath]}
                       onRolledBack={onUiArtifactRolledBack}
                     />
                   </div>
@@ -480,7 +512,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                       version={todoModule.active_version}
                       label={uiArtifactLabel(todoModule)}
                       surface="detail"
-                      detailContext={{ todoId, active: isActive }}
+                      detailContext={detailContexts[filePath]}
                       onRolledBack={onUiArtifactRolledBack}
                       refreshRegistry={tabRefreshChrome.registryFor(filePath)}
                       refreshNonce={tabRefreshChrome.nonceFor(filePath)}
@@ -499,7 +531,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
                     version={fileUiArtifact.active_version}
                     label={uiArtifactLabel(fileUiArtifact)}
                     surface="detail"
-                    detailContext={{ active: isActive, vmName: vmName ?? null, workDir: workDir ?? null, defaultWorkDir: defaultWorkDir ?? null }}
+                    detailContext={detailContexts[filePath]}
                     onRolledBack={onUiArtifactRolledBack}
                     refreshRegistry={tabRefreshChrome.registryFor(filePath)}
                     refreshNonce={tabRefreshChrome.nonceFor(filePath)}

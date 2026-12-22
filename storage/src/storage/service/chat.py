@@ -593,6 +593,16 @@ async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
     return await chat_repo.get_chat(user_id, chat_id)
 
 
+_CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
+
+
+async def chat_exists(user_id: int, chat_id: str) -> bool:
+    """Owner-scoped existence check for a chat id reference (todo 4981)."""
+    if not isinstance(chat_id, str) or not _CHAT_ID_RE.fullmatch(chat_id):
+        return False
+    return chat_repo.chat_exists(user_id, chat_id)
+
+
 def derive_phase(text: Optional[str], skill: Optional[str] = None) -> Optional[str]:
     match = PHASE_PATTERN.search(text) if isinstance(text, str) else None
     if match:

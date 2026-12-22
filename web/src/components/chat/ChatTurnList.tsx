@@ -1,4 +1,4 @@
-import { createElement, useEffect, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
 import { useReaderLayout } from "../../host/readerLayout";
 import { ChatImageScope } from "../ChatImage";
@@ -55,9 +55,13 @@ export interface ChatTurnListProps {
 
 type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "verifyChat" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
 
-function Bubble({ message, caps, dimmed, onShowSources }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; onShowSources?: ChatMessagePresentationProps["onShowSources"] }) {
-  return <ChatMessagePresentation role={message.role} content={message.content} images={message.images} files={message.files} voice={message.voice} links={message.links} toolName={message.toolName} arguments={message.arguments} timestamp={message.timestamp} dimmed={dimmed} toolCallId={message.toolCallId} contentTruncated={message.contentTruncated} contentLength={message.contentLength} onShowSources={onShowSources} {...caps} />;
-}
+const Bubble = memo(function Bubble({ message, caps, dimmed, messageIndex, onShowSources }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; messageIndex?: number; onShowSources?: ChatTurnListProps["onShowSources"] }) {
+  const handleShowSources = useMemo(
+    () => (onShowSources && messageIndex !== undefined ? (links: PresentedCitationLink[]) => onShowSources(links, messageIndex) : undefined),
+    [onShowSources, messageIndex],
+  );
+  return <ChatMessagePresentation role={message.role} content={message.content} images={message.images} files={message.files} voice={message.voice} links={message.links} toolName={message.toolName} arguments={message.arguments} timestamp={message.timestamp} dimmed={dimmed} toolCallId={message.toolCallId} contentTruncated={message.contentTruncated} contentLength={message.contentLength} onShowSources={handleShowSources} {...caps} />;
+});
 
 function FileToolGroup({ kind, messages, startIndex, caps }: { kind: string; messages: ChatTurnMessage[]; startIndex: number; caps: Capabilities }) {
   const [expanded, setExpanded] = useState(false);
@@ -135,7 +139,7 @@ function ProcessSummary({ toolCounts, roundMessages, roundStartIndex, defaultExp
             }
             return (
               <div key={ei.idx}>
-                <Bubble message={ei.message} caps={caps} dimmed={ei.dimmed} onShowSources={onShowSources ? (links) => onShowSources(links, ei.idx) : undefined} />
+                <Bubble message={ei.message} caps={caps} dimmed={ei.dimmed} messageIndex={ei.idx} onShowSources={onShowSources} />
               </div>
             );
           })}
@@ -145,7 +149,17 @@ function ProcessSummary({ toolCounts, roundMessages, roundStartIndex, defaultExp
   );
 }
 
-export default function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocalAttachments, showProgress, scrollContainerRef, selectMode, selectedIndices, onToggleSelect, onShowSources, ...caps }: ChatTurnListProps) {
+function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocalAttachments, showProgress, scrollContainerRef, selectMode, selectedIndices, onToggleSelect, onShowSources, resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, onLoadFullContent, getFullContent, voiceControl }: ChatTurnListProps) {
+  const caps = useMemo<Capabilities>(() => ({
+    resolveFileReference,
+    onOpenFile,
+    onSelectChat,
+    onSelectTrace,
+    verifyChat,
+    onLoadFullContent,
+    getFullContent,
+    voiceControl,
+  }), [resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, onLoadFullContent, getFullContent, voiceControl]);
   const internalRef = useRef<HTMLDivElement | null>(null);
   const containerRef = scrollContainerRef || internalRef;
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);
@@ -178,7 +192,7 @@ export default function ChatTurnList({ messages, scopeId, running, centered, inl
     };
   }, [messages, containerRef, inline]);
 
-  const items = groupTurns(messages);
+  const items = useMemo(() => groupTurns(messages), [messages]);
   // The desktop "Maximize center" reading column (todo 4689) bounds the turn
   // list only while expanded; the scroller stays full width so its scrollbar
   // sits beside the ChatToc rail. `centered` keeps its own public/share measure.
@@ -196,7 +210,7 @@ export default function ChatTurnList({ messages, scopeId, running, centered, inl
           return <div key={`ps-${item.index}`} className={selectMode ? "opacity-40 pointer-events-none" : undefined}><ProcessSummary toolCounts={item.toolCounts} roundMessages={item.roundMessages} roundStartIndex={item.roundStartIndex} defaultExpanded={showProgress} caps={caps} onShowSources={onShowSources} /></div>;
         }
         const isUser = item.message.role === "user";
-        const bubble = <Bubble message={item.message} caps={caps} onShowSources={onShowSources ? (links) => onShowSources(links, item.index) : undefined} />;
+        const bubble = <Bubble message={item.message} caps={caps} messageIndex={item.index} onShowSources={onShowSources} />;
         if (selectMode) {
           const selected = selectedIndices?.has(item.index) ?? false;
           return (
@@ -241,3 +255,5 @@ export default function ChatTurnList({ messages, scopeId, running, centered, inl
     </div>
   );
 }
+
+export default memo(ChatTurnList);

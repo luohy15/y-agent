@@ -198,6 +198,9 @@ const RETIRED_TABS = new Set(["bot.md", "calendar.md", "todo.md", "trace.md", "e
 // Links is its own category (todo 4153), not folded into Notes.
 type RightPanel = "diff" | `artifact:${string}`;
 
+const EMPTY_OPEN_FILES: string[] = [];
+const EMPTY_FILE_TABS: Record<string, OrdinaryFileTab> = {};
+
 const RIGHT_DIFF_ITEM: PanelItem<"diff"> = { key: "diff", label: "Diff", icon: <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><line x1="6" y1="9" x2="6" y2="21" /></svg> };
 
 export default function App() {
@@ -267,6 +270,9 @@ export default function App() {
     auth.isLoggedIn ? `${API}/api/module/list` : null,
     jsonFetcher,
   );
+  const handleUiArtifactRolledBack = useCallback(() => {
+    void mutateUiArtifacts();
+  }, [mutateUiArtifacts]);
   const allModules = useMemo(() => modulesFromPayload(moduleListResponse), [moduleListResponse]);
   const uiArtifacts = useMemo(() => allModules.filter((artifact) => artifact.enabled), [allModules]);
   const mountedUiArtifacts = useMemo(() => mountableUiArtifacts(uiArtifacts), [uiArtifacts]);
@@ -327,7 +333,7 @@ export default function App() {
     uiArtifactsLoading,
     hasShellClaimant: !!shellArtifact,
   });
-  const { opening: openingModuleManager, open: openModuleManagerChat } = useOpenModuleManagerChat();
+  const { opening: openingModuleManager, open: openModuleManagerChat, prefetch: prefetchModuleManagerChat } = useOpenModuleManagerChat();
   const [sidebarOpen, setSidebarOpen] = useState(false); // mobile overlay
   const [activityBarOpen, setActivityBarOpen] = useState(false); // mobile activity bar drawer
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem("desktopSidebarOpen") !== "false");
@@ -527,6 +533,13 @@ export default function App() {
     const current = selectedChatIdRef.current;
     setChatHistory((prev) => recordChatStep(prev, current, next));
   }, []);
+  const handleViewerSelectChat = useCallback((id: string) => {
+    markViewSelectionLocal("selection");
+    recordChatSelection(id);
+    setSelectedChatId(id);
+    applySurface(surfaceActionForHostNavigation("chat-select"));
+    setChatHide(false);
+  }, [markViewSelectionLocal, recordChatSelection, applySurface]);
   // R6: a chat created from the empty composer replaces that entry in place, so
   // back skips the empty composer and returns to the chat the user came from.
   const replaceChatSelection = useCallback(() => {
@@ -879,6 +892,9 @@ export default function App() {
     }
     openHostWorkspaceTab(p);
   }, [openHostWorkspaceTab, openOrdinaryFile]);
+  const handleOpenTagContext = useCallback((tag: string) => {
+    openTagDetail(tag, handleOpenFile);
+  }, [handleOpenFile]);
 
   // Contract v3 (plan sub-task S0, pages/plan-2979-calendar-dynamic-ui.md
   // Part D): give any artifact's `openArtifactDetail(slug)` call the same
@@ -2043,6 +2059,16 @@ export default function App() {
     },
   ], [closeTabShortcut, handleCloseAllFiles, handleCloseFile, t]);
 
+  const sidebarPanelSlug = artifactSlugFromPanel(sidebarPanel);
+  const sidebarArtifact = sidebarPanelSlug ? uiArtifactBySlug.get(sidebarPanelSlug) : undefined;
+  const handleSidebarDetailAvailable = useMemo(() => {
+    const slug = sidebarArtifact?.slug;
+    if (!slug) return undefined;
+    return (hasDetail: boolean) => setUiArtifactHasDetail((prev) => (
+      prev[slug] === hasDetail ? prev : { ...prev, [slug]: hasDetail }
+    ));
+  }, [sidebarArtifact?.slug]);
+
   const renderRightPanel = (mobile = false) => {
     const artifactSlug = artifactSlugFromPanel(rightPanel);
     const artifact = artifactSlug ? uiArtifactBySlug.get(artifactSlug) : undefined;
@@ -2057,7 +2083,7 @@ export default function App() {
           label={moduleLabel(artifact)}
           surface="panel"
           panelLocation="right"
-          onRolledBack={() => { void mutateUiArtifacts(); }}
+          onRolledBack={handleUiArtifactRolledBack}
           refreshRegistry={rightPanelRefreshChrome.registryFor("right-panel")}
           refreshNonce={rightPanelRefreshChrome.nonceFor("right-panel")}
         />
@@ -2203,8 +2229,6 @@ export default function App() {
           onResizePointerDown={handleResizeStart}
         >
           {(() => {
-            const artifactSlug = artifactSlugFromPanel(sidebarPanel);
-            const sidebarArtifact = artifactSlug ? uiArtifactBySlug.get(artifactSlug) : undefined;
             // Every module panel gets the unified header row (todo 4959); the
             // detail-surface check only decides the full-view button vs. a
             // module-name placeholder.
@@ -2225,6 +2249,7 @@ export default function App() {
                   onOpenFullView: () => handleOpenFile(artifactTabKey(sidebarArtifact.slug)),
                   onOpenContext: () => openTagDetail(moduleContextTag(sidebarArtifact.slug), handleOpenFile),
                   onOpenChat: () => void openModuleManagerChat(sidebarArtifact.slug),
+                  onPrefetchChat: () => prefetchModuleManagerChat(sidebarArtifact.slug),
                   onRefresh: () => sidebarRefreshChrome.triggerScoped(sidebarRefreshKey),
                 }
               : null;
@@ -2244,10 +2269,8 @@ export default function App() {
                     label={moduleLabel(sidebarArtifact)}
                     surface="panel"
                     panelLocation="left"
-                    onRolledBack={() => { void mutateUiArtifacts(); }}
-                    onDetailAvailable={(hasDetail) => setUiArtifactHasDetail((prev) => (
-                      prev[sidebarArtifact.slug] === hasDetail ? prev : { ...prev, [sidebarArtifact.slug]: hasDetail }
-                    ))}
+                    onRolledBack={handleUiArtifactRolledBack}
+                    onDetailAvailable={handleSidebarDetailAvailable}
                     refreshRegistry={sidebarRefreshChrome.registryFor(sidebarRefreshKey)}
                     refreshNonce={sidebarRefreshChrome.nonceFor(sidebarRefreshKey)}
                   />
@@ -2284,7 +2307,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : []} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : {}} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={() => { void mutateUiArtifacts(); }} onSelectChat={(id) => { markViewSelectionLocal("selection"); recordChatSelection(id); setSelectedChatId(id); applySurface(surfaceActionForHostNavigation("chat-select")); setChatHide(false); }} onOpenTagContext={(tag) => openTagDetail(tag, handleOpenFile)} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} onOpenTagContext={handleOpenTagContext} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
@@ -2306,7 +2329,7 @@ export default function App() {
                     artifactId={shellArtifact.module_id}
                     version={shellArtifact.active_version}
                     surface="shell"
-                    onRolledBack={() => { void mutateUiArtifacts(); }}
+                    onRolledBack={handleUiArtifactRolledBack}
                     fallback={
                       <ChatFallbackView
                         chatId={selectedChatId}

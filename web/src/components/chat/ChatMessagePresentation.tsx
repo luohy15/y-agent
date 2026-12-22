@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../../i18n";
@@ -221,7 +221,7 @@ function SourceDisclosure({ links, onShowSources, rawLinks }: { links: Normalize
   );
 }
 
-export default function ChatMessagePresentation(props: ChatMessagePresentationProps) {
+function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   const {
     role, content, images, files, voice, links, toolName, arguments: args, timestamp, dimmed, toolCallId,
     contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
@@ -319,3 +319,5 @@ export default function ChatMessagePresentation(props: ChatMessagePresentationPr
     </div>
   );
 }
+
+export default memo(ChatMessagePresentation);

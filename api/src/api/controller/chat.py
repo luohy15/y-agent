@@ -1355,6 +1355,13 @@ def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
     return chat_provider_route(config, chat.id, chat.provider_route, chat.backend)
 
 
+@router.get("/exists")
+async def get_chat_exists(chat_id: str = Query(""), request: Request = None):
+    """Owner-scoped chat-id existence check (todo 4981)."""
+    user_id = _get_user_id(request)
+    return {"exists": await chat_service.chat_exists(user_id, chat_id)}
+
+
 @router.get("/detail")
 async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     user_id = _get_user_id(request)

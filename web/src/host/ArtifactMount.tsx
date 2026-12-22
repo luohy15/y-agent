@@ -5,7 +5,7 @@
 // nested boundary below. Either way the host never white-screens: the
 // fallback names the artifact + version and offers a one-click rollback to
 // the previous published version (mirrors ErrorBoundary.tsx's Reload button).
-import { Component, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
+import { Component, memo, useCallback, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { SWRConfig } from "swr";
 import { API, authFetch } from "../api";
 import {
@@ -222,7 +222,7 @@ interface ArtifactMountProps {
   refreshNonce?: number;
 }
 
-export default function ArtifactMount({
+function ArtifactMount({
   slug,
   artifactId,
   version,
@@ -387,3 +387,5 @@ export default function ArtifactMount({
   }
   return body;
 }
+
+export default memo(ArtifactMount);
