@@ -80,33 +80,85 @@ def is_discoverable_module(slug: str) -> bool:
     )
 
 
-class LazyModuleProxy(click.Group):
-    """Placeholder group that imports `<slug>.cli` only when resolved.
+class _LazyProxyMixin:
+    """Shared lazy-resolution behavior for command/group placeholders.
 
-    Click's `get_command` returns this lightweight stand-in during help /
-    discovery (so no module Python is imported on `y --help`). Once Click
-    actually resolves a module command it calls `make_context`, which we
-    delegate to the real group; from then on `ctx.command` is the real group
-    and its own options, callback, subcommands, and Click error handling
-    behave exactly as they do for a built-in. `shell_complete` is the one
-    other method Click invokes on the stand-in before resolution, so it too
-    is forwarded.
+    Click's `get_command` returns a lightweight stand-in during help /
+    discovery. Once Click actually resolves the command it calls
+    `make_context`, which delegates to the real command; from then on
+    `ctx.command` is the real object and its own options, callback,
+    subcommands, and Click error handling behave exactly as for an eagerly
+    imported command. `shell_complete` is the other method Click invokes on
+    the stand-in before resolution, so it too is forwarded.
     """
+
+    def _init_lazy(self, loader):
+        self._loader = loader
+        self._real = None
+
+    def _load(self):
+        if self._real is not None:
+            return self._real
+        self._real = self._loader()
+        return self._real
+
+    def make_context(
+        self,
+        info_name,
+        args,
+        parent=None,
+        **extra,
+    ):
+        return self._load().make_context(info_name, args, parent=parent, **extra)
+
+    def shell_complete(self, ctx: click.Context, incomplete: str):
+        return self._load().shell_complete(ctx, incomplete)
+
+
+class LazyCommandProxy(_LazyProxyMixin, click.Command):
+    """Placeholder for a built-in command that imports only when resolved."""
+
+    def __init__(
+        self,
+        name: str,
+        loader,
+        *,
+        help: Optional[str] = None,
+        short_help: Optional[str] = None,
+    ):
+        click.Command.__init__(self, name=name, help=help, short_help=short_help)
+        self._init_lazy(loader)
+
+
+class LazyGroupProxy(_LazyProxyMixin, click.Group):
+    """Placeholder for a built-in command group that imports only when resolved."""
+
+    def __init__(
+        self,
+        name: str,
+        loader,
+        *,
+        help: Optional[str] = None,
+        short_help: Optional[str] = None,
+    ):
+        click.Group.__init__(self, name=name, help=help, short_help=short_help)
+        self._init_lazy(loader)
+
+
+class LazyModuleProxy(LazyGroupProxy):
+    """Placeholder group that imports `<slug>.cli` only when resolved."""
 
     def __init__(self, slug: str, short_help: Optional[str] = None):
         help_text = short_help or f"Module command group for {slug!r}."
+        self.slug = slug
         super().__init__(
-            name=slug,
+            slug,
+            self._import_module_group,
             help=help_text,
             short_help=short_help,
         )
-        self.slug = slug
-        self._real: Optional[click.Group] = None
 
-    def _load(self) -> click.Group:
-        if self._real is not None:
-            return self._real
-
+    def _import_module_group(self) -> click.Group:
         cli_path = source_dir(self.slug) / "cli.py"
         if not cli_path.is_file():
             raise click.ClickException(
@@ -126,7 +178,6 @@ class LazyModuleProxy(click.Group):
                     f"module {self.slug!r} cli.py export `group` must be a "
                     f"click.Group, got {type(group).__name__}"
                 )
-            self._real = group
             return group
         except click.ClickException:
             raise
@@ -136,18 +187,6 @@ class LazyModuleProxy(click.Group):
             raise click.ClickException(
                 f"Failed to load CLI for module {self.slug!r}: {exc}"
             ) from exc
-
-    def make_context(
-        self,
-        info_name,
-        args,
-        parent=None,
-        **extra,
-    ):
-        return self._load().make_context(info_name, args, parent=parent, **extra)
-
-    def shell_complete(self, ctx: click.Context, incomplete: str):
-        return self._load().shell_complete(ctx, incomplete)
 
 
 class LazyModuleGroup(click.Group):

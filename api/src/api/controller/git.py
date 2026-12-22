@@ -13,7 +13,10 @@ def _get_user_id(request: Request) -> int:
 @router.get("/status")
 async def git_status(request: Request, vm_name: str = Query(None), work_dir: str = Query(None)):
     user_id = _get_user_id(request)
-    output = await _exec(user_id, ["git", "status", "--porcelain"], vm_name=vm_name, work_dir=work_dir)
+    output = await _exec(
+        user_id, ["git", "status", "--porcelain", "-uall"],
+        vm_name=vm_name, work_dir=work_dir,
+    )
     files = []
     for line in output.strip().splitlines():
         if not line or len(line) < 3:
@@ -28,21 +31,7 @@ async def git_status(request: Request, vm_name: str = Query(None), work_dir: str
         # Handle renames: "R  old -> new"
         if " -> " in rest:
             rest = rest.split(" -> ")[-1]
-        # Expand untracked directories into individual files
-        if status == "??" and rest.endswith("/"):
-            try:
-                dir_files = await _exec(
-                    user_id, ["find", rest, "-type", "f"],
-                    vm_name=vm_name, work_dir=work_dir
-                )
-                for f in dir_files.strip().splitlines():
-                    f = f.strip()
-                    if f:
-                        files.append({"status": status, "path": f})
-            except Exception:
-                files.append({"status": status, "path": rest})
-        else:
-            files.append({"status": status, "path": rest})
+        files.append({"status": status, "path": rest})
     return {"files": files}
 
 

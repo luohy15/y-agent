@@ -1,13 +1,13 @@
 import asyncio
 import functools
-import io
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
-import paramiko
 from loguru import logger
 
 from storage.entity.dto import VmConfig
 from agent.ec2_wake import ensure_and_touch_vm
+from agent.ssh_pool import SSHPool
 from agent.tools.errors import CommandError
 
 
@@ -33,6 +33,7 @@ from agent.tools.errors import CommandError
 _MAX_WORKERS = 8
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="ssh-exec")
+_SSH_POOL = SSHPool()
 
 
 async def _offload(func, *args, **kwargs):
@@ -78,7 +79,6 @@ async def ssh_exec(
     if wake and wake != "nowait":
         await _offload(ensure_and_touch_vm, vm_config, activity)
     user, host, port = _parse_ssh_target(vm_config.vm_name)
-    key = paramiko.Ed25519Key.from_private_key(io.StringIO(vm_config.api_token))
 
     parts = ["date +%s > /tmp/ec2-ssh-last-seen;"]
     if dir:
@@ -96,29 +96,51 @@ async def ssh_exec(
     # The same close runs when the *caller* is cancelled (the usage-limit
     # sweep cancels an attempt that outlives its per-user cap), so an
     # abandoned command frees its worker and its socket immediately instead
-    # of running on to its own socket timeouts.
-    client_holder: dict[str, paramiko.SSHClient] = {}
+    # of running on to its own socket timeouts. The connection is only closed
+    # while this call still owns it: once returned to the pool another caller
+    # may hold it, and closing their transport would abort their command.
+    state_lock = threading.Lock()
+    state = {"client": None, "discard": False}
+
+    def _close_client(client):
+        try:
+            client.close()
+        except Exception:
+            logger.warning("ssh_exec failed to close client host={}", host)
 
     def _run():
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        client_holder["client"] = client
-        # banner_timeout/auth_timeout as well as the connect timeout: a host
-        # that completes the TCP handshake and then goes quiet would otherwise
-        # hold this thread for paramiko's 15s/30s defaults on top of `timeout`.
-        client.connect(
-            host, port=port, username=user, pkey=key,
-            timeout=timeout, banner_timeout=timeout, auth_timeout=timeout,
-        )
+        client = _SSH_POOL.borrow_vm(vm_config, timeout=timeout)
+        with state_lock:
+            state["client"] = client
+            abandoned = state["discard"]
+        if abandoned:
+            _close_client(client)
+            return "", -1
 
-        stdin_ch, stdout_ch, stderr_ch = client.exec_command(shell_cmd, timeout=timeout)
-        if stdin:
-            stdin_ch.write(stdin)
-        stdin_ch.close()
+        try:
+            stdin_ch, stdout_ch, stderr_ch = client.exec_command(shell_cmd, timeout=timeout)
+            if stdin:
+                stdin_ch.write(stdin)
+            stdin_ch.close()
 
-        result = stdout_ch.read().decode("utf-8", errors="replace")
-        exit_status = stdout_ch.channel.recv_exit_status()
-        client.close()
+            result = stdout_ch.read().decode("utf-8", errors="replace")
+            exit_status = stdout_ch.channel.recv_exit_status()
+        except BaseException:
+            with state_lock:
+                state["client"] = None
+                state["discard"] = True
+            _close_client(client)
+            raise
+
+        with state_lock:
+            if state["discard"]:
+                keep = False
+            else:
+                state["client"] = None
+                _SSH_POOL.return_vm(vm_config, client)
+                keep = True
+        if not keep:
+            _close_client(client)
 
         logger.info("ssh_exec done exit_status={} stdout_len={}", exit_status, len(result))
         return result, exit_status
@@ -129,12 +151,11 @@ async def ssh_exec(
             loop.run_in_executor(_EXECUTOR, _run), timeout=timeout
         )
     except (asyncio.TimeoutError, asyncio.CancelledError) as e:
-        client = client_holder.get("client")
+        with state_lock:
+            state["discard"] = True
+            client = state["client"]
         if client is not None:
-            try:
-                client.close()
-            except Exception:
-                logger.warning("ssh_exec failed to close client host={}", host)
+            _close_client(client)
         if check and isinstance(e, asyncio.TimeoutError):
             raise CommandError(-1, f"ssh command timed out after {timeout}s: {' '.join(cmd)}") from None
         raise
