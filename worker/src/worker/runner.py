@@ -1459,9 +1459,9 @@ def build_pi_cmd(provider, session_id=None):
 
 
 def build_pi_env(bot_config, chat_id=None, trace_id=None, role=None, last_message_id=None,
-                 from_chat=None):
+                 from_chat=None, api_key=None):
     env = build_codex_env(bot_config, chat_id, trace_id, role, last_message_id,
-                          from_chat=from_chat)
+                          api_key=api_key, from_chat=from_chat)
     env["Y_PI_API_KEY"] = env.pop("OPENAI_API_KEY")
     return env
 
@@ -1496,7 +1496,8 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
     env.update(build_pi_env(bot_config, chat_id, trace_id, role, last_message_id,
-                            from_chat=from_chat))
+                            from_chat=from_chat,
+                            api_key=_entry_api_key(entry, bot_config)))
     return {
         "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
         "images": images, "input_ids": [m.id for m in selected if m.id],

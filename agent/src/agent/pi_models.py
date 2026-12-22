@@ -7,8 +7,9 @@ from storage.dto.bot import provider_base_url
 
 
 def build_pi_provider(bot, entry, model, context_window=None):
-    base_url = provider_base_url((entry or {}).get("base_url") or bot.base_url, "pi", bot.api_key)
-    if not base_url or not (bot.api_key or "").strip() or not model:
+    api_key = ((entry or {}).get("api_key") or getattr(bot, "api_key", None) or "").strip()
+    base_url = provider_base_url((entry or {}).get("base_url") or bot.base_url, "pi", api_key)
+    if not base_url or not api_key or not model:
         raise ValueError("pi requires base_url, api_key and model (no host config fallback)")
     definition = {
         "id": model, "name": model, "reasoning": False, "input": ["text", "image"],

@@ -181,10 +181,10 @@ def stored_backends_of(config) -> Optional[List[dict]]:
 
 
 # In-process provider routes (todo 4727). A route may only serve backends whose
-# protocol mount is known; default is all three agentic relay backends. A
+# protocol mount is known; default is all four agentic relay backends. A
 # nonnegative weight of 0 marks a failover-only route (todo 4893): it takes no
 # share of the deterministic draw while a positive-weight route exists.
-ROUTE_BACKENDS = ("claude_code", "codex", "dsh")
+ROUTE_BACKENDS = ("claude_code", "codex", "pi", "dsh")
 _ROUTE_KEYS = {"provider", "base_url", "model", "api_key", "weight", "backends"}
 
 
@@ -223,10 +223,10 @@ def _parse_routes(value, *, strict: bool) -> Optional[List[dict]]:
             if backends is None:
                 backends = list(ROUTE_BACKENDS)
             elif not isinstance(backends, list) or not backends:
-                raise ValueError("backends must be a nonempty list of claude_code, codex, dsh")
+                raise ValueError("backends must be a nonempty list of claude_code, codex, pi, dsh")
             elif any(not isinstance(name, str) or name not in ROUTE_BACKENDS for name in backends) or (
                     len(set(backends)) != len(backends)):
-                raise ValueError("backends must list claude_code, codex, dsh without repeats")
+                raise ValueError("backends must list claude_code, codex, pi, dsh without repeats")
             seen.add(provider)
             cleaned.append({
                 "provider": provider,
