@@ -122,6 +122,27 @@ def _pi_context_usage(message) -> Optional[Dict]:
     return result
 
 
+def sum_pi_usage(assistant_usages) -> Dict:
+    """Sum the observed assistant usage of one launch.
+
+    Each entry is the normalized counter dict from `_pi_context_usage`. A
+    counter is NULL only when no response reported it; otherwise the observed
+    values are summed and a response with unknown usage contributes nothing.
+    """
+    counters = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")
+    totals = {name: None for name in counters}
+    for usage in assistant_usages or ():
+        if not isinstance(usage, dict):
+            continue
+        for name in counters:
+            value = usage.get(name)
+            if type(value) is not int or value < 0:
+                continue
+            totals[name] = value if totals[name] is None else totals[name] + value
+    totals["usage_state"] = "observed" if any(value is not None for value in totals.values()) else "missing"
+    return totals
+
+
 class PiStreamConverter:
     """Stateful JSONL event converter that maps pi json-mode events to y-agent messages."""
 
@@ -130,6 +151,7 @@ class PiStreamConverter:
         self.session_id: Optional[str] = None
         self.model: Optional[str] = None
         self.context_usage: Optional[Dict] = None
+        self.assistant_usages: List[Dict] = []
         self.has_usable_output = False
         self.terminal = False
         self.settled = False
@@ -163,6 +185,8 @@ class PiStreamConverter:
             observed_usage = _pi_context_usage(message)
             if observed_usage is not None:
                 self.context_usage = observed_usage
+                if observed_usage.get("usage_state") == "observed":
+                    self.assistant_usages.append(dict(observed_usage))
             content = _assistant_text(message.get("content"))
             if content:
                 msg = Message.from_dict({
@@ -256,26 +280,37 @@ class PiStreamConverter:
 def _pi_pending_state(converter: "PiStreamConverter", data=None) -> dict:
     """Tentative end state persisted across a Lambda handoff.
 
-    Any carried `context_usage` rides along, so a settled-but-paused view keeps
-    the turn's final-request usage on the next invocation.
+    The carried `context_usage`, `model` and observed `assistant_usages` ride
+    along, so a paused view keeps the whole turn's usage on the next
+    invocation.
     """
     payload = dict(data) if isinstance(data, dict) else {
         "type": "pi_pending", "end_candidate": converter.end_candidate,
         "error": converter.error,
     }
     payload.setdefault("context_usage", converter.context_usage)
+    payload.setdefault("model", converter.model)
+    payload.setdefault("assistant_usages", [dict(usage) for usage in converter.assistant_usages])
     return payload
 
 
 def _restore_pi_pending(converter: "PiStreamConverter", result_data) -> bool:
-    """Restore such a state, including the carried usage. True when it was one."""
-    if not result_data or result_data.get("type") != "pi_pending":
+    """Restore the carried usage fields; True when it was a `pi_pending` state."""
+    if not result_data or not isinstance(result_data, dict):
         return False
-    converter.end_candidate = result_data.get("end_candidate")
-    converter.error = result_data.get("error")
     carried = result_data.get("context_usage")
     if isinstance(carried, dict):
         converter.context_usage = carried
+    carried_model = result_data.get("model")
+    if isinstance(carried_model, str) and carried_model:
+        converter.model = carried_model
+    carried_usages = result_data.get("assistant_usages")
+    if isinstance(carried_usages, list):
+        converter.assistant_usages = [usage for usage in carried_usages if isinstance(usage, dict)]
+    if result_data.get("type") != "pi_pending":
+        return False
+    converter.end_candidate = result_data.get("end_candidate")
+    converter.error = result_data.get("error")
     return True
 
 
@@ -419,16 +454,12 @@ async def tail_pi_output(
     converter.session_id = session_id
     ledger = input_ledger if input_ledger is not None else InputLedger(chat_id)
     result_data = pending_result if isinstance(pending_result, dict) else None
-    if isinstance(result_data, dict):
-        carried_usage = result_data.get("context_usage")
-        if isinstance(carried_usage, dict):
-            converter.context_usage = carried_usage
-    if result_data and result_data.get("type") == "agent_settled":
+    if _restore_pi_pending(converter, result_data):
+        result_data = None
+    if isinstance(result_data, dict) and result_data.get("type") == "agent_settled":
         converter.terminal = True
         converter.error = result_data.get("result") if result_data.get("is_error") else None
         _complete_open_groups(ledger, launch_input_uuid)
-    if _restore_pi_pending(converter, result_data):
-        result_data = None
     current_offset = offset
     stream_error = None
     poll = None
@@ -455,6 +486,8 @@ async def tail_pi_output(
             "lifecycle_observed": ledger.lifecycle_observed,
             "has_usable_output": converter.has_usable_output,
             "context_usage": converter.context_usage,
+            "usage": sum_pi_usage(converter.assistant_usages),
+            "model": converter.model,
             "pending_result": None if is_done else _pi_pending_state(converter, data),
         }
 

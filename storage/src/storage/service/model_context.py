@@ -33,9 +33,35 @@ def _lookup(model, getter):
     return found
 
 
-def get_context_window(model) -> Optional[int]:
-    """Window for a resolved model, or None when it has no row."""
-    return _lookup(model, window_repo.get_by_model)
+def get_context_window(model, user_id: Optional[int] = None, at=None) -> Optional[int]:
+    """Window for a resolved model, or None when it has no row.
+
+    An exact row (or its preset-stripped id) wins. With an owner `user_id`, a
+    missing row is resolved through the owner's model aliases and compared
+    with stored rows by canonical identity (routing suffix, preset and vendor
+    prefix stripped), so a routed alias such as `deepseek-v4.1-flash` finds the
+    row of its resolved model. No row, or conflicting rows, returns None.
+    """
+    if user_id is None:
+        return _lookup(model, window_repo.get_by_model)
+    name = normalize_model_name(model)
+    if name is None:
+        return None
+    stored = window_repo.list_windows()
+    found = _lookup(name, stored.get)
+    if found is not None:
+        return found
+    from storage.service import model_pricing
+
+    aliases = model_pricing.load_overrides(user_id)["aliases"]
+    canonical = model_pricing.canonical_usage_model(
+        name, provider_aliases=aliases, at=at)
+    matches = {
+        window for stored_model, window in stored.items()
+        if model_pricing.canonical_usage_model(
+            stored_model, provider_aliases=aliases, at=at) == canonical
+    }
+    return matches.pop() if len(matches) == 1 else None
 
 
 def get_image_capable(model) -> bool:

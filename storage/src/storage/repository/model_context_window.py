@@ -61,6 +61,17 @@ def get_by_model(model: str) -> Optional[int]:
         )
 
 
+def list_windows() -> dict[str, int]:
+    """Every stored model id mapped to its context window."""
+    with get_db() as session:
+        return {
+            model: window
+            for model, window in session.query(
+                ModelContextWindowEntity.model, ModelContextWindowEntity.context_window,
+            )
+        }
+
+
 def get_modalities(model: str) -> Optional[str]:
     """Return the declared input modalities for an exact model id, if any."""
     with get_db() as session:

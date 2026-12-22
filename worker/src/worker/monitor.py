@@ -539,6 +539,9 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                     _record_dsh_turn_usage(user_id, fresh, dsh_turn)
                     if dsh_turn:
                         _rollup_dsh_usage(user_id, chat_id)
+                elif backend_type == "pi":
+                    pi_turn = _prepare_pi_turn_usage(user_id, chat_id, result, proc, terminal_at)
+                    _record_pi_turn_usage(user_id, fresh, pi_turn)
                 await deliver_death(chat_id, proc, "error", (result.get("result_data") or {}).get("result"))
             _cleanup_attempt_artifacts(client, chat_id, terminal_at)
             return
@@ -557,6 +560,9 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
             dsh_turn = None
             if backend_type == "dsh":
                 dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc, client)
+            pi_turn = None
+            if backend_type == "pi":
+                pi_turn = _prepare_pi_turn_usage(user_id, chat_id, result, proc, terminal_at)
 
             def _apply_metadata(chat):
                 try:
@@ -603,6 +609,8 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 _record_dsh_turn_usage(user_id, fresh, dsh_turn)
                 if dsh_turn:
                     _rollup_dsh_usage(user_id, chat_id)
+            elif backend_type == "pi":
+                _record_pi_turn_usage(user_id, fresh, pi_turn)
 
             # The SQL receipt keeps this reservation and input subset durable.
             # Queue delivery may be retried; run claiming admits one backend.
@@ -1078,6 +1086,105 @@ def _rollup_dsh_usage(user_id: int, chat_id: str) -> None:
         logger.warning("dsh usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
+def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
+                           terminal_at=None):
+    """Observed turn usage, model and span for one pi launch.
+
+    Every launch that produced output and at least one observed assistant
+    response is one observed Request, whatever its terminal status. pi reports
+    no cumulative anchor, so `cumulative` stays NULL. A missing identity, an
+    output-less launch or a launch with no observed counter returns None so no
+    empty usage row is written.
+
+    `duration_ms` is the launch's wall-clock span from start to closeout, only
+    carried when this turn observed positive `output_tokens` (same throughput
+    rule as agy). A Lambda handoff carries the pre-handoff observations in
+    `pending_result`; they are read back when the finishing result has none.
+    """
+    if not (result.get("has_usable_output") or proc.get("has_usable_output")):
+        return None
+    try:
+        from datetime import datetime, timezone
+        from agent.pi_cli import sum_pi_usage
+        from storage.service import bot_config, chat_request_usage
+
+        pending = _load_json_field(proc, "pending_result")
+        pending = pending if isinstance(pending, dict) else {}
+        session_id = result.get("session_id") or proc.get("session_id")
+        started_at = proc.get("started_at")
+        if not isinstance(session_id, str) or not session_id or not isinstance(started_at, (int, float)):
+            logger.warning("pi usage missing identity: chat_id={}", chat_id)
+            return None
+        runtime_model = result.get("model")
+        if not (isinstance(runtime_model, str) and runtime_model.strip()):
+            runtime_model = proc.get("model") or pending.get("model")
+        if isinstance(runtime_model, str) and runtime_model.strip():
+            model = runtime_model.strip()
+        else:
+            config = bot_config.get_config(user_id, proc.get("bot_name"))
+            raw_model = getattr(config, "model", None) if config else None
+            model = raw_model.strip('"').strip() if isinstance(raw_model, str) else ""
+        if not model:
+            logger.warning("pi usage missing identity: chat_id={}", chat_id)
+            return None
+        usage = result.get("usage")
+        if not isinstance(usage, dict) or usage.get("usage_state") != "observed":
+            usages = pending.get("assistant_usages")
+            usage = sum_pi_usage(usages if isinstance(usages, list) else [])
+        if usage.get("usage_state") != "observed":
+            return None
+        delta = {name: usage.get(name) for name in chat_request_usage.COUNTERS}
+        if not any(value is not None for value in delta.values()):
+            return None
+        elapsed_ms = None
+        if isinstance(terminal_at, (int, float)) and not isinstance(terminal_at, bool):
+            candidate_ms = int((terminal_at - started_at) * 1000)
+            if candidate_ms > 0:
+                elapsed_ms = candidate_ms
+        output_tokens = delta.get("output_tokens")
+        timed_output = (
+            isinstance(output_tokens, int) and not isinstance(output_tokens, bool)
+            and output_tokens > 0
+        )
+        return {
+            "delta": delta,
+            "usage_state": "observed",
+            "duration_ms": elapsed_ms if timed_output else None,
+            "session_id": session_id,
+            "model": model,
+            "requested_at": datetime.fromtimestamp(started_at, timezone.utc).isoformat(),
+            "request_id": f"pi-{chat_id}-{started_at}",
+        }
+    except Exception as exc:
+        logger.warning("pi usage prepare failed: chat_id={} error={}", chat_id, type(exc).__name__)
+        return None
+
+
+def _record_pi_turn_usage(user_id: int, chat, pi_turn):
+    """Write the prepared pi turn row and its request-ledger row."""
+    if not pi_turn:
+        return
+    try:
+        from storage.service import chat_request_usage
+
+        outcome = chat_request_usage.record_backend_turn(
+            user_id=user_id,
+            chat_id=chat.id,
+            session_id=pi_turn["session_id"],
+            model=pi_turn["model"],
+            requested_at=pi_turn["requested_at"],
+            request_id=pi_turn["request_id"],
+            usage={**pi_turn["delta"], "usage_state": pi_turn["usage_state"]},
+            backend="pi",
+            ledger=True,
+            duration_ms=pi_turn.get("duration_ms"),
+        )
+        if any(outcome["conflicts"].values()):
+            logger.warning("pi usage identity conflict: chat_id={}", chat.id)
+    except Exception as exc:
+        logger.warning("pi usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
+
+
 async def _trigger_context_ingest(node, backend_type: str, session_id):
     """Launch a scoped ingest after closeout; the hourly scan remains the backstop.
 
@@ -1251,7 +1358,7 @@ def _apply_completion_metadata(fresh, result: dict, result_data: dict, proc: dic
         session_id = result.get("session_id") or proc.get("session_id")
         if session_id and cwd_matches:
             fresh.external_id = session_id
-        _apply_pi_context_usage(fresh, result)
+        _apply_pi_context_usage(fresh, result, proc)
         return
 
     if proc.get("backend_type") == "agy":
@@ -1635,23 +1742,25 @@ def _dsh_missing_session(error_text) -> bool:
     return bool(isinstance(error_text, str) and _DSH_MISSING_SESSION_RE.search(error_text))
 
 
-def _dsh_context_window(model, chat_id: str):
-    """Badge denominator for a dsh turn from the model context-window row.
+def _context_window_from_catalog(model, chat_id: str, user_id=None, at=None):
+    """Badge denominator for a dsh or pi turn from the model context-window row.
 
-    dsh exposes no window of its own, so the only source is the table row for
-    the model this turn resolved. A non-string or empty model resolves to
-    `None` (the table's own contract), which leaves any stored window alone.
-    Only the query itself is contained: an import or contract failure would
-    otherwise silently degrade every dsh chat back to "no badge", so it
-    surfaces to the closeout instead of being logged as a no-row.
+    Neither backend exposes a window of its own, so the only source is the
+    table row for the model this turn resolved. The owner's model aliases are
+    applied when `user_id` is known, so a routed alias resolves to the row of
+    its canonical model. A non-string or empty model resolves to `None` (the
+    table's own contract), which leaves any stored window alone. Only the query
+    itself is contained: an import or contract failure would otherwise
+    silently degrade every turn back to "no badge", so it surfaces to the
+    closeout instead of being logged as a no-row.
     """
     from storage.service import model_context
 
     try:
-        window = model_context.get_context_window(model)
+        window = model_context.get_context_window(model, user_id=user_id, at=at)
     except (OperationalError, DBAPIError) as exc:
         logger.exception(
-            "dsh context window query failed: chat_id={} model={} error={}",
+            "context window query failed: chat_id={} model={} error={}",
             chat_id, model, type(exc).__name__,
         )
         return None
@@ -1715,7 +1824,10 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
             )
     # Outside the turn gate: an errored or timed-out dsh turn without a usage
     # view still carries its launch model, and the window is idempotent.
-    window = _dsh_context_window(_resolved_dsh_model(dsh_turn, proc), chat_id)
+    window = _context_window_from_catalog(
+        _resolved_dsh_model(dsh_turn, proc), chat_id,
+        proc.get("user_id"), dsh_turn.get("requested_at") if isinstance(dsh_turn, dict) else None,
+    )
     if window:
         fresh.context_window = window
     if dsh_turn:
@@ -1773,16 +1885,33 @@ def _apply_dsh_completion(fresh, result: dict, result_data: dict, proc: dict, ch
         ))
 
 
-def _apply_pi_context_usage(fresh, result: dict):
-    """Persist pi's final-request occupancy from this turn's last response.
+def _apply_pi_context_usage(fresh, result: dict, proc: dict):
+    """Persist pi's final-request occupancy and badge denominator.
 
-    Only a completed turn with observed usage replaces the stored observation;
-    a failed or unobserved turn leaves the previous one in place. Pi persists
-    no context window, so this feeds the resume gate, not a badge.
+    Only a completed turn with observed usage replaces the stored counters and
+    provenance; a failed or unobserved turn leaves them in place. Pi persists
+    no context window, so the badge denominator comes from the
+    `model_context_window` table, resolved through the owner's model aliases
+    for the model this turn ran. The window depends on the launch's model
+    only, so a completed turn without observed usage still fills it.
     """
     if result.get("status") != "completed":
         return
+    model = result.get("model")
+    if not (isinstance(model, str) and model.strip()):
+        model = proc.get("model")
+    model = model.strip() if isinstance(model, str) else ""
     usage = result.get("context_usage")
+    observed_at = usage.get("observed_at") if isinstance(usage, dict) else None
+    at = observed_at if isinstance(observed_at, str) and observed_at else None
+    if at is None:
+        started_at = proc.get("started_at")
+        if isinstance(started_at, (int, float)) and not isinstance(started_at, bool):
+            from datetime import datetime, timezone
+            at = datetime.fromtimestamp(started_at, timezone.utc).isoformat()
+    window = _context_window_from_catalog(model, fresh.id, proc.get("user_id"), at)
+    if window:
+        fresh.context_window = window
     if not isinstance(usage, dict) or usage.get("usage_state") != "observed":
         return
     fresh.input_tokens = usage.get("input_tokens")
@@ -1790,7 +1919,6 @@ def _apply_pi_context_usage(fresh, result: dict):
     fresh.cache_read_input_tokens = usage.get("cache_read_tokens")
     fresh.cache_creation_input_tokens = usage.get("cache_creation_tokens")
     fresh.context_usage_source = "pi_request"
-    observed_at = usage.get("observed_at")
     fresh.context_usage_requested_at = (
         observed_at if isinstance(observed_at, str) and observed_at else None
     )
@@ -1987,6 +2115,9 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
             _record_dsh_turn_usage(user_id, fresh, dsh_turn)
             if dsh_turn:
                 _rollup_dsh_usage(user_id, chat_id)
+        elif proc.get("backend_type") == "pi":
+            pi_turn = _prepare_pi_turn_usage(user_id, chat_id, result or {}, proc, terminal_at)
+            _record_pi_turn_usage(user_id, fresh, pi_turn)
         await deliver_death(chat_id, proc, "timeout", timeout_text)
 
     logger.info("hard timeout: completed handling for chat_id={}", chat_id)

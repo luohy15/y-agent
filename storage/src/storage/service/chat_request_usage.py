@@ -435,7 +435,7 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     The worker supplies the owned chat and normalized counters. Uploads keep
     their separate Claude-only attribution checks. `cumulative`, when given, is
     this turn's thread total and is stored beside the delta counters. `backend`
-    names the agent backend (`codex` / `agy` / `dsh`) for the non-Claude usage
+    names the agent backend (`codex` / `agy` / `dsh` / `pi`) for the non-Claude usage
     source. `ledger=False` suppresses the turn-level request-ledger row when the
     caller writes its own per-step rows (dsh), so one turn is never counted
     twice. `duration_ms`, when given, is the turn's wall-clock span and is
@@ -468,8 +468,8 @@ def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
     if cumulative is not None:
         row.update({f"cumulative_{name}": cumulative.get(name) for name in COUNTERS})
     outcome = repo.upsert_rows(user_id, [row])
-    # Write-through the durable request ledger (todo 4570). Only codex / agy
-    # use the turn-level row; dsh passes ledger=False and writes one row per
+    # Write-through the durable request ledger (todo 4570). Only codex / agy /
+    # pi use the turn-level row; dsh passes ledger=False and writes one row per
     # step instead. A ledger failure is logged inside the service and never
     # fails the turn.
     if ledger:

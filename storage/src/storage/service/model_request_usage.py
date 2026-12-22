@@ -2,7 +2,7 @@
 
 Every measured request lands here once, write-through from the point that
 already measures it: transcript uploads, worker result turns (codex / agy /
-dsh) and inline local HTTP backends. Rows are append-only; a repeated `(source,
+dsh / pi) and inline local HTTP backends. Rows are append-only; a repeated `(source,
 request_id)` is dropped, never merged. Cost is `estimated` from the public
 OpenRouter catalog when the model resolves, else `unknown`; agy is always
 `unknown` because a subscription has no per-token price.
@@ -252,7 +252,7 @@ def record_transcript_rows(user_id: int, kept: list[dict],
 def record_turn(user_id: int, chat_id: str, backend: str, model: str,
                 requested_at, request_id: str, counters: dict,
                 duration_ms: int | None = None) -> int:
-    """Ledger row for a worker result turn (codex or agy).
+    """Ledger row for a worker result turn (codex / agy / pi).
 
     `duration_ms` is the turn-level wall-clock span when the worker can derive
     one; a missing or negative value records NULL.
