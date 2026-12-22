@@ -163,6 +163,11 @@ class Chat:
     messages: List[Message]
     external_id: Optional[str] = None
     backend: Optional[str] = None  # "llm" or "claude_code"
+    # Version pin for a backend that supports versioned installs (dsh only),
+    # set when the chat is created; NULL keeps the node's default binary.
+    backend_version: Optional[str] = None
+    # The version the worker probed on the node when the pinned launch started.
+    backend_version_launched: Optional[str] = None
     bot_name: Optional[str] = None
     tier: Optional[str] = None  # resolved tier at dispatch time (tier0/tier1/tier2/tier3)
     content_hash: Optional[str] = None
@@ -233,6 +238,8 @@ class Chat:
             ),
             external_id=data.get('external_id'),
             backend=data.get('backend'),
+            backend_version=data.get('backend_version'),
+            backend_version_launched=data.get('backend_version_launched'),
             bot_name=data.get('bot_name'),
             tier=data.get('tier'),
             content_hash=data.get('content_hash'),
@@ -285,6 +292,10 @@ class Chat:
             result['external_id'] = self.external_id
         if self.backend is not None:
             result['backend'] = self.backend
+        if self.backend_version is not None:
+            result['backend_version'] = self.backend_version
+        if self.backend_version_launched is not None:
+            result['backend_version_launched'] = self.backend_version_launched
         if self.bot_name is not None:
             result['bot_name'] = self.bot_name
         if self.tier is not None:

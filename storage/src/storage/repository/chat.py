@@ -216,6 +216,9 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
         chat.trace_id = entity.trace_id
     if entity.backend is not None:
         chat.backend = entity.backend
+    # Unconditional: NULL means unpinned, and must beat a stale blob copy.
+    chat.backend_version = entity.backend_version
+    chat.backend_version_launched = entity.backend_version_launched
     if entity.bot_name is not None:
         chat.bot_name = entity.bot_name
     if entity.tier is not None:
@@ -506,6 +509,8 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
         title=title,
         external_id=chat.external_id,
         backend=chat.backend,
+        backend_version=chat.backend_version,
+        backend_version_launched=chat.backend_version_launched,
         bot_name=chat.bot_name,
         tier=chat.tier,
         origin_chat_id=chat.origin_chat_id,
@@ -683,6 +688,10 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
             entity.origin_chat_id = chat.origin_chat_id
             entity.external_id = chat.external_id
             entity.backend = _resolve_immutable_field(entity, chat, "backend")
+            entity.backend_version = _resolve_immutable_field(entity, chat, "backend_version")
+            entity.backend_version_launched = _resolve_immutable_field(
+                entity, chat, "backend_version_launched",
+            )
             entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
             entity.tier = _resolve_routing_field(entity, chat, "tier")
             entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
@@ -702,6 +711,8 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 title=title,
                 external_id=chat.external_id,
                 backend=chat.backend,
+                backend_version=chat.backend_version,
+                backend_version_launched=chat.backend_version_launched,
                 bot_name=chat.bot_name,
                 tier=chat.tier,
                 origin_chat_id=chat.origin_chat_id,
@@ -956,6 +967,10 @@ def _write_chat_to_row(entity: ChatEntity, chat: Chat) -> None:
     entity.origin_chat_id = chat.origin_chat_id
     entity.external_id = chat.external_id
     entity.backend = _resolve_immutable_field(entity, chat, "backend")
+    entity.backend_version = _resolve_immutable_field(entity, chat, "backend_version")
+    entity.backend_version_launched = _resolve_immutable_field(
+        entity, chat, "backend_version_launched",
+    )
     entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
     entity.tier = _resolve_routing_field(entity, chat, "tier")
     entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
@@ -1213,6 +1228,8 @@ def find_phase_worker_row(
                     ChatEntity.external_id,
                     ChatEntity.trace_id,
                     ChatEntity.backend,
+                    ChatEntity.backend_version,
+                    ChatEntity.backend_version_launched,
                     ChatEntity.bot_name,
                     ChatEntity.tier,
                     ChatEntity.skill,
@@ -1253,6 +1270,8 @@ def find_phase_worker_row(
                 external_id=metadata.external_id,
                 trace_id=metadata.trace_id,
                 backend=metadata.backend,
+                backend_version=metadata.backend_version,
+                backend_version_launched=metadata.backend_version_launched,
                 bot_name=metadata.bot_name,
                 tier=metadata.tier,
                 skill=metadata.skill,

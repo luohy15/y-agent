@@ -11,6 +11,10 @@ class ChatEntity(Base, BaseEntity):
     title = Column(String, nullable=True)
     external_id = Column(String, nullable=True, index=True)
     backend = Column(String, nullable=True)
+    # Version pin (`dsh` only) and the version probed on the node at launch
+    # (todo 4974); NULL on unpinned chats.
+    backend_version = Column(String, nullable=True)
+    backend_version_launched = Column(String, nullable=True)
     bot_name = Column(String, nullable=True)
     tier = Column(String, nullable=True, index=True)
     origin_chat_id = Column(String, nullable=True, index=True)

@@ -90,6 +90,7 @@ class CreateChatRequest(BaseModel):
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
     backend: Optional[str] = None
+    backend_version: Optional[str] = None
     provider_route: Optional[str] = None
     chat_id: Optional[str] = None
     vm_name: Optional[str] = None
@@ -113,6 +114,7 @@ class SendMessageRequest(BaseModel):
     bot_name: Optional[str] = None
     bot_tier: Optional[str] = None
     backend: Optional[str] = None
+    backend_version: Optional[str] = None
     provider_route: Optional[str] = None
     # vm_name / post_hooks are honored on the non-dispatch arm only (matching
     # the pre-unification /message route); the dispatch arm silently ignores
@@ -404,6 +406,41 @@ def _reject_provider_on_existing(provider_route: Optional[str]) -> None:
         )
 
 
+def _reject_backend_version_on_existing(backend_version: Optional[str]) -> None:
+    """A send that names a backend version is creating a pin, never changing one."""
+    if backend_version is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="backend_version is only allowed when creating a new chat; this chat keeps its recorded backend version",
+        )
+
+
+def _admit_backend_version_pin(backend_version: Optional[str], *,
+                               backend: Optional[str], new_chat: bool) -> Optional[str]:
+    """Validate a creation-time backend version pin (todo 4974).
+
+    Only dsh supports versioned installs, and the version is a pin on a new
+    chat only: an existing chat keeps its recorded version.
+    """
+    if backend_version is None:
+        return None
+    if not new_chat:
+        raise HTTPException(
+            status_code=400,
+            detail="backend_version is only allowed when creating a new chat (--new); this chat keeps its recorded backend version",
+        )
+    if backend != "dsh":
+        raise HTTPException(
+            status_code=400,
+            detail="backend_version requires an explicit dsh backend (--backend dsh)",
+        )
+    from agent.dsh import validate_dsh_version
+    try:
+        return validate_dsh_version(backend_version)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 def _creation_auth_mode(user_id: int, execution_target: Optional[str]) -> str:
     from agent.chat_target import layout
     return layout(user_id, execution_target).auth_mode or "relay"
@@ -614,6 +651,9 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
         user_id, bot_name=req.bot_name, bot_tier=req.bot_tier, requested=req.backend,
         execution_target=req.execution_target,
     )
+    pinned_backend_version = _admit_backend_version_pin(
+        req.backend_version, backend=req.backend, new_chat=True,
+    )
     pinned_provider = _admit_provider_pin(
         user_id, req.provider_route, bot_name=req.bot_name, bot_tier=req.bot_tier,
         backend=pinned_backend or req.backend, execution_target=req.execution_target,
@@ -640,6 +680,8 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     chat.running = True
     if pinned_backend:
         chat.backend = pinned_backend
+    if pinned_backend_version:
+        chat.backend_version = pinned_backend_version
     if pinned_provider:
         chat.provider_route = pinned_provider
     stored_target = stored_execution_target(admitted)
@@ -715,7 +757,7 @@ def _is_dispatch_shaped(req: SendMessageRequest) -> bool:
     """
     return bool(
         req.trace_id or req.from_role or req.from_chat_id or req.role or req.identity or req.topic
-        or req.from_topic or req.skill or req.force_new
+        or req.from_topic or req.skill or req.force_new or req.backend_version
     )
 
 
@@ -774,6 +816,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=404, detail="chat not found")
         _reject_backend_on_existing(req.backend)
         _reject_provider_on_existing(req.provider_route)
+        _reject_backend_version_on_existing(req.backend_version)
         _admit_chat_backend(user_id, chat, req.bot_name, req.bot_tier)
 
         # Resolve work_dir: use existing chat.work_dir if not provided, validate if provided
@@ -809,6 +852,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         except EffortOnRunningChat as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return SendMessageResponse(chat_id=chat.id, trace_id=chat.trace_id)
+
+    pinned_backend_version = _admit_backend_version_pin(
+        req.backend_version, backend=req.backend, new_chat=bool(req.force_new),
+    )
 
     # Manager identity without --new is a one-way handoff to a module Manager
     # (todo 4959): ensure/reuse that identity's active session and deliver the
@@ -892,6 +939,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     if existing_chat is not None:
         _reject_backend_on_existing(req.backend)
         _reject_provider_on_existing(req.provider_route)
+        _reject_backend_version_on_existing(req.backend_version)
     _admit_launch_effort(
         user_id, reasoning_effort, chat=existing_chat, bot_name=req.bot_name, bot_tier=req.bot_tier,
         backend=None if existing_chat else req.backend,
@@ -917,6 +965,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     async def deliver_existing(target):
         _reject_backend_on_existing(req.backend)
         _reject_provider_on_existing(req.provider_route)
+        _reject_backend_version_on_existing(req.backend_version)
         _admit_chat_backend(user_id, target, req.bot_name, req.bot_tier)
         if req.launch_env is not None:
             raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
@@ -1026,6 +1075,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             execution_target=stored_execution_target(admitted),
             launch_env=req.launch_env,
             backend=pinned_backend,
+            backend_version=pinned_backend_version,
             provider_route=pinned_provider,
             running=True,
         )
@@ -1334,6 +1384,10 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         result["trace_id"] = chat.trace_id
     if chat.backend:
         result["backend"] = chat.backend
+    if chat.backend_version:
+        result["backend_version"] = chat.backend_version
+    if chat.backend_version_launched:
+        result["backend_version_launched"] = chat.backend_version_launched
     if chat.bot_name:
         result["bot_name"] = chat.bot_name
     provider_route = _current_provider_route(user_id, chat)

@@ -274,6 +274,7 @@ def _fire_and_forget(
     bot_tier: Optional[str],
     backend: Optional[str],
     reasoning_effort: Optional[str],
+    backend_version: Optional[str] = None,
     provider_route: Optional[str] = None,
     identity: Optional[str] = None,
     wait: bool = False,
@@ -334,6 +335,8 @@ def _fire_and_forget(
         payload["bot_tier"] = bot_tier
     if backend:
         payload["backend"] = backend
+    if backend_version:
+        payload["backend_version"] = backend_version
     if provider_route:
         payload["provider_route"] = provider_route
     if reasoning_effort:
@@ -499,6 +502,7 @@ def _interactive(
 @click.option('--latest', '-l', is_flag=True, help='[interactive] Continue from the latest chat via the active chat module list route. This can fail when the module is unavailable; use -c for an explicit chat or -m for dispatch.')
 @click.option('--bot', '-b', default=None, help="Bot name to use (e.g. sonnet, opus, px). On an existing chat it switches that chat to the new bot, which must still have a connection for the chat's recorded backend; the switch applies on the chat's next run (a message sent into a running chat steers it and keeps the current bot).")
 @click.option('--backend', type=click.Choice(['claude_code', 'codex', 'pi', 'agy', 'dsh']), default=None, help='Backend to pin on a new chat. Requires --new. Later turns keep the recorded backend and reject this flag.')
+@click.option('--backend-version', default=None, help='Backend version to pin on a new chat (dsh only). Requires --new and an explicit --backend dsh; later turns keep the recorded version.')
 @click.option('--provider', default=None, help="Provider route to pin on a new chat (a provider name from the bot's routes). Requires --new and an explicit --bot, and the route must serve the chat's backend. Later turns keep the pin.")
 @click.option('--tier', type=click.Choice(['tier0', 'tier1', 'tier2', 'tier3']), default=None, help='Bot tier for tier-based selection (no filter or empty match defaults to tier2)')
 @click.option('--reasoning-effort', '--effort', type=click.Choice(['low', 'medium', 'high', 'xhigh', 'max'], case_sensitive=False), default=None, help='Per-dispatch reasoning effort override')
@@ -531,6 +535,7 @@ def chat_group(
     tier: Optional[str],
     backend: Optional[str],
     provider: Optional[str],
+    backend_version: Optional[str],
     reasoning_effort: Optional[str],
     prompt: Optional[str],
 ):
@@ -604,7 +609,7 @@ def chat_group(
             '--new': force_new, '--role': role, '--identity': identity, '--skill': skill, '--wait': wait,
             '--image': images, '-i': interactive, '--work-dir': work_dir, '--on': execution_target,
             '--bot': bot, '--tier': tier, '--effort': reasoning_effort, '--backend': backend,
-            '--provider': provider,
+            '--backend-version': backend_version, '--provider': provider,
         }
         conflicts = [flag for flag, value in incompatible.items() if value]
         if conflicts:
@@ -625,6 +630,10 @@ def chat_group(
 
     if backend and (not (force_new or fresh) or chat_id or interactive or at):
         raise click.UsageError("--backend is only allowed with --new, and not with --chat-id, --at, or -i")
+    if backend_version and (not (force_new or fresh) or chat_id or interactive or at):
+        raise click.UsageError("--backend-version is only allowed with --new, and not with --chat-id, --at, or -i")
+    if backend_version and backend != 'dsh':
+        raise click.UsageError("--backend-version requires --backend dsh")
     if provider and (not (force_new or fresh) or chat_id or interactive or at):
         raise click.UsageError("--provider is only allowed with --new, and not with --chat-id, --at, or -i")
     if provider and not bot:
@@ -653,6 +662,7 @@ def chat_group(
             bot=bot,
             bot_tier=tier,
             backend=backend,
+            backend_version=backend_version,
             reasoning_effort=reasoning_effort,
             provider_route=provider,
             wait=wait,

@@ -1842,7 +1842,13 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
     session_id = dsh_resume_session(chat.backend, chat.external_id, chat.work_dir == cwd)
     model = _entry_model(entry, bot_config)
-    cmd = build_dsh_argv(patch_path=patch_path(chat_id), session_id=session_id)
+    backend_version = getattr(chat, "backend_version", None)
+    backend_binary = None
+    if backend_version:
+        from agent.dsh import dsh_version_binary
+        backend_binary = dsh_version_binary(backend_version)
+    cmd = build_dsh_argv(patch_path=patch_path(chat_id), session_id=session_id,
+                         binary=backend_binary)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
     dsh_api_key = _entry_api_key(entry, bot_config)
@@ -1903,6 +1909,7 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "patch_overrides": overrides,
         "patch_context_window": dev_context_window,
         "patch_started_at": patch_started_at,
+        "backend_version": backend_version,
         "messages": messages,
     }
 
@@ -2144,7 +2151,16 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             context_window=params.get("patch_context_window"),
             started_at=params.get("patch_started_at"),
             kernel_version_root=_agents_root(),
+            backend_version=params.get("backend_version"),
         )
+        if params.get("backend_version"):
+            from storage.repository import chat as chat_repo
+            launched_version = params["backend_version"]
+            chat_repo.mutate_chat_locked(
+                chat_id,
+                lambda current: setattr(current, "backend_version_launched", launched_version),
+                user_id=user_id,
+            )
     else:
         from agent.claude_code import start_detached_ssh
         from agent.mcp import launch as mcp_launch

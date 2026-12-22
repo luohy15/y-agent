@@ -24,6 +24,8 @@ relaunches the same session with `--session-id`.
 
 import asyncio
 import json
+import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -40,6 +42,7 @@ from agent import dsh_bearer, dsh_openrouter, dsh_overrides, dsh_prompt, dsh_rep
 from agent.claude_code import (
     parse_stream_line,
     _shell_quote,
+    _ssh_exec,
     _no_result_error_message,
     _tmux_session_alive,
     _kill_session_marking_self_killed,
@@ -67,6 +70,50 @@ TRUNCATION_SUFFIX = "[dsh output truncated: 8 KiB json cap]"
 PATCH_SUFFIX = ".dsh-patch.yml"
 STDIN_SUFFIX = ".stdin"
 MAX_COUNTER = 2_147_483_647
+
+# Versioned dsh installs on the execution node (todo 4974). A pinned chat
+# resolves its binary here and never falls back to PATH.
+DSH_VERSIONS_DIR_DEFAULT = "/Users/roy/luohy15/agent/dsh-versions"
+_DSH_VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]*$")
+
+
+def dsh_versions_dir(env: Optional[Dict[str, str]] = None) -> str:
+    """The node's dsh version store root (env override, else the default)."""
+    source = os.environ if env is None else env
+    value = (source.get("DSH_VERSIONS_DIR") or "").strip()
+    return value or DSH_VERSIONS_DIR_DEFAULT
+
+
+def validate_dsh_version(version) -> str:
+    """Validate one dsh version token; it names a directory and an argv[0]."""
+    if not isinstance(version, str) or not version:
+        raise ValueError("dsh version must be a nonempty string")
+    if ".." in version or not _DSH_VERSION_RE.fullmatch(version):
+        raise ValueError(f"invalid dsh version: {version!r}")
+    return version
+
+
+def dsh_version_binary(version: str, versions_dir: Optional[str] = None) -> str:
+    """Absolute path of one pinned dsh version's binary on the node."""
+    validate_dsh_version(version)
+    root = versions_dir or dsh_versions_dir()
+    return os.path.join(root, version, "node_modules", ".bin", "dsh")
+
+
+def probe_dsh_version(client, binary: str, expected: str) -> str:
+    """Run `<binary> --version` on the node and require an exact match."""
+    validate_dsh_version(expected)
+    try:
+        output = _ssh_exec(client, f"{_shell_quote(binary)} --version").strip()
+    except Exception as exc:
+        raise RuntimeError(
+            f"dsh {expected} is unavailable at {binary}: {exc}"
+        ) from exc
+    if output != expected:
+        raise RuntimeError(
+            f"dsh version mismatch at {binary}: requested {expected}, node reported {output!r}"
+        )
+    return output
 
 
 def patch_path(chat_id: str) -> str:
@@ -467,9 +514,10 @@ def _restore_dsh_pending(converter: DshStreamConverter, data) -> Optional[dict]:
     return carried_terminal if isinstance(carried_terminal, dict) else None
 
 
-def build_dsh_argv(patch_path: Optional[str] = None, session_id: Optional[str] = None) -> List[str]:
+def build_dsh_argv(patch_path: Optional[str] = None, session_id: Optional[str] = None,
+                   binary: Optional[str] = None) -> List[str]:
     """Launcher flags precede app flags; the task text arrives on stdin via `-`."""
-    cmd = ["dsh", "--profile", "headless"]
+    cmd = [binary or "dsh", "--profile", "headless"]
     if patch_path:
         cmd.extend(["--patch", patch_path])
     cmd.append("--json")
@@ -557,12 +605,16 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
               context_window: Optional[int] = None,
               started_at: Optional[int] = None,
               kernel_version_root: Optional[str] = None,
-              pipe: Optional[str] = None) -> "DetachBackendSpec":
+              pipe: Optional[str] = None,
+              backend_version: Optional[str] = None,
+              backend_binary: Optional[str] = None) -> "DetachBackendSpec":
     from agent.detach import DetachBackendSpec
 
     resolved_pipe = pipe or ("openrouter" if openrouter else "deepseek")
 
     def setup(client, chat_id, prompt, images):
+        if backend_version is not None:
+            probe_dsh_version(client, backend_binary, backend_version)
         selected = bundle if bundle is not None else dsh_overrides.empty_bundle()
         # The OpenRouter normalization plugin is the only resource with a host
         # copy: without a module bundle the launch is the host base patch plus
@@ -618,6 +670,7 @@ async def start_detached_dsh_ssh(
     started_at: Optional[int] = None,
     kernel_version_root: Optional[str] = None,
     pipe: Optional[str] = None,
+    backend_version: Optional[str] = None,
 ) -> Optional[str]:
     """Start `dsh --profile headless` in a detached tmux session on the node.
 
@@ -637,15 +690,22 @@ async def start_detached_dsh_ssh(
     data in the model string (todo 4762), so the launch injects neither.
     """
     from agent.detach import _start_detached_tmux
+    resolved_cmd = list(cmd) if cmd else build_dsh_argv()
+    backend_binary = None
+    if backend_version is not None:
+        backend_binary = dsh_version_binary(backend_version)
+        resolved_cmd[0] = backend_binary
     return await _start_detached_tmux(
-        cmd=cmd,
+        cmd=resolved_cmd,
         prompt=prompt,
         cwd=cwd,
         chat_id=chat_id,
         node=node,
         spec=_dsh_spec(model, effort, openrouter, bundle, image_input,
                        context_window, started_at,
-                       kernel_version_root=kernel_version_root, pipe=pipe),
+                       kernel_version_root=kernel_version_root, pipe=pipe,
+                       backend_version=backend_version,
+                       backend_binary=backend_binary),
         env=env,
         images=images,
         ssh_client=ssh_client,

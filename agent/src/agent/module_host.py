@@ -315,6 +315,12 @@ Manager identity: `general` or a module slug) and its rows carry
 the transient `handoff_to` field from this contract; no version bump because
 the field is optional and chat stops reading it. Deploy this host v56 before
 publishing the chat module that declares `min_backend_version: 56`.
+Todo 4974 bumps 56 to 57: `chat_get` also returns `backend_version` (the
+creation-time version pin, nullable) and `backend_version_launched` (the
+version the worker probed on the node at launch, nullable), so the Benchmark
+module can verify which dsh version actually served a chat. A field addition;
+apply `migration/4974_chat_backend_version.sql` before deploying this host v57,
+then publish the Benchmark module that declares `min_backend_version: 57`.
 """
 
 from __future__ import annotations
@@ -334,7 +340,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 56
+BACKEND_CONTRACT_VERSION = 57
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -845,6 +851,8 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
         "create_time": chat.create_time,
         "update_time": chat.update_time,
         "backend": chat.backend,
+        "backend_version": chat.backend_version,
+        "backend_version_launched": chat.backend_version_launched,
         "provider_route": _chat_provider_route(user_id, chat),
         "manager_identity": manager_identity,
         "manager_tag": chat_service.manager_identity_tag(manager_identity),
