@@ -149,9 +149,26 @@ def _stored_fact_version(user_id: int) -> int:
     return int(value.get("version") or 0) if isinstance(value, dict) else 0
 
 
-def _recompute_if_stale(user_id: int, tz_name: str | None = None,
-                        aliases: dict | None = None,
-                        provider_aliases: dict | None = None) -> dict:
+def _aliases_getter(aliases: dict | None):
+    """Resolve the catalog alias map on first use, not on every sync."""
+    if aliases is not None:
+        return lambda: aliases
+    resolved: dict | None = None
+
+    def get_aliases() -> dict:
+        nonlocal resolved
+        if resolved is None:
+            from storage.service import model_request_usage
+
+            resolved = model_request_usage.used_aliases()
+        return resolved
+
+    return get_aliases
+
+
+def _recompute_if_stale(user_id: int, tz_name: str | None,
+                        aliases_getter,
+                        provider_aliases: dict | None) -> dict:
     """Rebuild the agy chats once after a fact-shape change, then stamp it.
 
     Derived from stored messages, so the pass is idempotent; the version stamp
@@ -164,7 +181,7 @@ def _recompute_if_stale(user_id: int, tz_name: str | None = None,
         user_id,
         "agy",
         lambda json_content: attribute_messages(
-            _messages(json_content), tz_name, aliases, provider_aliases),
+            _messages(json_content), tz_name, aliases_getter(), provider_aliases),
     )
     user_pref_service.upsert_preference(
         user_id, FACT_VERSION_KEY, {"version": FACT_VERSION},
@@ -187,7 +204,9 @@ def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None
     """
     if provider_aliases is None:
         provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
-    fact_recompute = _recompute_if_stale(user_id, tz_name, aliases, provider_aliases)
+    get_aliases = _aliases_getter(aliases)
+    fact_recompute = _recompute_if_stale(
+        user_id, tz_name, get_aliases, provider_aliases)
     through_unix = get_unix_timestamp()
     stored_watermark = _watermark(user_id)
     initialized = stored_watermark > 0 or since_unix is not None
@@ -204,7 +223,7 @@ def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None
             scan_from,
             through_unix,
             lambda json_content: attribute_messages(
-                _messages(json_content), tz_name, aliases, provider_aliases),
+                _messages(json_content), tz_name, get_aliases(), provider_aliases),
         )
     except Exception as exc:
         logger.warning("chat_model_activity: incremental sync failed: {}", exc)

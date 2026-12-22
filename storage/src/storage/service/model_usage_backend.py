@@ -117,16 +117,72 @@ def _rows_for(source: str, buckets: dict[tuple, dict], *,
     return out
 
 
+def _fold_hourly(rows) -> dict[str, dict[tuple, dict]]:
+    """Fold SQL hourly aggregate rows into per-source (grain, start, model) buckets.
+
+    A SQL row is already one (source, local hour, model) group, so its totals
+    feed the hour bucket and merge into the local day bucket with the same
+    counter, duration, throughput and cost_basis rules as `_fold`.
+    """
+    by_source: dict[str, dict[tuple, dict]] = {}
+    for row in rows:
+        local_date = row.local_hour.date()
+        day_start = windows.day_start_utc(local_date)
+        hour_start = windows.hour_start_utc(local_date, row.local_hour.hour)
+        if row.has_unknown_basis:
+            basis = "unknown"
+        elif row.all_estimated_basis:
+            basis = "estimated"
+        else:
+            basis = "real"
+        buckets = by_source.setdefault(row.source, {})
+        for grain, start in (
+            (windows.GRAIN_DAY, day_start),
+            (windows.GRAIN_HOUR, hour_start),
+        ):
+            bucket = buckets.setdefault((grain, start, row.model), _totals())
+            for name in _COUNTERS:
+                bucket[name] += int(getattr(row, name) or 0)
+            bucket["requests"] += int(row.requests or 0)
+            bucket["cost"] += float(row.cost or 0.0)
+            bucket["basis"].add(basis)
+            bucket["duration_ms"] += float(row.duration_ms or 0.0)
+            bucket["timed_output_tokens"] += int(row.timed_output_tokens or 0)
+    return by_source
+
+
+def _empty_counters() -> dict:
+    return {name: 0 for name in _COUNTERS}
+
+
+def _counters_by_source(rows) -> dict[str, dict]:
+    """Whole-window token totals per source from SQL aggregate rows."""
+    out: dict[str, dict] = {}
+    for row in rows:
+        counters = out.setdefault(row.source, _empty_counters())
+        for name in _COUNTERS:
+            counters[name] += int(getattr(row, name) or 0)
+    return out
+
+
+def _replace_source_windows(public: str, source: str, buckets: dict[tuple, dict],
+                            start, end, updated_at, *,
+                            subscription: bool = False) -> list[dict]:
+    rows_out = _rows_for(source, buckets, subscription=subscription)
+    window_repo.delete_window(public, source, start, end)
+    if rows_out:
+        window_repo.upsert_rows(public, rows_out, updated_at)
+    return rows_out
+
+
 def _rewrite_subscription_period(public: str, source: str, period_start,
                                  tz, updated_at) -> list[dict]:
     """Replace one subscription source's windows for a whole calendar month."""
     start, end = flat_usage.period_bounds(period_start)
     rows = ledger_repo.list_between(public, start, end, sources=[source])
-    rows_out = _rows_for(source, _fold(rows, tz), subscription=True)
-    window_repo.delete_window(public, source, start, end)
-    if rows_out:
-        window_repo.upsert_rows(public, rows_out, updated_at)
-    return rows_out
+    return _replace_source_windows(
+        public, source, _fold(rows, tz), start, end, updated_at, subscription=True,
+    )
 
 
 def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
@@ -162,6 +218,7 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
     subscription_set = flat_usage.subscription_sources(user_id, flat_subscriptions)
 
     tz = windows._tz()
+    tz_name = windows._sql_tz_name()
     today = local_today()
     current_period = today.replace(day=1)
     first = today - timedelta(days=windows.FORWARD_DAYS - 1)
@@ -191,39 +248,79 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
             else:
                 hourly += 1
 
-    for source in subscription_requested:
-        for pending in flat_usage.pending_periods(user_id, source, current_period):
+    def _sql_aggregate(bound_start, bound_end, agg_sources):
+        if tz_name is None:
+            return None
+        return ledger_repo.aggregate_hourly_between(
+            public, bound_start, bound_end, tz_name, sources=agg_sources,
+        )
+
+    def _apply_subscription_period(period_start, entries, *, finalized: bool) -> None:
+        """Rewrite one subscription month from a single ledger scan."""
+        bound_start, bound_end = flat_usage.period_bounds(period_start)
+        source_names = [source for source, _fee in entries]
+        agg_rows = _sql_aggregate(bound_start, bound_end, source_names)
+        if agg_rows is None:
+            for source, fee in entries:
+                flat_usage.recompute_period(
+                    user_id, source, period_start, fee,
+                    finalized=finalized, updated_at=updated_at,
+                )
+                _count(_rewrite_subscription_period(
+                    public, source, period_start, tz, updated_at,
+                ))
+            return
+        buckets_by_source = _fold_hourly(agg_rows)
+        counters_by_source = _counters_by_source(agg_rows)
+        for source, fee in entries:
             flat_usage.recompute_period(
-                user_id, source, pending["period_start"],
-                pending["monthly_fee_usd"], finalized=True, updated_at=updated_at,
+                user_id, source, period_start, fee,
+                finalized=finalized, updated_at=updated_at,
+                counters=counters_by_source.get(source, _empty_counters()),
             )
-            _count(_rewrite_subscription_period(
-                public, source, pending["period_start"], tz, updated_at,
+            _count(_replace_source_windows(
+                public, source, buckets_by_source.get(source, {}),
+                bound_start, bound_end, updated_at, subscription=True,
             ))
 
+    pending_by_period: dict = {}
     for source in subscription_requested:
-        flat_usage.recompute_period(
-            user_id, source, current_period, flat_fees.get(source),
-            finalized=False, updated_at=updated_at,
+        for pending in flat_usage.pending_periods(user_id, source, current_period):
+            pending_by_period.setdefault(pending["period_start"], []).append(
+                (source, pending["monthly_fee_usd"]),
+            )
+    for period_start in sorted(pending_by_period):
+        _apply_subscription_period(
+            period_start, pending_by_period[period_start], finalized=True,
         )
-        _count(_rewrite_subscription_period(
-            public, source, current_period, tz, updated_at,
-        ))
+    if subscription_requested:
+        _apply_subscription_period(
+            current_period,
+            [(source, flat_fees.get(source)) for source in subscription_requested],
+            finalized=False,
+        )
 
     normal_sources = [source for source in requested if source not in subscription_set]
-    rows = ledger_repo.list_between(public, start, end, sources=normal_sources) \
-        if normal_sources else []
-    by_source: dict[str, list] = {source: [] for source in normal_sources}
-    for row in rows:
-        by_source.setdefault(row.source, []).append(row)
+    agg_rows = _sql_aggregate(start, end, normal_sources) if normal_sources else None
+    if agg_rows is not None:
+        buckets_by_source = _fold_hourly(agg_rows)
+        for source in normal_sources:
+            _count(_replace_source_windows(
+                public, source, buckets_by_source.get(source, {}),
+                start, end, updated_at,
+            ))
+    else:
+        rows = ledger_repo.list_between(public, start, end, sources=normal_sources) \
+            if normal_sources else []
+        by_source: dict[str, list] = {source: [] for source in normal_sources}
+        for row in rows:
+            by_source.setdefault(row.source, []).append(row)
 
-    for source in normal_sources:
-        source_rows = by_source.get(source) or []
-        rows_out = _rows_for(source, _fold(source_rows, tz))
-        window_repo.delete_window(public, source, start, end)
-        if rows_out:
-            window_repo.upsert_rows(public, rows_out, updated_at)
-        _count(rows_out)
+        for source in normal_sources:
+            source_rows = by_source.get(source) or []
+            _count(_replace_source_windows(
+                public, source, _fold(source_rows, tz), start, end, updated_at,
+            ))
 
     return {
         "source": "ledger",

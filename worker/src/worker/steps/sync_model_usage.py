@@ -17,7 +17,6 @@ from loguru import logger
 
 from storage.service import chat_model_activity as activity_service
 from storage.service import model_pricing as pricing_service
-from storage.service import model_request_usage as ledger_service
 from storage.service import model_usage_window as usage_service
 from storage.service import pipeline_lock as pipeline_lock_service
 from storage.service.user import list_users
@@ -80,8 +79,7 @@ async def handle_sync_model_usage() -> dict:
             # usage pull folds the ledger.
             try:
                 activity = activity_service.sync(
-                    user.id, aliases=ledger_service.used_aliases(),
-                    provider_aliases=provider_aliases)
+                    user.id, provider_aliases=provider_aliases)
                 activity_ok = True
             except Exception as exc:
                 logger.opt(exception=exc).error(

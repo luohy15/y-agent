@@ -54,6 +54,9 @@ _UPDATE_FIELDS = (
     "updated_at",
 )
 
+# Multi-row upsert batch size; each row binds 16 columns.
+_UPSERT_BATCH_SIZE = 500
+
 
 def _values(user_id: str, row: dict, updated_at: datetime) -> dict:
     return dict(
@@ -82,8 +85,11 @@ def upsert_rows(user_id: str, rows: list[dict], updated_at: datetime) -> int:
     with get_db() as session:
         dialect = session.get_bind().dialect.name
         insert = pg_insert if dialect == "postgresql" else sqlite_insert
-        for row in rows:
-            stmt = insert(ModelUsageWindowEntity).values(**_values(user_id, row, updated_at))
+        for offset in range(0, len(rows), _UPSERT_BATCH_SIZE):
+            batch = rows[offset:offset + _UPSERT_BATCH_SIZE]
+            stmt = insert(ModelUsageWindowEntity).values([
+                _values(user_id, row, updated_at) for row in batch
+            ])
             stmt = stmt.on_conflict_do_update(
                 index_elements=["user_id", "grain", "window_start", "source", "model"],
                 set_={name: getattr(stmt.excluded, name) for name in _UPDATE_FIELDS},

@@ -133,15 +133,21 @@ def _serialize(row) -> dict:
 
 def recompute_period(user_id: int, source: str, period_start: date,
                      monthly_fee_usd, *, finalized: bool = False,
-                     updated_at: datetime | None = None) -> dict | None:
-    """Recompute one flat month from the ledger and upsert its snapshot."""
+                     updated_at: datetime | None = None,
+                     counters: dict | None = None) -> dict | None:
+    """Recompute one flat month from the ledger and upsert its snapshot.
+
+    `counters` lets a caller that already aggregated the ledger reuse those
+    token totals instead of reading them again.
+    """
     public = _public_user_id(user_id)
     if not public:
         return None
-    start, end = period_bounds(period_start)
-    counters = ledger_repo.counter_totals_between(
-        public, start, end, sources=[source],
-    )
+    if counters is None:
+        start, end = period_bounds(period_start)
+        counters = ledger_repo.counter_totals_between(
+            public, start, end, sources=[source],
+        )
     total_tokens = sum(counters.values())
     fee = None if monthly_fee_usd is None else Decimal(str(monthly_fee_usd))
     if fee is None and total_tokens == 0 and repo.get_one(public, source, period_start) is None:
