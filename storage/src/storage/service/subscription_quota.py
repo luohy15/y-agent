@@ -1,20 +1,21 @@
 """Shared subscription quota health gate for provider route selection (todo 4893).
 
-A subscription-backed route provider (currently only `opencode`) meters one
+A subscription-backed route provider (`opencode`, `vercel`) meters one
 subscription account through its usage endpoint. The worker persists each read
 as `subscription_limit_observation` rows (keyed by reader and account
 fingerprint); this module is the single owner of the provider registry, the
-health thresholds and the route-key fingerprint match. Subscription routes are
-recognized by route provider, never by bot name: any policy bot (`default`,
-`fast`, `slow`) may carry zero, one or several subscription routes alongside
-paid routes.
+per-provider required windows, the health thresholds and the route-key
+fingerprint match. Subscription routes are recognized by route provider, never
+by bot name: any policy bot (`default`, `fast`, `slow`) may carry zero, one or
+several subscription routes alongside paid routes.
 
 Each route's account is judged from the newest persisted observation for that
 route's provider and key fingerprint, so multiple keys or per-bot accounts never
 read each other's state. Healthy means: the newest observation is `available`,
-is not `limit_reached`, was observed at most 60 minutes ago, carries all three
-windows (`five_hour`, `one_week`, `monthly`) with every used percentage below
-90, and its account fingerprint matches the route key. Anything else is
+is not `limit_reached`, was observed at most 60 minutes ago, carries every
+window its provider requires (`five_hour`, `one_week` and `monthly` for
+OpenCode Go; `monthly` only for Vercel Token Pass) with every used percentage
+below 90, and its account fingerprint matches the route key. Anything else is
 unhealthy, failing closed to the bot's paid route or row connection.
 """
 
@@ -29,17 +30,28 @@ from storage.service import model_usage_limit_history as limit_history
 
 OPENCODE_PROVIDER = "opencode"
 OPENCODE_READER = "opencode"
+VERCEL_PROVIDER = "vercel"
+VERCEL_READER = "vercel"
 
 # Route provider -> persisted observation reader. Extending subscription
 # support is registering one entry here plus its probe/observation writer.
 SUBSCRIPTION_READERS = {
     OPENCODE_PROVIDER: OPENCODE_READER,
+    VERCEL_PROVIDER: VERCEL_READER,
 }
 SUBSCRIPTION_PROVIDERS = frozenset(SUBSCRIPTION_READERS)
 
+# Route provider -> the meter windows that provider must carry. OpenCode Go
+# meters three windows; Vercel Token Pass reports only the monthly allowance
+# (`window` is null on Token Pass Plus), so requiring five_hour/one_week there
+# would reject every Vercel observation.
+SUBSCRIPTION_REQUIRED_WINDOWS = {
+    OPENCODE_PROVIDER: ("five_hour", "one_week", "monthly"),
+    VERCEL_PROVIDER: ("monthly",),
+}
+
 HEALTH_MAX_AGE_SECONDS = 60 * 60
 HEALTH_MAX_USED_PERCENT = 90.0
-HEALTH_REQUIRED_WINDOWS = ("five_hour", "one_week", "monthly")
 
 _FINGERPRINT_LENGTH = 12
 
@@ -108,7 +120,7 @@ def provider_meter_healthy(user_id: int, provider: str, api_key: str, *,
     if (current - observed_at).total_seconds() > HEALTH_MAX_AGE_SECONDS:
         return False
     windows = latest.get("windows") or {}
-    for kind in HEALTH_REQUIRED_WINDOWS:
+    for kind in SUBSCRIPTION_REQUIRED_WINDOWS[name]:
         window = windows.get(kind)
         if not isinstance(window, dict):
             return False
