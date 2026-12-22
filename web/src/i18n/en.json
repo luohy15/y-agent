@@ -719,6 +719,8 @@
   "tab.closeWithKey": "Close ({key})",
   "tab.refresh": "Refresh",
   "tab.refreshFile": "Refresh file",
+  "tab.confirmCloseModule": "Close module tab \"{label}\"?",
+  "tab.confirmCloseAllModules": "Close all tabs, including module tabs?",
   "tags.remove": "Remove tag",
   "tags.addPlaceholder": "Add tags...",
   "terminal.running": "running...",
