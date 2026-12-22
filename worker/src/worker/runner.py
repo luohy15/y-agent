@@ -1471,6 +1471,12 @@ def build_pi_cmd(provider, session_id=None, reasoning_effort=None):
         cmd.extend(["--session", session_id])
     if reasoning_effort:
         cmd.extend(["--thinking", reasoning_effort])
+    view = _agents_view_root()
+    cmd.extend([
+        "--tools", "read,bash,edit,write,grep,find",
+        "--append-system-prompt", os.path.join(view, "AGENTS.md"),
+        "--skill", os.path.join(view, "skills"),
+    ])
     return cmd
 
 
@@ -1504,7 +1510,7 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
     if model:
         try:
             from storage.service import model_context
-            context_window = model_context.get_context_window(model)
+            context_window = model_context.get_context_window(model, user_id=user_id)
         except Exception as exc:
             logger.warning("pi context window query failed: chat_id={} error={}", chat_id, type(exc).__name__)
     provider = build_pi_provider(bot_config, entry, model, context_window)
@@ -2116,7 +2122,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             cmd=params["cmd"], prompt=params["prompt"], cwd=cwd, chat_id=chat_id,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"), provider=params["provider"],
-            input_uuid=launch_uuid,
+            input_uuid=launch_uuid, kernel_version_root=_agents_root(),
         )
     elif effective_backend == "agy":
         from agent.agy import start_detached_agy_ssh

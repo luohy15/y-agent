@@ -30,6 +30,9 @@ def build_pi_provider(bot, entry, model, context_window=None):
         definition["compat"] = dict(PI_ADAPTIVE_THINKING_COMPAT)
     if context_window:
         definition["contextWindow"] = context_window
+    # pi requires maxTokens; align with dsh's 256k output ceiling while never
+    # exceeding a smaller declared context window (todo 4961).
+    definition["maxTokens"] = min(256000, context_window) if context_window else 256000
     name = f"y-{bot.name}"
     return name, {
         "baseUrl": base_url, "api": "anthropic-messages", "authHeader": True,

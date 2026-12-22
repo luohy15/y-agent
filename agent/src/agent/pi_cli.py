@@ -407,7 +407,8 @@ def _pi_parse_initial(obj: Dict) -> Optional[str]:
 
 async def start_detached_pi_ssh(cmd, prompt, cwd, chat_id, node, env=None,
                                 images=None, ssh_client=None, unset_env=None,
-                                provider=None, input_uuid=None):
+                                provider=None, input_uuid=None,
+                                kernel_version_root=None):
     """Stage this bot's provider and the RPC launch commands before launching."""
     from agent.detach import DetachBackendSpec, _start_detached_tmux
     from agent.pi_models import stage_pi_provider
@@ -418,7 +419,10 @@ async def start_detached_pi_ssh(cmd, prompt, cwd, chat_id, node, env=None,
 
     return await _start_detached_tmux(
         cmd=cmd, prompt=prompt, cwd=cwd, chat_id=chat_id, node=node,
-        spec=DetachBackendSpec(build_exec=_pi_build_exec, parse_initial=_pi_parse_initial, setup=setup),
+        spec=DetachBackendSpec(
+            build_exec=_pi_build_exec, parse_initial=_pi_parse_initial, setup=setup,
+            kernel_version_root=kernel_version_root,
+        ),
         env=env, images=images, ssh_client=ssh_client, unset_env=unset_env,
     )
 
