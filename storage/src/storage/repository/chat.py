@@ -6,7 +6,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from dataclasses import dataclass
 
 from loguru import logger
-from sqlalchemy import and_, case, func, or_, text
+from sqlalchemy import and_, case, false, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, load_only
 
@@ -173,21 +173,39 @@ def _chat_tag_clause(session, user_id: int, tag: str):
 
     Module Manager sessions carry the canonical module tag as a `chat`
     entity_tag, while trace chats inherit their todo's tag through trace_id.
+    The tagged ids are materialized first so the chat query filters with
+    literal `IN` lists and the planner can use the chat indexes (todo 4980)
+    instead of scanning `idx_chat_user_updated` with hashed SubPlans.
     """
     from storage.crypto.query import match_bidx
     from storage.entity.entity_tag import EntityTagEntity
-    tagged_trace_ids = session.query(EntityTagEntity.entity_id).filter(
-        EntityTagEntity.user_id == user_id,
-        EntityTagEntity.entity_type == "todo",
-        match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+    tag_clause = match_bidx(
+        session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag,
     )
-    tagged_chat_ids = session.query(EntityTagEntity.entity_id).filter(
-        EntityTagEntity.user_id == user_id,
-        EntityTagEntity.entity_type == "chat",
-        match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
-    )
-    return or_(ChatEntity.trace_id.in_(tagged_trace_ids),
-               ChatEntity.chat_id.in_(tagged_chat_ids))
+    tagged_trace_ids = [
+        row.entity_id for row in session.query(EntityTagEntity.entity_id).filter(
+            EntityTagEntity.user_id == user_id,
+            EntityTagEntity.entity_type == "todo",
+            tag_clause,
+        ).all()
+    ]
+    tagged_chat_ids = [
+        row.entity_id for row in session.query(EntityTagEntity.entity_id).filter(
+            EntityTagEntity.user_id == user_id,
+            EntityTagEntity.entity_type == "chat",
+            tag_clause,
+        ).all()
+    ]
+    clauses = []
+    if tagged_trace_ids:
+        clauses.append(ChatEntity.trace_id.in_(tagged_trace_ids))
+    if tagged_chat_ids:
+        clauses.append(ChatEntity.chat_id.in_(tagged_chat_ids))
+    if not clauses:
+        return false()
+    if len(clauses) == 1:
+        return clauses[0]
+    return or_(*clauses)
 
 
 def _entity_to_chat(entity: ChatEntity) -> Chat:
@@ -302,25 +320,6 @@ async def list_chats(
             )
         )
         query = query.strip() if query else ""
-        if query:
-            from storage.crypto.query import active
-            if active(session, user_id):
-                q = q.filter(ChatEntity.chat_id == query)
-            else:
-                # Case-insensitive substring search down the pg_bigm GIN
-                # expression indexes (migration 4688): pg_bigm covers 2+
-                # character patterns including CJK, which pg_trgm could not.
-                # Its opclass serves LIKE, not ILIKE, so lowercase the column
-                # and the pattern here. The `chat_id` branch lets all three
-                # branches stay indexable so the planner combines them with a
-                # BitmapOr; dropping it turns a sparse 2-character CJK term
-                # back into a full scan.
-                pattern = f"%{query.lower()}%"
-                q = q.filter(or_(
-                    func.lower(ChatEntity.title).like(pattern),
-                    func.lower(ChatEntity.search_text).like(pattern),
-                    ChatEntity.chat_id == query,
-                ))
         # One tag predicate for both `y chat list` and `y chat search` (todo
         # 4651 round 3): an exact tag on the todo of the chat's trace, merged
         # with the chat's own entity_tag for module Manager sessions (todo
@@ -368,6 +367,35 @@ async def list_chats(
         q = apply_time_filter(q, ChatEntity.updated_at, on=on, from_=from_, to=to)
         q = apply_time_filter(q, ChatEntity.created_at, on=created_on, from_=created_from, to=created_to)
         q = apply_time_filter(q, ChatEntity.updated_at, on=updated_on, from_=updated_from, to=updated_to)
+        rows = None
+        if query:
+            from storage.crypto.query import active
+            if active(session, user_id):
+                q = q.filter(ChatEntity.chat_id == query)
+            else:
+                # Exact chat_id lookup first (todo 4980): the (user_id, chat_id)
+                # unique index resolves a hex id in well under a millisecond,
+                # while the pg_bigm text branches below scan many `search_text`
+                # candidates. Only a miss falls back to text search; a hit still
+                # passes every other filter applied above.
+                exact_row = q.filter(ChatEntity.chat_id == query).first()
+                if exact_row is not None and offset == 0 and limit > 0:
+                    rows = [exact_row]
+                else:
+                    # Case-insensitive substring search down the pg_bigm GIN
+                    # expression indexes (migration 4688): pg_bigm covers 2+
+                    # character patterns including CJK, which pg_trgm could not.
+                    # Its opclass serves LIKE, not ILIKE, so lowercase the column
+                    # and the pattern here. The `chat_id` branch lets all three
+                    # branches stay indexable so the planner combines them with a
+                    # BitmapOr; dropping it turns a sparse 2-character CJK term
+                    # back into a full scan.
+                    pattern = f"%{query.lower()}%"
+                    q = q.filter(or_(
+                        func.lower(ChatEntity.title).like(pattern),
+                        func.lower(ChatEntity.search_text).like(pattern),
+                        ChatEntity.chat_id == query,
+                    ))
         # Ordering is applied after every filter and before offset/limit so
         # pagination is globally correct for the selected mode (todo 3152).
         # Internal id is the deterministic tiebreaker in the same direction as
@@ -391,10 +419,11 @@ async def list_chats(
                 order_clauses = (ts_col.asc(), ChatEntity.id.asc())
             else:
                 order_clauses = (ts_col.desc(), ChatEntity.id.desc())
-        rows = (q.order_by(*order_clauses)
-                 .offset(offset)
-                 .limit(limit)
-                 .all())
+        if rows is None:
+            rows = (q.order_by(*order_clauses)
+                     .offset(offset)
+                     .limit(limit)
+                     .all())
         page_routine_ids = [row.routine_id for row in rows if row.routine_id]
         routine_name_by_id = {}
         if page_routine_ids:
