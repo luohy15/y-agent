@@ -20,7 +20,8 @@ import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { defaultLinkListIntent, handleLinkOpen, handleLinkOpenList, linkListIntentFrom, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
-import { navigateTag, openTagDetail, type TagResultItem } from "./utils/tagNavigate";
+import { moduleContextTag, navigateTag, openTagDetail, type TagResultItem } from "./utils/tagNavigate";
+import { useOpenModuleManagerChat } from "./utils/moduleManager";
 import {
   capLinkTabMeta,
   linkTabKey,
@@ -326,6 +327,7 @@ export default function App() {
     uiArtifactsLoading,
     hasShellClaimant: !!shellArtifact,
   });
+  const { opening: openingModuleManager, open: openModuleManagerChat } = useOpenModuleManagerChat();
   const [sidebarOpen, setSidebarOpen] = useState(false); // mobile overlay
   const [activityBarOpen, setActivityBarOpen] = useState(false); // mobile activity bar drawer
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem("desktopSidebarOpen") !== "false");
@@ -2238,14 +2240,35 @@ export default function App() {
                   <div className="p-2 border-b border-sol-base02 shrink-0 flex items-center">
                     <button
                       onClick={() => handleOpenFile(panelFile.path)}
-                      className="flex-1 flex items-center justify-center gap-2 px-3 py-1.5 rounded text-xs text-sol-base1 bg-sol-base02 hover:bg-sol-base01/20 cursor-pointer"
+                      className="flex-1 min-w-0 flex items-center justify-center gap-2 px-3 py-1.5 rounded text-xs text-sol-base1 bg-sol-base02 hover:bg-sol-base01/20 cursor-pointer"
                       title={panelFile.label}
                     >
-                      <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                         <path d="M15 3h6v6" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
                       </svg>
-                      <span>{panelFile.label}</span>
+                      <span className="truncate">{panelFile.label}</span>
                     </button>
+                    {sidebarArtifact && uiArtifactBySlug.has("tag") && (
+                      <button
+                        type="button"
+                        onClick={() => openTagDetail(moduleContextTag(sidebarArtifact.slug), handleOpenFile)}
+                        title={t("module.contextButton")}
+                        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
+                      >
+                        {t("module.contextButton")}
+                      </button>
+                    )}
+                    {sidebarArtifact && (
+                      <button
+                        type="button"
+                        onClick={() => void openModuleManagerChat(sidebarArtifact.slug)}
+                        disabled={openingModuleManager}
+                        title={t("module.managerButton", { label: moduleLabel(sidebarArtifact) })}
+                        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
+                      >
+                        {t("module.managerButton", { label: moduleLabel(sidebarArtifact) })}
+                      </button>
+                    )}
                     {isModulePanelFile && auth.isLoggedIn && (
                       <TabRefreshButton
                         title={t("shell.refresh")}
