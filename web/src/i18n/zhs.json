@@ -222,6 +222,7 @@
   "share.customPassword": "自定义密码",
   "share.passwordPlaceholder": "密码",
   "module.agent": "代理",
+  "module.contextButton": "上下文",
   "module.managerButton": "对话",
   "module.benchmark": "基准",
   "module.bot": "机器人",

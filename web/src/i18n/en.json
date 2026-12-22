@@ -222,6 +222,7 @@
   "share.customPassword": "Custom password",
   "share.passwordPlaceholder": "password",
   "module.agent": "Agent",
+  "module.contextButton": "Context",
   "module.managerButton": "Chat",
   "module.benchmark": "Benchmark",
   "module.bot": "Bots",
