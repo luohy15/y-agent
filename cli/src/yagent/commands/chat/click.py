@@ -22,7 +22,6 @@ from .import_claude import import_claude
 from .stop import stop_chat
 from .attach import attach_images
 from .attention import chat_attention
-from .handoff import chat_handoff
 from .wakeup import chat_wakeup_group
 
 
@@ -480,7 +479,7 @@ def _interactive(
 @click.option('--message', '-m', default=None, help='Message to send (fire-and-forget)')
 @click.option('--image', 'images', multiple=True, type=str, help='Image path or URL to attach. Repeat for multiple images.')
 @click.option('--role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
-@click.option('--identity', default=None, help='Persistent Manager identity for a new root manager session: general or a module slug (implies --role manager; requires --new)')
+@click.option('--identity', default=None, help='Persistent Manager identity: general or a module slug (implies --role manager). Without --new, hand off from the current general Manager to that module Manager\'s active session; with --new, create a new root manager session')
 @click.option('--topic', default=None, hidden=True)
 @click.option('--skill', default=None, help='Skill to load on the target chat (defaults to role for non-manager roles)')
 @click.option('--work-dir', default=None, help='Working directory for the chat')
@@ -633,8 +632,8 @@ def chat_group(
     if identity:
         if role not in (None, 'manager'):
             raise click.UsageError("--identity requires the manager role")
-        if not (force_new or fresh) or chat_id or interactive:
-            raise click.UsageError("--identity is only allowed with --new, and not with --chat-id or -i")
+        if chat_id or interactive:
+            raise click.UsageError("--identity is not allowed with --chat-id or -i")
 
     if message is not None:
         _fire_and_forget(
@@ -680,4 +679,3 @@ chat_group.add_command(import_claude)
 chat_group.add_command(stop_chat)
 chat_group.add_command(attach_images)
 chat_group.add_command(chat_attention)
-chat_group.add_command(chat_handoff)

@@ -126,8 +126,9 @@ class SendMessageRequest(BaseModel):
     # carrying any of these is dispatch-shaped: see `_is_dispatch_shaped`.
     topic: Optional[str] = None  # deprecated input alias
     role: Optional[str] = None
-    # Persistent Manager identity ('general' or a module slug) for a new root
-    # Manager session (todo 4959). Implies the manager role.
+    # Persistent Manager identity ('general' or a module slug) (todo 4959).
+    # Implies the manager role; without force_new it hands off to that module
+    # Manager's active session.
     identity: Optional[str] = None
     skill: Optional[str] = None
     trace_id: Optional[str] = None
@@ -178,12 +179,6 @@ class SendMessageResponse(BaseModel):
 
 class EnsureManagerRequest(BaseModel):
     identity: str
-
-
-class HandoffRequest(BaseModel):
-    identity: str
-    message: str
-    from_chat_id: Optional[str] = None
 
 
 class StopChatRequest(BaseModel):
@@ -815,6 +810,34 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return SendMessageResponse(chat_id=chat.id, trace_id=chat.trace_id)
 
+    # Manager identity without --new is a one-way handoff to a module Manager
+    # (todo 4959): ensure/reuse that identity's active session and deliver the
+    # message without a dispatch trace prefix or callback target.
+    if req.identity is not None and not req.force_new:
+        if req.role not in (None, "manager"):
+            raise HTTPException(status_code=400, detail="identity requires the manager role")
+        if req.chat_id:
+            raise HTTPException(status_code=400, detail="identity is not allowed with chat_id")
+        if req.launch_env is not None:
+            raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
+        if req.skill and req.skill != chat_service.MODULE_MANAGER_SKILL:
+            raise HTTPException(
+                status_code=400,
+                detail="module Manager sessions always load the module-manager skill",
+            )
+        _reject_pasted_trace_prefix(req.prompt)
+        try:
+            result = await chat_service.handoff_manager_conversation(
+                user_id, req.from_chat_id, req.identity, req.prompt,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (chat_service.ManagerIdentityError, chat_service.ManagerHandoffError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except chat_service.resume_gate.ChatReadOnly as exc:
+            raise HTTPException(status_code=409, detail=exc.detail()) from exc
+        return SendMessageResponse(chat_id=result["to_chat_id"])
+
     # Dispatch-shaped: cross-skill `y chat` targeting (formerly /notify).
     _reject_pasted_trace_prefix(req.prompt)
     role = req.role
@@ -823,10 +846,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         if req.role not in (None, "manager"):
             raise HTTPException(status_code=400, detail="identity requires the manager role")
         if req.chat_id:
-            raise HTTPException(
-                status_code=400,
-                detail="identity is only valid when creating a new manager session",
-            )
+            raise HTTPException(status_code=400, detail="identity is not allowed with chat_id")
         try:
             identity = chat_service.validate_manager_identity(user_id, req.identity)
         except chat_service.ManagerIdentityError as exc:
@@ -1052,23 +1072,6 @@ async def post_ensure_manager(req: EnsureManagerRequest, request: Request):
         "manager_identity": identity,
         "manager_tag": chat_service.manager_identity_tag(identity),
     }
-
-
-@router.post("/handoff")
-async def post_handoff(req: HandoffRequest, request: Request):
-    """One-way handoff from the web general Manager to a module Manager (todo 4959)."""
-    user_id = _get_user_id(request)
-    try:
-        result = await chat_service.handoff_manager_conversation(
-            user_id, req.from_chat_id, req.identity, req.message,
-        )
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (chat_service.ManagerIdentityError, chat_service.ManagerHandoffError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except chat_service.resume_gate.ChatReadOnly as exc:
-        raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    return result
 
 
 @router.post("/attach-image")
