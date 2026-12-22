@@ -72,7 +72,7 @@ _BUILTIN_COMMANDS = (
     ("node", "yagent.commands.node.click", "node_group", True,
      "Manage execution nodes (vm_config rows)."),
     ("skills", "yagent.commands.skills.click", "skills_group", True,
-     "Check, export and publish the self-contained agents kernel tree."),
+     "List, check, export and publish the self-contained agents kernel tree."),
     ("access", "yagent.commands.access.click", "access_group", True,
      "List, approve, and inventory homepage admission."),
     ("preference", "yagent.commands.preference.click", "preference_group", True,

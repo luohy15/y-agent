@@ -1,10 +1,11 @@
 from pathlib import Path
+import json
 import subprocess
 import tarfile
 
 import click
 
-from agent import agents_publish
+from agent import agents_inventory, agents_publish
 
 
 SOURCE_HELP = f'Kernel source tree; default {agents_publish.KERNEL_DEFAULT}.'
@@ -26,14 +27,40 @@ def _retired_full_tree(full_tree):
 
 @click.group('skills')
 def skills_group():
-    """Check, export and publish the self-contained agents kernel tree.
+    """List, check, export and publish the self-contained agents kernel tree.
 
-    A kernel is validated from --source (default /Users/roy/luohy15/.agents) with its entrypoint,
-    VERSION, CHANGELOG.md, leak scan and reference closure. Name and version
-    checks reject symlinks, caches and same-version digest changes. Publish is
-    dry-run by default; --run uploads the single kernel archive and installs it
-    on the selected SSH targets.
+    `list` prints a read-only inventory of skills and commands in the kernel
+    and user zones. A kernel is validated from --source (default
+    /Users/roy/luohy15/.agents) with its entrypoint, VERSION, CHANGELOG.md,
+    leak scan and reference closure. Name and version checks reject symlinks,
+    caches and same-version digest changes. Publish is dry-run by default;
+    --run uploads the single kernel archive and installs it on the selected
+    SSH targets.
     """
+
+
+@skills_group.command('list')
+@click.option('--source', type=click.Path(path_type=Path), default=None,
+              help='Kernel zone path; limits the inventory to the kernel zone (default: both zones).')
+@click.option('--user', type=click.Path(path_type=Path), default=None,
+              help='User zone path; limits the inventory to the user zone (default: both zones).')
+@click.option('--json', 'as_json', is_flag=True,
+              help='Emit structured {"entries": [...]} JSON instead of lines.')
+def skills_list(source, user, as_json):
+    """List skills and commands from the kernel and user zones without writing."""
+    if source is None and user is None:
+        source = agents_publish.default_kernel_path()
+        user = agents_publish.default_user_path()
+    try:
+        entries = agents_inventory.list_entries(source, user)
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    if as_json:
+        click.echo(json.dumps({"entries": entries}, ensure_ascii=False, indent=2))
+        return
+    for entry in entries:
+        description = entry['description'] or '-'
+        click.echo(f"{entry['zone']}\t{entry['kind']}\t{entry['name']}\t{description}")
 
 
 @skills_group.command('check')
