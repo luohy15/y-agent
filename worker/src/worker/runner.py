@@ -79,7 +79,7 @@ def resolve_reasoning_effort(messages, backend: str) -> str | None:
     if reasoning_effort is None:
         return None
     if backend not in SUPPORTED_REASONING_EFFORT_BACKENDS:
-        raise ValueError(f"reasoning_effort is only supported for claude_code, codex, agy, or dsh, not {backend}")
+        raise ValueError(f"reasoning_effort is only supported for claude_code, codex, agy, dsh, or pi, not {backend}")
     if backend == "codex" and reasoning_effort not in CODEX_REASONING_EFFORT_LEVELS:
         raise ValueError(
             f"Codex does not support reasoning_effort '{reasoning_effort}'; expected low, medium, high, or xhigh"
@@ -1461,7 +1461,7 @@ def pi_resume_session(stored_backend, external_id, work_dir_matches):
     return external_id if external_id and work_dir_matches else None
 
 
-def build_pi_cmd(provider, session_id=None):
+def build_pi_cmd(provider, session_id=None, reasoning_effort=None):
     name, definition = provider
     # RPC mode keeps one long-lived process that accepts `steer` commands on
     # stdin; print mode (`-p --mode json`) has no mid-turn input channel.
@@ -1469,6 +1469,8 @@ def build_pi_cmd(provider, session_id=None):
            "--model", f"{name}/{definition['models'][0]['id']}"]
     if session_id:
         cmd.extend(["--session", session_id])
+    if reasoning_effort:
+        cmd.extend(["--thinking", reasoning_effort])
     return cmd
 
 
@@ -1490,7 +1492,7 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
     messages = list(chat.messages)
     selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
     prompt, images = _prompt_from_inputs(selected)
-    resolve_reasoning_effort(selected, "pi")
+    reasoning_effort = resolve_reasoning_effort(selected, "pi")
     from_chat = dispatch_from_chat(messages)
     node = layout(user_id, getattr(chat, "execution_target", None))
     cwd = work_dir or node.work_dir or os.path.expanduser(os.environ.get("VM_WORK_DIR_CLI") or os.getcwd())
@@ -1506,7 +1508,7 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
         except Exception as exc:
             logger.warning("pi context window query failed: chat_id={} error={}", chat_id, type(exc).__name__)
     provider = build_pi_provider(bot_config, entry, model, context_window)
-    cmd = build_pi_cmd(provider, session_id)
+    cmd = build_pi_cmd(provider, session_id, reasoning_effort)
     last_message_id = messages[-1].id if messages else None
     env = validate_launch_env(getattr(chat, "launch_env", None), strict=False)
     env.update(build_pi_env(bot_config, chat_id, trace_id, role, last_message_id,

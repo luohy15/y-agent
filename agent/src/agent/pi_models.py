@@ -3,7 +3,12 @@
 import json
 
 from agent.claude_code import _shell_quote, _ssh_exec
-from storage.dto.bot import provider_base_url
+from storage.dto.bot import effective_effort_levels, provider_base_url
+
+PI_THINKING_LEVELS = ("off", "minimal", "low", "medium", "high", "xhigh", "max")
+# OpenCode Go's Anthropic mount accepts adaptive thinking with output_config.effort
+# (low/high/max probed, todo 4961); declared reasoning models use that shape.
+PI_ADAPTIVE_THINKING_COMPAT = {"forceAdaptiveThinking": True}
 
 
 def build_pi_provider(bot, entry, model, context_window=None):
@@ -15,6 +20,14 @@ def build_pi_provider(bot, entry, model, context_window=None):
         "id": model, "name": model, "reasoning": False, "input": ["text", "image"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
+    declared = effective_effort_levels(bot)
+    if declared:
+        definition["reasoning"] = True
+        definition["thinkingLevelMap"] = {
+            level: level if level in declared and level not in ("off", "minimal") else None
+            for level in PI_THINKING_LEVELS
+        }
+        definition["compat"] = dict(PI_ADAPTIVE_THINKING_COMPAT)
     if context_window:
         definition["contextWindow"] = context_window
     name = f"y-{bot.name}"
