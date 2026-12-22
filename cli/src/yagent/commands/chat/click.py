@@ -22,6 +22,7 @@ from .import_claude import import_claude
 from .stop import stop_chat
 from .attach import attach_images
 from .attention import chat_attention
+from .handoff import chat_handoff
 from .wakeup import chat_wakeup_group
 
 
@@ -275,6 +276,7 @@ def _fire_and_forget(
     backend: Optional[str],
     reasoning_effort: Optional[str],
     provider_route: Optional[str] = None,
+    identity: Optional[str] = None,
     wait: bool = False,
     wait_timeout: int = 300,
     execution_target: Optional[str] = None,
@@ -313,6 +315,8 @@ def _fire_and_forget(
     if role:
         payload["role"] = role
         payload["topic"] = role
+    if identity:
+        payload["identity"] = identity
     if skill:
         payload["skill"] = skill
     if chat_id:
@@ -476,6 +480,7 @@ def _interactive(
 @click.option('--message', '-m', default=None, help='Message to send (fire-and-forget)')
 @click.option('--image', 'images', multiple=True, type=str, help='Image path or URL to attach. Repeat for multiple images.')
 @click.option('--role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
+@click.option('--identity', default=None, help='Persistent Manager identity for a new root manager session: general or a module slug (implies --role manager; requires --new)')
 @click.option('--topic', default=None, hidden=True)
 @click.option('--skill', default=None, help='Skill to load on the target chat (defaults to role for non-manager roles)')
 @click.option('--work-dir', default=None, help='Working directory for the chat')
@@ -508,6 +513,7 @@ def chat_group(
     message: Optional[str],
     images: tuple[str, ...],
     role: Optional[str],
+    identity: Optional[str],
     skill: Optional[str],
     work_dir: Optional[str],
     execution_target: Optional[str],
@@ -596,7 +602,7 @@ def chat_group(
             click.echo("Error: --at requires both --chat-id and -m.", err=True)
             raise SystemExit(2)
         incompatible = {
-            '--new': force_new, '--role': role, '--skill': skill, '--wait': wait,
+            '--new': force_new, '--role': role, '--identity': identity, '--skill': skill, '--wait': wait,
             '--image': images, '-i': interactive, '--work-dir': work_dir, '--on': execution_target,
             '--bot': bot, '--tier': tier, '--effort': reasoning_effort, '--backend': backend,
             '--provider': provider,
@@ -624,12 +630,18 @@ def chat_group(
         raise click.UsageError("--provider is only allowed with --new, and not with --chat-id, --at, or -i")
     if provider and not bot:
         raise click.UsageError("--provider requires an explicit --bot")
+    if identity:
+        if role not in (None, 'manager'):
+            raise click.UsageError("--identity requires the manager role")
+        if not (force_new or fresh) or chat_id or interactive:
+            raise click.UsageError("--identity is only allowed with --new, and not with --chat-id or -i")
 
     if message is not None:
         _fire_and_forget(
             message=message,
             images=images,
             role=role,
+            identity=identity,
             skill=skill,
             chat_id=chat_id,
             work_dir=work_dir,
@@ -668,3 +680,4 @@ chat_group.add_command(import_claude)
 chat_group.add_command(stop_chat)
 chat_group.add_command(attach_images)
 chat_group.add_command(chat_attention)
+chat_group.add_command(chat_handoff)

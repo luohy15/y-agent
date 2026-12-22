@@ -721,10 +721,12 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     chat = chat_repo.find_latest_chat_by_role(active.user_id, "manager")
     if not chat or reset:
         timestamp = get_utc_iso8601_timestamp()
-        chat = Chat(id=chats.new_chat_id(active.user_id), role="manager", messages=[],
+        chat = Chat(id=chats.new_chat_id(active.user_id), role="manager",
+                    manager_identity="general", messages=[],
                     create_time=timestamp, update_time=timestamp, running=False)
         chat_repo._insert_chat_sync(active.user_id, chat, session=db)
-        chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id, session=db)
+        chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id,
+                               identity="general", session=db)
     images, files, transcript, voice, notices = await _inbound_media(
         media_handler, active.user_id, chat, media_items)
     _enqueue_notices(db, account, peer, event, active.user_id, notices)
@@ -1304,7 +1306,10 @@ def active_accounts(db):
 
 
 def enqueue_reply(chat, user_id):
+    # Only the general Manager mirrors replies to WeChat (todo 4959).
     if getattr(chat, "role", None) != "manager":
+        return
+    if (getattr(chat, "manager_identity", None) or "general") != "general":
         return
     reply = None
     trigger = None

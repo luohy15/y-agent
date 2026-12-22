@@ -222,6 +222,7 @@
   "share.customPassword": "自定义密码",
   "share.passwordPlaceholder": "密码",
   "module.agent": "代理",
+  "module.managerButton": "{label} Manager",
   "module.benchmark": "基准",
   "module.bot": "机器人",
   "module.calendar": "日历",
@@ -744,5 +745,10 @@
   "modules.version.publishedAt": "发布于 {time}",
   "modules.version.unknownTime": "时间未知",
   "modules.version.unknownDate": "发布日期未知",
-  "modules.version.viewTrace": "查看会话"
+  "modules.version.viewTrace": "查看会话",
+  "chat.manager.group": "Manager",
+  "chat.manager.general": "General Manager",
+  "chat.manager.defaultEntry": "默认入口",
+  "chat.manager.hint": "本模块的事优先直接操作，不新建待办；只有需要跨模块协调或长期跟踪时才建带 {tag} 的待办并派发 Leader。",
+  "chat.filterByTag": "按标签筛选 {tag}"
 }

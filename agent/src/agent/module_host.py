@@ -306,6 +306,14 @@ and `gateway_delivery_status` reads the owner's delivery row by id so the
 checkin module can reconcile sent/queued/deferred/failed/expired outcomes
 without touching host tables. Deploy this host v55 before publishing the
 checkin module that declares `min_backend_version: 55`.
+Todo 4959 bumps 55 to 56: `chat_list` accepts optional `identity` (a root
+Manager identity: `general` or a module slug) and its rows carry
+`manager_identity` (effective identity, `""` for non-root chats) and
+`manager_tag` (canonical `y-agent-<slug>` tag, `""` for general/non-root);
+`tag` now matches a tag on the chat's trace todo OR on the chat itself.
+`chat_get` also returns `manager_identity`, `manager_tag` and `handoff_to`
+(the transient General Manager handoff target). Deploy this host v56 before
+publishing the chat module that declares `min_backend_version: 56`.
 """
 
 from __future__ import annotations
@@ -325,7 +333,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 55
+BACKEND_CONTRACT_VERSION = 56
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -726,6 +734,7 @@ async def chat_list(
     routine_id: Optional[str] = None,
     routine_name: Optional[str] = None,
     routine_only: Optional[bool] = None,
+    identity: Optional[str] = None,
     tag: Optional[str] = None,
     trace_tag: Optional[str] = None,
     on: Optional[str] = None,
@@ -746,8 +755,9 @@ async def chat_list(
     sort_by is `updated_at` or `created_at`, sort_order is `asc` or `desc`,
     defaulting to updated_at + desc. Unknown values raise ValueError.
     `tag` (v46) and `trace_tag` (v45, retained alias) both match an exact tag on
-    the todo of the chat's trace; one storage predicate backs both, so they are
-    not separate filters.
+    the todo of the chat's trace or on the chat itself; one storage predicate
+    backs both, so they are not separate filters. `identity` (v56) filters a
+    Manager identity's rows (active and historical).
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service
@@ -767,6 +777,7 @@ async def chat_list(
         routine_id=routine_id,
         routine_name=routine_name,
         routine_only=routine_only,
+        identity=identity,
         tag=tag,
         trace_tag=trace_tag,
         on=on,
@@ -800,6 +811,8 @@ async def chat_list(
             "status": chat.status,
             "unread": chat.unread,
             "needs_attention": chat.needs_attention,
+            "manager_identity": chat.manager_identity,
+            "manager_tag": chat.manager_tag,
         }
         for chat in chats
     ]
@@ -824,6 +837,7 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
     chat = await chat_service.get_chat(user_id, chat_id)
     if chat is None:
         return None
+    manager_identity = chat_service.effective_manager_identity(chat)
     return {
         "chat_id": chat.id,
         "messages": [message.to_dict() for message in chat.messages],
@@ -831,6 +845,9 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
         "update_time": chat.update_time,
         "backend": chat.backend,
         "provider_route": _chat_provider_route(user_id, chat),
+        "manager_identity": manager_identity,
+        "manager_tag": chat_service.manager_identity_tag(manager_identity),
+        "handoff_to": chat.handoff_to,
     }
 
 

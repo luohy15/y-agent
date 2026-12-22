@@ -4,6 +4,7 @@ import re
 
 from loguru import logger
 from storage.role import effective_role
+from storage.repository.chat import is_general_manager
 
 from storage.service import chat as chat_service
 from worker.process_manager import get_process, get_running_processes
@@ -96,6 +97,8 @@ async def deliver_death(chat_id, proc, outcome, error):
     error_text = str(error or "No error detail available.")[:1800]
     text = f"{prefix} {error_text}"
     if chat.role == "manager":
+        if not is_general_manager(chat):
+            return "no-trace"
         try:
             if gateway_service.send(user_id, text, message_type="death_notice"):
                 return "role"

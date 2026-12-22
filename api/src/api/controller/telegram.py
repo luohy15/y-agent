@@ -785,6 +785,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
             update_time=timestamp,
             messages=[user_msg],
             role=role,
+            manager_identity="general" if role == "manager" else None,
             running=True,
         )
         return chat
@@ -796,7 +797,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
     # so release any prior holder of the same role. Normally a no-op because
     # this branch only runs when find_latest_chat_by_role returned None, but
     # the call hardens the invariant against future code changes.
-    released = chat_repo.release_role(user.id, role, except_chat_id=chat_id)
+    released = chat_repo.release_role(user.id, role, except_chat_id=chat_id, identity="general")
     if released:
         logger.info("Released role '{}' from {} previous chat(s) on Telegram new chat by user {}", role, released, user.id)
 

@@ -16,6 +16,9 @@ class ChatEntity(Base, BaseEntity):
     origin_chat_id = Column(String, nullable=True, index=True)
     topic = Column(String, nullable=True, index=True)
     role = Column(String, nullable=True)
+    # Root-only write-once identity ('general' or a module slug); NULL on
+    # non-root chats and legacy manager rows, which read as 'general' (todo 4959).
+    manager_identity = Column(String, nullable=True)
     skill = Column(String, nullable=True, index=True)
     trace_id = Column(String, nullable=True, index=True)
     routine_id = Column(String, nullable=True, index=True)
@@ -53,6 +56,7 @@ class ChatEntity(Base, BaseEntity):
         ),
         Index("ix_chat_user_role_trace", "user_id", "role", "trace_id",
               postgresql_where=text("role IS NOT NULL")),
+        Index("ix_chat_user_manager_identity", "user_id", "manager_identity"),
     )
 
 

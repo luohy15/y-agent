@@ -19,6 +19,7 @@ from storage.service.subscription_quota import (
 )
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
+from storage.repository.chat import is_general_manager
 from storage.service import chat as chat_service
 from storage.service.user_preference import (
     DEFAULT_LANGUAGE,
@@ -320,14 +321,14 @@ def _hook_save_plan_to_todo(chat, hook: dict, user_id: int) -> None:
 def _resolve_telegram_target(chat, user_id: int):
     """Resolve Telegram target for a chat. Returns (bot_token, tg_chat_id) or None.
 
-    Only the manager role (the owner's DM) is eligible for automatic
-    session-reply delivery. Non-manager named sessions and anonymous chats
-    never route here; their detail surface is web, not Telegram.
+    Only the general Manager (the owner's DM) is eligible for automatic
+    session-reply delivery. Module Managers, non-manager named sessions and
+    anonymous chats never route here; their detail surface is web, not Telegram.
     """
     from storage.service import gateway as gateway_service
     from storage.service.telegram import resolve_target
 
-    if chat.role != "manager":
+    if not is_general_manager(chat):
         return None
     if not gateway_service.allows_auto_telegram(user_id):
         return None
@@ -420,7 +421,7 @@ def _send_manager_user_message(chat, user_id, vm_name, work_dir):
     from storage.repository.user import get_user_by_id
 
     msg = next((msg for msg in reversed(chat.messages) if msg.role == "user"), None)
-    if not msg or not manager_delivery_plan(chat.role, msg.source)[0]:
+    if not msg or not is_general_manager(chat) or not manager_delivery_plan(chat.role, msg.source)[0]:
         return
     text = msg.content.strip() if isinstance(msg.content, str) else ""
     if text:
@@ -440,7 +441,7 @@ def _deliver_manager_reply(chat, user_id: int, vm_config=None, ssh_client=None) 
     from storage.service.wechat import enqueue_reply
 
     user_msg = next((msg for msg in reversed(chat.messages) if msg.role == "user"), None)
-    if not user_msg or chat.role != "manager":
+    if not user_msg or not is_general_manager(chat):
         return False
     if not manager_delivery_plan(chat.role, user_msg.source)[1]:
         enqueue_reply(chat, user_id)
@@ -1304,6 +1305,19 @@ def apply_session_language(params: dict, language: str) -> None:
     params["env"] = {**params.get("env", {}), "Y_AGENT_LANGUAGE": resolved}
 
 
+def apply_manager_identity(params: dict, chat) -> None:
+    """Export the Manager identity/tag env for root Manager launches (todo 4959)."""
+    identity = getattr(chat, "manager_identity", None)
+    if getattr(chat, "role", None) == "manager":
+        identity = identity or "general"
+    if not identity:
+        return
+    env = {**params.get("env", {}), "Y_MANAGER_IDENTITY": identity}
+    if identity != "general":
+        env["Y_MANAGER_TAG"] = f"y-agent-{identity}"
+    params["env"] = env
+
+
 def build_codex_env(bot_config, chat_id: str = None, trace_id: str = None,
                     role: str = None, last_message_id: str = None,
                     api_key: str = None, from_chat: str = None) -> dict:
@@ -2046,6 +2060,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     # follows the task's own language, else the owner's preference, even when the
     # node login belongs to someone else.
     apply_session_language(params, session_language(user_id, trace_id))
+    apply_manager_identity(params, chat)
 
     # Set work_dir early
     cwd = params["cwd"]

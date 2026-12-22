@@ -29,6 +29,63 @@ CHAT_SORT_ORDER_VALUES = frozenset({CHAT_SORT_ORDER_ASC, CHAT_SORT_ORDER_DESC})
 DEFAULT_CHAT_SORT_BY = CHAT_SORT_BY_UPDATED_AT
 DEFAULT_CHAT_SORT_ORDER = CHAT_SORT_ORDER_DESC
 
+# Persistent Manager identities (todo 4959): the general root manager and one
+# root manager per module slug. Legacy NULL manager rows read as `general`.
+MANAGER_IDENTITY_GENERAL = "general"
+MANAGER_TAG_PREFIX = "y-agent-"
+
+
+def effective_manager_identity(role, topic, manager_identity) -> str:
+    """Effective Manager identity, or "" when the row never was a manager.
+
+    Legacy NULL manager rows (including archived ones) read as `general`;
+    released module rows keep their slug for history.
+    """
+    if manager_identity:
+        return manager_identity
+    if effective_role(role, topic) == ROOT_ROLE or topic == "manager-archived":
+        return MANAGER_IDENTITY_GENERAL
+    return ""
+
+
+def manager_identity_tag(identity: str) -> str:
+    """Canonical module tag for a module Manager identity; "" for general."""
+    if not identity or identity == MANAGER_IDENTITY_GENERAL:
+        return ""
+    return f"{MANAGER_TAG_PREFIX}{identity}"
+
+
+def is_general_manager(chat) -> bool:
+    """Whether the DTO is the general root Manager (legacy NULL reads general).
+
+    The single predicate for every gateway/IM delivery boundary (todo 4959):
+    module Managers stay web-only.
+    """
+    return (
+        getattr(chat, "role", None) == ROOT_ROLE
+        and (getattr(chat, "manager_identity", None) or MANAGER_IDENTITY_GENERAL)
+        == MANAGER_IDENTITY_GENERAL
+    )
+
+
+def _manager_identity_clause(identity: str):
+    """Match every row of an identity, including released history rows."""
+    if identity == MANAGER_IDENTITY_GENERAL:
+        return or_(
+            ChatEntity.manager_identity == MANAGER_IDENTITY_GENERAL,
+            and_(ChatEntity.manager_identity.is_(None),
+                 or_(effective_role_expr(ROOT_ROLE), ChatEntity.topic == "manager-archived")),
+        )
+    return ChatEntity.manager_identity == identity
+
+
+def _active_manager_identity_clause(identity: str):
+    """Match the active root identity; legacy NULL manager rows are general."""
+    if identity == MANAGER_IDENTITY_GENERAL:
+        return or_(ChatEntity.manager_identity.is_(None),
+                   ChatEntity.manager_identity == MANAGER_IDENTITY_GENERAL)
+    return ChatEntity.manager_identity == identity
+
 
 class ChatIdCollision(Exception):
     """Raised when creating a chat would overwrite an existing (user_id, chat_id)."""
@@ -84,6 +141,8 @@ class ChatSummary:
     status: str = "idle"
     unread: bool = False
     needs_attention: bool = False
+    manager_identity: str = ""
+    manager_tag: str = ""
 
 
 @dataclass
@@ -109,8 +168,12 @@ def effective_role_expr(role):
     )
 
 
-def _trace_todo_tag_clause(session, user_id: int, tag: str):
-    """Exact tag on the todo of the chat's trace (chat.trace_id == todo_id)."""
+def _chat_tag_clause(session, user_id: int, tag: str):
+    """Exact tag on the chat's trace todo OR on the chat itself (todo 4959).
+
+    Module Manager sessions carry the canonical module tag as a `chat`
+    entity_tag, while trace chats inherit their todo's tag through trace_id.
+    """
     from storage.crypto.query import match_bidx
     from storage.entity.entity_tag import EntityTagEntity
     tagged_trace_ids = session.query(EntityTagEntity.entity_id).filter(
@@ -118,7 +181,13 @@ def _trace_todo_tag_clause(session, user_id: int, tag: str):
         EntityTagEntity.entity_type == "todo",
         match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
     )
-    return ChatEntity.trace_id.in_(tagged_trace_ids)
+    tagged_chat_ids = session.query(EntityTagEntity.entity_id).filter(
+        EntityTagEntity.user_id == user_id,
+        EntityTagEntity.entity_type == "chat",
+        match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+    )
+    return or_(ChatEntity.trace_id.in_(tagged_trace_ids),
+               ChatEntity.chat_id.in_(tagged_chat_ids))
 
 
 def _entity_to_chat(entity: ChatEntity) -> Chat:
@@ -161,6 +230,8 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
     chat.provider_route = entity.provider_route
     # NULL means a legacy inline client with no action manifest id.
     chat.inline_action = entity.inline_action
+    # Column fact: NULL on non-root chats and legacy manager rows (read as general).
+    chat.manager_identity = entity.manager_identity
     return chat
 
 
@@ -179,6 +250,7 @@ async def list_chats(
     routine_id: Optional[str] = None,
     routine_name: Optional[str] = None,
     routine_only: Optional[bool] = None,
+    identity: Optional[str] = None,
     tag: Optional[str] = None,
     trace_tag: Optional[str] = None,
     on: Optional[str] = None,
@@ -211,6 +283,7 @@ async def list_chats(
                     ChatEntity.updated_at_unix,
                     ChatEntity.topic,
                     ChatEntity.role,
+                    ChatEntity.manager_identity,
                     ChatEntity.skill,
                     ChatEntity.trace_id,
                     ChatEntity.routine_id,
@@ -246,17 +319,19 @@ async def list_chats(
                     ChatEntity.chat_id == query,
                 ))
         # One tag predicate for both `y chat list` and `y chat search` (todo
-        # 4651 round 3): an exact tag on the todo of the chat's trace. Chats
-        # have no tag authoring surface, and entity_tag holds no `chat` rows in
-        # practice. `trace_tag` is the v45 name, retained for module builds that
+        # 4651 round 3): an exact tag on the todo of the chat's trace, merged
+        # with the chat's own entity_tag for module Manager sessions (todo
+        # 4959). `trace_tag` is the v45 name, retained for module builds that
         # are still rollback-reachable.
         for tag_value in (tag, trace_tag):
             if tag_value:
-                q = q.filter(_trace_todo_tag_clause(session, user_id, tag_value))
+                q = q.filter(_chat_tag_clause(session, user_id, tag_value))
         if trace_id:
             q = q.filter(ChatEntity.trace_id == trace_id)
         if role:
             q = q.filter(effective_role_expr(role))
+        if identity:
+            q = q.filter(_manager_identity_clause(identity))
         if topic:
             q = q.filter(ChatEntity.topic == topic)
         if skill:
@@ -333,8 +408,12 @@ async def list_chats(
                     RoutineEntity.routine_id.in_(page_routine_ids),
                 ).all()
             }
-        return [
-            ChatSummary(
+        summaries = []
+        for row in rows:
+            manager_identity = effective_manager_identity(
+                row.role, row.topic, row.manager_identity,
+            )
+            summaries.append(ChatSummary(
                 chat_id=row.chat_id,
                 title=row.title or "",
                 created_at=row.created_at or "",
@@ -352,9 +431,10 @@ async def list_chats(
                 status=row.status or "idle",
                 unread=bool(row.unread),
                 needs_attention=bool(row.needs_attention),
-            )
-            for row in rows
-        ]
+                manager_identity=manager_identity,
+                manager_tag=manager_identity_tag(manager_identity),
+            ))
+        return summaries
 
 
 async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
@@ -431,6 +511,7 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
         origin_chat_id=chat.origin_chat_id,
         role=chat.role,
         topic=chat.role,
+        manager_identity=chat.manager_identity,
         skill=chat.skill,
         trace_id=chat.trace_id,
         routine_id=chat.routine_id,
@@ -604,6 +685,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
             entity.backend = _resolve_immutable_field(entity, chat, "backend")
             entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
             entity.tier = _resolve_routing_field(entity, chat, "tier")
+            entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
             entity.skill = _resolve_immutable_field(entity, chat, "skill")
             entity.trace_id = _resolve_immutable_field(entity, chat, "trace_id")
             entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
@@ -625,6 +707,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 origin_chat_id=chat.origin_chat_id,
                 role=chat.role,
                 topic=chat.role,
+                manager_identity=chat.manager_identity,
                 skill=chat.skill,
                 trace_id=chat.trace_id,
                 routine_id=chat.routine_id,
@@ -728,6 +811,9 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
                 existing.id == message.id for existing in chat.messages)
             if not duplicate:
                 chat.messages.append(message)
+                # The source's next accepted user message clears the transient
+                # handoff target (todo 4959).
+                chat.handoff_to = None
                 _index_voice_message(session, user_id, chat_id, message)
         chat.trace_id = effective_trace
         chat.role = resolved_role
@@ -875,6 +961,7 @@ def _write_chat_to_row(entity: ChatEntity, chat: Chat) -> None:
     entity.backend = _resolve_immutable_field(entity, chat, "backend")
     entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
     entity.tier = _resolve_routing_field(entity, chat, "tier")
+    entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
     entity.skill = _resolve_immutable_field(entity, chat, "skill")
     entity.trace_id = _resolve_immutable_field(entity, chat, "trace_id")
     entity.routine_id = _resolve_immutable_field(entity, chat, "routine_id")
@@ -1058,13 +1145,20 @@ def list_trace_ids(user_id: int, limit: int = 50, offset: int = 0, trace_id: str
         ]
 
 
-def release_role(user_id: int, role: str, except_chat_id: Optional[str] = None, *, session=None) -> int:
-    """Release effective managers, retaining old-host archival semantics."""
+def release_role(user_id: int, role: str, except_chat_id: Optional[str] = None, *,
+                 identity: str = MANAGER_IDENTITY_GENERAL, session=None) -> int:
+    """Release active root managers of one identity (todo 4959).
+
+    Defaults to the general identity so existing callers never release a
+    module Manager's active session. Released rows keep `manager_identity`.
+    """
     if role != ROOT_ROLE:
         raise ValueError("Only the manager role is singleton")
+    identity = identity or MANAGER_IDENTITY_GENERAL
     with (nullcontext(session) if session is not None else get_db()) as session:
         q = session.query(ChatEntity).filter(
-            ChatEntity.user_id == user_id, effective_role_expr(role))
+            ChatEntity.user_id == user_id, effective_role_expr(role),
+            _active_manager_identity_clause(identity))
         if except_chat_id:
             q = q.filter(ChatEntity.chat_id != except_chat_id)
         return q.update({"role": None, "topic": case(
@@ -1199,12 +1293,15 @@ def find_chat_by_role_and_trace(user_id: int, role: str, trace_id: str) -> Optio
 
 
 def find_chat_by_role(user_id: int, role: str) -> Optional[Chat]:
-    """Find the most recent chat with the given role (ignoring trace_id)."""
+    """Find the most recent chat with the given role (ignoring trace_id).
+
+    The manager role resolves to the general Manager identity only.
+    """
     with get_db() as session:
-        row = (session.query(ChatEntity)
-               .filter_by(user_id=user_id).filter(effective_role_expr(role))
-               .order_by(ChatEntity.updated_at_unix.desc())
-               .first())
+        q = session.query(ChatEntity).filter_by(user_id=user_id).filter(effective_role_expr(role))
+        if role == ROOT_ROLE:
+            q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
+        row = q.order_by(ChatEntity.updated_at_unix.desc()).first()
         if row:
             try:
                 return _entity_to_chat(row)
@@ -1273,10 +1370,32 @@ def find_chats_by_trace_id(user_id: int, trace_id: str) -> List[ChatSummary]:
 
 
 def find_latest_chat_by_role(user_id: int, role: Optional[str]) -> Optional[Chat]:
-    """Find the most recent chat for a given role (or role IS NULL when role=None)."""
+    """Find the most recent chat for a given role (or role IS NULL when role=None).
+
+    The manager role resolves to the general Manager identity only; module
+    Managers are addressed by identity (todo 4959).
+    """
     with get_db() as session:
         q = session.query(ChatEntity).filter_by(user_id=user_id)
         q = q.filter(effective_role_expr(role))
+        if role == ROOT_ROLE:
+            q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
+        row = q.order_by(ChatEntity.updated_at_unix.desc()).first()
+        if not row:
+            return None
+        try:
+            return _entity_to_chat(row)
+        except Exception as e:
+            logger.exception("Error parsing chat JSON: {}", e)
+            return None
+
+
+def find_active_manager(user_id: int, identity: str) -> Optional[Chat]:
+    """Find the active root Manager chat for one identity (todo 4959)."""
+    identity = identity or MANAGER_IDENTITY_GENERAL
+    with get_db() as session:
+        q = session.query(ChatEntity).filter_by(user_id=user_id).filter(
+            effective_role_expr(ROOT_ROLE), _active_manager_identity_clause(identity))
         row = q.order_by(ChatEntity.updated_at_unix.desc()).first()
         if not row:
             return None

@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
-import { API } from "../api";
+import { API, authFetch } from "../api";
+import { runHostCommand } from "../host/commands";
 import { useI18n } from "../i18n";
 import type { TraceChatsResponse, TraceNote } from "./TraceView";
 import {
@@ -199,6 +200,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
 
 export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
+  const [ensuringManager, setEnsuringManager] = useState(false);
   // One refresh registry, remount nonce, and spin flag per open module tab
   // (todo 3674, contract v18; shared runner extracted for todo 3680). Keyed by
   // tab key, not slug: every open tab stays mounted while hidden, so a refresh
@@ -323,6 +325,38 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
     </div>
   ) : undefined;
 
+  const activeModuleSlug = activeFile ? artifactSlugFromTab(activeFile) : null;
+  const activeModuleLabel = activeModuleSlug && activeFile ? uiTabLabel(activeFile) : "";
+  const openModuleManager = async () => {
+    if (!activeModuleSlug || ensuringManager) return;
+    setEnsuringManager(true);
+    try {
+      const res = await authFetch(`${API}/api/chat/manager/ensure`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identity: activeModuleSlug }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.chat_id) runHostCommand("chat.open", { chatId: data.chat_id });
+    } catch {
+      // Keep the current module view when ensure fails.
+    } finally {
+      setEnsuringManager(false);
+    }
+  };
+  const moduleManagerButton = activeModuleSlug ? (
+    <button
+      type="button"
+      onClick={() => void openModuleManager()}
+      disabled={ensuringManager}
+      title={t("module.managerButton", { label: activeModuleLabel })}
+      className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
+    >
+      {t("module.managerButton", { label: activeModuleLabel })}
+    </button>
+  ) : null;
+
   const breadcrumbPath = activeFile
     ? isUiArtifact
       ? uiTabLabel(activeFile)
@@ -350,6 +384,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
             leading={isDiff ? <span className="text-sol-yellow font-semibold mr-1 shrink-0">DIFF</span> : undefined}
             trailing={
               <>
+                {moduleManagerButton}
                 {showRefresh && (
                   <TabRefreshButton
                     title={hostRefreshable ? t("tab.refreshFile") : t("tab.refresh")}

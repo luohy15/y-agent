@@ -401,6 +401,7 @@ def fire_routine(user_id: int, routine_id: str) -> str:
             update_time=timestamp,
             messages=[user_msg],
             role=routine.target_role,
+            manager_identity="general" if routine.target_role == "manager" else None,
             skill=routine.target_skill or ("leader" if routine.target_role == "leader" else None),
             backend=routine.backend,
             work_dir=routine.work_dir,
@@ -412,7 +413,9 @@ def fire_routine(user_id: int, routine_id: str) -> str:
     chat = chat_service._insert_generated_chat_sync(user_id, build)
     chat_id = chat.id
     if chat.role == "manager":
-        chat_service.chat_repo.release_role(user_id, "manager", except_chat_id=chat_id)
+        chat_service.chat_repo.release_role(
+            user_id, "manager", except_chat_id=chat_id, identity="general",
+        )
 
     try:
         chat_service.send_chat_message(

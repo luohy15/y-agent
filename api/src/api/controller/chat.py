@@ -21,7 +21,7 @@ from storage.service.chat import send_chat_message
 from storage.service.chat_wakeup import ChatWakeupInvalid
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
 from storage.entity.dto import Chat, Message
-from storage.repository.chat import ChatIdCollision
+from storage.repository.chat import ChatIdCollision, is_general_manager
 from api.util.attachments import chat_attachment_dest
 from api.util.images import resolve_message_image_paths
 from api.util.tool_content import (
@@ -126,6 +126,9 @@ class SendMessageRequest(BaseModel):
     # carrying any of these is dispatch-shaped: see `_is_dispatch_shaped`.
     topic: Optional[str] = None  # deprecated input alias
     role: Optional[str] = None
+    # Persistent Manager identity ('general' or a module slug) for a new root
+    # Manager session (todo 4959). Implies the manager role.
+    identity: Optional[str] = None
     skill: Optional[str] = None
     trace_id: Optional[str] = None
     from_topic: Optional[str] = None  # deprecated input alias
@@ -171,6 +174,16 @@ class SendMessageResponse(BaseModel):
     trace_id: Optional[str] = None
     handoff_state: Optional[str] = None
     handoff_warning: Optional[str] = None
+
+
+class EnsureManagerRequest(BaseModel):
+    identity: str
+
+
+class HandoffRequest(BaseModel):
+    identity: str
+    message: str
+    from_chat_id: Optional[str] = None
 
 
 class StopChatRequest(BaseModel):
@@ -317,7 +330,8 @@ def _resolve_attach_vm_config(user_id: int, chat, vm_name: Optional[str]):
 
 
 def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths: List[str], vm_name: Optional[str] = None) -> List[str]:
-    if not image_paths or chat.role != "manager":
+    # Module Managers stay web-only; only the general Manager mirrors to Telegram.
+    if not image_paths or not is_general_manager(chat):
         return []
 
     from storage.service import gateway as gateway_service
@@ -705,8 +719,8 @@ def _is_dispatch_shaped(req: SendMessageRequest) -> bool:
     behave exactly like the pre-unification `/message` route.
     """
     return bool(
-        req.trace_id or req.from_role or req.from_chat_id or req.role or req.topic or req.from_topic
-        or req.skill or req.force_new
+        req.trace_id or req.from_role or req.from_chat_id or req.role or req.identity or req.topic
+        or req.from_topic or req.skill or req.force_new
     )
 
 
@@ -803,7 +817,29 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
     # Dispatch-shaped: cross-skill `y chat` targeting (formerly /notify).
     _reject_pasted_trace_prefix(req.prompt)
-    skill = _resolve_skill(req.skill, req.role)
+    role = req.role
+    identity = None
+    if req.identity is not None:
+        if req.role not in (None, "manager"):
+            raise HTTPException(status_code=400, detail="identity requires the manager role")
+        if req.chat_id:
+            raise HTTPException(
+                status_code=400,
+                detail="identity is only valid when creating a new manager session",
+            )
+        try:
+            identity = chat_service.validate_manager_identity(user_id, req.identity)
+        except chat_service.ManagerIdentityError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        role = "manager"
+    skill = _resolve_skill(req.skill, role)
+    if identity and identity != chat_service.GENERAL_MANAGER_IDENTITY:
+        if req.skill and req.skill != chat_service.MODULE_MANAGER_SKILL:
+            raise HTTPException(
+                status_code=400,
+                detail="module Manager sessions always load the module-manager skill",
+            )
+        skill = chat_service.MODULE_MANAGER_SKILL
 
     # Resolve target chat: explicit chat_id > role+trace lookup > same-phase
     # worker reuse (role-free, unless force_new) > new.
@@ -815,21 +851,21 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         existing_chat = await chat_service.get_chat(user_id, req.chat_id)
         if not existing_chat:
             raise HTTPException(status_code=404, detail=f"chat_id '{req.chat_id}' not found")
-        if req.role and existing_chat.role != req.role:
+        if role and existing_chat.role != role:
             raise HTTPException(
                 status_code=400,
-                detail=f"role mismatch: chat '{req.chat_id}' belongs to role '{existing_chat.role}', got '{req.role}'. Use --new to create a new chat, or omit --chat-id to let the system find the right one."
+                detail=f"role mismatch: chat '{req.chat_id}' belongs to role '{existing_chat.role}', got '{role}'. Use --new to create a new chat, or omit --chat-id to let the system find the right one."
             )
         chat_id = req.chat_id
-    elif req.role and req.trace_id and not req.force_new:
+    elif role and req.trace_id and not req.force_new:
         from storage.repository.chat import find_chat_by_role_and_trace
-        found = find_chat_by_role_and_trace(user_id, req.role, req.trace_id)
+        found = find_chat_by_role_and_trace(user_id, role, req.trace_id)
         if found:
             chat_id = found.id
             existing_chat = await chat_service.get_chat(user_id, chat_id)
 
     try:
-        chat_service.validate_dispatch_target(existing_chat, role=req.role, force_new=req.force_new)
+        chat_service.validate_dispatch_target(existing_chat, role=role, force_new=req.force_new)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -844,7 +880,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     def _dispatch_content(to_chat_id: str) -> str:
         return chat_service.dispatch_content(
             req.prompt, to_chat_id, trace_id=req.trace_id, from_role=req.from_role,
-            role=req.role, from_chat_id=req.from_chat_id,
+            role=role, from_chat_id=req.from_chat_id,
         )
 
     vm_work_dir = req.work_dir or (existing_chat.work_dir if existing_chat else None)
@@ -899,7 +935,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 images=images, files=files, voice=_message_voice(req.voice_takes),
                 reasoning_effort=reasoning_effort,
                 bot_name=req.bot_name, bot_tier=req.bot_tier,
-                work_dir=resolved, trace_id=req.trace_id, role=req.role, skill=skill,
+                work_dir=resolved, trace_id=req.trace_id, role=role, skill=skill,
             )
         except chat_service.resume_gate.ChatReadOnly as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
@@ -914,7 +950,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         return await deliver_existing(existing_chat)
 
     phase = chat_service.derive_phase(req.prompt, skill)
-    if req.role is None and not req.force_new and req.trace_id and work_dir and phase:
+    if role is None and not req.force_new and req.trace_id and work_dir and phase:
         candidate = None
         try:
             candidate = chat_service.find_phase_worker(user_id, req.trace_id, phase, work_dir)
@@ -960,8 +996,11 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             create_time=get_utc_iso8601_timestamp(),
             update_time=get_utc_iso8601_timestamp(),
             messages=[user_msg],
-            role=req.role,
-            trace_id=req.trace_id if req.role != "manager" else None,
+            role=role,
+            manager_identity=(
+                identity or (chat_service.GENERAL_MANAGER_IDENTITY if role == "manager" else None)
+            ),
+            trace_id=req.trace_id if role != "manager" else None,
             skill=skill,
             work_dir=work_dir,
             execution_target=stored_execution_target(admitted),
@@ -977,20 +1016,59 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     chat = await chat_service.insert_generated_chat(user_id, build)
     chat_id = chat.id
 
-    # Singleton root role: a new chat claiming a role without a trace_id is a
-    # root chat (e.g. fresh manager session). Release the role from any other
-    # chat that still holds it so (user_id, role) has a single owner.
-    if req.role == "manager":
-        released = chat_repo.release_role(user_id, req.role, except_chat_id=chat_id)
+    # Singleton root identity: a new root chat releases only the previous
+    # active chat of the same Manager identity (todo 4959).
+    if role == "manager":
+        manager_identity = chat.manager_identity or chat_service.GENERAL_MANAGER_IDENTITY
+        released = chat_repo.release_role(
+            user_id, role, except_chat_id=chat_id, identity=manager_identity,
+        )
         if released:
-            logger.info("Released role '{}' from {} previous chat(s) on new claim by {}", req.role, released, chat_id)
+            logger.info(
+                "Released role '{}' identity '{}' from {} previous chat(s) on new claim by {}",
+                role, manager_identity, released, chat_id,
+            )
+        chat_service.tag_module_manager_chat(user_id, chat)
 
-    send_chat_message(chat_id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, work_dir=work_dir, trace_id=req.trace_id, role=req.role, skill=skill)
+    send_chat_message(chat_id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, work_dir=work_dir, trace_id=req.trace_id, role=role, skill=skill)
 
     return SendMessageResponse(
         chat_id=chat_id,
         trace_id=req.trace_id,
     )
+
+
+@router.post("/manager/ensure")
+async def post_ensure_manager(req: EnsureManagerRequest, request: Request):
+    """Return the active Manager session for an identity, creating it if absent (todo 4959)."""
+    user_id = _get_user_id(request)
+    try:
+        chat = await chat_service.ensure_manager_session(user_id, req.identity)
+    except chat_service.ManagerIdentityError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    identity = chat_service.effective_manager_identity(chat)
+    return {
+        "chat_id": chat.id,
+        "manager_identity": identity,
+        "manager_tag": chat_service.manager_identity_tag(identity),
+    }
+
+
+@router.post("/handoff")
+async def post_handoff(req: HandoffRequest, request: Request):
+    """One-way handoff from the web general Manager to a module Manager (todo 4959)."""
+    user_id = _get_user_id(request)
+    try:
+        result = await chat_service.handoff_manager_conversation(
+            user_id, req.from_chat_id, req.identity, req.message,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (chat_service.ManagerIdentityError, chat_service.ManagerHandoffError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except chat_service.resume_gate.ChatReadOnly as exc:
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    return result
 
 
 @router.post("/attach-image")
@@ -1239,6 +1317,14 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     if chat.work_dir:
         result["work_dir"] = chat.work_dir
     result["role"] = chat.role
+    manager_identity = chat_service.effective_manager_identity(chat)
+    if manager_identity:
+        result["manager_identity"] = manager_identity
+        manager_tag = chat_service.manager_identity_tag(manager_identity)
+        if manager_tag:
+            result["manager_tag"] = manager_tag
+    if chat.handoff_to:
+        result["handoff_to"] = chat.handoff_to
     if chat.topic:
         result["topic"] = chat.topic
     if chat.skill:

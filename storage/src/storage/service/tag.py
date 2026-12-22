@@ -82,6 +82,18 @@ def sync_tags(user_id: int, entity_type: str, entity_id: str, tags: List[str]) -
     tag_repo.sync_tags(user_id, entity_type, entity_id, tags)
 
 
+def vocabulary_has_tag(user_id: int, tag: str) -> bool:
+    """Whether the exact canonical spelling is registered for this owner."""
+    from storage.crypto.query import match_bidx
+
+    with get_db() as session:
+        return session.query(TagVocabularyEntity.id).filter(
+            TagVocabularyEntity.user_id == user_id,
+            match_bidx(session, user_id, TagVocabularyEntity.tag,
+                       TagVocabularyEntity.tag_bidx, "tag", tag),
+        ).first() is not None
+
+
 # Module tag carriers (todo 3838). Writes and carrier deletion serialize on
 # the owner tag lock (advisory namespace 3397, shared with rename/merge and
 # vocabulary retirement), taken with a bounded wait before any carrier read.

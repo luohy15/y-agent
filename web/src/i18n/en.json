@@ -222,6 +222,7 @@
   "share.customPassword": "Custom password",
   "share.passwordPlaceholder": "password",
   "module.agent": "Agent",
+  "module.managerButton": "{label} Manager",
   "module.benchmark": "Benchmark",
   "module.bot": "Bots",
   "module.calendar": "Calendar",
@@ -744,5 +745,10 @@
   "modules.version.publishedAt": "published {time}",
   "modules.version.unknownTime": "unknown time",
   "modules.version.unknownDate": "Unknown publish date",
-  "modules.version.viewTrace": "View chat"
+  "modules.version.viewTrace": "View chat",
+  "chat.manager.group": "Manager",
+  "chat.manager.general": "General Manager",
+  "chat.manager.defaultEntry": "Default entry",
+  "chat.manager.hint": "Direct actions in this module need no todo; create a todo tagged {tag}, dispatched to a Leader, only for cross-module coordination or long-term tracking.",
+  "chat.filterByTag": "Filter by tag {tag}"
 }

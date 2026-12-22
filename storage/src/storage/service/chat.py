@@ -51,6 +51,68 @@ HANDOFF_REMINDER_MARKER = "[context-handoff-reminder]"
 # read-only without notice (plan-4648 P3).
 HANDOFF_DISPATCH_MARKER = "[context-handoff-turn]"
 
+# Persistent Manager identities (todo 4959): general root Manager plus one
+# module Manager per module slug. Module Managers load the module-manager skill.
+GENERAL_MANAGER_IDENTITY = chat_repo.MANAGER_IDENTITY_GENERAL
+MODULE_MANAGER_SKILL = "module-manager"
+_MODULE_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
+
+
+class ManagerIdentityError(ValueError):
+    """Unknown or malformed Manager identity / module tag."""
+
+
+class ManagerHandoffError(ValueError):
+    """Handoff was requested from an invalid source or target."""
+
+
+def effective_manager_identity(chat: Chat) -> str:
+    """Effective root Manager identity ("" for non-root chats)."""
+    return chat_repo.effective_manager_identity(
+        chat.role, chat.topic, chat.manager_identity,
+    )
+
+
+def manager_identity_tag(identity: str) -> str:
+    """Canonical module tag for a Manager identity ("" for general)."""
+    return chat_repo.manager_identity_tag(identity)
+
+
+def validate_manager_identity(user_id: int, identity: str) -> str:
+    """Resolve `general` or a module slug whose canonical tag exists."""
+    if not isinstance(identity, str) or not identity or identity != identity.strip():
+        raise ManagerIdentityError("manager identity must be a non-empty slug")
+    if identity == GENERAL_MANAGER_IDENTITY:
+        return identity
+    if not _MODULE_SLUG_RE.fullmatch(identity):
+        raise ManagerIdentityError(f"invalid manager identity: {identity!r}")
+    from storage.service import module as module_service
+
+    if module_service.get_module_by_slug(user_id, identity) is None:
+        raise ManagerIdentityError(f"unknown module identity: {identity!r}")
+    tag = manager_identity_tag(identity)
+    from storage.service import tag as tag_service
+
+    if not tag_service.vocabulary_has_tag(user_id, tag):
+        raise ManagerIdentityError(
+            f"module identity {identity!r} requires canonical tag {tag!r}"
+        )
+    return identity
+
+
+def _manager_skill(identity: str) -> Optional[str]:
+    return MODULE_MANAGER_SKILL if identity != GENERAL_MANAGER_IDENTITY else None
+
+
+def tag_module_manager_chat(user_id: int, chat: Chat) -> None:
+    """Write the chat's canonical module tag for a module Manager session."""
+    tag = manager_identity_tag(effective_manager_identity(chat))
+    if not tag:
+        return
+    from storage.service import tag as tag_service
+
+    tag_service.add_tags(user_id, "chat", chat.id, [tag])
+
 
 def handoff_threshold(window, limit=None):
     """Advisory threshold in prompt tokens: 50% of the window, capped at 200k.
@@ -500,6 +562,7 @@ async def list_chats(
     routine_id: Optional[str] = None,
     routine_name: Optional[str] = None,
     routine_only: Optional[bool] = None,
+    identity: Optional[str] = None,
     tag: Optional[str] = None,
     trace_tag: Optional[str] = None,
     on: Optional[str] = None,
@@ -518,7 +581,7 @@ async def list_chats(
         user_id,
         limit=limit, query=query, offset=offset, trace_id=trace_id, topic=topic, role=role,
         skill=skill, tier=tier, bot_name=bot_name, status=status, routine_id=routine_id, routine_name=routine_name,
-        routine_only=routine_only, tag=tag, trace_tag=trace_tag,
+        routine_only=routine_only, identity=identity, tag=tag, trace_tag=trace_tag,
         on=on, from_=from_, to=to,
         created_on=created_on, created_from=created_from, created_to=created_to,
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
@@ -654,25 +717,96 @@ async def create_chat(user_id: int, messages: List[Message], external_id: Option
     return await insert_generated_chat(user_id, build)
 
 
-async def restart_manager_session(user_id: int) -> Chat:
-    """Create a fresh manager session with its standard bootstrap message."""
+async def restart_manager_session(
+    user_id: int, identity: str = GENERAL_MANAGER_IDENTITY,
+) -> Chat:
+    """Create a fresh Manager session of one identity with the bootstrap turn."""
+    identity = validate_manager_identity(user_id, identity)
     timestamp = get_utc_iso8601_timestamp()
+    skill = _manager_skill(identity)
+    bootstrap_skill = skill or "manager"
 
     def build(chat_id: str) -> Chat:
         chat = Chat(
             id=chat_id, create_time=timestamp, update_time=timestamp,
-            role="manager", running=True,
+            role="manager", manager_identity=identity, skill=skill, running=True,
             messages=[Message(
-                id=generate_message_id(), role="user", content="load manager skill",
+                id=generate_message_id(), role="user",
+                content=f"load {bootstrap_skill} skill",
                 timestamp=timestamp, unix_timestamp=get_unix_timestamp(),
             )],
         )
         return chat
 
     chat = await insert_generated_chat(user_id, build)
-    chat_repo.release_role(user_id, "manager", except_chat_id=chat.id)
+    chat_repo.release_role(user_id, "manager", except_chat_id=chat.id, identity=identity)
+    tag_module_manager_chat(user_id, chat)
     send_chat_message(chat.id, user_id=user_id, role="manager")
     return chat
+
+
+async def ensure_manager_session(user_id: int, identity: str) -> Chat:
+    """Return the active Manager session for an identity, creating it if absent.
+
+    A newly created session is empty and idle: ensure never enqueues a turn.
+    Creating one releases only the same identity's previous active session.
+    """
+    identity = validate_manager_identity(user_id, identity)
+    existing = chat_repo.find_active_manager(user_id, identity)
+    if existing is not None:
+        return existing
+    timestamp = get_utc_iso8601_timestamp()
+    skill = _manager_skill(identity)
+
+    def build(chat_id: str) -> Chat:
+        return Chat(
+            id=chat_id, create_time=timestamp, update_time=timestamp,
+            role="manager", manager_identity=identity, skill=skill, running=False,
+            messages=[],
+        )
+
+    chat = await insert_generated_chat(user_id, build)
+    chat_repo.release_role(user_id, "manager", except_chat_id=chat.id, identity=identity)
+    tag_module_manager_chat(user_id, chat)
+    return chat
+
+
+async def handoff_manager_conversation(
+    user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
+) -> dict:
+    """One-way handoff from the web general Manager to a module Manager.
+
+    Creates or reuses the target identity's active session, delivers the
+    summary as a user message there, and records `handoff_to` on the source.
+    No todo/trace is created and nothing is sent back (todo 4959).
+    """
+    if not isinstance(message, str) or not message.strip():
+        raise ManagerHandoffError("handoff message must not be empty")
+    if not source_chat_id:
+        raise ManagerHandoffError("source chat id is required (set $Y_CHAT_ID or pass --chat-id)")
+    source = await chat_repo.get_chat(user_id, source_chat_id)
+    if source is None:
+        raise LookupError(f"source chat {source_chat_id!r} not found")
+    if effective_manager_identity(source) != GENERAL_MANAGER_IDENTITY:
+        raise ManagerHandoffError("handoff source must be the general Manager")
+    if source.routine_id:
+        raise ManagerHandoffError("handoff is only available from the web general Manager")
+    latest_user = next(
+        (m for m in reversed(source.messages) if m.role == "user"), None,
+    )
+    if latest_user is not None and latest_user.source in ("telegram", "wechat"):
+        raise ManagerHandoffError("handoff is only available from the web general Manager")
+    if target_identity == GENERAL_MANAGER_IDENTITY:
+        raise ManagerHandoffError("handoff target must be a module identity")
+    target_identity = validate_manager_identity(user_id, target_identity)
+    target = await ensure_manager_session(user_id, target_identity)
+    delivered = await deliver_user_message(user_id, target, message, source="handoff")
+
+    def mark_source(current: Chat):
+        current.handoff_to = delivered.id
+
+    chat_repo.mutate_chat_locked(source.id, mark_source, user_id=user_id)
+    return {"from_chat_id": source.id, "to_chat_id": delivered.id}
 
 
 async def get_chat_by_id(chat_id: str) -> Optional[Chat]:
@@ -951,6 +1085,9 @@ def maybe_notice_handoff_crossing(
     """
     if current_limit is None and pending_limit is None:
         current_limit, pending_limit = resume_gate.limit_bounds(user_id, chat)
+    # Module Managers stay web-only: no gateway notice even on a human send.
+    if chat.role == "manager" and not chat_repo.is_general_manager(chat):
+        return
     if not (user_facing or chat.role in HANDOFF_NOTICE_ROLES):
         return
     if chat.handoff_notified_at:

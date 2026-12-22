@@ -171,6 +171,8 @@ class Chat:
     selected_message_id: Optional[str] = None  # messages form a tree; this selects the active leaf node for retry/branching
     topic: Optional[str] = None  # inert legacy metadata
     role: Optional[str] = None
+    # Root-only write-once identity: 'general' or a module slug (todo 4959).
+    manager_identity: Optional[str] = None
     skill: Optional[str] = None  # capability the session loads (independent of role)
     trace_id: Optional[str] = None
     routine_id: Optional[str] = None  # set when chat was fired by a routine
@@ -211,6 +213,10 @@ class Chat:
     # chat inside the gate headroom (todo 4648 P3). JSON only; it both dedupes
     # that turn and records when it was owed.
     handoff_dispatch_at: Optional[str] = None
+    # Target chat id of a General Manager handoff (todo 4959). JSON-only,
+    # transient: the chat shell switches to it after a live turn, and the
+    # source's next accepted user message clears it.
+    handoff_to: Optional[str] = None
     # Cumulative modelUsage for this session. Its scope follows the CLI:
     # current launch on 2.1.259, prior launches included on 2.1.280. Spend
     # only, never a context estimate.
@@ -239,6 +245,7 @@ class Chat:
             selected_message_id=data.get('selected_message_id'),
             topic=data.get('topic'),
             role=data.get('role'),
+            manager_identity=data.get('manager_identity'),
             skill=data.get('skill'),
             trace_id=data.get('trace_id'),
             routine_id=data.get('routine_id'),
@@ -265,6 +272,8 @@ class Chat:
             if isinstance(data.get('handoff_notified_at'), str) else None,
             handoff_dispatch_at=data.get('handoff_dispatch_at')
             if isinstance(data.get('handoff_dispatch_at'), str) else None,
+            handoff_to=data.get('handoff_to')
+            if isinstance(data.get('handoff_to'), str) else None,
             cumulative_input_tokens=data.get('cumulative_input_tokens'),
             cumulative_output_tokens=data.get('cumulative_output_tokens'),
             cumulative_cache_read_input_tokens=data.get('cumulative_cache_read_input_tokens'),
@@ -296,6 +305,8 @@ class Chat:
             result['selected_message_id'] = self.selected_message_id
         if self.role is not None:
             result['role'] = self.role
+        if self.manager_identity is not None:
+            result['manager_identity'] = self.manager_identity
         if self.topic is not None:
             result['topic'] = self.topic
         if self.skill is not None:
@@ -344,6 +355,8 @@ class Chat:
             result['handoff_notified_at'] = self.handoff_notified_at
         if self.handoff_dispatch_at:
             result['handoff_dispatch_at'] = self.handoff_dispatch_at
+        if self.handoff_to:
+            result['handoff_to'] = self.handoff_to
         if self.cumulative_input_tokens is not None:
             result['cumulative_input_tokens'] = self.cumulative_input_tokens
         if self.cumulative_output_tokens is not None:
