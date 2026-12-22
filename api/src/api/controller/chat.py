@@ -1326,8 +1326,6 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         manager_tag = chat_service.manager_identity_tag(manager_identity)
         if manager_tag:
             result["manager_tag"] = manager_tag
-    if chat.handoff_to:
-        result["handoff_to"] = chat.handoff_to
     if chat.topic:
         result["topic"] = chat.topic
     if chat.skill:

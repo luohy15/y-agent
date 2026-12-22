@@ -811,9 +811,6 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
                 existing.id == message.id for existing in chat.messages)
             if not duplicate:
                 chat.messages.append(message)
-                # The source's next accepted user message clears the transient
-                # handoff target (todo 4959).
-                chat.handoff_to = None
                 _index_voice_message(session, user_id, chat_id, message)
         chat.trace_id = effective_trace
         chat.role = resolved_role

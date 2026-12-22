@@ -777,9 +777,9 @@ async def handoff_manager_conversation(
     """One-way handoff from the general Manager to a module Manager.
 
     Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
-    Creates or reuses the target identity's active session, delivers the
-    summary as a user message there, and records `handoff_to` on the source.
-    No todo/trace is created and nothing is sent back (todo 4959).
+    Creates or reuses the target identity's active session and delivers the
+    summary as a user message there; the user's page does not switch.
+    No todo/trace is created and nothing is sent back (todo 4959, 4967).
     """
     if not isinstance(message, str) or not message.strip():
         raise ManagerHandoffError("handoff message must not be empty")
@@ -797,11 +797,6 @@ async def handoff_manager_conversation(
     target_identity = validate_manager_identity(user_id, target_identity)
     target = await ensure_manager_session(user_id, target_identity)
     delivered = await deliver_user_message(user_id, target, message, source="handoff")
-
-    def mark_source(current: Chat):
-        current.handoff_to = delivered.id
-
-    chat_repo.mutate_chat_locked(source.id, mark_source, user_id=user_id)
     return {"from_chat_id": source.id, "to_chat_id": delivered.id}
 
 

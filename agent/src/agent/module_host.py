@@ -311,8 +311,9 @@ Manager identity: `general` or a module slug) and its rows carry
 `manager_identity` (effective identity, `""` for non-root chats) and
 `manager_tag` (canonical `y-agent-<slug>` tag, `""` for general/non-root);
 `tag` now matches a tag on the chat's trace todo OR on the chat itself.
-`chat_get` also returns `manager_identity`, `manager_tag` and `handoff_to`
-(the transient General Manager handoff target). Deploy this host v56 before
+`chat_get` also returns `manager_identity` and `manager_tag`. Todo 4967 drops
+the transient `handoff_to` field from this contract; no version bump because
+the field is optional and chat stops reading it. Deploy this host v56 before
 publishing the chat module that declares `min_backend_version: 56`.
 """
 
@@ -847,7 +848,6 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
         "provider_route": _chat_provider_route(user_id, chat),
         "manager_identity": manager_identity,
         "manager_tag": chat_service.manager_identity_tag(manager_identity),
-        "handoff_to": chat.handoff_to,
     }
 
 
