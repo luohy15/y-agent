@@ -774,8 +774,9 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
 async def handoff_manager_conversation(
     user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
 ) -> dict:
-    """One-way handoff from the web general Manager to a module Manager.
+    """One-way handoff from the general Manager to a module Manager.
 
+    Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
     Creates or reuses the target identity's active session, delivers the
     summary as a user message there, and records `handoff_to` on the source.
     No todo/trace is created and nothing is sent back (todo 4959).
@@ -790,12 +791,7 @@ async def handoff_manager_conversation(
     if effective_manager_identity(source) != GENERAL_MANAGER_IDENTITY:
         raise ManagerHandoffError("handoff source must be the general Manager")
     if source.routine_id:
-        raise ManagerHandoffError("handoff is only available from the web general Manager")
-    latest_user = next(
-        (m for m in reversed(source.messages) if m.role == "user"), None,
-    )
-    if latest_user is not None and latest_user.source in ("telegram", "wechat"):
-        raise ManagerHandoffError("handoff is only available from the web general Manager")
+        raise ManagerHandoffError("handoff is not available from routine sessions")
     if target_identity == GENERAL_MANAGER_IDENTITY:
         raise ManagerHandoffError("handoff target must be a module identity")
     target_identity = validate_manager_identity(user_id, target_identity)
