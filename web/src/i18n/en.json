@@ -222,7 +222,7 @@
   "share.customPassword": "Custom password",
   "share.passwordPlaceholder": "password",
   "module.agent": "Agent",
-  "module.managerButton": "{label} Manager",
+  "module.managerButton": "Chat",
   "module.benchmark": "Benchmark",
   "module.bot": "Bots",
   "module.calendar": "Calendar",
