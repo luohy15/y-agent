@@ -12,8 +12,8 @@ import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
-import TabRefreshButton from "./components/shell/TabRefreshButton";
 import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
+import SidebarModuleHeader from "./components/SidebarModuleHeader";
 import CommandPalette, { CommandAction } from "./components/CommandPalette";
 import TerminalView from "./components/TerminalView";
 import { openCalendarFocusDate } from "./utils/calendarNavigate";
@@ -2205,16 +2205,35 @@ export default function App() {
           {(() => {
             const artifactSlug = artifactSlugFromPanel(sidebarPanel);
             const sidebarArtifact = artifactSlug ? uiArtifactBySlug.get(artifactSlug) : undefined;
-            const panelFile = sidebarArtifact && uiArtifactHasDetail[sidebarArtifact.slug]
-              ? { path: artifactTabKey(sidebarArtifact.slug), label: t("shell.openFullView", { label: moduleLabel(sidebarArtifact) }) }
-              : undefined;
-            // A module panel's own "Open ... full view" row gets a trailing
-            // refresh control too (contract v19 host half): the registry and
-            // nonce are supplied unconditionally below, so any module that
-            // adopts the mechanism (or already reads through plain `useSWR`)
-            // gets it revalidated/remounted the same way a centre detail tab
-            // does; the module may opt into `useTabDirty` as its own guard.
-            const isModulePanelFile = !!sidebarArtifact && !!panelFile;
+            // Every module panel gets the unified header row (todo 4959); the
+            // detail-surface check only decides the full-view button vs. a
+            // module-name placeholder.
+            const fullViewLabel = sidebarArtifact && uiArtifactHasDetail[sidebarArtifact.slug]
+              ? t("shell.openFullView", { label: moduleLabel(sidebarArtifact) })
+              : null;
+            const headerProps = sidebarArtifact
+              ? {
+                  label: moduleLabel(sidebarArtifact),
+                  fullViewLabel,
+                  tagModuleAvailable: uiArtifactBySlug.has("tag"),
+                  canRefresh: auth.isLoggedIn,
+                  openingChat: openingModuleManager,
+                  refreshing: sidebarRefreshChrome.isRefreshing(sidebarRefreshKey),
+                  contextLabel: t("module.contextButton"),
+                  chatLabel: t("module.managerButton", { label: moduleLabel(sidebarArtifact) }),
+                  refreshLabel: t("shell.refresh"),
+                  onOpenFullView: () => handleOpenFile(artifactTabKey(sidebarArtifact.slug)),
+                  onOpenContext: () => openTagDetail(moduleContextTag(sidebarArtifact.slug), handleOpenFile),
+                  onOpenChat: () => void openModuleManagerChat(sidebarArtifact.slug),
+                  onRefresh: () => sidebarRefreshChrome.triggerScoped(sidebarRefreshKey),
+                }
+              : null;
+            // The panel refresh control uses the same scoped refresh chrome as
+            // a centre detail tab: the registry and nonce are supplied
+            // unconditionally below, so any module that adopts the mechanism
+            // (or already reads through plain `useSWR`) gets it
+            // revalidated/remounted the same way; the module may opt into
+            // `useTabDirty` as its own guard.
             const body =
               sidebarArtifact ? (
                 <div className="h-full overflow-auto" data-ui-artifact-sidebar={sidebarArtifact.slug}>
@@ -2236,48 +2255,7 @@ export default function App() {
               ) : null;
             return (
               <div className="flex flex-col h-full min-h-0">
-                {panelFile ? (
-                  <div className="p-2 border-b border-sol-base02 shrink-0 flex items-center">
-                    <button
-                      onClick={() => handleOpenFile(panelFile.path)}
-                      className="flex-1 min-w-0 flex items-center justify-center gap-2 px-3 py-1.5 rounded text-xs text-sol-base1 bg-sol-base02 hover:bg-sol-base01/20 cursor-pointer"
-                      title={panelFile.label}
-                    >
-                      <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M15 3h6v6" /><path d="M10 14L21 3" /><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5" />
-                      </svg>
-                      <span className="truncate">{panelFile.label}</span>
-                    </button>
-                    {sidebarArtifact && uiArtifactBySlug.has("tag") && (
-                      <button
-                        type="button"
-                        onClick={() => openTagDetail(moduleContextTag(sidebarArtifact.slug), handleOpenFile)}
-                        title={t("module.contextButton")}
-                        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
-                      >
-                        {t("module.contextButton")}
-                      </button>
-                    )}
-                    {sidebarArtifact && (
-                      <button
-                        type="button"
-                        onClick={() => void openModuleManagerChat(sidebarArtifact.slug)}
-                        disabled={openingModuleManager}
-                        title={t("module.managerButton", { label: moduleLabel(sidebarArtifact) })}
-                        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
-                      >
-                        {t("module.managerButton", { label: moduleLabel(sidebarArtifact) })}
-                      </button>
-                    )}
-                    {isModulePanelFile && auth.isLoggedIn && (
-                      <TabRefreshButton
-                        title={t("shell.refresh")}
-                        spinning={sidebarRefreshChrome.isRefreshing(sidebarRefreshKey)}
-                        onClick={() => sidebarRefreshChrome.triggerScoped(sidebarRefreshKey)}
-                      />
-                    )}
-                  </div>
-                ) : null}
+                {headerProps ? <SidebarModuleHeader {...headerProps} /> : null}
                 <div className="flex-1 min-h-0 overflow-hidden">
                   <ErrorBoundary label={t("shell.panel")}>{body}</ErrorBoundary>
                 </div>
