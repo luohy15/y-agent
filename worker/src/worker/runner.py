@@ -202,6 +202,9 @@ def render_file_references(paths) -> str:
     return "\n".join(lines)
 
 
+IMAGE_ONLY_PROMPT = "The user sent an image with no text. Look at the attached image(s) and respond."
+
+
 def _prompt_from_inputs(selected) -> tuple[str, list]:
     """Concatenated text plus merged image paths for one launch prompt."""
     texts = []
@@ -217,7 +220,15 @@ def _prompt_from_inputs(selected) -> tuple[str, list]:
     refs = render_file_references(files)
     if refs:
         text = f"{text}\n\n{refs}" if text else refs
+    if not text and images:
+        text = IMAGE_ONLY_PROMPT
     return text, images
+
+
+def require_launch_input(params, chat_id: str) -> None:
+    """Refuse a launch with neither prompt text nor images."""
+    if not params.get("prompt") and not params.get("images"):
+        raise ValueError(f"No user message or image found in chat {chat_id}")
 
 
 def message_callback(chat_id: str, message: Message, user_id: int = None):
@@ -2067,9 +2078,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         quota_pin_provider and chat and chat.provider_route == quota_pin_provider
     )
 
-    if not params["prompt"]:
-        logger.error("No user message found in chat {}", chat_id)
-        return
+    require_launch_input(params, chat_id)
 
     # Every launch carries the chat's effective language so new text from this turn
     # follows the task's own language, else the owner's preference, even when the
