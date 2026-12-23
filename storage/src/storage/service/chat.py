@@ -553,6 +553,7 @@ async def list_chats(
     query: Optional[str] = None,
     offset: int = 0,
     trace_id: Optional[str] = None,
+    include_linked: bool = False,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -579,7 +580,8 @@ async def list_chats(
 ) -> List[ChatSummary]:
     return await chat_repo.list_chats(
         user_id,
-        limit=limit, query=query, offset=offset, trace_id=trace_id, topic=topic, role=role,
+        limit=limit, query=query, offset=offset, trace_id=trace_id,
+        include_linked=include_linked, topic=topic, role=role,
         skill=skill, tier=tier, bot_name=bot_name, status=status, routine_id=routine_id, routine_name=routine_name,
         routine_only=routine_only, identity=identity, tag=tag, trace_tag=trace_tag,
         on=on, from_=from_, to=to,

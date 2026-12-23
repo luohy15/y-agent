@@ -321,6 +321,13 @@ version the worker probed on the node at launch, nullable), so the Benchmark
 module can verify which dsh version actually served a chat. A field addition;
 apply `migration/4974_chat_backend_version.sql` before deploying this host v57,
 then publish the Benchmark module that declares `min_backend_version: 57`.
+Todo 4988 bumps 57 to 58: `chat_list` accepts optional `include_linked` (with
+`trace_id`, also returns chats associated to that todo through
+`chat_todo_link`, default semantics unchanged) and its rows carry `origin`
+(the chat's imported archive provenance, empty for ordinary chats) and
+`read_only` (whether `origin` is an imported archive origin). Deploy this host
+v58 before publishing the chat module that requests `include_linked` and
+renders the badges; that module declares `min_backend_version: 58`.
 """
 
 from __future__ import annotations
@@ -340,7 +347,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 57
+BACKEND_CONTRACT_VERSION = 58
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -732,6 +739,7 @@ async def chat_list(
     query: Optional[str] = None,
     offset: int = 0,
     trace_id: Optional[str] = None,
+    include_linked: Optional[bool] = None,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -764,10 +772,12 @@ async def chat_list(
     `tag` (v46) and `trace_tag` (v45, retained alias) both match an exact tag on
     the todo of the chat's trace or on the chat itself; one storage predicate
     backs both, so they are not separate filters. `identity` (v56) filters a
-    Manager identity's rows (active and historical).
+    Manager identity's rows (active and historical). `include_linked` (v58) with
+    `trace_id` also returns chats linked to that todo through `chat_todo_link`.
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service
+    from storage.service.resume_gate import IMPORTED_ORIGINS
 
     chats = await chat_service.list_chats(
         user_id,
@@ -775,6 +785,7 @@ async def chat_list(
         query=query,
         offset=offset,
         trace_id=trace_id,
+        include_linked=bool(include_linked),
         topic=topic,
         role=role,
         skill=skill,
@@ -820,6 +831,8 @@ async def chat_list(
             "needs_attention": chat.needs_attention,
             "manager_identity": chat.manager_identity,
             "manager_tag": chat.manager_tag,
+            "origin": chat.origin,
+            "read_only": chat.origin in IMPORTED_ORIGINS,
         }
         for chat in chats
     ]

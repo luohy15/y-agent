@@ -143,6 +143,8 @@ class ChatSummary:
     needs_attention: bool = False
     manager_identity: str = ""
     manager_tag: str = ""
+    # Empty on ordinary chats; imported archive provenance (todo 4988).
+    origin: str = ""
 
 
 @dataclass
@@ -264,6 +266,7 @@ async def list_chats(
     query: Optional[str] = None,
     offset: int = 0,
     trace_id: Optional[str] = None,
+    include_linked: bool = False,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -309,6 +312,7 @@ async def list_chats(
                     ChatEntity.manager_identity,
                     ChatEntity.skill,
                     ChatEntity.trace_id,
+                    ChatEntity.origin,
                     ChatEntity.routine_id,
                     ChatEntity.backend,
                     ChatEntity.bot_name,
@@ -331,7 +335,20 @@ async def list_chats(
             if tag_value:
                 q = q.filter(_chat_tag_clause(session, user_id, tag_value))
         if trace_id:
-            q = q.filter(ChatEntity.trace_id == trace_id)
+            if include_linked:
+                # Opt-in (todo 4988): imported archive chats carry no trace_id
+                # and are associated to a todo only through chat_todo_link.
+                # Default list_chats semantics stay trace_id-only.
+                from storage.entity.chat_todo_link import ChatTodoLinkEntity
+                linked_chat_ids = session.query(ChatTodoLinkEntity.chat_id).filter_by(
+                    user_id=user_id, todo_id=trace_id,
+                )
+                q = q.filter(or_(
+                    ChatEntity.trace_id == trace_id,
+                    ChatEntity.chat_id.in_(linked_chat_ids),
+                ))
+            else:
+                q = q.filter(ChatEntity.trace_id == trace_id)
         if role:
             q = q.filter(effective_role_expr(role))
         if identity:
@@ -467,6 +484,7 @@ async def list_chats(
                 needs_attention=bool(row.needs_attention),
                 manager_identity=manager_identity,
                 manager_tag=manager_identity_tag(manager_identity),
+                origin=row.origin or "",
             ))
         return summaries
 
