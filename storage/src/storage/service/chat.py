@@ -1009,6 +1009,9 @@ async def accept_user_message(
     `event_id` makes the append idempotent for a retried server-side event and
     is the message id, so a redelivery finds it already present.
     """
+    from storage.service import vm_config as vm_service
+
+    vm_service.ensure_chat_dispatch_allowed(getattr(chat, "execution_target", None))
     current_limit, pending_limit = resume_gate.limit_bounds(
         user_id, chat, _ignored.get("bot_name"), _ignored.get("bot_tier"),
     )

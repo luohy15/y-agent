@@ -56,6 +56,11 @@ async def create_wakeup(user_id: int, chat_id: str, message: str, due_at: str, *
         chat_service.validate_dispatch_target(chat)
     except ValueError as exc:
         raise ChatWakeupInvalid(str(exc)) from exc
+    from storage.service import vm_config as vm_service
+    try:
+        vm_service.ensure_chat_dispatch_allowed(getattr(chat, "execution_target", None))
+    except vm_service.ChatDispatchDisabled as exc:
+        raise ChatWakeupInvalid(str(exc)) from exc
     if not chat.trace_id:
         raise ChatWakeupInvalid("target chat has no trace_id; a wakeup requires a chat linked to a todo")
     if trace_id and trace_id != chat.trace_id:
@@ -103,6 +108,7 @@ async def deliver_wakeup(wakeup: ChatWakeup, user_id: int) -> str:
     delivery is recorded for retry.
     """
     from storage.service import chat as chat_service
+    from storage.service import vm_config as vm_service
 
     try:
         with wakeup_repo.delivery_transaction(user_id, wakeup.wakeup_id) as (session, row):
@@ -146,6 +152,13 @@ async def deliver_wakeup(wakeup: ChatWakeup, user_id: int) -> str:
             error=f"chat_read_only:{exc.reason}", attempt=True,
         )
         chat_service.resume_gate.append_refusal_notice(user_id, wakeup.chat_id, wakeup.wakeup_id, exc)
+        return "failed"
+    except vm_service.ChatDispatchDisabled as exc:
+        logger.warning("[chat-wakeup] delivery disabled wakeup={} error={}", wakeup.wakeup_id, exc)
+        wakeup_repo.mark_delivery(
+            user_id, wakeup.wakeup_id, state="failed", enqueue_needed=False,
+            error=f"chat_dispatch_disabled:{exc}"[:500], attempt=True,
+        )
         return "failed"
     except Exception as exc:  # noqa: BLE001 - recorded, retried by the scheduled pass
         logger.warning("[chat-wakeup] delivery deferred wakeup={} error={}", wakeup.wakeup_id, exc)

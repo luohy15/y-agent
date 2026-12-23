@@ -877,6 +877,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 detail="module Manager sessions always load the module-manager skill",
             )
         _reject_pasted_trace_prefix(req.prompt)
+        from storage.service import vm_config as vm_service
         try:
             result = await chat_service.handoff_manager_conversation(
                 user_id, req.from_chat_id, req.identity, req.prompt,
@@ -887,6 +888,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except chat_service.resume_gate.ChatReadOnly as exc:
             raise HTTPException(status_code=409, detail=exc.detail()) from exc
+        except vm_service.ChatDispatchDisabled as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return SendMessageResponse(chat_id=result["to_chat_id"])
 
     # Dispatch-shaped: cross-skill `y chat` targeting (formerly /notify).

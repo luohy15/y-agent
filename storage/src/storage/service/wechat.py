@@ -19,6 +19,7 @@ from storage.entity.wechat import (
 from storage.repository.wechat import digest
 from storage.service import notice_text
 from storage.service import user_preference as user_pref_service
+from storage.service import vm_config as vm_service
 from storage.service import wechat_provider as provider
 from storage.service.user_access import request_admitted
 from storage.util import get_unix_timestamp
@@ -715,6 +716,8 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
                 return {"result": "accepted", "chat_id": accepted.chat.id}
             except chats.resume_gate.ChatReadOnly:
                 notice = "This conversation is read-only. Send /clear to start a new one."
+            except vm_service.ChatDispatchDisabled as exc:
+                notice = f"Chat messages cannot be delivered: {exc}."
         enqueue(db, account, peer, notice, event, active.user_id)
         return {"result": "notice"}
     reset = text_value.strip() in {"/clear", "/new"}
@@ -757,6 +760,11 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         notice = "Started a new manager conversation."
     except chats.resume_gate.ChatReadOnly:
         notice = "This conversation is read-only. Send /clear to start a new one."
+    except vm_service.ChatDispatchDisabled as exc:
+        notice = (
+            f"Chat messages cannot be delivered: {exc}. "
+            "Send /clear to start a new manager conversation on the default node."
+        )
     enqueue(db, account, peer, notice, event, active.user_id)
     return {"result": "notice"}
 

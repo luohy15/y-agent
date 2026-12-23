@@ -88,6 +88,7 @@ def resolve_target(user_id: int, value: Optional[str], *, allow_disabled: bool =
 
     canonical = vm_service.normalize_node_name(value)
     try:
+        vm_service.ensure_chat_dispatch_allowed(canonical)
         vm_service.resolve_node(user_id, canonical, allow_disabled=allow_disabled)
     except vm_service.UnknownNode as exc:
         raise UnknownChatTarget(str(exc)) from exc

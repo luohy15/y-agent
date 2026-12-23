@@ -488,7 +488,7 @@ def _interactive(
 @click.option('--skill', default=None, help='Skill to load on the target chat (defaults to role for non-manager roles)')
 @click.option('--work-dir', default=None, help='Working directory for the chat')
 @click.option('--env', 'env_values', multiple=True, metavar='KEY=VALUE', help='Launch environment for a new chat only. Repeat for multiple variables; reserved runtime/auth keys are rejected.')
-@click.option('--on', 'execution_target', default=None, help='Execution node that runs this chat (see `y node list`; default/ec2 mean the orchestrator). Sticky; omit to keep the chat on its current node.')
+@click.option('--on', 'execution_target', default=None, help='Execution node that runs this chat (see `y node list`; default/ec2 mean the orchestrator). Non-default nodes are temporarily disabled for chat dispatch. Sticky; omit to keep the chat on its current node.')
 @click.option('--trace-id', default=None, help='Todo ID for todo-backed work. Precedence: explicit flag > $Y_TRACE_ID env var > unset')
 @click.option('--new', 'force_new', is_flag=True, help='Force a new chat instead of resuming a role chat or reusing a same-phase worker')
 @click.option('--fresh', is_flag=True, hidden=True, help='Deprecated alias of --new')
@@ -573,6 +573,13 @@ def chat_group(
     """
     if ctx.invoked_subcommand is not None:
         return
+
+    if execution_target is not None:
+        from storage.service.vm_config import ChatDispatchDisabled, ensure_chat_dispatch_allowed
+        try:
+            ensure_chat_dispatch_allowed(execution_target)
+        except ChatDispatchDisabled as exc:
+            raise click.BadParameter(str(exc), param_hint="'--on'") from exc
 
     launch_env = None
     if env_values:

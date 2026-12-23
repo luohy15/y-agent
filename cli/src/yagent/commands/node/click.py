@@ -21,7 +21,8 @@ def node_group():
     """Manage execution nodes (vm_config rows).
 
     `default` is the orchestrator and SSH jump anchor. Other rows are chat-only
-    targets reached through it; `y chat --on <name>` picks one.
+    targets reached through it; `y chat --on <name>` picks one, but chat
+    dispatch to non-default nodes is temporarily disabled.
     """
 
 

@@ -698,6 +698,7 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
             return {"ok": True}
 
     from storage.service import chat as chat_service
+    from storage.service import vm_config as vm_service
     try:
         await chat_service.deliver_user_message(
             user.id, target_chat, text,
@@ -708,6 +709,8 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
         )
     except chat_service.resume_gate.ChatReadOnly as exc:
         await _send_message(telegram_chat_id, f"{exc} Continue from the web, or use /clear then resend to start a new manager chat.")
+    except vm_service.ChatDispatchDisabled as exc:
+        await _send_message(telegram_chat_id, f"Chat messages cannot be delivered: {exc}. Start a new chat on the default node.")
     except Exception as e:
         logger.exception("_handle_routed_message: failed to deliver: {}", e)
     return {"ok": True}
@@ -745,6 +748,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
                 await _send_message(telegram_chat_id, block)
                 return {"ok": True}
         from storage.service import chat as chat_service
+        from storage.service import vm_config as vm_service
         try:
             await chat_service.deliver_user_message(
                 user.id, chat, text,
@@ -753,6 +757,8 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
             )
         except chat_service.resume_gate.ChatReadOnly as exc:
             await _send_message(telegram_chat_id, f"{exc} Use /clear then resend, or continue from the web.")
+        except vm_service.ChatDispatchDisabled as exc:
+            await _send_message(telegram_chat_id, f"Chat messages cannot be delivered: {exc}. Use /clear to start a new manager chat on the default node.")
         except Exception as e:
             logger.exception("_handle_message: failed to deliver: {}", e)
         return {"ok": True}

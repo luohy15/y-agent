@@ -18,6 +18,10 @@ NODE_PLATFORMS = frozenset({"linux", "darwin"})
 NODE_NAMESPACE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 RETIRED_NODE_NAMESPACES = frozenset({"personal", "work"})
 NODE_AUTH_MODES = frozenset({"relay", "subscription"})
+# Temporary switch (todo 4992): while False, only the default node accepts new
+# or resumed chats. Node registration, listing, SSH control, and existing
+# launch/monitor/stop paths stay in place so the feature can be re-enabled.
+NON_DEFAULT_CHAT_DISPATCH_ENABLED = False
 
 
 class NodeError(ValueError):
@@ -50,6 +54,10 @@ class NodeDisabled(NodeError):
     """The node exists but is soft-disabled for new chats."""
 
 
+class ChatDispatchDisabled(NodeDisabled):
+    """Non-default node chat dispatch is temporarily disabled."""
+
+
 class NodeProtected(NodeError):
     """The default node cannot be edited, disabled, or deleted."""
 
@@ -67,6 +75,22 @@ def normalize_node_name(name: Optional[str]) -> str:
     if name is None or name == "" or name == "ec2":
         return DEFAULT_NODE
     return name
+
+
+def ensure_chat_dispatch_allowed(name: Optional[str]) -> str:
+    """Return the normalized node name or reject chat dispatch to non-default nodes.
+
+    Pure function with no database access. While the temporary switch is off,
+    only the default node (NULL, empty, and the legacy `ec2` id) accepts new or
+    resumed chat turns.
+    """
+    canonical = normalize_node_name(name)
+    if not NON_DEFAULT_CHAT_DISPATCH_ENABLED and canonical != DEFAULT_NODE:
+        raise ChatDispatchDisabled(
+            f"chat dispatch to node '{canonical}' is temporarily disabled; "
+            "only the default node accepts chats"
+        )
+    return canonical
 
 
 def validate_node_name(name: str) -> str:
