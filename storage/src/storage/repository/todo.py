@@ -148,7 +148,6 @@ def list_todos(
     status: Optional[str] = None,
     priority: Optional[str] = None,
     query: Optional[str] = None,
-    unread: Optional[bool] = None,
     tag: Optional[str] = None,
     on: Optional[str] = None,
     from_: Optional[str] = None,
@@ -184,9 +183,8 @@ def list_todos(
             max_updated = (trace_chats.with_entities(func.max(ChatEntity.updated_at_unix))
                            .scalar_subquery().label("max_updated"))
             has_running = trace_chats.filter(ChatEntity.status == "running").exists().label("has_running")
-            has_unread = trace_chats.filter(ChatEntity.unread.is_(True)).exists().label("has_unread")
             effective_updated = func.coalesce(max_updated, TodoEntity.updated_at_unix)
-            q = session.query(TodoEntity, max_updated, has_running, has_unread)
+            q = session.query(TodoEntity, max_updated, has_running)
         else:
             chat_max = (
                 session.query(
@@ -226,15 +224,6 @@ def list_todos(
                     TodoEntity.name.ilike(pattern) | TodoEntity.todo_id.ilike(pattern)
                     | TodoEntity.desc.ilike(pattern) | (TodoEntity.global_id == query)
                 )
-        if unread:
-            unread_exists = (
-                session.query(ChatEntity.trace_id)
-                .filter(ChatEntity.user_id == user_id)
-                .filter(ChatEntity.unread.is_(True))
-                .filter(ChatEntity.trace_id == TodoEntity.todo_id)
-                .exists()
-            )
-            q = q.filter(unread_exists)
         if tag:
             from storage.crypto.query import match_bidx
             tagged_ids = session.query(EntityTagEntity.entity_id).filter(
@@ -281,8 +270,7 @@ def list_todos(
             if selective:
                 todos = TodoList(
                     [_entity_to_dto(row[0], include_history=include_history) for row in rows],
-                    trace_flags={row[0].todo_id: {"has_running": bool(row.has_running),
-                                               "has_unread": bool(row.has_unread)} for row in rows},
+                    trace_flags={row[0].todo_id: {"has_running": bool(row.has_running)} for row in rows},
                 )
             else:
                 todos = [_entity_to_dto(row, include_history=include_history) for row in rows]
@@ -295,7 +283,6 @@ def list_todo_ids(
     user_id: int,
     status: Optional[str] = None,
     query: Optional[str] = None,
-    unread: Optional[bool] = None,
 ) -> List[str]:
     with get_db() as session:
         q = session.query(TodoEntity.todo_id).filter(TodoEntity.user_id == user_id)
@@ -311,15 +298,6 @@ def list_todo_ids(
                     TodoEntity.name.ilike(pattern) | TodoEntity.todo_id.ilike(pattern)
                     | TodoEntity.desc.ilike(pattern) | (TodoEntity.global_id == query)
                 )
-        if unread:
-            unread_exists = (
-                session.query(ChatEntity.trace_id)
-                .filter(ChatEntity.user_id == user_id)
-                .filter(ChatEntity.unread.is_(True))
-                .filter(ChatEntity.trace_id == TodoEntity.todo_id)
-                .exists()
-            )
-            q = q.filter(unread_exists)
         return [row[0] for row in q.all()]
 
 

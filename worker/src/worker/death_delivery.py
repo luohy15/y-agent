@@ -85,7 +85,6 @@ async def deliver_death(chat_id, proc, outcome, error):
     if (not chat or (chat.role != "manager" and chat.trace_id != proc.get("trace_id")) or chat.running
             or not current_run(chat_id, proc)):
         return "obsolete"
-    chat_service.mark_chat_completion_unread(user_id, chat_id)
     # The trace's task language (todo 4687) wins over the owner's account
     # preference; a manager chat has no trace and reads the account value.
     language = user_pref_service.resolve_trace_language(user_id, chat.trace_id)

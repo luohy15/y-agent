@@ -1255,65 +1255,6 @@ async def post_chat_attention(req: AttentionRequest, request: Request):
     return {"ok": True, "needs_attention": not req.clear}
 
 
-class MarkReadRequest(BaseModel):
-    chat_id: str
-
-
-@router.post("/read")
-async def post_mark_read(req: MarkReadRequest, request: Request):
-    user_id = _get_user_id(request)
-    chat = await chat_service.get_chat(user_id, req.chat_id)
-    if chat is None:
-        raise HTTPException(status_code=404, detail="chat not found")
-    chat_service.mark_chat_read(user_id, req.chat_id)
-    return {"ok": True}
-
-
-class TraceReadRequest(BaseModel):
-    trace_id: str
-
-
-class TraceReadBulkRequest(BaseModel):
-    trace_ids: List[str]
-
-
-@router.post("/trace/read")
-async def post_mark_trace_read(req: TraceReadRequest, request: Request):
-    user_id = _get_user_id(request)
-    count = chat_service.mark_trace_read(user_id, req.trace_id)
-    return {"ok": True, "count": count}
-
-
-@router.post("/trace/read_bulk")
-async def post_mark_trace_read_bulk(req: TraceReadBulkRequest, request: Request):
-    user_id = _get_user_id(request)
-    count = 0
-    for trace_id in req.trace_ids:
-        count += chat_service.mark_trace_read(user_id, trace_id)
-    return {"ok": True, "count": count}
-
-
-@router.post("/trace/unread")
-async def post_mark_trace_unread(req: TraceReadRequest, request: Request):
-    user_id = _get_user_id(request)
-    chat_id = chat_service.mark_trace_unread(user_id, req.trace_id)
-    return {"ok": True, "chat_id": chat_id}
-
-
-class TraceReadAllRequest(BaseModel):
-    status: Optional[str] = None
-    query: Optional[str] = None
-    unread: Optional[bool] = None
-
-
-@router.post("/trace/read_all")
-async def post_mark_trace_read_all(req: TraceReadAllRequest, request: Request):
-    user_id = _get_user_id(request)
-    status = None if req.status in (None, "", "all") else req.status
-    count = chat_service.mark_all_traces_read(user_id, status=status, query=req.query, unread=req.unread)
-    return {"ok": True, "count": count}
-
-
 @router.get("/share")
 async def get_share_chat(share_id: str = Query(...), password: Optional[str] = Query(None)):
     from storage.service.user import get_default_user_id
@@ -1449,9 +1390,6 @@ async def get_chat_messages_snapshot(
         raise HTTPException(status_code=404, detail="chat not found")
     limit = tool_content_limit
 
-    # Auto mark as read when messages are fetched
-    chat_service.mark_chat_read(user_id, chat_id)
-
     payload = [msg.to_dict() for msg in chat.messages]
     payload = apply_tool_content_limit(payload, limit)
     messages = [{"index": idx, "type": "message", "data": data} for idx, data in enumerate(payload)]
@@ -1519,9 +1457,6 @@ async def get_chat_messages(
     limit = tool_content_limit
 
     async def event_stream():
-        # Auto mark as read when messages are fetched
-        chat_service.mark_chat_read(user_id, chat_id)
-
         idx = last_index
         while True:
             chat = await chat_service.get_chat(user_id, chat_id)

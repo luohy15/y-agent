@@ -328,6 +328,12 @@ Todo 4988 bumps 57 to 58: `chat_list` accepts optional `include_linked` (with
 `read_only` (whether `origin` is an imported archive origin). Deploy this host
 v58 before publishing the chat module that requests `include_linked` and
 renders the badges; that module declares `min_backend_version: 58`.
+Todo 5000 bumps 58 to 59: `chat_list` rows drop `unread`; attention is binary
+(`needs_attention` / `none`). Publish the chat/todo modules that stop reading
+`unread` before deploying this host v59: they keep `min_backend_version: 58`
+(an older module ignores a missing `unread` on a v59 host), while an older
+module UI would still call the removed `/api/chat/read` and
+`/api/chat/trace/read*` routes if the host deployed first.
 """
 
 from __future__ import annotations
@@ -347,7 +353,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 58
+BACKEND_CONTRACT_VERSION = 59
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -827,7 +833,6 @@ async def chat_list(
             "tier": chat.tier,
             "execution_target": chat.execution_target,
             "status": chat.status,
-            "unread": chat.unread,
             "needs_attention": chat.needs_attention,
             "manager_identity": chat.manager_identity,
             "manager_tag": chat.manager_tag,

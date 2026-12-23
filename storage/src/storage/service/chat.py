@@ -1057,7 +1057,7 @@ async def accept_user_message(
             user_id, chat, current_limit, pending_limit, user_facing=human_reply,
         )
     else:
-        chat_repo.clear_attention_and_unread(user_id, chat.id, session=session)
+        chat_repo.clear_chat_attention(user_id, chat.id, session=session)
     return DispatchAcceptance(chat=chat, already_running=already_running)
 
 
@@ -1364,16 +1364,6 @@ from storage.service.tag import register_resolver  # noqa: E402
 register_resolver("chat", _resolve_chats_for_tag)
 
 
-def mark_chat_read(user_id: int, chat_id: str) -> None:
-    from storage.repository.chat import set_chat_unread
-    set_chat_unread(user_id, chat_id, False)
-
-
-def mark_chat_unread(user_id: int, chat_id: str) -> None:
-    from storage.repository.chat import set_chat_unread
-    set_chat_unread(user_id, chat_id, True)
-
-
 def mark_chat_needs_attention(user_id: int, chat_id: str) -> None:
     """Explicit blocked-on-Roy signal, set by a running session (`y chat attention`).
 
@@ -1391,44 +1381,13 @@ def clear_chat_needs_attention(user_id: int, chat_id: str) -> None:
 
 
 def clear_attention_on_reply(user_id: int, chat_id: str) -> None:
-    """Clear needs_attention and unread when a user message is accepted into a chat.
+    """Clear needs_attention when a user message is accepted into a chat.
 
-    Replying resolves whatever the chat was waiting on or announcing, whether
-    the reply lands on an idle chat or steers a running one.
+    Replying resolves whatever the chat was waiting on, whether the reply
+    lands on an idle chat or steers a running one.
     """
-    from storage.repository.chat import clear_attention_and_unread
-    clear_attention_and_unread(user_id, chat_id)
-
-
-def mark_chat_completion_unread(user_id: int, chat_id: str) -> None:
-    """Mark unread on successful completion, preserving a stronger needs_attention state."""
-    from storage.repository.chat import mark_completion_unread
-    mark_completion_unread(user_id, chat_id)
-
-
-def mark_trace_read(user_id: int, trace_id: str) -> int:
-    from storage.repository.chat import mark_chats_read_by_trace
-    return mark_chats_read_by_trace(user_id, trace_id)
-
-
-def mark_trace_unread(user_id: int, trace_id: str) -> Optional[str]:
-    from storage.repository.chat import mark_latest_chat_unread_by_trace
-    return mark_latest_chat_unread_by_trace(user_id, trace_id)
-
-
-def mark_all_traces_read(
-    user_id: int,
-    status: Optional[str] = None,
-    query: Optional[str] = None,
-    unread: Optional[bool] = None,
-) -> int:
-    """Mark every chat whose trace_id matches the filtered todo list as read."""
-    from storage.repository import todo as todo_repo
-    from storage.repository.chat import mark_chats_read_by_trace_ids
-    trace_ids = todo_repo.list_todo_ids(user_id, status=status, query=query, unread=unread)
-    if not trace_ids:
-        return 0
-    return mark_chats_read_by_trace_ids(user_id, trace_ids)
+    from storage.repository.chat import clear_chat_attention
+    clear_chat_attention(user_id, chat_id)
 
 
 async def generate_share_html(chat_id: str) -> str:

@@ -627,7 +627,6 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
         return
 
     if not fresh.interrupted:
-        chat_service.mark_chat_completion_unread(user_id, chat_id)
         try:
             if _deliver_manager_reply(fresh, user_id):
                 await chat_repo.save_chat_by_id(fresh)

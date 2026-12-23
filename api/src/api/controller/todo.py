@@ -51,7 +51,6 @@ async def list_todos(
     status: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     query: Optional[str] = Query(None),
-    unread: Optional[bool] = Query(None),
     open: Optional[bool] = Query(None),
     overdue: Optional[bool] = Query(None),
     tag: Optional[str] = Query(None),
@@ -85,7 +84,6 @@ async def list_todos(
             status=status,
             priority=priority,
             query=query,
-            unread=unread,
             open=open,
             overdue=overdue,
             tag=tag,
@@ -116,7 +114,6 @@ async def list_todos(
             for item in result:
                 cs = chat_status.get(item["todo_id"], {})
                 item["has_running"] = cs.get("has_running", False)
-                item["has_unread"] = cs.get("has_unread", False)
 
         if timing is None:
             ok = True

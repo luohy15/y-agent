@@ -18,7 +18,6 @@ interface Chat {
   skill?: string;
   bot_name?: string;
   status?: string;
-  unread?: boolean;
 }
 
 interface ChatListProps {
@@ -127,9 +126,6 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
 
   const handleClick = (id: string) => {
     onSelectChat(id);
-    // Optimistically update SWR data
-    mutate((pages) => pages?.map((page) => page.map((c) => c.chat_id === id ? { ...c, unread: false } : c)), false);
-    mutatePinnedManager((dm) => dm && dm.length > 0 && dm[0].chat_id === id ? [{ ...dm[0], unread: false }] : dm, false);
   };
 
   // Injected-data path (public trace projection): render the same 2-line chat cards
@@ -185,7 +181,6 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
-                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
                     {c.status === "running" && (
                       <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
                     )}
@@ -363,7 +358,6 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
               </button>
             </div>
             <div className="flex items-center gap-1.5">
-              {pinnedManager.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
               {pinnedManager.status === "running" && (
                 <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
               )}
@@ -479,7 +473,6 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
-                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
                     {c.status === "running" && (
                       <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
                     )}

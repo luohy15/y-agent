@@ -41,7 +41,6 @@ class ChatEntity(Base, BaseEntity):
     json_content = Column(Text, nullable=False)
     search_text = Column(Text, nullable=True)  # extracted message text for fast search
     status = Column(String, nullable=False, server_default="idle")
-    unread = Column(Boolean, nullable=False, server_default=text("false"))
     # Blocked-on-Roy signal, set explicitly by a running session (`y chat attention`)
     # rather than inferred. Display-only marker; does not influence list order
     # (todo 3141). See chat-core PRD.

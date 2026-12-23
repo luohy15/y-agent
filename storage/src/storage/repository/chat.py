@@ -139,7 +139,6 @@ class ChatSummary:
     created_at_unix: int = 0
     updated_at_unix: int = 0
     status: str = "idle"
-    unread: bool = False
     needs_attention: bool = False
     manager_identity: str = ""
     manager_tag: str = ""
@@ -319,7 +318,6 @@ async def list_chats(
                     ChatEntity.tier,
                     ChatEntity.execution_target,
                     ChatEntity.status,
-                    ChatEntity.unread,
                     ChatEntity.needs_attention,
                     ChatEntity.enc_version,
                 )
@@ -480,7 +478,6 @@ async def list_chats(
                 tier=row.tier or "",
                 execution_target=row.execution_target or "",
                 status=row.status or "idle",
-                unread=bool(row.unread),
                 needs_attention=bool(row.needs_attention),
                 manager_identity=manager_identity,
                 manager_tag=manager_identity_tag(manager_identity),
@@ -1438,7 +1435,6 @@ def find_chats_by_trace_id(user_id: int, trace_id: str) -> List[ChatSummary]:
                 created_at_unix=row.created_at_unix or 0,
                 updated_at_unix=row.updated_at_unix or 0,
                 status=row.status or "idle",
-                unread=bool(row.unread),
                 needs_attention=bool(row.needs_attention),
             )
             for row in rows
@@ -1522,7 +1518,7 @@ def find_chat_states(user_id: int, chat_ids: list) -> dict:
 
 
 def get_trace_chat_status(user_id: int, trace_ids: list) -> dict:
-    """Return {trace_id: {"has_running": bool, "has_unread": bool}} for given trace_ids."""
+    """Return {trace_id: {"has_running": bool}} for given trace_ids."""
     from sqlalchemy import case
     if not trace_ids:
         return {}
@@ -1530,14 +1526,13 @@ def get_trace_chat_status(user_id: int, trace_ids: list) -> dict:
         rows = (session.query(
                     ChatEntity.trace_id,
                     func.max(case((ChatEntity.status == "running", 1), else_=0)).label("has_running"),
-                    func.max(case((ChatEntity.unread.is_(True), 1), else_=0)).label("has_unread"),
                 )
                 .filter_by(user_id=user_id)
                 .filter(ChatEntity.trace_id.in_(trace_ids))
                 .group_by(ChatEntity.trace_id)
                 .all())
         return {
-            row.trace_id: {"has_running": bool(row.has_running), "has_unread": bool(row.has_unread)}
+            row.trace_id: {"has_running": bool(row.has_running)}
             for row in rows
         }
 
@@ -1601,28 +1596,13 @@ def list_recent_chats(user_id: int, since_unix: int, limit: int) -> List[Dict]:
         ]
 
 
-def set_chat_unread(user_id: int, chat_id: str, unread: bool) -> None:
-    """Set the unread column on a chat without touching updated_at.
-
-    Uses raw SQL so SQLAlchemy's column-level onupdate=get_utc_iso8601_timestamp
-    on BaseEntity.updated_at / updated_at_unix is bypassed; otherwise marking a
-    chat read/unread would bump it to the top of the chat list.
-    """
-    with get_db() as session:
-        session.execute(
-            text("UPDATE chat SET unread = :unread WHERE user_id = :user_id AND chat_id = :chat_id AND unread IS DISTINCT FROM :unread"),
-            {"unread": unread, "user_id": user_id, "chat_id": chat_id},
-        )
-
-
 def set_chat_attention(user_id: int, chat_id: str, needs_attention: bool) -> None:
     """Set the needs_attention column on a chat without touching updated_at.
 
-    Mirrors set_chat_unread: raw SQL so the attention-only write never bumps a
-    chat to the top of the recency-ordered list on its own. `(user_id,
-    chat_id)` is unique, `chat_id` alone is not (public chat ids are only
-    unique per user), so the predicate must include user_id or this can hit
-    another user's same-id chat.
+    Uses raw SQL so the attention-only write never bumps a chat to the top of
+    the recency-ordered list on its own. `(user_id, chat_id)` is unique,
+    `chat_id` alone is not (public chat ids are only unique per user), so the
+    predicate must include user_id or this can hit another user's same-id chat.
     """
     with get_db() as session:
         session.execute(
@@ -1635,88 +1615,23 @@ def set_chat_attention(user_id: int, chat_id: str, needs_attention: bool) -> Non
         )
 
 
-def clear_attention_and_unread(user_id: int, chat_id: str, *, session=None) -> None:
-    """Clear both needs_attention and unread without touching updated_at.
+def clear_chat_attention(user_id: int, chat_id: str, *, session=None) -> None:
+    """Clear needs_attention without touching updated_at.
 
     Used when a new user message is accepted into an existing chat: replying
-    resolves whatever the chat was waiting on or announcing, so both signals
-    reset atomically in one statement rather than two separate writes.
-    user_id is required for the same reason as set_chat_attention above.
+    resolves whatever the chat was waiting on, so the marker resets atomically
+    in one statement. user_id is required for the same reason as
+    set_chat_attention above.
     """
     with (nullcontext(session) if session is not None else get_db()) as session:
         session.execute(
             text(
-                "UPDATE chat SET needs_attention = false, unread = false "
+                "UPDATE chat SET needs_attention = false "
                 "WHERE user_id = :user_id AND chat_id = :chat_id "
-                "AND (needs_attention = true OR unread = true)"
+                "AND needs_attention = true"
             ),
             {"user_id": user_id, "chat_id": chat_id},
         )
-
-
-def mark_completion_unread(user_id: int, chat_id: str) -> None:
-    """Mark unread on successful completion, unless the chat already needs attention.
-
-    needs_attention is the stronger state: an agent that called `y chat
-    attention` mid-turn to signal it is blocked on Roy must not have that
-    immediately downgraded to a plain unread by the same turn's completion
-    hook. The WHERE clause makes "only when not already blocked" atomic
-    instead of a read-then-write race with the producer command. user_id is
-    required for the same reason as set_chat_attention above; the worker
-    already has it on every completion path (proc/messages carry it).
-    """
-    with get_db() as session:
-        session.execute(
-            text(
-                "UPDATE chat SET unread = true "
-                "WHERE user_id = :user_id AND chat_id = :chat_id "
-                "AND needs_attention = false AND unread = false"
-            ),
-            {"user_id": user_id, "chat_id": chat_id},
-        )
-
-
-def mark_chats_read_by_trace(user_id: int, trace_id: str) -> int:
-    """Mark all chats with the given trace_id as read without touching updated_at."""
-    with get_db() as session:
-        result = session.execute(
-            text("UPDATE chat SET unread = false WHERE user_id = :user_id AND trace_id = :trace_id AND unread = true"),
-            {"user_id": user_id, "trace_id": trace_id},
-        )
-        return result.rowcount or 0
-
-
-def mark_chats_read_by_trace_ids(user_id: int, trace_ids: list) -> int:
-    """Bulk-mark chats as read for the given trace_ids without touching updated_at."""
-    if not trace_ids:
-        return 0
-    from sqlalchemy import bindparam
-    with get_db() as session:
-        stmt = text(
-            "UPDATE chat SET unread = false "
-            "WHERE user_id = :user_id AND unread = true AND trace_id IN :trace_ids"
-        ).bindparams(bindparam("trace_ids", expanding=True))
-        result = session.execute(stmt, {"user_id": user_id, "trace_ids": list(trace_ids)})
-        return result.rowcount or 0
-
-
-def mark_latest_chat_unread_by_trace(user_id: int, trace_id: str) -> Optional[str]:
-    """Mark the most recently updated chat in the trace as unread without touching updated_at.
-
-    Returns its chat_id, or None if no chats."""
-    with get_db() as session:
-        row = (session.query(ChatEntity.chat_id)
-               .filter_by(user_id=user_id, trace_id=trace_id)
-               .order_by(ChatEntity.updated_at_unix.desc())
-               .first())
-        if not row:
-            return None
-        chat_id = row.chat_id
-        session.execute(
-            text("UPDATE chat SET unread = true WHERE user_id = :user_id AND chat_id = :chat_id AND unread = false"),
-            {"user_id": user_id, "chat_id": chat_id},
-        )
-        return chat_id
 
 
 def get_share_password_hash(user_id: int, chat_id: str) -> Optional[str]:

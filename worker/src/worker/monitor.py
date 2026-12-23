@@ -631,12 +631,6 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
             if not complete_current_process(chat_id, proc, result["status"]):
                 return
 
-            # Mark as unread on successful completion, unless the turn already
-            # signaled needs_attention (a stronger state a completion hook must
-            # not downgrade).
-            if not fresh.interrupted and result["status"] != "error":
-                chat_service.mark_chat_completion_unread(user_id, chat_id)
-
             if not fresh.interrupted and result["status"] != "error":
                 try:
                     from worker.runner import _consolidate_turn_images
