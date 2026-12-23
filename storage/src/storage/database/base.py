@@ -86,6 +86,7 @@ def init_tables():
     import storage.entity.bot_route_state  # noqa: F401
     import storage.entity.vm_config  # noqa: F401
     import storage.entity.chat  # noqa: F401
+    import storage.entity.chat_todo_link  # noqa: F401
     import storage.entity.todo  # noqa: F401
     import storage.entity.calendar_event  # noqa: F401
     import storage.entity.link  # noqa: F401

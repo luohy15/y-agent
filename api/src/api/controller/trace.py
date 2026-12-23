@@ -152,6 +152,27 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             "segments": segments,
         })
 
+    # Explicitly linked archive chats (todo 4988): shown in the todo's chat
+    # list only; trace_id stays NULL so dispatch/share/watchdog/open-chat skip them.
+    from storage.repository.chat_todo_link import list_linked_chats
+    from storage.service.resume_gate import IMPORTED_ORIGINS
+
+    for linked in list_linked_chats(user_id, trace_id):
+        messages = json.loads(linked["json_content"]).get("messages", []) if linked["json_content"] else []
+        result_chats.append({
+            "chat_id": linked["chat_id"],
+            "title": linked["title"],
+            "topic": linked["topic"],
+            "role": linked["role"],
+            "skill": linked["skill"],
+            "backend": linked["backend"],
+            "bot_name": linked["bot_name"],
+            "origin": linked["origin"],
+            "read_only": linked["origin"] in IMPORTED_ORIGINS,
+            "linked": True,
+            "segments": _extract_segments(messages),
+        })
+
     # Lookup todo info (trace_id = todo_id)
     todo_info = None
     from storage.repository.todo import find_todos_by_ids

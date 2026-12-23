@@ -19,6 +19,7 @@ from yagent.commands.module._local import import_local_cli
 from yagent.commands.module._paths import source_dir
 from .import_chat import import_chats
 from .import_claude import import_claude
+from .import_codex import import_codex
 from .stop import stop_chat
 from .attach import attach_images
 from .attention import chat_attention
@@ -568,7 +569,7 @@ def chat_group(
 
     Browse subcommands (`get`, `list`, `search`, `share`) are loaded from the
     local chat module. Runtime subcommands (`attach`, `attention`, `import`,
-    `import-claude`, `stop`, `wakeup`) remain built in.
+    `import-claude`, `import-codex`, `stop`, `wakeup`) remain built in.
     """
     if ctx.invoked_subcommand is not None:
         return
@@ -686,6 +687,7 @@ def chat_group(
 chat_group.add_command(chat_wakeup_group)
 chat_group.add_command(import_chats)
 chat_group.add_command(import_claude)
+chat_group.add_command(import_codex)
 chat_group.add_command(stop_chat)
 chat_group.add_command(attach_images)
 chat_group.add_command(chat_attention)

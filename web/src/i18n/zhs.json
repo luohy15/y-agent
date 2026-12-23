@@ -172,6 +172,8 @@
   "trace.noChats": "该待办没有会话",
   "trace.openContext": "打开参与者上下文",
   "trace.context": "上下文",
+  "trace.codexDesktop": "Codex Desktop",
+  "trace.readOnly": "只读",
   "trace.assetFile": "文件",
   "trace.assetDir": "目录",
   "trace.assetOneFile": "1 个文件",

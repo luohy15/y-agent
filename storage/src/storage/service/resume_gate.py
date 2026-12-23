@@ -19,27 +19,53 @@ _window_cache = {"raw": None, "value": _WINDOW_DEFAULT, "seen": False}
 _limit_cache = {"raw": None, "value": _LIMIT_DEFAULT, "seen": False}
 
 
+CONTEXT_LIMIT_REASON = "resume_context_limit"
+IMPORTED_ARCHIVE_REASON = "imported_archive"
+# Chat origins that are read-only imported archives (todo 4988).
+IMPORTED_ORIGINS = frozenset({"codex_desktop"})
+
+
 class ChatReadOnly(Exception):
     # Closed machine reason for the resume gate. It also rides in
     # `chat_read_only:<reason>` wakeup/waiter errors; clients read `message`
     # and the presence of `chat_read_only`, not this string.
-    reason = "resume_context_limit"
+    reason = CONTEXT_LIMIT_REASON
 
-    def __init__(self, measured_tokens: int, limit_tokens: int, handoff=None):
+    def __init__(self, measured_tokens: int = None, limit_tokens: int = None, handoff=None,
+                 *, reason: str = None, message: str = None):
+        if reason is not None:
+            self.reason = reason
         self.measured_tokens = measured_tokens
         self.limit_tokens = limit_tokens
         self.handoff = handoff or {}
-        super().__init__(
-            f"Chat is read-only: its latest prompt ({measured_tokens:,} tokens) "
-            f"reached the resume limit ({limit_tokens:,} tokens). Continue in a new chat from durable state."
-        )
+        if message is None:
+            message = (
+                f"Chat is read-only: its latest prompt ({measured_tokens:,} tokens) "
+                f"reached the resume limit ({limit_tokens:,} tokens). Continue in a new chat from durable state."
+            )
+        super().__init__(message)
 
     def detail(self) -> dict:
-        return {
+        payload = {
             "code": "chat_read_only", "reason": self.reason, "message": str(self),
-            "measured_tokens": self.measured_tokens, "limit_tokens": self.limit_tokens,
             "handoff": self.handoff,
         }
+        if self.reason == CONTEXT_LIMIT_REASON:
+            payload["measured_tokens"] = self.measured_tokens
+            payload["limit_tokens"] = self.limit_tokens
+        return payload
+
+
+def is_imported_archive(chat: Chat) -> bool:
+    return getattr(chat, "origin", None) in IMPORTED_ORIGINS
+
+
+def imported_archive_refusal() -> ChatReadOnly:
+    """Read-only refusal for an imported Codex Desktop archive chat."""
+    return ChatReadOnly(
+        reason=IMPORTED_ARCHIVE_REASON,
+        message="Chat is read-only: it is an imported Codex Desktop archive and accepts no new messages.",
+    )
 
 
 def measure(chat: Chat):
@@ -305,7 +331,10 @@ def evaluate(user_id: int, chat: Chat, bot_name=None, bot_tier=None, *, bot_conf
 
     Over-limit size refuses only when the measurement's own timestamp is strictly
     older than the warm window. Unknown or future age does not refuse.
+    Imported archive chats are always read-only (todo 4988).
     """
+    if is_imported_archive(chat):
+        return imported_archive_refusal()
     if chat.backend not in AGENTIC_BACKENDS or not chat.external_id:
         return None
     clock = decision_clock(now)

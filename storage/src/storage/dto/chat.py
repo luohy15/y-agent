@@ -169,6 +169,8 @@ class Chat:
     # The version the worker probed on the node when the pinned launch started.
     backend_version_launched: Optional[str] = None
     bot_name: Optional[str] = None
+    # Imported archive provenance ('codex_desktop'); None on ordinary chats (todo 4988).
+    origin: Optional[str] = None
     tier: Optional[str] = None  # resolved tier at dispatch time (tier0/tier1/tier2/tier3)
     content_hash: Optional[str] = None
     origin_chat_id: Optional[str] = None
@@ -241,6 +243,7 @@ class Chat:
             backend_version=data.get('backend_version'),
             backend_version_launched=data.get('backend_version_launched'),
             bot_name=data.get('bot_name'),
+            origin=data.get('origin'),
             tier=data.get('tier'),
             content_hash=data.get('content_hash'),
             origin_chat_id=data.get('origin_chat_id'),
@@ -298,6 +301,8 @@ class Chat:
             result['backend_version_launched'] = self.backend_version_launched
         if self.bot_name is not None:
             result['bot_name'] = self.bot_name
+        if self.origin is not None:
+            result['origin'] = self.origin
         if self.tier is not None:
             result['tier'] = self.tier
         if self.content_hash is not None:

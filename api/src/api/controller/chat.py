@@ -1391,6 +1391,8 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         result["trace_id"] = chat.trace_id
     if chat.backend:
         result["backend"] = chat.backend
+    if chat.origin:
+        result["origin"] = chat.origin
     if chat.backend_version:
         result["backend_version"] = chat.backend_version
     if chat.backend_version_launched:

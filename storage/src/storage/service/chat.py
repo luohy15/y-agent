@@ -1040,7 +1040,8 @@ async def accept_user_message(
             decision_time=decision_time,
         )
     except resume_gate.ChatReadOnly as exc:
-        exc.handoff = resume_gate.build_handoff(user_id, chat)
+        if exc.reason == resume_gate.CONTEXT_LIMIT_REASON:
+            exc.handoff = resume_gate.build_handoff(user_id, chat)
         raise
     if session is None:
         clear_attention_on_reply(user_id, chat.id)

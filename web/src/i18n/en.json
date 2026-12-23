@@ -172,6 +172,8 @@
   "trace.noChats": "No chats found for this todo",
   "trace.openContext": "Open participant context",
   "trace.context": "Context",
+  "trace.codexDesktop": "Codex Desktop",
+  "trace.readOnly": "Read-only",
   "trace.assetFile": "file",
   "trace.assetDir": "dir",
   "trace.assetOneFile": "1 file",

@@ -16,6 +16,8 @@ class ChatEntity(Base, BaseEntity):
     backend_version = Column(String, nullable=True)
     backend_version_launched = Column(String, nullable=True)
     bot_name = Column(String, nullable=True)
+    # Imported archive provenance ('codex_desktop'); NULL on ordinary chats (todo 4988).
+    origin = Column(String, nullable=True)
     tier = Column(String, nullable=True, index=True)
     origin_chat_id = Column(String, nullable=True, index=True)
     topic = Column(String, nullable=True, index=True)

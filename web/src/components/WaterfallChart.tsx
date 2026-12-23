@@ -15,6 +15,9 @@ export interface TraceChat {
   skill?: string;
   backend?: string;
   bot_name?: string;
+  origin?: string;
+  read_only?: boolean;
+  linked?: boolean;
   segments: Segment[];
   // Populated by GET /api/trace/share only. Authenticated GET /api/trace/chats
   // omits bodies; the chat module fetches them on click.

@@ -541,7 +541,9 @@ export default function TraceView({
                   myShare === undefined || !outgoing ? <span>{t("trace.loadingShares")}</span> :
                   <TodoSharePanel todoId={selectedTraceId!} publicShare={myShare} grants={grants}
                     options={{
-                      chat: (traceChats ?? []).map(chat => ({ id: chat.chat_id, label: chat.title || chat.chat_id })),
+                      // Linked archive chats are not trace participants and are not
+                      // selectable in public shares (todo 4988).
+                      chat: (traceChats ?? []).filter(chat => !chat.linked).map(chat => ({ id: chat.chat_id, label: chat.title || chat.chat_id })),
                       // Directories cannot be snapshotted into a share (todo 4778).
                       note: (traceNotes ?? []).filter(note => note.kind !== "dir").map(note => ({ id: note.note_id, label: note.content_key })),
                       link: (traceLinks ?? []).flatMap(link => link.activity_id

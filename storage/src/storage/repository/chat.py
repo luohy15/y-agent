@@ -253,6 +253,8 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
     chat.inline_action = entity.inline_action
     # Column fact: NULL on non-root chats and legacy manager rows (read as general).
     chat.manager_identity = entity.manager_identity
+    # Column fact: NULL on ordinary chats; imported archive provenance (todo 4988).
+    chat.origin = entity.origin
     return chat
 
 
@@ -541,6 +543,7 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
         backend_version=chat.backend_version,
         backend_version_launched=chat.backend_version_launched,
         bot_name=chat.bot_name,
+        origin=chat.origin,
         tier=chat.tier,
         origin_chat_id=chat.origin_chat_id,
         role=chat.role,
@@ -722,6 +725,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 entity, chat, "backend_version_launched",
             )
             entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
+            entity.origin = _resolve_immutable_field(entity, chat, "origin")
             entity.tier = _resolve_routing_field(entity, chat, "tier")
             entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
             entity.skill = _resolve_immutable_field(entity, chat, "skill")
@@ -743,6 +747,7 @@ def _save_chat_sync(user_id: int, chat: Chat) -> Chat:
                 backend_version=chat.backend_version,
                 backend_version_launched=chat.backend_version_launched,
                 bot_name=chat.bot_name,
+                origin=chat.origin,
                 tier=chat.tier,
                 origin_chat_id=chat.origin_chat_id,
                 role=chat.role,
@@ -808,10 +813,15 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
     from storage.util import get_utc_iso8601_timestamp
 
     with (nullcontext(session) if session is not None else get_db()) as session:
-        identity = session.query(ChatEntity.trace_id, ChatEntity.role, ChatEntity.topic).filter_by(
-            user_id=user_id, chat_id=chat_id).first()
+        identity = session.query(
+            ChatEntity.trace_id, ChatEntity.role, ChatEntity.topic, ChatEntity.origin,
+        ).filter_by(user_id=user_id, chat_id=chat_id).first()
         if identity is None:
             raise ValueError("Chat not found")
+        if identity.origin is not None:
+            from storage.service.resume_gate import IMPORTED_ORIGINS, imported_archive_refusal
+            if identity.origin in IMPORTED_ORIGINS:
+                raise imported_archive_refusal()
         if trace_id and identity.trace_id and trace_id != identity.trace_id and effective_role(identity.role, identity.topic) != ROOT_ROLE:
             raise ValueError("Chat trace_id mismatch")
         # Roles are create-time identity. A queued stale manager launch must
@@ -822,7 +832,9 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
                 if effective_trace and resolved_role != ROOT_ROLE else None)
         row = (session.query(ChatEntity).filter_by(user_id=user_id, chat_id=chat_id)
                .populate_existing().with_for_update().first())
-        if row is None or (row.trace_id, row.role, row.topic) != (identity.trace_id, identity.role, identity.topic):
+        if row is None or (row.trace_id, row.role, row.topic, row.origin) != (
+            identity.trace_id, identity.role, identity.topic, identity.origin
+        ):
             raise ValueError("Chat identity changed during acceptance")
         chat = _entity_to_chat(row)
         already_running = chat.running
@@ -1001,6 +1013,7 @@ def _write_chat_to_row(entity: ChatEntity, chat: Chat) -> None:
         entity, chat, "backend_version_launched",
     )
     entity.bot_name = _resolve_routing_field(entity, chat, "bot_name")
+    entity.origin = _resolve_immutable_field(entity, chat, "origin")
     entity.tier = _resolve_routing_field(entity, chat, "tier")
     entity.manager_identity = _resolve_immutable_field(entity, chat, "manager_identity")
     entity.skill = _resolve_immutable_field(entity, chat, "skill")

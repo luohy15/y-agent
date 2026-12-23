@@ -13,6 +13,7 @@ interface TraceSectionProps {
 export default function TraceSection({ chats, onSelectChat, onOpenContext, showChatRows = true }: TraceSectionProps) {
   const { t, language } = useI18n();
   const [traceOpen, setTraceOpen] = useState(true);
+  const waterfallChats = chats.filter((chat) => !chat.linked);
   const orderedChats = chats.map((chat) => ({ chat, end: lastSegmentEnd(chat.segments) }))
     .sort((a, b) => (b.end ?? -Infinity) - (a.end ?? -Infinity));
   const leaderIndex = orderedChats.findIndex(({ chat }) => chat.role === "leader");
@@ -36,7 +37,7 @@ export default function TraceSection({ chats, onSelectChat, onOpenContext, showC
         <div className="px-2 pb-2">
           {chats.length > 0 ? (
             <>
-              <WaterfallChart chats={chats} onClickChat={onSelectChat} />
+              <WaterfallChart chats={waterfallChats} onClickChat={onSelectChat} />
               {showChatRows && (
                 <div className="mt-2 pt-2 border-t border-sol-base02/60 space-y-0.5" data-testid="trace-context-links">
                   {orderedChats.map(({ chat, end }) => {
@@ -60,6 +61,8 @@ export default function TraceSection({ chats, onSelectChat, onOpenContext, showC
                           </button>
                           {chat.role && <span className={`text-[0.55rem] truncate ${topicBadgeClass(chat.role)}`}>{roleLabel(chat.role, language)}</span>}
                           {chat.skill && chat.skill !== chat.role && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01">{chat.skill}</span>}
+                          {chat.origin === "codex_desktop" && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-cyan/20 text-sol-cyan">{t("trace.codexDesktop")}</span>}
+                          {chat.read_only && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01">{t("trace.readOnly")}</span>}
                           <button
                             type="button"
                             className="ml-auto shrink-0 text-[0.6rem] font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02 text-sol-base01 hover:text-sol-base0"
