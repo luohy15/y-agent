@@ -408,9 +408,9 @@ def _inline_counters(usage: dict) -> dict:
     }
 
 
-def record_inline(user_id: int, chat_id: str, backend: str, model: str,
-                  usage: dict, duration_ms) -> int:
-    """Ledger row for one inline local HTTP call (perplexity / openai / xai)."""
+def record_inline(user_id: int, chat_id: str | None, backend: str, model: str,
+                  usage: dict, duration_ms, *, request_id: str | None = None) -> int:
+    """Ledger row for one inline local HTTP call (perplexity / openai / xai / assistant)."""
     public = _public_user_id(user_id)
     if not public:
         return 0
@@ -425,7 +425,7 @@ def record_inline(user_id: int, chat_id: str, backend: str, model: str,
         basis=BASIS_LOCAL_HTTP,
         backend=backend,
         model=model or "",
-        request_id=f"inline-{chat_id}-{uuid.uuid4().hex}",
+        request_id=request_id or f"inline-{chat_id}-{uuid.uuid4().hex}",
         chat_id=chat_id,
         input_tokens=counters["input_tokens"],
         output_tokens=counters["output_tokens"],

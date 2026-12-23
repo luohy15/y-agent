@@ -40,6 +40,7 @@ from api.controller.entity_rss_relation import router as entity_rss_relation_rou
 from api.controller.entity_link_relation import router as entity_link_relation_router
 from api.controller.user_preference import router as user_preference_router
 from api.controller.inline import router as inline_router
+from api.controller.assistant import router as assistant_router
 from api.controller.health import router as health_router
 from api.controller.tenant_encryption import router as tenant_encryption_router
 from api.controller.mcp import router as mcp_router
@@ -118,6 +119,7 @@ api_router.include_router(entity_rss_relation_router)
 api_router.include_router(entity_link_relation_router)
 api_router.include_router(user_preference_router)
 api_router.include_router(inline_router)
+api_router.include_router(assistant_router)
 api_router.include_router(health_router)
 api_router.include_router(tenant_encryption_router)
 api_router.include_router(mcp_router)
