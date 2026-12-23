@@ -180,10 +180,10 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
       <TimestampLine timestamp={timestamp} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
       <HandoffTip markers={markers} />
       {hasBody && (
-        <div className="group relative bg-sol-base02 rounded px-2 py-1.5 -mx-2">
+        <div className="group relative bg-sol-base02/60 rounded px-2 py-1.5 -mx-2">
           <CopyButton text={displayContent} className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100" />
           <div className="flex items-baseline">
-            <span className="text-sol-base01 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
+            <span className="text-sol-base1 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
             <div className="min-w-0 flex-1">
               <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{displayContent}</div>
               {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
@@ -204,14 +204,14 @@ function SourceDisclosure({ links, onShowSources, rawLinks }: { links: Normalize
   const sourceLabel = t(links.length === 1 ? "chat.message.sourceOne" : "chat.message.sourceMany", { count: links.length });
   if (onShowSources) {
     return (
-      <button type="button" data-testid="sources-button" onClick={() => onShowSources(rawLinks || links)} className="mt-2 inline-flex items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base01 hover:border-sol-blue hover:text-sol-blue">
+      <button type="button" data-testid="sources-button" onClick={() => onShowSources(rawLinks || links)} className="mt-2 inline-flex items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue">
         {sourceLabel}
       </button>
     );
   }
   return (
     <details className="mt-2" data-testid="source-disclosure">
-      <summary className="inline-flex cursor-pointer items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base01">{sourceLabel}</summary>
+      <summary className="inline-flex cursor-pointer items-center rounded-full border border-sol-base02 px-2 py-1 font-mono text-xs font-semibold text-sol-base1">{sourceLabel}</summary>
       <ul className="mt-1 flex flex-col gap-0.5">
         {links.map((link) => (
           <li key={link.url}><a href={link.url} target="_blank" rel="noopener noreferrer" className="text-xs text-sol-blue hover:underline">{link.title || citationHostname(link.url)}</a></li>
@@ -228,7 +228,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
     onSelectChat, onSelectTrace, resolveFileReference, verifyChat, voiceControl,
   } = props;
   const { t } = useI18n();
-  if (role === "system") return <div data-testid="message-system" className="self-center text-sol-base01 y-chat-system-text py-1">{content}</div>;
+  if (role === "system") return <div data-testid="message-system" className="self-center text-sol-base1 y-chat-system-text py-1">{content}</div>;
   if (role === "tool_pending" || role === "tool_result" || role === "tool_denied") {
     const status = role === "tool_pending" ? "pending" : role === "tool_denied" ? "denied" : "done";
     return (
@@ -262,7 +262,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
       {!dimmed && <TimestampLine timestamp={timestamp} />}
-      <div className={`y-chat-message-text prose prose-sm max-w-none ${dimmed ? "text-sol-base01" : "text-sol-base0"}`}>
+      <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
           urlTransform={(url: string) => url.startsWith("cite://") || url.startsWith("chat://") ? url : defaultUrlTransform(url)}
