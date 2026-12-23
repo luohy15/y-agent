@@ -1,9 +1,13 @@
 import asyncio
 import json
+import os
+import re
 import time
 from pathlib import Path
 from typing import Annotated, List, Optional
 
+import boto3
+from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -1624,3 +1628,104 @@ async def post_cancel_chat_wakeup(req: CancelChatWakeupRequest, request: Request
         raise HTTPException(status_code=409, detail="wakeup is no longer pending")
     return cancelled.to_dict()
 
+
+CODEX_IMPORT_THREAD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+CODEX_IMPORT_S3_PREFIX = "tmp/mac-codex-sync/threads/"
+_CODEX_IMPORT_S3_CLIENT = None
+
+
+class ImportCodexChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    thread_id: str
+    updated_at_ms: StrictInt
+    s3_key: str
+    todo_id: Optional[str] = None
+    title: Optional[str] = None
+
+
+def _codex_import_s3_client():
+    global _CODEX_IMPORT_S3_CLIENT
+    if _CODEX_IMPORT_S3_CLIENT is None:
+        _CODEX_IMPORT_S3_CLIENT = boto3.client("s3")
+    return _CODEX_IMPORT_S3_CLIENT
+
+
+def _validate_codex_import_request(req: ImportCodexChatRequest) -> None:
+    if not CODEX_IMPORT_THREAD_RE.fullmatch(req.thread_id):
+        raise HTTPException(status_code=400, detail="thread_id is invalid")
+    if req.updated_at_ms < 0:
+        raise HTTPException(status_code=400, detail="updated_at_ms must be non-negative")
+    prefix = f"{CODEX_IMPORT_S3_PREFIX}{req.thread_id}/"
+    if not req.s3_key.startswith(prefix):
+        raise HTTPException(status_code=400, detail=f"s3_key must start with {prefix}")
+    suffix = req.s3_key[len(prefix):]
+    if "\\" in suffix or any(part in {"", ".", ".."} for part in suffix.split("/")):
+        raise HTTPException(status_code=400, detail="s3_key has an invalid path segment")
+
+
+def _import_codex_chat_sync(user_id: int, req: ImportCodexChatRequest) -> dict:
+    from agent.codex_desktop import convert_codex_desktop_export
+    from agent.codex_desktop_import import (
+        parse_export_bytes,
+        resolve_title,
+        resolve_todo,
+        upsert_archive,
+    )
+
+    _validate_codex_import_request(req)
+    bucket = os.environ.get("Y_AGENT_S3_BUCKET", "")
+    if not bucket:
+        raise HTTPException(status_code=503, detail="Y_AGENT_S3_BUCKET is not configured")
+
+    try:
+        obj = _codex_import_s3_client().get_object(Bucket=bucket, Key=req.s3_key)
+        raw = obj["Body"].read()
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code in {"NoSuchKey", "404", "NotFound"}:
+            raise HTTPException(status_code=404, detail="Codex export object not found") from exc
+        logger.warning("codex import S3 read failed key={} code={}", req.s3_key, code)
+        raise HTTPException(status_code=503, detail="Codex export is temporarily unavailable") from exc
+
+    try:
+        payload = parse_export_bytes(raw, req.s3_key)
+        archive = convert_codex_desktop_export(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if archive.thread_id != req.thread_id:
+        raise HTTPException(
+            status_code=400,
+            detail="export thread_id does not match request thread_id",
+        )
+
+    explicit_title = bool((req.title or "").strip())
+    title = resolve_title(archive, req.title)
+    resolved_todo, matched_by = resolve_todo(user_id, archive, req.todo_id, require_todo=True)
+    result = {"status": "no_match"}
+    if resolved_todo:
+        chat_id, created, _linked = upsert_archive(
+            user_id, archive, title, resolved_todo, matched_by,
+            explicit_title=explicit_title,
+        )
+        result = {
+            "status": "imported" if created else "updated",
+            "chat_id": chat_id,
+            "todo_id": resolved_todo,
+            "matched_by": matched_by,
+        }
+
+    try:
+        _codex_import_s3_client().delete_object(Bucket=bucket, Key=req.s3_key)
+    except ClientError as exc:
+        logger.warning("codex import S3 cleanup failed key={}: {}", req.s3_key, exc)
+    logger.info(
+        "codex chat import user_id={} thread_id={} updated_at_ms={} status={}",
+        user_id, req.thread_id, req.updated_at_ms, result["status"],
+    )
+    return result
+
+
+@router.post("/import-codex")
+async def post_import_codex_chat(req: ImportCodexChatRequest, request: Request):
+    """Import one Codex Desktop thread export from S3 as a read-only chat (todo 4988)."""
+    return await asyncio.to_thread(_import_codex_chat_sync, _get_user_id(request), req)
