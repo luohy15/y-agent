@@ -19,6 +19,7 @@ from storage.service import chat_model_activity as activity_service
 from storage.service import model_pricing as pricing_service
 from storage.service import model_usage_window as usage_service
 from storage.service import pipeline_lock as pipeline_lock_service
+from storage.service import user_preference as user_pref_service
 from storage.service.user import list_users
 from storage.util import local_today
 
@@ -73,13 +74,22 @@ async def handle_sync_model_usage() -> dict:
         results = []
         mismatches = []
         for user in list_users():
-            # One model_pricing read per user feeds both syncs below.
-            provider_aliases = pricing_service.load_overrides(user.id)["aliases"]
+            # One model_pricing read and one preference read per user feed both
+            # syncs below.
+            overrides = pricing_service.load_overrides(user.id)
+            provider_aliases = overrides["aliases"]
+            flat_subscriptions = overrides["flat_subscriptions"]
+            preferences = user_pref_service.get_preferences(
+                user.id,
+                [activity_service.WATERMARK_KEY, activity_service.FACT_VERSION_KEY,
+                 usage_service.SYNC_STATE_KEY],
+            )
             # Activity first so the model-activity panel is current before the
             # usage pull folds the ledger.
             try:
                 activity = activity_service.sync(
-                    user.id, provider_aliases=provider_aliases)
+                    user.id, provider_aliases=provider_aliases,
+                    preferences=preferences)
                 activity_ok = True
             except Exception as exc:
                 logger.opt(exception=exc).error(
@@ -92,7 +102,9 @@ async def handle_sync_model_usage() -> dict:
             # Full sync envelope: daily + hourly results.
             envelope = usage_service.sync(
                 user.id, activity_synced=activity_ok,
-                provider_aliases=provider_aliases)
+                provider_aliases=provider_aliases,
+                flat_subscriptions=flat_subscriptions,
+                preferences=preferences)
             envelope["activity"] = activity
             try:
                 user_mismatches = _counter_mismatches(user.id)

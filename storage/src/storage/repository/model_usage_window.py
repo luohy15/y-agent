@@ -79,24 +79,29 @@ def _values(user_id: str, row: dict, updated_at: datetime) -> dict:
     )
 
 
+def _upsert_rows_in_session(session, user_id: str, rows: list[dict],
+                            updated_at: datetime) -> int:
+    dialect = session.get_bind().dialect.name
+    insert = pg_insert if dialect == "postgresql" else sqlite_insert
+    for offset in range(0, len(rows), _UPSERT_BATCH_SIZE):
+        batch = rows[offset:offset + _UPSERT_BATCH_SIZE]
+        stmt = insert(ModelUsageWindowEntity).values([
+            _values(user_id, row, updated_at) for row in batch
+        ])
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["user_id", "grain", "window_start", "source", "model"],
+            set_={name: getattr(stmt.excluded, name) for name in _UPDATE_FIELDS},
+        )
+        session.execute(stmt)
+    session.flush()
+    return len(rows)
+
+
 def upsert_rows(user_id: str, rows: list[dict], updated_at: datetime) -> int:
     if not rows:
         return 0
     with get_db() as session:
-        dialect = session.get_bind().dialect.name
-        insert = pg_insert if dialect == "postgresql" else sqlite_insert
-        for offset in range(0, len(rows), _UPSERT_BATCH_SIZE):
-            batch = rows[offset:offset + _UPSERT_BATCH_SIZE]
-            stmt = insert(ModelUsageWindowEntity).values([
-                _values(user_id, row, updated_at) for row in batch
-            ])
-            stmt = stmt.on_conflict_do_update(
-                index_elements=["user_id", "grain", "window_start", "source", "model"],
-                set_={name: getattr(stmt.excluded, name) for name in _UPDATE_FIELDS},
-            )
-            session.execute(stmt)
-        session.flush()
-        return len(rows)
+        return _upsert_rows_in_session(session, user_id, rows, updated_at)
 
 
 def delete_window(user_id: str, source: str, start: datetime, end: datetime,
@@ -112,6 +117,25 @@ def delete_window(user_id: str, source: str, start: datetime, end: datetime,
         if grain:
             query = query.where(ModelUsageWindowEntity.grain == grain)
         return int(session.execute(query).rowcount or 0)
+
+
+def replace_window(user_id: str, source: str, start: datetime, end: datetime,
+                   rows: list[dict], updated_at: datetime,
+                   grain: str | None = None) -> int:
+    """Delete one source window and upsert its replacement rows atomically."""
+    with get_db() as session:
+        query = sa_delete(ModelUsageWindowEntity).where(
+            ModelUsageWindowEntity.user_id == user_id,
+            ModelUsageWindowEntity.source == source,
+            ModelUsageWindowEntity.window_start >= start,
+            ModelUsageWindowEntity.window_start < end,
+        )
+        if grain:
+            query = query.where(ModelUsageWindowEntity.grain == grain)
+        session.execute(query)
+        if rows:
+            _upsert_rows_in_session(session, user_id, rows, updated_at)
+        return len(rows)
 
 
 def list_between(user_id: str, start: datetime, end: datetime, source: str | None = None,

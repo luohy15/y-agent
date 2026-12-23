@@ -605,7 +605,8 @@ def events(
 
 
 def meta() -> dict:
-    values = repo.storage_meta()
+    last_rollup = pipeline_lock_service.last_success_at(MAINTENANCE_ACTION)
+    values = repo.storage_meta(last_rollup)
     event_min = values.pop("event_min")
     rollup_min = values.pop("rollup_min")
     collection_start = pipeline_lock_service.get_marker(
@@ -615,7 +616,7 @@ def meta() -> dict:
         collection_start = event_min or rollup_min
     return {
         "collection_start": _iso(collection_start),
-        "last_rollup": _iso(pipeline_lock_service.last_success_at(MAINTENANCE_ACTION)),
+        "last_rollup": _iso(last_rollup),
         **values,
         "raw_retention_days": RAW_RETENTION.days,
         "hourly_retention_days": HOURLY_RETENTION.days,

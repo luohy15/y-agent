@@ -345,18 +345,50 @@ def earliest_event_at() -> datetime | None:
         return session.query(func.min(ApiLatencyEventEntity.started_at)).scalar()
 
 
-def storage_meta() -> dict:
+def _dialect_name(session) -> str:
+    return session.get_bind().dialect.name
+
+
+def _estimated_event_count(session) -> int:
+    value = session.execute(
+        text(
+            "SELECT COALESCE(n_live_tup, 0) FROM pg_stat_user_tables "
+            "WHERE relid = to_regclass(:table_name)"
+        ),
+        {"table_name": ApiLatencyEventEntity.__tablename__},
+    ).scalar()
+    return int(value or 0)
+
+
+def _distinct_route_count(session, last_rollup: datetime | None) -> int:
+    rollup_routes = session.query(ApiLatencyRollupEntity.route).distinct()
+    if last_rollup is None:
+        event_routes = session.query(ApiLatencyEventEntity.route).distinct()
+        return int(event_routes.union(rollup_routes).count())
+    delta_routes = (
+        session.query(ApiLatencyEventEntity.route)
+        .filter(ApiLatencyEventEntity.started_at >= last_rollup)
+        .distinct()
+    )
+    return int(rollup_routes.union(delta_routes).count())
+
+
+def storage_meta(last_rollup: datetime | None = None) -> dict:
     with get_db() as session:
         event_min = session.query(func.min(ApiLatencyEventEntity.started_at)).scalar()
         rollup_min = session.query(func.min(ApiLatencyRollupEntity.bucket_start)).scalar()
-        event_routes = session.query(ApiLatencyEventEntity.route).distinct()
-        rollup_routes = session.query(ApiLatencyRollupEntity.route).distinct()
-        distinct_route_count = event_routes.union(rollup_routes).count()
+        if _dialect_name(session) == "postgresql":
+            event_count = _estimated_event_count(session)
+            event_count_estimated = True
+        else:
+            event_count = session.query(ApiLatencyEventEntity).count()
+            event_count_estimated = False
         return {
-            "event_count": session.query(ApiLatencyEventEntity).count(),
+            "event_count": event_count,
+            "event_count_estimated": event_count_estimated,
             "hourly_count": session.query(ApiLatencyRollupEntity).filter_by(grain="hour").count(),
             "daily_count": session.query(ApiLatencyRollupEntity).filter_by(grain="day").count(),
-            "distinct_route_count": distinct_route_count,
+            "distinct_route_count": _distinct_route_count(session, last_rollup),
             "event_min": event_min,
             "rollup_min": rollup_min,
         }

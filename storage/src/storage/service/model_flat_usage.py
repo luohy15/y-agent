@@ -11,6 +11,7 @@ the snapshot is an independent cost record and never feeds window cost.
 
 from datetime import date, datetime, time, timezone
 from decimal import Decimal
+from typing import Iterable
 
 from storage.repository import model_flat_usage as repo
 from storage.repository import model_request_usage as ledger_repo
@@ -134,13 +135,17 @@ def _serialize(row) -> dict:
 def recompute_period(user_id: int, source: str, period_start: date,
                      monthly_fee_usd, *, finalized: bool = False,
                      updated_at: datetime | None = None,
-                     counters: dict | None = None) -> dict | None:
+                     counters: dict | None = None,
+                     public_id: str | None = None,
+                     read_back: bool = True) -> dict | None:
     """Recompute one flat month from the ledger and upsert its snapshot.
 
     `counters` lets a caller that already aggregated the ledger reuse those
-    token totals instead of reading them again.
+    token totals instead of reading them again. `public_id` lets the caller
+    pass an already resolved public user id, and `read_back=False` skips the
+    trailing snapshot read when the caller ignores the serialized row.
     """
-    public = _public_user_id(user_id)
+    public = public_id or _public_user_id(user_id)
     if not public:
         return None
     if counters is None:
@@ -166,18 +171,25 @@ def recompute_period(user_id: int, source: str, period_start: date,
         "finalized": finalized,
     }
     repo.upsert_row(public, row, updated_at or datetime.now(timezone.utc))
+    if not read_back:
+        return None
     stored = repo.get_one(public, source, period_start)
     return _serialize(stored) if stored is not None else None
 
 
-def pending_periods(user_id: int, source: str, before: date) -> list[dict]:
-    """Unfinalized months of one flat source closed before `before`."""
-    public = _public_user_id(user_id)
+def pending_periods(user_id: int, sources: str | Iterable[str], before: date,
+                    *, public_id: str | None = None) -> list[dict]:
+    """Unfinalized months of flat sources closed before `before`, one query."""
+    public = public_id or _public_user_id(user_id)
     if not public:
         return []
-    rows = repo.list_before(public, source, before, finalized=False)
+    selected = [sources] if isinstance(sources, str) else list(sources)
+    if not selected:
+        return []
+    rows = repo.list_before(public, selected, before, finalized=False)
     return [
         {
+            "source": row.source,
             "period_start": row.period_start,
             "monthly_fee_usd": row.monthly_fee_usd,
         }

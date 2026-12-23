@@ -62,14 +62,17 @@ def get_one(user_id: str, source: str, period_start: date) -> ModelFlatUsageEnti
         return row
 
 
-def list_before(user_id: str, source: str, before: date,
+def list_before(user_id: str, source: str | list[str], before: date,
                 finalized: bool | None = None) -> list[ModelFlatUsageEntity]:
     with get_db() as session:
         query = select(ModelFlatUsageEntity).where(
             ModelFlatUsageEntity.user_id == user_id,
-            ModelFlatUsageEntity.source == source,
             ModelFlatUsageEntity.period_start < before,
         )
+        if isinstance(source, str):
+            query = query.where(ModelFlatUsageEntity.source == source)
+        else:
+            query = query.where(ModelFlatUsageEntity.source.in_(list(source)))
         if finalized is not None:
             query = query.where(ModelFlatUsageEntity.finalized == finalized)
         rows = session.execute(

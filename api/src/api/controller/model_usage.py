@@ -13,6 +13,7 @@ from storage.service import chat_model_activity as activity_service
 from storage.service import model_usage_window as usage_service
 from storage.service import model_usage_limit_history as limit_history_service
 from storage.service import user as user_service
+from storage.service import user_preference as user_pref_service
 from storage.service.time_range import describe_time_range, parse_time_range
 from storage.util import local_today
 
@@ -198,7 +199,7 @@ async def list_daily_totals(
 
 
 @router.post("/sync")
-async def sync(
+def sync(
     request: Request,
     source: Optional[str] = Query(None),
     if_stale_seconds: Optional[int] = Query(None, ge=0),
@@ -220,10 +221,19 @@ async def sync(
     user_id = request.state.user_id
     from storage.service import model_pricing
 
-    provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
+    overrides = model_pricing.load_overrides(user_id)
+    provider_aliases = overrides["aliases"]
+    flat_subscriptions = overrides["flat_subscriptions"]
+    preferences = user_pref_service.get_preferences(
+        user_id,
+        [activity_service.WATERMARK_KEY, activity_service.FACT_VERSION_KEY,
+         usage_service.SYNC_STATE_KEY],
+    )
     try:
         activity = activity_service.sync(
-            user_id, provider_aliases=provider_aliases)
+            user_id, provider_aliases=provider_aliases,
+            sweep_orphans=False, preferences=preferences,
+        )
         activity_ok = True
     except Exception as exc:
         logger.opt(exception=exc).error(
@@ -236,6 +246,7 @@ async def sync(
     envelope = usage_service.sync(
         user_id, source=source, if_stale_seconds=if_stale_seconds,
         activity_synced=activity_ok, provider_aliases=provider_aliases,
+        flat_subscriptions=flat_subscriptions, preferences=preferences,
     )
     envelope["activity"] = activity
     return envelope

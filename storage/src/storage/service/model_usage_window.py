@@ -424,8 +424,11 @@ def _rollup_daily(rows: list[ModelUsageWindow],
 
 # --- cooldown ---------------------------------------------------------------
 
-def _stored_last_synced_at(user_id: int) -> str | None:
-    pref = user_pref_service.get_preference(user_id, SYNC_STATE_KEY)
+def _stored_last_synced_at(user_id: int, preferences: dict | None = None) -> str | None:
+    pref = (
+        preferences.get(SYNC_STATE_KEY)
+        if preferences is not None else user_pref_service.get_preference(user_id, SYNC_STATE_KEY)
+    )
     value = pref.value if pref and isinstance(pref.value, dict) else None
     stored = value.get("last_synced_at") if isinstance(value, dict) else None
     return stored if isinstance(stored, str) and stored else None
@@ -465,7 +468,8 @@ def sync(user_id: int, source: str | None = None,
          if_stale_seconds: int | None = None,
          *, activity_synced: bool = False,
          provider_aliases: dict | None = None,
-         flat_subscriptions: dict | None = None) -> dict:
+         flat_subscriptions: dict | None = None,
+         preferences: dict | None = None) -> dict:
     """Run the enabled source writers.
 
     OpenRouter Analytics owns `openrouter`; the request-ledger rollup owns
@@ -487,7 +491,7 @@ def sync(user_id: int, source: str | None = None,
         if flat_subscriptions is None:
             flat_subscriptions = overrides["flat_subscriptions"]
     synced_at = get_utc_iso8601_timestamp()
-    stored_last = _stored_last_synced_at(user_id)
+    stored_last = _stored_last_synced_at(user_id, preferences)
     last_synced_at = stored_last
     analytics_skipped = False
     results: list[dict] = []

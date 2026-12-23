@@ -68,6 +68,8 @@ def recompute_updated_chats(
     since_unix: int,
     through_unix: int,
     derive_rows,
+    *,
+    sweep_orphans: bool = True,
 ) -> dict:
     """Recompute one bounded revision window atomically with its watermark."""
     from storage.entity.user_preference import UserPreferenceEntity
@@ -102,14 +104,16 @@ def recompute_updated_chats(
                 derive_rows(body),
             )
 
-        deleted = session.execute(
-            delete(ChatModelActivityEntity).where(
-                ChatModelActivityEntity.user_id == user_id,
-                ~ChatModelActivityEntity.chat_id.in_(
-                    select(ChatEntity.chat_id).where(ChatEntity.user_id == user_id)
-                ),
-            )
-        ).rowcount or 0
+        deleted = 0
+        if sweep_orphans:
+            deleted = session.execute(
+                delete(ChatModelActivityEntity).where(
+                    ChatModelActivityEntity.user_id == user_id,
+                    ~ChatModelActivityEntity.chat_id.in_(
+                        select(ChatEntity.chat_id).where(ChatEntity.user_id == user_id)
+                    ),
+                )
+            ).rowcount or 0
 
         preference = session.execute(
             select(UserPreferenceEntity)

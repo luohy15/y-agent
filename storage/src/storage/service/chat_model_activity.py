@@ -137,14 +137,20 @@ def recompute_for_chat(
     return repo.recompute_for_chat(user_id, chat_id, rows)
 
 
-def _watermark(user_id: int) -> int:
-    preference = user_pref_service.get_preference(user_id, WATERMARK_KEY)
+def _watermark(user_id: int, preferences: dict | None = None) -> int:
+    preference = (
+        preferences.get(WATERMARK_KEY)
+        if preferences is not None else user_pref_service.get_preference(user_id, WATERMARK_KEY)
+    )
     value = preference.value if preference else None
     return int(value.get("updated_at_unix") or 0) if isinstance(value, dict) else 0
 
 
-def _stored_fact_version(user_id: int) -> int:
-    preference = user_pref_service.get_preference(user_id, FACT_VERSION_KEY)
+def _stored_fact_version(user_id: int, preferences: dict | None = None) -> int:
+    preference = (
+        preferences.get(FACT_VERSION_KEY)
+        if preferences is not None else user_pref_service.get_preference(user_id, FACT_VERSION_KEY)
+    )
     value = preference.value if preference else None
     return int(value.get("version") or 0) if isinstance(value, dict) else 0
 
@@ -168,13 +174,15 @@ def _aliases_getter(aliases: dict | None):
 
 def _recompute_if_stale(user_id: int, tz_name: str | None,
                         aliases_getter,
-                        provider_aliases: dict | None) -> dict:
+                        provider_aliases: dict | None,
+                        *,
+                        preferences: dict | None = None) -> dict:
     """Rebuild the agy chats once after a fact-shape change, then stamp it.
 
     Derived from stored messages, so the pass is idempotent; the version stamp
     keeps it to one bounded recompute per owner per bump (todo 4483).
     """
-    stored = _stored_fact_version(user_id)
+    stored = _stored_fact_version(user_id, preferences)
     if stored >= FACT_VERSION:
         return {"status": "current", "version": stored, "chats": 0, "rows": 0}
     result = repo.recompute_backend_chats(
@@ -195,20 +203,25 @@ def _recompute_if_stale(user_id: int, tz_name: str | None,
 
 def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None,
          aliases: dict | None = None,
-         provider_aliases: dict | None = None) -> dict:
+         provider_aliases: dict | None = None, *,
+         sweep_orphans: bool = True,
+         preferences: dict | None = None) -> dict:
     """Incrementally recompute changed chats, then sweep deleted-chat facts.
 
     A new installation starts from the current revision rather than treating an
     incidental oldest chat as complete history. Historical coverage is created
-    only by the explicit backfill command.
+    only by the explicit backfill command. The HTTP path disables the orphan
+    sweep because the scheduled worker owns it.
     """
     if provider_aliases is None:
         provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
     get_aliases = _aliases_getter(aliases)
     fact_recompute = _recompute_if_stale(
-        user_id, tz_name, get_aliases, provider_aliases)
+        user_id, tz_name, get_aliases, provider_aliases,
+        preferences=preferences,
+    )
     through_unix = get_unix_timestamp()
-    stored_watermark = _watermark(user_id)
+    stored_watermark = _watermark(user_id, preferences)
     initialized = stored_watermark > 0 or since_unix is not None
     if since_unix is not None:
         scan_from = max(0, since_unix)
@@ -224,6 +237,7 @@ def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None
             through_unix,
             lambda json_content: attribute_messages(
                 _messages(json_content), tz_name, get_aliases(), provider_aliases),
+            sweep_orphans=sweep_orphans,
         )
     except Exception as exc:
         logger.warning("chat_model_activity: incremental sync failed: {}", exc)

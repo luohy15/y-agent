@@ -169,9 +169,7 @@ def _replace_source_windows(public: str, source: str, buckets: dict[tuple, dict]
                             start, end, updated_at, *,
                             subscription: bool = False) -> list[dict]:
     rows_out = _rows_for(source, buckets, subscription=subscription)
-    window_repo.delete_window(public, source, start, end)
-    if rows_out:
-        window_repo.upsert_rows(public, rows_out, updated_at)
+    window_repo.replace_window(public, source, start, end, rows_out, updated_at)
     return rows_out
 
 
@@ -265,6 +263,7 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
                 flat_usage.recompute_period(
                     user_id, source, period_start, fee,
                     finalized=finalized, updated_at=updated_at,
+                    public_id=public, read_back=False,
                 )
                 _count(_rewrite_subscription_period(
                     public, source, period_start, tz, updated_at,
@@ -277,6 +276,7 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
                 user_id, source, period_start, fee,
                 finalized=finalized, updated_at=updated_at,
                 counters=counters_by_source.get(source, _empty_counters()),
+                public_id=public, read_back=False,
             )
             _count(_replace_source_windows(
                 public, source, buckets_by_source.get(source, {}),
@@ -284,10 +284,12 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
             ))
 
     pending_by_period: dict = {}
-    for source in subscription_requested:
-        for pending in flat_usage.pending_periods(user_id, source, current_period):
+    if subscription_requested:
+        for pending in flat_usage.pending_periods(
+            user_id, subscription_requested, current_period, public_id=public,
+        ):
             pending_by_period.setdefault(pending["period_start"], []).append(
-                (source, pending["monthly_fee_usd"]),
+                (pending["source"], pending["monthly_fee_usd"]),
             )
     for period_start in sorted(pending_by_period):
         _apply_subscription_period(
