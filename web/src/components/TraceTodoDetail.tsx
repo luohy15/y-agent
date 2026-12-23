@@ -221,8 +221,8 @@ const detailProseStyle = {
   "--tw-prose-td-borders": "var(--color-sol-base02)",
 } as CSSProperties;
 
-const inputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-xs placeholder:text-sol-base1";
-const bodyInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-[13px] leading-normal placeholder:text-sol-base1";
+const inputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm placeholder:text-sol-base1";
+const bodyInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm leading-normal placeholder:text-sol-base1";
 
 // Cap auto-grow so a huge field still scrolls instead of taking over the panel.
 const MAX_EXPANDED_HEIGHT = 600;
@@ -436,14 +436,14 @@ export default function TraceTodoDetail({
                   <span aria-hidden="true">{STATUS_GLYPH[todoInfo.status] ?? "•"}</span>
                   <span>{statusLabel(todoInfo.status, language)}</span>
                 </span>
-                <span className="text-sol-base1 font-medium break-words min-w-0 text-[13px]">
+                <span className="text-sol-base1 font-medium break-words min-w-0 text-sm">
                   {t(`todoDetail.nextStep.${summaryStatus}`)}
                 </span>
               </div>
-              <p className="mt-1 text-sol-base1 break-words text-[13px]">{nextStepHint}</p>
+              <p className="mt-1 text-sol-base1 break-words text-sm">{nextStepHint}</p>
               <div className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
                 <span className="text-sol-base1">{t("todoDetail.recentProgress")}</span>
-                <span className={`min-w-0 break-words whitespace-pre-wrap text-[13px] text-sol-base1 ${recentProgress ? "" : "italic"}`}>
+                <span className={`min-w-0 break-words whitespace-pre-wrap text-sm text-sol-base1 ${recentProgress ? "" : "italic"}`}>
                   {recentProgress ?? t("todoDetail.noProgress")}
                 </span>
                 <span className="text-sol-base1">{t("todoDetail.lastUpdated")}</span>
@@ -612,7 +612,7 @@ export default function TraceTodoDetail({
                   <>
                     <span className="text-sol-base1">{t("todoDetail.desc")}</span>
                     <div
-                      className="min-w-0 break-words text-sol-base1 prose prose-sm max-w-none text-[13px] [&_p]:text-[13px] [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:text-[13px] [&_pre]:my-1 [&_pre]:overflow-x-auto [&_pre]:border [&_pre]:border-sol-base02 [&_a]:underline [&_a]:decoration-sol-blue [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs"
+                      className="min-w-0 break-words text-sol-base1 prose prose-sm max-w-none text-sm [&_p]:text-sm [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:text-sm [&_code]:text-sm [&_pre]:text-sm [&_pre]:my-1 [&_pre]:overflow-x-auto [&_pre]:border [&_pre]:border-sol-base02 [&_a]:underline [&_a]:decoration-sol-blue [&_h1]:text-base [&_h2]:text-base [&_h3]:text-sm"
                       style={detailProseStyle}
                     >
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>{todoInfo.desc}</ReactMarkdown>
@@ -647,7 +647,7 @@ export default function TraceTodoDetail({
                 {todoInfo.progress && (
                   <>
                     <span className="text-sol-base1">{t("todoDetail.progress")}</span>
-                    <span className="text-sol-base1 text-[13px] whitespace-pre-wrap break-words min-w-0">{todoInfo.progress}</span>
+                    <span className="text-sol-base1 text-sm whitespace-pre-wrap break-words min-w-0">{todoInfo.progress}</span>
                   </>
                 )}
                 {sharedNotes.length > 0 && (

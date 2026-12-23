@@ -2,6 +2,7 @@
 // Host commands and deep-link/header chip handlers live here so tests can execute
 // the same wiring App uses, and so payload/route/filter ids cannot be hard-coded
 // at the App call site without editing this seam (which the suite covers).
+import { flushSync } from "react-dom";
 import { registerHostCommand } from "../host/commands";
 import type { ChatNavState } from "./chatHost";
 import { cancelOpenTodo, openTodo, type OpenTodoDeps } from "./tagNavigate";
@@ -56,7 +57,11 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
   };
   const clearChatNav = () => {
     cancelOpenTodo();
-    deps.clearChatNav?.();
+    // Todo 4996 r3: clear any pending/error gate in the same synchronous
+    // commit that opens the record tab, so the two never disagree for a frame.
+    flushSync(() => {
+      deps.clearChatNav?.();
+    });
   };
   const unregisterOpen = registerHostCommand("todo.open", (payload) => {
     const todoId = todoIdFromPayload(payload);

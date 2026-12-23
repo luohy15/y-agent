@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useParams } from "react-router";
 import useSWR from "swr";
 import { useAuth } from "./hooks/useAuth";
@@ -955,36 +956,43 @@ export default function App() {
       // context (also mirrored to the chat-list trace filter as before).
       const todoId = traceIdFromPayload(payload);
       const targetTodoId = typeof todoId === "string" && todoId ? todoId : null;
-      cancelOpenTodo();
-      markViewSelectionLocal("selection");
-      if (targetTodoId) applyChatTraceFilter(targetTodoId);
-      recordChatSelection(chatId);
-      openChat(chatId, {
-        selectedChatId,
-        setSelectedChatId,
-        setChatHide,
-        setChatListOpen: (open) => applySurface(open ? { type: "open", surface: "right" } : surfaceActionForHostNavigation("chat-select")),
-        bumpChatRefresh: () => setChatRefreshKey((k) => k + 1),
+      // Todo 4996 r3: commit the pending gate, target selection and intent as
+      // one synchronous step so the centre/top bar/right panel switch before
+      // the click returns and the old detail never paints another frame.
+      flushSync(() => {
+        cancelOpenTodo();
+        markViewSelectionLocal("selection");
+        if (targetTodoId) applyChatTraceFilter(targetTodoId);
+        recordChatSelection(chatId);
+        openChat(chatId, {
+          selectedChatId,
+          setSelectedChatId,
+          setChatHide,
+          setChatListOpen: (open) => applySurface(open ? { type: "open", surface: "right" } : surfaceActionForHostNavigation("chat-select")),
+          bumpChatRefresh: () => setChatRefreshKey((k) => k + 1),
+        });
+        if (chatId) {
+          const target = targetTodoId
+            ? { kind: "todo" as const, id: targetTodoId }
+            : { kind: "chat" as const, id: chatId };
+          updateChatNav({ pending: target, error: null, targetTodoId });
+          if (chatNavTimerRef.current !== null) window.clearTimeout(chatNavTimerRef.current);
+          chatNavTimerRef.current = window.setTimeout(() => {
+            chatNavTimerRef.current = null;
+            if (chatTargetsEqual(chatNavRef.current.pending, target)) {
+              flushSync(() => {
+                updateChatNav({
+                  pending: null,
+                  error: null,
+                  targetTodoId: chatNavRef.current.targetTodoId,
+                });
+              });
+            }
+          }, 0);
+        } else {
+          updateChatNav({ pending: null, error: null, targetTodoId });
+        }
       });
-      if (chatId) {
-        const target = targetTodoId
-          ? { kind: "todo" as const, id: targetTodoId }
-          : { kind: "chat" as const, id: chatId };
-        updateChatNav({ pending: target, error: null, targetTodoId });
-        if (chatNavTimerRef.current !== null) window.clearTimeout(chatNavTimerRef.current);
-        chatNavTimerRef.current = window.setTimeout(() => {
-          chatNavTimerRef.current = null;
-          if (chatTargetsEqual(chatNavRef.current.pending, target)) {
-            updateChatNav({
-              pending: null,
-              error: null,
-              targetTodoId: chatNavRef.current.targetTodoId,
-            });
-          }
-        }, 0);
-      } else {
-        updateChatNav({ pending: null, error: null, targetTodoId });
-      }
     });
     const unregisterChatHistoryStep = registerHostCommand("chat.historyStep", (payload) => {
       if (!payload || typeof payload !== "object") return;
@@ -2400,10 +2408,11 @@ export default function App() {
                   {t("shell.loading")}
                 </div>
               )}
-              {/* Target-loading gate (todo 4996 r2): mask the old centre surface
-                  (FileViewer or chat shell) from the frame the navigation starts
-                  until the target resolves, and keep a failed resolve visible. */}
-              {(chatNav.pending || chatNav.error) && (() => {
+              {/* Target-loading gate (todo 4996 r3): while a target resolves or
+                  has failed, render only the gate: the FileViewer, old todo
+                  detail and chat shell are unmounted so no stale frame can
+                  paint behind it, then remount once the target is ready. */}
+              {(chatNav.pending || chatNav.error) ? (() => {
                 const target = chatNav.pending ?? chatNav.error?.target ?? null;
                 const error = chatNav.error;
                 return (
@@ -2459,51 +2468,54 @@ export default function App() {
                     )}
                   </div>
                 );
-              })()}
-              {/* FileViewer (shown when chat hidden) */}
-              <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
-                <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} onOpenTagContext={handleOpenTagContext} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
-                </ErrorBoundary>
-              </div>
-              {/* Chat stays mounted while hidden. The shell module owns the live
-                  view; ChatFallbackView covers a disabled or failed module. */}
-              <div className={`absolute inset-0 flex flex-col ${chatHide ? "hidden" : ""}`}>
-                {shellSlot === "loading" ? (
-                  <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
-                    {t("shell.loadingChatSurface")}
+              })() : (
+                <>
+                  {/* FileViewer (shown when chat hidden) */}
+                  <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
+                    <ErrorBoundary label={t("shell.panel")}>
+                      <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} onOpenTagContext={handleOpenTagContext} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
+                    </ErrorBoundary>
                   </div>
-                ) : shellSlot === "module" && shellArtifact ? (
-                  // D1a: a module claiming `shell` replaces the host ChatView
-                  // in this slot. Keyed only on version_id, so republishing an
-                  // unrelated module or a slug reordering never remounts it.
-                  // On bundle failure, keep ChatFallbackView under FailureCard
-                  // so the conversation stays readable + sendable (D1f).
-                  <ArtifactMount
-                    key={shellArtifact.active_version.version_id}
-                    slug={shellArtifact.slug}
-                    artifactId={shellArtifact.module_id}
-                    version={shellArtifact.active_version}
-                    surface="shell"
-                    onRolledBack={handleUiArtifactRolledBack}
-                    fallback={
+                  {/* Chat stays mounted while hidden. The shell module owns the live
+                      view; ChatFallbackView covers a disabled or failed module. */}
+                  <div className={`absolute inset-0 flex flex-col ${chatHide ? "hidden" : ""}`}>
+                    {shellSlot === "loading" ? (
+                      <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
+                        {t("shell.loadingChatSurface")}
+                      </div>
+                    ) : shellSlot === "module" && shellArtifact ? (
+                      // D1a: a module claiming `shell` replaces the host ChatView
+                      // in this slot. Keyed only on version_id, so republishing an
+                      // unrelated module or a slug reordering never remounts it.
+                      // On bundle failure, keep ChatFallbackView under FailureCard
+                      // so the conversation stays readable + sendable (D1f).
+                      <ArtifactMount
+                        key={shellArtifact.active_version.version_id}
+                        slug={shellArtifact.slug}
+                        artifactId={shellArtifact.module_id}
+                        version={shellArtifact.active_version}
+                        surface="shell"
+                        onRolledBack={handleUiArtifactRolledBack}
+                        fallback={
+                          <ChatFallbackView
+                            chatId={selectedChatId}
+                            onChatCreated={handleChatCreated}
+                          />
+                        }
+                      />
+                    ) : !auth.isLoggedIn ? (
+                      <div className="flex-1 flex flex-col items-center justify-center gap-4">
+                        <GoogleSignInButton gsiReady={auth.gsiReady} />
+                      </div>
+                    ) : (
                       <ChatFallbackView
                         chatId={selectedChatId}
                         onChatCreated={handleChatCreated}
                       />
-                    }
-                  />
-                ) : !auth.isLoggedIn ? (
-                  <div className="flex-1 flex flex-col items-center justify-center gap-4">
-                    <GoogleSignInButton gsiReady={auth.gsiReady} />
+                    )}
                   </div>
-                ) : (
-                  <ChatFallbackView
-                    chatId={selectedChatId}
-                    onChatCreated={handleChatCreated}
-                  />
-                )}
-              </div>
+                </>
+              )}
             </div>
             {/* Bottom panel: Terminal (VS Code style) */}
             {!bottomPanelCollapsed && (

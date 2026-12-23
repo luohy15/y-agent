@@ -295,7 +295,7 @@ export default function ChatFallbackView({
   const composer = (
     <div className="mx-4 border-t border-sol-base02 shrink-0">
       <div className="flex items-start px-2 py-1.5 border-b border-sol-base02">
-        <span className="text-sm sm:text-[0.775rem] text-sol-base1 font-mono mr-2 select-none leading-[1.4]">
+        <span className="text-sm text-sol-base1 font-mono mr-2 select-none leading-[1.4]">
           &gt;
         </span>
         <textarea
@@ -314,7 +314,7 @@ export default function ChatFallbackView({
           rows={1}
           disabled={sending || chatLoading}
           placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
-          className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base1 disabled:opacity-50"
+          className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base1 disabled:opacity-50"
         />
         <button
           type="button"
@@ -330,7 +330,7 @@ export default function ChatFallbackView({
   );
 
   const degradedBanner = (
-    <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base1 border-b border-sol-base02 bg-sol-base03 shrink-0">
+    <div className="px-3 py-1 text-xs font-mono text-sol-base1 border-b border-sol-base02 bg-sol-base03 shrink-0">
       Degraded chat (module shell unavailable)
     </div>
   );

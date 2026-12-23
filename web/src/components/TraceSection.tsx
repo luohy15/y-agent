@@ -117,7 +117,7 @@ export default function TraceSection({ chats, todoId, onSelectChat, onOpenContex
                           </button>
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <span className="flex-1 min-w-0 truncate text-xs text-sol-base1" title={title}>{title}</span>
+                          <span className="flex-1 min-w-0 truncate text-sm text-sol-base1" title={title}>{title}</span>
                           {timestamp && <span className="text-xs text-sol-base1 shrink-0 text-right">{timestamp.date}<br/>{timestamp.time}</span>}
                         </div>
                       </div>

@@ -1,5 +1,6 @@
 // Tag module click-to-navigate dispatch, lifted out of App.tsx so the 10-way
 // carrier dispatch can be unit-tested with a mocked `authFetch`.
+import { flushSync } from "react-dom";
 import { API, authFetch } from "../api";
 import type { SidebarPanel } from "../components/ActivityBar";
 import { artifactPanelKey, artifactTabKey } from "../host/artifacts";
@@ -73,9 +74,13 @@ export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
   const seq = ++openTodoSeq;
   const target = { kind: "todo" as const, id };
   const fallbackLabel = deps.requestFailedLabel || translate(DEFAULT_LANGUAGE, "chat.shell.requestFailed");
-  deps.setChatListTraceId(id);
-  deps.setChatHide(false);
-  deps.setChatNav?.({ pending: target, error: null, targetTodoId: null });
+  // Todo 4996 r3: commit the filter, centre mode and pending gate in one
+  // synchronous update so the old detail unmounts before the click returns.
+  flushSync(() => {
+    deps.setChatListTraceId(id);
+    deps.setChatHide(false);
+    deps.setChatNav?.({ pending: target, error: null, targetTodoId: null });
+  });
   authFetch(`${API}/api/trace/latest_chat?trace_id=${encodeURIComponent(id)}`)
     .then((r) => {
       if (r.ok === false) throw new Error(`HTTP ${r.status}`);
@@ -83,22 +88,26 @@ export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
     })
     .then((d) => {
       if (seq !== openTodoSeq) return;
-      if (d.chat_id) {
-        deps.setChatNav?.({ pending: null, error: null, targetTodoId: id });
-        if (deps.requestChatRefresh && deps.getSelectedChatId?.() === d.chat_id) deps.requestChatRefresh();
-        else deps.setSelectedChatId(d.chat_id);
-      } else {
-        deps.setChatNav?.({ pending: null, error: null, targetTodoId: null });
-        // The trace filter was already set above; only open the record tab.
-        openTodoTab(id, { handlePreviewFile: deps.handlePreviewFile });
-      }
+      flushSync(() => {
+        if (d.chat_id) {
+          deps.setChatNav?.({ pending: null, error: null, targetTodoId: id });
+          if (deps.requestChatRefresh && deps.getSelectedChatId?.() === d.chat_id) deps.requestChatRefresh();
+          else deps.setSelectedChatId(d.chat_id);
+        } else {
+          deps.setChatNav?.({ pending: null, error: null, targetTodoId: null });
+          // The trace filter was already set above; only open the record tab.
+          openTodoTab(id, { handlePreviewFile: deps.handlePreviewFile });
+        }
+      });
     })
     .catch((err) => {
       if (seq !== openTodoSeq) return;
-      deps.setChatNav?.({
-        pending: null,
-        error: { target, message: openTodoError(err, fallbackLabel) },
-        targetTodoId: null,
+      flushSync(() => {
+        deps.setChatNav?.({
+          pending: null,
+          error: { target, message: openTodoError(err, fallbackLabel) },
+          targetTodoId: null,
+        });
       });
     });
   return true;
@@ -128,9 +137,11 @@ export function navigateTag(entityType: string, item: TagResultItem, deps: TagNa
       deps.handlePreviewFile(deps.defaultWorkDir ? `${deps.defaultWorkDir}/${item.title || ""}` : (item.title || ""));
       break;
     case "chat":
-      deps.clearChatNav?.();
-      deps.setSelectedChatId(item.id);
-      deps.setChatHide(false);
+      flushSync(() => {
+        deps.clearChatNav?.();
+        deps.setSelectedChatId(item.id);
+        deps.setChatHide(false);
+      });
       break;
     case "entity":
       openEntity(item.id, deps.handleOpenFile);

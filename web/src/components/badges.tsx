@@ -58,7 +58,7 @@ export function getTopicChartColors(topic: string) {
 const BADGE_BASE = "inline-flex items-center px-1.5 py-0.5 rounded font-mono font-medium shrink-0";
 
 // trace_id: gray
-export const TRACE_BADGE = `${BADGE_BASE} bg-sol-base01/20 text-sol-base01`;
+export const TRACE_BADGE = `${BADGE_BASE} bg-sol-base02/50 text-sol-base1`;
 
 // chat_id: blue
 export const CHAT_BADGE = `${BADGE_BASE} bg-sol-blue/20 text-sol-blue`;

@@ -39,7 +39,7 @@ export default function SidebarModuleHeader({
       {fullViewLabel ? (
         <button
           onClick={onOpenFullView}
-          className="flex-1 min-w-0 flex items-center justify-center gap-2 px-3 py-1.5 rounded text-xs text-sol-base1 bg-sol-base02 hover:bg-sol-base01/20 cursor-pointer"
+          className="flex-1 min-w-0 flex items-center justify-center gap-2 px-3 py-1.5 rounded text-xs text-sol-base1 bg-sol-base02/50 hover:bg-sol-base01/20 cursor-pointer"
           title={fullViewLabel}
         >
           <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -60,7 +60,7 @@ export default function SidebarModuleHeader({
           type="button"
           onClick={onOpenContext}
           title={contextLabel}
-          className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
+          className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
         >
           {contextLabel}
         </button>
@@ -72,7 +72,7 @@ export default function SidebarModuleHeader({
         onFocus={onPrefetchChat}
         disabled={openingChat}
         title={chatLabel}
-        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
+        className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50"
       >
         {chatLabel}
       </button>

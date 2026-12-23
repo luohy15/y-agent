@@ -48,7 +48,7 @@ function generateTicks(minTs: number, maxTs: number): number[] {
   const intervals = [5 * 60000, 10 * 60000, 15 * 60000, 30 * 60000, 60 * 60000, 2 * 60 * 60000, 4 * 60 * 60000];
   let interval = intervals[0];
   for (const iv of intervals) {
-    if (range / iv <= 10) { interval = iv; break; }
+    if (range / iv <= 5) { interval = iv; break; }
     interval = iv;
   }
 
@@ -118,8 +118,8 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
   const axisLabel = (ts: number, showDate: boolean) =>
     showDate ? `${formatDate(ts, language, { style: "short" })} ${formatTime(ts, language)}` : formatTime(ts, language);
 
-  const LABEL_W = 96; // px for skill label column
-  const ROW_H = "2.25rem";
+  const LABEL_W = 112; // px for skill label column (todo 4996 r3 readable labels)
+  const ROW_H = "2.5rem";
 
   return (
     <div className="mt-2 relative">
@@ -128,7 +128,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
         <div style={{ width: LABEL_W }} className="shrink-0" />
         {!multiDay && (
           <div className="flex-1 relative h-4">
-            <span className="text-[0.55rem] text-sol-base1 font-mono">
+            <span className="text-xs text-sol-base1 font-mono">
               {formatDate(minTs, language)}
             </span>
           </div>
@@ -144,7 +144,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
             return (
               <div
                 key={t}
-                className="absolute text-[0.55rem] text-sol-base1 font-mono -translate-x-1/2 hidden sm:block"
+                className="absolute text-xs text-sol-base1 font-mono -translate-x-1/2 hidden sm:block"
                 style={{ left: `${pct}%` }}
               >
                 {axisLabel(t, multiDay)}
@@ -152,10 +152,10 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
             );
           })}
           {/* Mobile: start & end only */}
-          <div className="sm:hidden absolute left-0 text-[0.55rem] text-sol-base1 font-mono">
+          <div className="sm:hidden absolute left-0 text-xs text-sol-base1 font-mono">
             {axisLabel(minTs, multiDay)}
           </div>
-          <div className="sm:hidden absolute right-0 text-[0.55rem] text-sol-base1 font-mono">
+          <div className="sm:hidden absolute right-0 text-xs text-sol-base1 font-mono">
             {axisLabel(maxTs, multiDay)}
           </div>
         </div>
@@ -178,13 +178,13 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
               >
                 <div className="flex items-center gap-1">
                   <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${colors.dot}`} />
-                  <span className="text-[0.65rem] font-semibold truncate text-sol-base1">{g.key}</span>
+                  <span className="text-xs font-semibold truncate text-sol-base1">{g.key}</span>
                   {g.chats.length > 1 && (
-                    <span className="text-[0.55rem] text-sol-base1 font-mono">({g.chats.length})</span>
+                    <span className="text-xs text-sol-base1 font-mono">({g.chats.length})</span>
                   )}
                 </div>
                 {g.backend && (
-                  <span className="text-[0.55rem] text-sol-base1 font-mono truncate pl-2.5">
+                  <span className="text-xs text-sol-base1 font-mono truncate pl-2.5">
                     {g.backend}
                   </span>
                 )}

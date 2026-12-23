@@ -214,9 +214,13 @@ body.y-panel-resizing iframe {
 }
 
 /* Keep shared chat typography independent of a consuming module's scoped
- * utilities, including the pairs its other components still happen to emit. */
+ * utilities, including the pairs its other components still happen to emit.
+ * Todo 4996 r3: no width-based shrinking. Message/prompt stay at 0.875rem
+ * (15.4px at the 110% root) and metadata stays at >=0.75rem (13.2px) at every
+ * viewport width, so <=1279 reads the same as >=1280. */
 .y-chat-turn-text {
   font-size: 0.775rem;
+  line-height: calc(1.25 / 0.775);
 }
 
 .y-chat-message-text,
@@ -229,34 +233,6 @@ body.y-panel-resizing iframe {
 .y-chat-system-text {
   font-size: 0.75rem;
   line-height: calc(1 / 0.75);
-}
-
-@media (width >= 40rem) {
-  .y-chat-turn-text {
-    font-size: 0.725rem;
-  }
-  .y-chat-message-text,
-  .y-chat-prompt-text {
-    font-size: 0.775rem;
-  }
-  .y-chat-timestamp-text {
-    font-size: 0.65rem;
-  }
-  .y-chat-system-text {
-    font-size: 0.7rem;
-  }
-}
-
-@media (width >= 48rem) {
-  .y-chat-message-text {
-    font-size: 0.875rem;
-  }
-}
-
-@media (width >= 64rem) {
-  .y-chat-message-text {
-    font-size: 0.775rem;
-  }
 }
 
 /*

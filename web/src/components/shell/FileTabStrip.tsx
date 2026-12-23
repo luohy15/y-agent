@@ -45,11 +45,11 @@ export function FileBreadcrumb({
 }) {
   const parts = getBreadcrumbParts(path);
   return (
-    <div className="flex items-center px-3 py-1 bg-sol-base03 text-xs text-sol-base01 shrink-0 border-b border-sol-base02 overflow-x-auto">
+    <div className="flex items-center px-3 py-1 bg-sol-base03 text-xs text-sol-base1 shrink-0 border-b border-sol-base02 overflow-x-auto">
       {leading}
       {parts.map((part, i, arr) => (
         <span key={i} className="flex items-center shrink-0">
-          {i > 0 && <span className="mx-1 text-sol-base01">&gt;</span>}
+          {i > 0 && <span className="mx-1 text-sol-base1">&gt;</span>}
           <span className={i === arr.length - 1 ? "text-sol-base1" : ""}>{part}</span>
         </span>
       ))}
@@ -124,7 +124,7 @@ export default function FileTabStrip({
                 className={`flex items-center gap-1 px-3 py-1.5 text-sm cursor-pointer shrink-0 border-r border-sol-base03 ${
                   tab.key === activeKey
                     ? "bg-sol-base03 text-sol-base1"
-                    : "text-sol-base01 hover:text-sol-base1"
+                    : "text-sol-base1 hover:text-sol-base2"
                 } ${isDropTarget ? "border-l-2 border-l-sol-blue" : ""} ${
                   isTouchSource ? "opacity-60 ring-1 ring-inset ring-sol-blue" : ""
                 }`}
@@ -148,7 +148,7 @@ export default function FileTabStrip({
                       e.stopPropagation();
                       onClose(tab.key);
                     }}
-                    className="text-sol-base01 hover:text-sol-base1 leading-none ml-1 cursor-pointer"
+                    className="text-sol-base1 hover:text-sol-base2 leading-none ml-1 cursor-pointer"
                   >
                     &times;
                   </button>

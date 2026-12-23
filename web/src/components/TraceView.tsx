@@ -663,7 +663,7 @@ export default function TraceView({
                           <button
                             type="button"
                             onClick={() => runHostCommand("link.open", command)}
-                            className="text-sol-base1 hover:text-sol-base2 truncate text-xs min-w-0 flex-1 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                            className="text-sol-base1 hover:text-sol-base2 truncate text-sm min-w-0 flex-1 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                             title={link.base_url}
                           >
                             {label}
@@ -673,7 +673,7 @@ export default function TraceView({
                             href={link.base_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-sol-base1 hover:text-sol-base2 truncate text-xs min-w-0 flex-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                            className="text-sol-base1 hover:text-sol-base2 truncate text-sm min-w-0 flex-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                             title={link.base_url}
                           >
                             {label}
@@ -777,7 +777,7 @@ export default function TraceView({
                           )}
                         </div>
                         <div className="flex items-baseline gap-2 mt-0.5">
-                          <p className="text-xs whitespace-pre-wrap min-w-0 break-words text-sol-base1">
+                          <p className="text-sm whitespace-pre-wrap min-w-0 break-words text-sol-base1">
                             {note.content_key}{isDirectory ? "/" : ""}
                           </p>
                           {meta && <span className="ml-auto shrink-0 text-xs font-mono text-sol-base1">{meta}</span>}
@@ -798,7 +798,7 @@ export default function TraceView({
                                     onOpenFile?.(defaultWorkDir ? `${defaultWorkDir}/${entry.path}` : entry.path);
                                   }}
                                 >
-                                  <span className="text-xs text-sol-base1 min-w-0 truncate" title={`${entry.name}${entry.kind === "dir" ? "/" : ""}`}>{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                                  <span className="text-sm text-sol-base1 min-w-0 truncate" title={`${entry.name}${entry.kind === "dir" ? "/" : ""}`}>{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
                                   <span className="ml-auto shrink-0 text-xs font-mono text-sol-base1">{entryMetaLabel(entry, t, language)}</span>
                                 </div>
                               );
@@ -846,7 +846,7 @@ export default function TraceView({
                         title={onSelectCalendarEvent ? t("trace.openInCalendar") : undefined}
                       >
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs text-sol-base1 truncate min-w-0 flex-1" title={ev.summary}>{ev.summary}</span>
+                          <span className="text-sm text-sol-base1 truncate min-w-0 flex-1" title={ev.summary}>{ev.summary}</span>
                           {ev.source && (
                             <span className="text-xs bg-sol-base02/50 text-sol-base1 px-1 rounded shrink-0 break-all">{ev.source}</span>
                           )}
@@ -855,7 +855,7 @@ export default function TraceView({
                           {formatEventTime(ev, language)}{ev.all_day ? ` · ${t("trace.allDay")}` : ""}
                         </div>
                         {ev.description && (
-                          <p className="text-xs text-sol-base1 whitespace-pre-wrap break-words mt-0.5">{ev.description}</p>
+                          <p className="text-sm text-sol-base1 whitespace-pre-wrap break-words mt-0.5">{ev.description}</p>
                         )}
                       </div>
                     ))}
