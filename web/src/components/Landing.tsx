@@ -37,6 +37,14 @@ const LEGEND = [
   { cls: "bg-sol-green", label: "voice" },
 ];
 
+const CHART_YEARS = [
+  { label: "2022", x: 60 },
+  { label: "2023", x: 170 },
+  { label: "2024", x: 280 },
+  { label: "2025", x: 390 },
+  { label: "2026", x: 500 },
+];
+
 const ACCESS_COPY_KEY: Record<Exclude<AccessState, null>, string> = {
   pending: "landing.access.pending",
   required: "landing.access.required",
@@ -150,38 +158,49 @@ export default function Landing() {
           </div>
 
           <figure className="m-0 rounded border border-sol-base02 bg-sol-base02 px-[18px] pb-3.5 pt-[18px]">
-            <div className="mb-1 flex items-baseline justify-between gap-3">
+            <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
               <span className="text-xs text-sol-base1">One record, 2022 → 2026</span>
-              <span className="text-[11px] text-sol-base00">records kept, by kind</span>
+              <span className="text-[11px] text-sol-base1">records kept, by kind</span>
             </div>
-            <svg viewBox="0 0 580 380" role="img" aria-labelledby="chartTitle chartDesc" className="block h-auto w-full">
-              <title id="chartTitle">Stacked record, 2022 to 2026</title>
-              <desc id="chartDesc">Six kinds of kept records stack up across five years. Each year builds on the previous one; nothing is discarded.</desc>
-              <g className="stroke-sol-base01/45" strokeWidth="1" strokeDasharray="2 5">
-                <line x1="60" y1="300" x2="500" y2="300" />
-                <line x1="60" y1="240" x2="500" y2="240" />
-                <line x1="60" y1="180" x2="500" y2="180" />
-                <line x1="60" y1="120" x2="500" y2="120" />
-                <line x1="60" y1="60" x2="500" y2="60" />
-              </g>
-              <g className="opacity-[0.82]">
-                {LAYERS.map((layer) => (
-                  <path key={layer.cls} className={layer.cls} d={layer.d} />
-                ))}
-              </g>
-              <line className="stroke-sol-base01" x1="500" y1="32" x2="500" y2="300" strokeWidth="1" strokeDasharray="3 4" />
-              <circle className="fill-sol-blue" cx="500" cy="32" r="3.5" />
-              <text className="fill-sol-base00 text-[11px]" x="512" y="36">now</text>
-              <g className="fill-sol-base00 text-[11px]">
-                <text x="60" y="322" textAnchor="middle">2022</text>
-                <text x="170" y="322" textAnchor="middle">2023</text>
-                <text x="280" y="322" textAnchor="middle">2024</text>
-                <text x="390" y="322" textAnchor="middle">2025</text>
-                <text x="500" y="322" textAnchor="middle">2026</text>
-              </g>
-              <text className="fill-sol-base00 text-[10px]" x="60" y="344">Each year adds a layer. Nothing leaves the record.</text>
-            </svg>
-            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-sol-base00">
+            <div className="relative">
+              <svg viewBox="0 0 580 310" role="img" aria-labelledby="chartTitle chartDesc" className="block h-auto w-full">
+                <title id="chartTitle">Stacked record, 2022 to 2026</title>
+                <desc id="chartDesc">Six kinds of kept records stack up across five years. Each year builds on the previous one; nothing is discarded.</desc>
+                <g className="stroke-sol-base01/45" strokeWidth="1" strokeDasharray="2 5">
+                  <line x1="60" y1="300" x2="500" y2="300" />
+                  <line x1="60" y1="240" x2="500" y2="240" />
+                  <line x1="60" y1="180" x2="500" y2="180" />
+                  <line x1="60" y1="120" x2="500" y2="120" />
+                  <line x1="60" y1="60" x2="500" y2="60" />
+                </g>
+                <g className="opacity-[0.82]">
+                  {LAYERS.map((layer) => (
+                    <path key={layer.cls} className={layer.cls} d={layer.d} />
+                  ))}
+                </g>
+                <line className="stroke-sol-base01" x1="500" y1="32" x2="500" y2="300" strokeWidth="1" strokeDasharray="3 4" />
+                <circle className="fill-sol-blue" cx="500" cy="32" r="3.5" />
+              </svg>
+              <span
+                className="absolute text-[12px] leading-none text-sol-base2"
+                style={{ left: `${(512 / 580) * 100}%`, top: `${(32 / 310) * 100}%`, transform: "translateY(-50%)" }}
+              >
+                now
+              </span>
+            </div>
+            <div className="relative mt-1.5 h-[14px] text-[12px] leading-none text-sol-base2">
+              {CHART_YEARS.map((year) => (
+                <span
+                  key={year.label}
+                  className="absolute top-0 -translate-x-1/2"
+                  style={{ left: `${(year.x / 580) * 100}%` }}
+                >
+                  {year.label}
+                </span>
+              ))}
+            </div>
+            <p className="m-0 mt-1.5 text-[11px] text-sol-base1">Each year adds a layer. Nothing leaves the record.</p>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-sol-base1">
               {LEGEND.map((item) => (
                 <span key={item.label} className="inline-flex items-center gap-1.5">
                   <i className={`inline-block h-[9px] w-[9px] rounded-full ${item.cls}`} />
@@ -189,7 +208,7 @@ export default function Landing() {
                 </span>
               ))}
             </div>
-            <p className="mt-2.5 border-t border-sol-base01/40 pt-2.5 text-[12.5px] leading-snug text-sol-base0">
+            <p className="mt-2.5 border-t border-sol-base01/40 pt-2.5 text-[12.5px] leading-snug text-sol-base1">
               This year's question can see every year before it. That is the whole product.
             </p>
           </figure>
