@@ -969,6 +969,10 @@ export default function App() {
         });
         updateChatNav({ pending: null, error: null, targetTodoId });
       });
+      // Opening a chat from the mobile left sidebar (chat row or module Manager
+      // button) is navigation into the center column, so the left drawer folds
+      // away instead of covering the opened conversation.
+      if (window.innerWidth < 768) applySurface({ type: "close", surface: "left" });
     });
     const unregisterChatHistoryStep = registerHostCommand("chat.historyStep", (payload) => {
       if (!payload || typeof payload !== "object") return;
@@ -1029,7 +1033,7 @@ export default function App() {
       unregisterEntityOpen();
       unregisterRssOpen();
     };
-  }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory, applyChatTraceFilter, updateChatNav]);
+  }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory, applyChatTraceFilter, updateChatNav, applySurface]);
 
   // Todo 3816: Modules-row activation. `openArtifactDetail` stays a direct
   // slug opener; this command classifies the catalog row first.
