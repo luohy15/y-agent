@@ -2,7 +2,7 @@
 // (plan P2, pages/plan-3042-control-plane.md). Pure helpers so App.tsx can
 // wire host commands / selected-chat intent without bloating the shell, and so
 // the verify unit tests can exercise shell-state movement without mounting App.
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import { setArtifactIntent } from "../host/intents";
 import type { ChatHistoryAvailability } from "./chatNavHistory";
 
@@ -111,7 +111,9 @@ export function publishSelectedChatIntent(
  * null). Both counters are optional and only included in the payload when they
  * are numbers; `chatHistory` must be a stable object (memoized on the stacks)
  * so a re-render does not republish the intent. `pending`/`error` are the
- * host's target-loading gate (todo 4996): omitted when cleared. */
+ * host's target-loading gate (todo 4996): omitted when cleared. Uses a layout
+ * effect so the target gate reaches the chat surface before paint (todo 4996
+ * r2): the old session must not paint one frame with stale header/selection. */
 export function usePublishSelectedChatIntent(
   selectedChatId: string | null,
   botName: string | null = null,
@@ -123,7 +125,7 @@ export function usePublishSelectedChatIntent(
   error?: ChatTargetError | null,
   targetTodoId?: string | null,
 ): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     publishSelectedChatIntent(
       selectedChatId,
       botName,

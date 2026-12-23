@@ -11,6 +11,7 @@ import { openLink, openLinkList } from "./linkNavigate";
 import { parseTodoTab, todoTabKey } from "./todoTab";
 import { openTodoTab } from "./todoDetailNavigate";
 import { latchModuleOpenRecord, resolveTagOpenRecord, type ModuleCatalogRow } from "./moduleOpenRecord";
+import { DEFAULT_LANGUAGE, translate } from "../i18n";
 import type { ChatNavState } from "./chatHost";
 
 export interface TagResultItem {
@@ -40,6 +41,8 @@ export interface OpenTodoDeps {
   /** Target-loading gate (todo 4996): publish pending/error on the selected-
    * chat intent while the latest_chat lookup is in flight, cleared on resolve. */
   setChatNav?: (state: ChatNavState) => void;
+  /** Localized fallback when a lookup rejects without a message (todo 4996 r2). */
+  requestFailedLabel?: string;
 }
 
 // Only the most recent openTodo lookup may act, so a late answer for todo A
@@ -51,23 +54,27 @@ export function cancelOpenTodo(): void {
   openTodoSeq += 1;
 }
 
-function openTodoError(err: unknown): string {
+function openTodoError(err: unknown, fallbackLabel: string): string {
   if (err instanceof Error && err.message) return err.message;
-  return "Request failed";
+  return fallbackLabel;
 }
 
 // Shared by the Todo artifact's host command and tag-module navigation: filter
-// the chat list by the todo, publish the pending target gate, then either land
-// on its latest chat or open its `todo:<id>` record tab. A failed lookup
-// publishes the error target for the caller's retry action instead of staying
-// silent. When the latest chat is already the selected one, a caller-supplied
-// `requestChatRefresh` reloads it instead.
+// the chat list by the todo, switch the centre to the target loading state and
+// publish the pending target gate (todo 4996 r2: the old detail must be masked
+// in the same frame as the click), then either land on its latest chat or open
+// its `todo:<id>` record tab. A failed lookup publishes the error target for
+// the caller's retry action instead of staying silent. When the latest chat is
+// already the selected one, a caller-supplied `requestChatRefresh` reloads it
+// instead.
 export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
   const id = parseTodoTab(todoTabKey(todoId));
   if (!id) return false;
   const seq = ++openTodoSeq;
   const target = { kind: "todo" as const, id };
+  const fallbackLabel = deps.requestFailedLabel || translate(DEFAULT_LANGUAGE, "chat.shell.requestFailed");
   deps.setChatListTraceId(id);
+  deps.setChatHide(false);
   deps.setChatNav?.({ pending: target, error: null, targetTodoId: null });
   authFetch(`${API}/api/trace/latest_chat?trace_id=${encodeURIComponent(id)}`)
     .then((r) => {
@@ -80,7 +87,6 @@ export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
         deps.setChatNav?.({ pending: null, error: null, targetTodoId: id });
         if (deps.requestChatRefresh && deps.getSelectedChatId?.() === d.chat_id) deps.requestChatRefresh();
         else deps.setSelectedChatId(d.chat_id);
-        deps.setChatHide(false);
       } else {
         deps.setChatNav?.({ pending: null, error: null, targetTodoId: null });
         // The trace filter was already set above; only open the record tab.
@@ -91,7 +97,7 @@ export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
       if (seq !== openTodoSeq) return;
       deps.setChatNav?.({
         pending: null,
-        error: { target, message: openTodoError(err) },
+        error: { target, message: openTodoError(err, fallbackLabel) },
         targetTodoId: null,
       });
     });

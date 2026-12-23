@@ -128,7 +128,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
         <div style={{ width: LABEL_W }} className="shrink-0" />
         {!multiDay && (
           <div className="flex-1 relative h-4">
-            <span className="text-[0.55rem] text-sol-base01 font-mono">
+            <span className="text-[0.55rem] text-sol-base1 font-mono">
               {formatDate(minTs, language)}
             </span>
           </div>
@@ -144,7 +144,7 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
             return (
               <div
                 key={t}
-                className="absolute text-[0.55rem] text-sol-base01 font-mono -translate-x-1/2 hidden sm:block"
+                className="absolute text-[0.55rem] text-sol-base1 font-mono -translate-x-1/2 hidden sm:block"
                 style={{ left: `${pct}%` }}
               >
                 {axisLabel(t, multiDay)}
@@ -152,10 +152,10 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
             );
           })}
           {/* Mobile: start & end only */}
-          <div className="sm:hidden absolute left-0 text-[0.55rem] text-sol-base01 font-mono">
+          <div className="sm:hidden absolute left-0 text-[0.55rem] text-sol-base1 font-mono">
             {axisLabel(minTs, multiDay)}
           </div>
-          <div className="sm:hidden absolute right-0 text-[0.55rem] text-sol-base01 font-mono">
+          <div className="sm:hidden absolute right-0 text-[0.55rem] text-sol-base1 font-mono">
             {axisLabel(maxTs, multiDay)}
           </div>
         </div>
@@ -178,13 +178,13 @@ export default function WaterfallChart({ chats, onClickChat }: { chats: TraceCha
               >
                 <div className="flex items-center gap-1">
                   <div className={`w-1.5 h-1.5 rounded-full shrink-0 ${colors.dot}`} />
-                  <span className={`text-[0.65rem] font-semibold truncate ${colors.text}`}>{g.key}</span>
+                  <span className="text-[0.65rem] font-semibold truncate text-sol-base1">{g.key}</span>
                   {g.chats.length > 1 && (
-                    <span className="text-[0.55rem] text-sol-base01 font-mono">({g.chats.length})</span>
+                    <span className="text-[0.55rem] text-sol-base1 font-mono">({g.chats.length})</span>
                   )}
                 </div>
                 {g.backend && (
-                  <span className="text-[0.55rem] text-sol-base01 font-mono truncate pl-2.5">
+                  <span className="text-[0.55rem] text-sol-base1 font-mono truncate pl-2.5">
                     {g.backend}
                   </span>
                 )}

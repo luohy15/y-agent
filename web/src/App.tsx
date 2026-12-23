@@ -52,6 +52,7 @@ import {
   traceIdFromPayload,
   usePublishSelectedChatIntent,
   type ChatNavState,
+  type ChatTarget,
 } from "./utils/chatHost";
 import {
   chatHistoryAvailability,
@@ -205,6 +206,10 @@ const EMPTY_OPEN_FILES: string[] = [];
 const EMPTY_FILE_TABS: Record<string, OrdinaryFileTab> = {};
 
 const RIGHT_DIFF_ITEM: PanelItem<"diff"> = { key: "diff", label: "Diff", icon: <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M13 6h3a2 2 0 0 1 2 2v7" /><line x1="6" y1="9" x2="6" y2="21" /></svg> };
+
+function chatNavTargetLabel(target: ChatTarget): string {
+  return target.kind === "todo" ? `#${target.id}` : `chat ${target.id.slice(0, 8)}`;
+}
 
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
@@ -1177,8 +1182,9 @@ export default function App() {
       onAfterTodoOpen: () => applySurface(surfaceActionForHostNavigation("todo-open")),
       setChatNav: updateChatNav,
       clearChatNav: () => updateChatNav(EMPTY_CHAT_NAV),
+      requestFailedLabel: t("chat.shell.requestFailed"),
     });
-  }, [handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, recordChatSelection, applySurface, updateChatNav]);
+  }, [handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, recordChatSelection, applySurface, updateChatNav, t]);
 
   // Todo 4774: a `link.open` payload with a link id opens a record tab keyed
   // `link:<id>` through the file preview opener (single click takes over the
@@ -2069,9 +2075,10 @@ export default function App() {
       setSidebarPanel,
       moduleCatalog: catalogFromModules(moduleCatalogRef.current.modules),
       setChatNav: updateChatNav,
+      requestFailedLabel: t("chat.shell.requestFailed"),
     });
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("tag-navigate"));
-  }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection, updateChatNav]);
+  }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection, updateChatNav, t]);
 
   const openModulesPanel = useCallback(() => {
     if (!uiArtifactBySlug.has("module")) return;
@@ -2393,6 +2400,66 @@ export default function App() {
                   {t("shell.loading")}
                 </div>
               )}
+              {/* Target-loading gate (todo 4996 r2): mask the old centre surface
+                  (FileViewer or chat shell) from the frame the navigation starts
+                  until the target resolves, and keep a failed resolve visible. */}
+              {(chatNav.pending || chatNav.error) && (() => {
+                const target = chatNav.pending ?? chatNav.error?.target ?? null;
+                const error = chatNav.error;
+                return (
+                  <div
+                    className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 bg-sol-base03 p-4 text-center"
+                    role={error ? "alert" : "status"}
+                    aria-live="polite"
+                    data-testid="chat-nav-gate"
+                  >
+                    {target && (
+                      <span className="font-mono text-xs text-sol-base1" title={target.id}>
+                        {chatNavTargetLabel(target)}
+                      </span>
+                    )}
+                    {error && target ? (
+                      <>
+                        <p className="text-sm text-sol-base1 break-words max-w-xl">
+                          {t("chat.shell.loadFailed")}
+                        </p>
+                        {error.message && (
+                          <p className="text-xs font-mono text-sol-base1 break-words max-w-xl">{error.message}</p>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (target.kind === "todo") runHostCommand("todo.open", { todoId: target.id });
+                            else runHostCommand("chat.open", { chatId: target.id });
+                          }}
+                          className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-base02/50 text-sol-base1 hover:underline cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
+                        >
+                          {t("trace.retry")}
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <svg
+                          className="w-5 h-5 text-sol-blue animate-spin"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2.5"
+                          strokeLinecap="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                        </svg>
+                        <p className="text-sm text-sol-base1">
+                          {t("chat.shell.opening", {
+                            target: target ? chatNavTargetLabel(target) : "",
+                          })}
+                        </p>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
               {/* FileViewer (shown when chat hidden) */}
               <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
                 <ErrorBoundary label={t("shell.panel")}>

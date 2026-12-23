@@ -295,7 +295,7 @@ export default function ChatFallbackView({
   const composer = (
     <div className="mx-4 border-t border-sol-base02 shrink-0">
       <div className="flex items-start px-2 py-1.5 border-b border-sol-base02">
-        <span className="text-sm sm:text-[0.775rem] text-sol-base01 font-mono mr-2 select-none leading-[1.4]">
+        <span className="text-sm sm:text-[0.775rem] text-sol-base1 font-mono mr-2 select-none leading-[1.4]">
           &gt;
         </span>
         <textarea
@@ -314,14 +314,14 @@ export default function ChatFallbackView({
           rows={1}
           disabled={sending || chatLoading}
           placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
-          className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base01/60 disabled:opacity-50"
+          className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base1 disabled:opacity-50"
         />
         <button
           type="button"
           aria-label={t("chatFallback.send")}
           onClick={() => void send()}
           disabled={sending || chatLoading || !draft.trim()}
-          className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-cyan text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan"
+          className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-base1 text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-base1"
         >
           {sending ? "…" : t("chatFallback.send")}
         </button>
@@ -330,7 +330,7 @@ export default function ChatFallbackView({
   );
 
   const degradedBanner = (
-    <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base01 border-b border-sol-base02 bg-sol-base03 shrink-0">
+    <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base1 border-b border-sol-base02 bg-sol-base03 shrink-0">
       Degraded chat (module shell unavailable)
     </div>
   );
@@ -346,17 +346,17 @@ export default function ChatFallbackView({
           aria-live="polite"
         >
           {activeTarget && (
-            <span className="font-mono text-xs text-sol-base0" title={activeTarget.id}>
+            <span className="font-mono text-xs text-sol-base1" title={activeTarget.id}>
               {fallbackTargetLabel(activeTarget)}
             </span>
           )}
           {intentError ? (
             <>
-              <p className="text-sm text-sol-base0 break-words max-w-xl">
+              <p className="text-sm text-sol-base1 break-words max-w-xl">
                 {t("chat.shell.loadFailed")}
               </p>
               {intentError.message && (
-                <p className="text-xs text-sol-red break-words max-w-xl">{intentError.message}</p>
+                <p className="text-xs text-sol-base1 break-words max-w-xl">{intentError.message}</p>
               )}
               {intentError.target && (
                 <button
@@ -367,14 +367,14 @@ export default function ChatFallbackView({
                     if (target.kind === "todo") runHostCommand("todo.open", { todoId: target.id });
                     else runHostCommand("chat.open", { chatId: target.id });
                   }}
-                  className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-blue/20 text-sol-base0 hover:bg-sol-blue/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-base02/50 text-sol-base1 hover:underline cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
                 >
                   {t("trace.retry")}
                 </button>
               )}
             </>
           ) : (
-            <p className="text-sm text-sol-base0">
+            <p className="text-sm text-sol-base1">
               {pendingTarget
                 ? t("chat.shell.opening", { target: fallbackTargetLabel(pendingTarget) })
                 : t("chat.shell.loadingConversation", { id: (chatId ?? "").slice(0, 8) })}
@@ -390,12 +390,12 @@ export default function ChatFallbackView({
       {degradedBanner}
       {loadError && activeChatId ? (
         <div className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center" role="alert">
-          <p className="text-sm text-sol-base0 break-words max-w-xl">{t("chat.shell.loadFailed")}</p>
-          <p className="text-xs text-sol-red break-words max-w-xl">{loadError}</p>
+          <p className="text-sm text-sol-base1 break-words max-w-xl">{t("chat.shell.loadFailed")}</p>
+          <p className="text-xs text-sol-base1 break-words max-w-xl">{loadError}</p>
           <button
             type="button"
             onClick={() => { setLoadError(null); setReloadKey((k) => k + 1); }}
-            className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-blue/20 text-sol-base0 hover:bg-sol-blue/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
+            className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-base02/50 text-sol-base1 hover:underline cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
           >
             {t("trace.retry")}
           </button>
@@ -410,7 +410,7 @@ export default function ChatFallbackView({
           />
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center text-sol-base01 text-sm italic px-4 text-center">
+        <div className="flex-1 flex items-center justify-center text-sol-base1 text-sm italic px-4 text-center">
           No chat selected. Type below to start one.
         </div>
       )}

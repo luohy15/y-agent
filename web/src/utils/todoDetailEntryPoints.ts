@@ -30,6 +30,8 @@ export interface TodoDetailEntryPointDeps {
   /** Cancel a pending chat target / clear its error when a record tab opens
    * explicitly (todo 4996). */
   clearChatNav?: () => void;
+  /** Localized fallback for a lookup rejection without a message. */
+  requestFailedLabel?: string;
 }
 
 /**
@@ -46,6 +48,7 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
     getSelectedChatId: deps.getSelectedChatId,
     requestChatRefresh: deps.requestChatRefresh,
     setChatNav: deps.setChatNav,
+    requestFailedLabel: deps.requestFailedLabel,
   };
   const recordDeps = {
     handlePreviewFile: deps.handlePreviewFile,
