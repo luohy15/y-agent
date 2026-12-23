@@ -45,46 +45,42 @@ const ACCESS_COPY_KEY: Record<Exclude<AccessState, null>, string> = {
   error: "landing.access.error",
 };
 
-function AccessActions({ compact = false }: { compact?: boolean }) {
+function AccessActions({ action, compact = false }: { action: "sign-in" | "request"; compact?: boolean }) {
   const { t } = useI18n();
   const { isPreview, hasCredential, accessState, beginSignIn, beginRequestAccess, recheck } = useAuth();
   const previewBack = encodeURIComponent(window.location.origin + window.location.pathname + window.location.search);
   const signInHref = `https://${MAIN_DOMAIN}?auth_redirect=${previewBack}`;
   const requestHref = `https://${MAIN_DOMAIN}?access=request&auth_redirect=${previewBack}`;
-  const primary = compact
-    ? "rounded border border-sol-blue bg-sol-blue px-2 py-1 text-[11px] font-semibold text-sol-base03 disabled:opacity-50"
-    : "yovy-btn-primary rounded border border-sol-blue bg-sol-blue px-4 py-[9px] text-[13px] font-semibold text-sol-base03 disabled:opacity-50";
-  const secondary = compact
+  const isSignIn = action === "sign-in";
+  const className = isSignIn
     ? "rounded border border-sol-base01 bg-transparent px-2 py-1 text-[11px] text-sol-base1 disabled:opacity-50"
-    : "rounded border border-sol-base01 bg-sol-base02 px-4 py-[9px] text-[13px] font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue disabled:opacity-50";
+    : "yovy-btn-primary rounded border border-sol-blue bg-sol-blue px-4 py-[9px] text-[13px] font-semibold text-sol-base03 disabled:opacity-50";
   const showRecheck = accessState === "pending" || accessState === "requested" || accessState === "already";
   const replayCredential = hasCredential && accessState !== "required" && accessState !== "error";
-  const signLabel = showRecheck ? t("login.checkAgain") : t("login.signIn");
+  const signLabel = isPreview ? t("login.signIn") : showRecheck ? t("login.checkAgain") : t("login.signIn");
   const requestLabel = t("login.requestAccess");
 
   if (isPreview) {
     return (
-      <>
-        <GoogleSignInButton href={signInHref} label={t("login.signIn")} className={primary} compact={compact} />
-        <GoogleSignInButton href={requestHref} label={requestLabel} className={secondary} compact={compact} />
-      </>
+      <GoogleSignInButton
+        href={isSignIn ? signInHref : requestHref}
+        label={isSignIn ? signLabel : requestLabel}
+        className={className}
+        compact={compact}
+      />
     );
   }
 
   if (replayCredential) {
-    return (
-      <>
-        <GoogleSignInButton onClick={showRecheck ? recheck : beginSignIn} label={signLabel} className={primary} compact={compact} />
-        <GoogleSignInButton onClick={beginRequestAccess} label={requestLabel} className={secondary} compact={compact} />
-      </>
+    return isSignIn ? (
+      <GoogleSignInButton onClick={showRecheck ? recheck : beginSignIn} label={signLabel} className={className} compact={compact} />
+    ) : (
+      <GoogleSignInButton onClick={beginRequestAccess} label={requestLabel} className={className} compact={compact} />
     );
   }
 
   return (
-    <>
-      <GoogleSignInButton intent="sign-in" label={signLabel} className={primary} compact={compact} />
-      <GoogleSignInButton intent="request" label={requestLabel} className={secondary} compact={compact} />
-    </>
+    <GoogleSignInButton intent={isSignIn ? "sign-in" : "request"} label={isSignIn ? signLabel : requestLabel} className={className} compact={compact} />
   );
 }
 
@@ -117,7 +113,7 @@ export default function Landing() {
             <a href="#surfaces" className="hover:text-sol-blue">Surfaces</a>
             <a href={CHANGELOG_URL} target="_blank" rel="noopener noreferrer" className="hover:text-sol-blue">CHANGELOG</a>
             <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" className="hover:text-sol-blue">GitHub</a>
-            <AccessActions compact />
+            <AccessActions action="sign-in" compact />
             <button
               type="button"
               className="rounded border border-dashed border-sol-base01 bg-transparent px-[9px] py-1 text-[11px] text-sol-base00 cursor-pointer hover:text-sol-base1"
@@ -140,20 +136,12 @@ export default function Landing() {
               Your todos, notes, links, mail, calendar, accounts and voice stay in one linked record, and an agent works across all of it.
             </p>
             <div className="mt-[26px] flex flex-wrap items-center gap-3">
-              <AccessActions />
+              <AccessActions action="request" />
               <a
                 href="#accumulates"
                 className="rounded border border-sol-base01 bg-sol-base02 px-4 py-[9px] text-[13px] font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue"
               >
                 See what accumulates
-              </a>
-              <a
-                href={GITHUB_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rounded border border-sol-base01 bg-sol-base02 px-4 py-[9px] text-[13px] font-semibold text-sol-base1 hover:border-sol-blue hover:text-sol-blue"
-              >
-                GitHub
               </a>
             </div>
             <p className="mt-3.5 text-[11px] text-sol-base00">
