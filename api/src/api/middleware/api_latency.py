@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Callable, Iterable
 
@@ -32,6 +34,101 @@ EXCLUDED_OPERATIONAL_PATHS = frozenset({
 EXCLUDED_STREAMING_PATHS = frozenset({"/api/chat/messages"})
 EXCLUDED_PATHS = EXCLUDED_OPERATIONAL_PATHS | EXCLUDED_STREAMING_PATHS
 _FALSE_VALUES = frozenset({"0", "false", "off", "no"})
+FREEZE_WATCHDOG_INTERVAL_SECONDS = 0.25
+FREEZE_WATCHDOG_THRESHOLD_SECONDS = 1.0
+_FREEZE_SPAN_RETENTION_SECONDS = 600.0
+_WATCHDOG_INIT_LOCK = threading.Lock()
+_watchdog: "FreezeWatchdog | None" = None
+
+
+class FreezeWatchdog:
+    """Detect process freeze/thaw gaps from ticks of a daemon thread.
+
+    A gap between consecutive monotonic readings at least ``threshold_seconds``
+    apart is recorded as a freeze span bracketed by those readings. Freeze
+    spans are used only to discard capture attempts that may span a freeze.
+    """
+
+    def __init__(
+        self,
+        *,
+        interval_seconds: float = FREEZE_WATCHDOG_INTERVAL_SECONDS,
+        threshold_seconds: float = FREEZE_WATCHDOG_THRESHOLD_SECONDS,
+    ):
+        self._interval_seconds = interval_seconds
+        self._threshold_seconds = threshold_seconds
+        self._lock = threading.Lock()
+        self._spans: deque[tuple[float, float]] = deque()
+        self._last_tick = time.monotonic()
+        self._started = False
+
+    def ensure_started(self) -> None:
+        if self._started:
+            return
+        with self._lock:
+            if self._started:
+                return
+            self._started = True
+            try:
+                thread = threading.Thread(
+                    target=self._run,
+                    name="api-latency-freeze-watchdog",
+                    daemon=True,
+                )
+                thread.start()
+            except Exception:
+                self._started = False
+                raise
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(self._interval_seconds)
+            try:
+                now = time.monotonic()
+                with self._lock:
+                    self._advance_locked(now)
+            except Exception:
+                continue
+
+    def _advance_locked(self, now: float) -> None:
+        last = self._last_tick
+        if now < last:
+            self._last_tick = now
+            return
+        self._last_tick = now
+        if now - last >= self._threshold_seconds:
+            self._spans.append((last, now))
+        cutoff = now - _FREEZE_SPAN_RETENTION_SECONDS
+        while self._spans and self._spans[0][1] < cutoff:
+            self._spans.popleft()
+
+    def overlaps(self, started: float, ended: float) -> bool:
+        """Return whether a detected freeze span intersects ``[started, ended]``."""
+        now = time.monotonic()
+        with self._lock:
+            last = self._last_tick
+            overlapped = any(
+                started < span_end and ended > span_start
+                for span_start, span_end in self._spans
+            )
+            if not overlapped and now - last >= self._threshold_seconds:
+                # The watchdog thread may not have run since thaw yet. Only an
+                # attempt that started before the gap is contaminated; a fresh
+                # request whose start is already past the threshold began after
+                # the freeze ended.
+                if started - last < self._threshold_seconds:
+                    overlapped = True
+            self._advance_locked(now)
+            return overlapped
+
+
+def _get_watchdog() -> FreezeWatchdog:
+    global _watchdog
+    if _watchdog is None:
+        with _WATCHDOG_INIT_LOCK:
+            if _watchdog is None:
+                _watchdog = FreezeWatchdog()
+    return _watchdog
 
 
 def normalize_method(value: object) -> str:
@@ -124,9 +221,15 @@ class ApiLatencyMiddleware:
 
         started_at = datetime.now(timezone.utc)
         started = time.monotonic()
+        try:
+            watchdog = _get_watchdog()
+            watchdog.ensure_started()
+        except Exception:
+            watchdog = None
         finished = None
         terminal_sampled = False
         terminal_gap_ms = None
+        freeze_contaminated = False
         status = None
         disconnected = False
         completion = "normal"
@@ -140,7 +243,8 @@ class ApiLatencyMiddleware:
             return message
 
         async def monitored_send(message):
-            nonlocal disconnected, finished, status, terminal_sampled, terminal_gap_ms
+            nonlocal disconnected, finished, status, terminal_sampled
+            nonlocal terminal_gap_ms, freeze_contaminated
             if message.get("type") == "http.response.start":
                 status = message.get("status")
             terminal = (
@@ -152,6 +256,11 @@ class ApiLatencyMiddleware:
             candidate = time.monotonic() if terminal else None
             if candidate is not None:
                 terminal_sampled = True
+                if watchdog is not None:
+                    try:
+                        freeze_contaminated = watchdog.overlaps(started, candidate)
+                    except Exception:
+                        freeze_contaminated = False
             try:
                 await send(message)
             except OSError:
@@ -180,30 +289,42 @@ class ApiLatencyMiddleware:
                 ended = finished if finished is not None else time.monotonic()
                 duration_ms = max(0.0, (ended - started) * 1000.0)
                 capture_lag_ms = max(0.0, (time.monotonic() - ended) * 1000.0)
-                if duration_ms > 60_000 or capture_lag_ms > 60_000:
+                if freeze_contaminated:
                     try:
                         logger.warning(
-                            "api latency outlier terminal_sampled={} terminal_gap_ms={} "
-                            "capture_lag_ms={} duration_ms={}",
-                            terminal_sampled,
+                            "api latency capture dropped reason=freeze "
+                            "duration_ms={} terminal_gap_ms={} capture_lag_ms={}",
+                            duration_ms,
                             terminal_gap_ms,
                             capture_lag_ms,
-                            duration_ms,
                         )
                     except Exception:
                         pass
-                monitor = scope.get(MONITOR_SCOPE_KEY) or {}
-                if completion == "normal" and finished is None:
-                    completion = "disconnect" if disconnected else "internal_failure"
-                latency_service.capture({
-                    "started_at": started_at,
-                    "duration_ms": duration_ms,
-                    "method": normalize_method(scope.get("method")),
-                    "route": matched_route_template(scope, self.routes()),
-                    "status_class": normalize_status_class(status),
-                    "completion": normalize_completion(completion),
-                    "module_slug": monitor.get("module_slug") or "",
-                })
+                else:
+                    if duration_ms > 60_000 or capture_lag_ms > 60_000:
+                        try:
+                            logger.warning(
+                                "api latency outlier terminal_sampled={} terminal_gap_ms={} "
+                                "capture_lag_ms={} duration_ms={}",
+                                terminal_sampled,
+                                terminal_gap_ms,
+                                capture_lag_ms,
+                                duration_ms,
+                            )
+                        except Exception:
+                            pass
+                    monitor = scope.get(MONITOR_SCOPE_KEY) or {}
+                    if completion == "normal" and finished is None:
+                        completion = "disconnect" if disconnected else "internal_failure"
+                    latency_service.capture({
+                        "started_at": started_at,
+                        "duration_ms": duration_ms,
+                        "method": normalize_method(scope.get("method")),
+                        "route": matched_route_template(scope, self.routes()),
+                        "status_class": normalize_status_class(status),
+                        "completion": normalize_completion(completion),
+                        "module_slug": monitor.get("module_slug") or "",
+                    })
             except Exception as err:
                 try:
                     logger.warning(
