@@ -11,6 +11,7 @@ import { openLink, openLinkList } from "./linkNavigate";
 import { parseTodoTab, todoTabKey } from "./todoTab";
 import { openTodoTab } from "./todoDetailNavigate";
 import { latchModuleOpenRecord, resolveTagOpenRecord, type ModuleCatalogRow } from "./moduleOpenRecord";
+import type { ChatNavState } from "./chatHost";
 
 export interface TagResultItem {
   id: string;
@@ -36,34 +37,64 @@ export interface OpenTodoDeps {
    * Both optional; without them a same-chat resolve is a plain no-op select. */
   getSelectedChatId?: () => string | null;
   requestChatRefresh?: () => void;
+  /** Target-loading gate (todo 4996): publish pending/error on the selected-
+   * chat intent while the latest_chat lookup is in flight, cleared on resolve. */
+  setChatNav?: (state: ChatNavState) => void;
 }
 
 // Only the most recent openTodo lookup may act, so a late answer for todo A
 // cannot navigate (or reload) after todo B was opened (todo 3715).
 let openTodoSeq = 0;
 
+/** Invalidate any in-flight openTodo lookup (a direct chat selection wins). */
+export function cancelOpenTodo(): void {
+  openTodoSeq += 1;
+}
+
+function openTodoError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  return "Request failed";
+}
+
 // Shared by the Todo artifact's host command and tag-module navigation: filter
-// the chat list by the todo, then either land on its latest chat or open its
-// `todo:<id>` record tab. When the latest chat is already the selected one, a
-// caller-supplied `requestChatRefresh` reloads it instead.
+// the chat list by the todo, publish the pending target gate, then either land
+// on its latest chat or open its `todo:<id>` record tab. A failed lookup
+// publishes the error target for the caller's retry action instead of staying
+// silent. When the latest chat is already the selected one, a caller-supplied
+// `requestChatRefresh` reloads it instead.
 export function openTodo(todoId: string, deps: OpenTodoDeps): boolean {
   const id = parseTodoTab(todoTabKey(todoId));
   if (!id) return false;
   const seq = ++openTodoSeq;
+  const target = { kind: "todo" as const, id };
   deps.setChatListTraceId(id);
+  deps.setChatNav?.({ pending: target, error: null, targetTodoId: null });
   authFetch(`${API}/api/trace/latest_chat?trace_id=${encodeURIComponent(id)}`)
-    .then((r) => r.json())
+    .then((r) => {
+      if (r.ok === false) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
     .then((d) => {
       if (seq !== openTodoSeq) return;
       if (d.chat_id) {
+        deps.setChatNav?.({ pending: null, error: null, targetTodoId: id });
         if (deps.requestChatRefresh && deps.getSelectedChatId?.() === d.chat_id) deps.requestChatRefresh();
         else deps.setSelectedChatId(d.chat_id);
         deps.setChatHide(false);
+      } else {
+        deps.setChatNav?.({ pending: null, error: null, targetTodoId: null });
+        // The trace filter was already set above; only open the record tab.
+        openTodoTab(id, { handlePreviewFile: deps.handlePreviewFile });
       }
-      // The trace filter was already set above; only open the record tab.
-      else openTodoTab(id, { handlePreviewFile: deps.handlePreviewFile });
     })
-    .catch(() => {});
+    .catch((err) => {
+      if (seq !== openTodoSeq) return;
+      deps.setChatNav?.({
+        pending: null,
+        error: { target, message: openTodoError(err) },
+        targetTodoId: null,
+      });
+    });
   return true;
 }
 
@@ -73,6 +104,8 @@ export interface TagNavigateDeps extends OpenTodoDeps {
   setSidebarPanel: (panel: SidebarPanel) => void;
   /** Current authorized catalog. Absent means module types stay a no-op. */
   moduleCatalog?: readonly ModuleCatalogRow[];
+  /** Clear any pending/error/target-todo gate before a direct chat selection. */
+  clearChatNav?: () => void;
 }
 
 // One type-dispatch callback covering all 10 tag carriers, reusing each
@@ -89,6 +122,7 @@ export function navigateTag(entityType: string, item: TagResultItem, deps: TagNa
       deps.handlePreviewFile(deps.defaultWorkDir ? `${deps.defaultWorkDir}/${item.title || ""}` : (item.title || ""));
       break;
     case "chat":
+      deps.clearChatNav?.();
       deps.setSelectedChatId(item.id);
       deps.setChatHide(false);
       break;

@@ -15,6 +15,40 @@ export interface OpenChatDeps {
   bumpChatRefresh?: () => void;
 }
 
+/** The target a host chat navigation is resolving (todo 4996). `todo` means
+ * "resolve and open this todo's chat"; `chat` means "open this chat directly". */
+export type ChatTargetKind = "todo" | "chat";
+
+export interface ChatTarget {
+  kind: ChatTargetKind;
+  id: string;
+}
+
+/** Target-resolution failure published on the selected-chat intent (matches
+ * the chat module's `ChatIntentError`, todo 4996). */
+export interface ChatTargetError {
+  target: ChatTarget;
+  message: string;
+}
+
+export interface ChatNavState {
+  pending: ChatTarget | null;
+  error: ChatTargetError | null;
+  /** Navigation target todo context (todo 4996), independent from the global
+   * chat-list trace filter (`traceId`). Set only when a chat is opened through
+   * todo context; ordinary chat selections clear it. */
+  targetTodoId: string | null;
+}
+
+export const EMPTY_CHAT_NAV: ChatNavState = { pending: null, error: null, targetTodoId: null };
+
+export function chatTargetsEqual(
+  a: ChatTarget | null | undefined,
+  b: ChatTarget | null | undefined,
+): boolean {
+  return !!a && !!b && a.kind === b.kind && a.id === b.id;
+}
+
 /** Select a chat and unhide the chat column (FileViewer onSelectChat body). */
 export function openChat(chatId: string | null, deps: OpenChatDeps): void {
   if (chatId && chatId === deps.selectedChatId) deps.bumpChatRefresh?.();
@@ -53,6 +87,9 @@ export function publishSelectedChatIntent(
   refreshKey?: number,
   todoOpenRefreshKey?: number,
   chatHistory?: ChatHistoryAvailability,
+  pending?: ChatTarget | null,
+  error?: ChatTargetError | null,
+  targetTodoId?: string | null,
 ): void {
   setArtifactIntent("chat", {
     kind: "selected",
@@ -62,15 +99,19 @@ export function publishSelectedChatIntent(
     ...(typeof refreshKey === "number" ? { refreshKey } : {}),
     ...(typeof todoOpenRefreshKey === "number" ? { todoOpenRefreshKey } : {}),
     ...(chatHistory ? { chatHistory } : {}),
+    ...(pending ? { pending } : {}),
+    ...(error ? { error } : {}),
+    ...(targetTodoId ? { targetTodoId } : {}),
     nonce: Date.now(),
   });
 }
 
 /** Publish the selected-chat intent on every selectedChatId/botName/traceId/
- * refreshKey/todoOpenRefreshKey/chatHistory change (including null). Both
- * counters are optional and only included in the payload when they are
- * numbers; `chatHistory` must be a stable object (memoized on the stacks) so a
- * re-render does not republish the intent. */
+ * refreshKey/todoOpenRefreshKey/chatHistory/pending/error change (including
+ * null). Both counters are optional and only included in the payload when they
+ * are numbers; `chatHistory` must be a stable object (memoized on the stacks)
+ * so a re-render does not republish the intent. `pending`/`error` are the
+ * host's target-loading gate (todo 4996): omitted when cleared. */
 export function usePublishSelectedChatIntent(
   selectedChatId: string | null,
   botName: string | null = null,
@@ -78,10 +119,23 @@ export function usePublishSelectedChatIntent(
   refreshKey?: number,
   todoOpenRefreshKey?: number,
   chatHistory?: ChatHistoryAvailability,
+  pending?: ChatTarget | null,
+  error?: ChatTargetError | null,
+  targetTodoId?: string | null,
 ): void {
   useEffect(() => {
-    publishSelectedChatIntent(selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory);
-  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory]);
+    publishSelectedChatIntent(
+      selectedChatId,
+      botName,
+      traceId,
+      refreshKey,
+      todoOpenRefreshKey,
+      chatHistory,
+      pending,
+      error,
+      targetTodoId,
+    );
+  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory, pending, error, targetTodoId]);
 }
 
 /** Parse `{ chatId }` from a host-command payload; undefined means malformed. */

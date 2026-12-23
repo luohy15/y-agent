@@ -18,7 +18,7 @@ export interface TraceViewProps {
   isLoggedIn: boolean;
   selectedTraceId: string | null;
   defaultWorkDir?: string;
-  onSelectChat?: (chatId: string) => void;
+  onSelectChat?: (chatId: string, todoId?: string) => void;
   onPreviewLink?: (activityId: string) => void;
   onSelectCalendarEvent?: (startTime: string) => void;
   onOpenFile?: (path: string) => void;
@@ -292,7 +292,7 @@ function NoteShareButton({ noteId, existingShare, mutateTrace }: { noteId: strin
     <SharePopover
       onCreate={createNoteShare}
       buildUrl={(shareId) => `${window.location.origin}/n/${shareId}`}
-      buttonClassName="text-[0.6rem] font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02 text-sol-base01 hover:text-sol-base0"
+      buttonClassName="text-[11px] font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02 text-sol-base1 hover:text-sol-base0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
       align="right"
       existingShare={existingShare}
       onRefresh={() => createNoteShare({})}
@@ -359,6 +359,21 @@ export default function TraceView({
   const traceLinks = publicMode ? injectedData?.links : (authedTraceData?.links ?? []);
   const traceNotes = publicMode ? injectedData?.notes : (authedTraceData?.notes ?? []);
   const traceEvents = publicMode ? injectedData?.calendar_events : (authedTraceData?.calendar_events ?? []);
+  // Chat entries inside a todo detail carry this todo as their target context
+  // (todo 4996), so the host gate and trace filter agree; public shares keep
+  // their injected callback.
+  const selectTraceChat = (chatId: string, todoId?: string) => {
+    if (publicMode) {
+      // Public shares only carry the chats in the payload; never select a
+      // chat that is not part of this share (it would render an empty pane).
+      if (onSelectChat && (traceChats ?? []).some((chat) => chat.chat_id === chatId)) {
+        onSelectChat(chatId);
+      }
+      return;
+    }
+    const targetTodo = todoId ?? selectedTraceId ?? undefined;
+    runHostCommand("chat.open", { chatId, ...(targetTodo ? { traceId: targetTodo } : {}) });
+  };
   // A degraded batch (node unreachable) is explained once above the list; the
   // individual rows still carry their `(unavailable)` tag.
   const hasUnavailableNote = !publicMode && (traceNotes ?? []).some((note) => note.unavailable);
@@ -463,7 +478,7 @@ export default function TraceView({
     <button
       type="button"
       onClick={onBack}
-      className="inline-flex items-center gap-1 text-[0.7rem] text-sol-base01 hover:text-sol-base0 cursor-pointer shrink-0"
+      className="inline-flex items-center gap-1 text-[11px] text-sol-base1 hover:text-sol-base0 cursor-pointer shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
       data-testid="trace-back"
     >
       <span aria-hidden="true">←</span>
@@ -485,7 +500,7 @@ export default function TraceView({
           <button
             type="button"
             onClick={() => { void mutateTrace(); }}
-            className="text-[0.75rem] font-mono px-2 py-1 rounded cursor-pointer bg-sol-base02 text-sol-base0 hover:text-sol-base1"
+            className="text-xs font-mono px-2 py-1 rounded cursor-pointer bg-sol-base02 text-sol-base0 hover:text-sol-base1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
             data-testid="trace-retry"
           >
             {t("trace.retry")}
@@ -515,15 +530,21 @@ export default function TraceView({
           <div className="mb-4">
             <div className="flex items-center gap-2 mb-1 pt-1 min-w-0">
               {headerBack}
-              <span className="text-[0.7rem] font-mono text-sol-base01 shrink-0">
+              <span className="text-[11px] font-mono text-sol-base1 shrink-0">
                 #{todoInfo?.todo_id || selectedTraceId}
               </span>
-              <span className="text-sol-base1 text-sm font-medium min-w-0 flex-1 break-words">
+              <span className="text-sol-base0 text-sm font-medium min-w-0 flex-1 break-words">
                 {todoName || selectedTraceId}
               </span>
               {todoStatus && (
-                <span className={`text-[0.6rem] px-1 rounded shrink-0 ${statusBadgeClass(todoStatus)}`}>
-                  {statusLabel(todoStatus, language)}
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded shrink-0 ${statusBadgeClass(todoStatus)}`}
+                  title={statusLabel(todoStatus, language)}
+                >
+                  <span aria-hidden="true">
+                    {({ active: "▶", awaiting: "◷", pending: "…", completed: "✓", deleted: "×" } as Record<string, string>)[todoStatus] ?? "•"}
+                  </span>
+                  <span>{statusLabel(todoStatus, language)}</span>
                 </span>
               )}
               {!publicMode && loaded && hasValidTodo && <SharePopover
@@ -562,7 +583,7 @@ export default function TraceView({
                     todoIdCopiedTimerRef.current = window.setTimeout(() => setTodoIdCopied(false), 1200);
                   });
                 }}
-                className={`shrink-0 cursor-pointer ${todoIdCopied ? "text-sol-green" : "text-sol-base01 hover:text-sol-base0"}`}
+                className={`shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "text-sol-green" : "text-sol-base1 hover:text-sol-base0"}`}
                 title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
                 aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
               >
@@ -588,7 +609,8 @@ export default function TraceView({
                 historyOpen={historyOpen}
                 setHistoryOpen={setHistoryOpen}
                 onDirtyChange={publicMode ? undefined : onTraceTodoDirtyChange}
-                onSelectChat={publicMode ? undefined : onSelectChat}
+                onSelectChat={selectTraceChat}
+                todoChatIds={(traceChats ?? []).map((chat) => chat.chat_id)}
                 onSave={publicMode ? undefined : async (patch: TodoPatch) => {
                   const res = await authFetch(`${API}/api/todo/update`, {
                     method: "POST",
@@ -603,7 +625,8 @@ export default function TraceView({
 
             <TraceSection
               chats={traceChats}
-              onSelectChat={onSelectChat}
+              todoId={todoInfo?.todo_id ?? selectedTraceId ?? undefined}
+              onSelectChat={selectTraceChat}
               onOpenContext={publicMode ? undefined : openParticipantContext}
               showChatRows={!publicMode}
             />
@@ -612,10 +635,12 @@ export default function TraceView({
             {traceLinks && traceLinks.length > 0 && (
               <div className="mt-3 border border-sol-base02 rounded">
                 <button
+                  type="button"
                   onClick={() => setLinksOpen((v) => !v)}
-                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base01 hover:text-sol-base0 cursor-pointer"
+                  aria-expanded={linksOpen}
+                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue"
                 >
-                  <span className="text-[0.6rem]">{linksOpen ? "▼" : "▶"}</span>
+                  <span className="text-[11px]" aria-hidden="true">{linksOpen ? "▼" : "▶"}</span>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
                   </svg>
@@ -638,7 +663,7 @@ export default function TraceView({
                           <button
                             type="button"
                             onClick={() => runHostCommand("link.open", command)}
-                            className="text-sol-base0 hover:text-sol-blue truncate text-[0.7rem] min-w-0 flex-1 text-left cursor-pointer"
+                            className="text-sol-base0 hover:text-sol-blue truncate text-xs min-w-0 flex-1 text-left cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                             title={link.base_url}
                           >
                             {label}
@@ -648,7 +673,7 @@ export default function TraceView({
                             href={link.base_url}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="text-sol-base0 hover:text-sol-blue truncate text-[0.7rem] min-w-0 flex-1"
+                            className="text-sol-base0 hover:text-sol-blue truncate text-xs min-w-0 flex-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                             title={link.base_url}
                           >
                             {label}
@@ -657,8 +682,9 @@ export default function TraceView({
                         {link.download_status === "done" && link.activity_id && onPreviewLink && (
                           <button
                             onClick={() => onPreviewLink(link.activity_id!)}
-                            className="shrink-0 w-4 h-4 flex items-center justify-center text-sol-base01 opacity-0 group-hover:opacity-100 hover:text-sol-cyan cursor-pointer"
+                            className="shrink-0 w-4 h-4 flex items-center justify-center text-sol-base1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-sol-cyan cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                             title={t("trace.previewContent")}
+                            aria-label={t("trace.previewContent")}
                           >
                             <svg className="w-3 h-3" viewBox="0 0 20 20" fill="currentColor">
                               <path d="M10 12a2 2 0 100-4 2 2 0 000 4z"/>
@@ -678,10 +704,12 @@ export default function TraceView({
             {traceNotes && traceNotes.length > 0 && (
               <div className="mt-3 border border-sol-base02 rounded">
                 <button
+                  type="button"
                   onClick={() => setNotesOpen((v) => !v)}
-                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base01 hover:text-sol-base0 cursor-pointer"
+                  aria-expanded={notesOpen}
+                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue"
                 >
-                  <span className="text-[0.6rem]">{notesOpen ? "▼" : "▶"}</span>
+                  <span className="text-[11px]" aria-hidden="true">{notesOpen ? "▼" : "▶"}</span>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" />
                   </svg>
@@ -690,7 +718,7 @@ export default function TraceView({
                 {notesOpen && (
                   <div className="px-2 pb-2 space-y-1">
                     {hasUnavailableNote && (
-                      <div className="rounded border border-dashed border-sol-base02 px-2 py-1 text-[0.65rem] text-sol-base01">
+                      <div className="rounded border border-dashed border-sol-base02 px-2 py-1 text-[11px] text-sol-base1">
                         {t("trace.assetUnavailableHint")}
                       </div>
                     )}
@@ -730,12 +758,12 @@ export default function TraceView({
                       >
                         <div className="flex items-center gap-1.5">
                           {isDirectory && (
-                            <span className="text-[0.55rem] text-sol-base01 shrink-0" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
+                            <span className="text-[11px] text-sol-base1 shrink-0" aria-hidden="true">{expanded ? "▾" : "▸"}</span>
                           )}
-                          <span className="text-[0.7rem] leading-none shrink-0" aria-hidden="true">{noteIcon(note)}</span>
-                          <span className="text-[0.6rem] text-sol-base01 min-w-0 truncate">#{note.note_id}</span>
+                          <span className="text-xs leading-none shrink-0" aria-hidden="true">{noteIcon(note)}</span>
+                          <span className="text-[11px] text-sol-base1 min-w-0 truncate">#{note.note_id}</span>
                           {note.front_matter?.tags?.map((tag: string) => (
-                            <span key={tag} className="text-[0.55rem] bg-sol-base02 text-sol-base0 px-1 rounded shrink-0">{tag}</span>
+                            <span key={tag} className="text-[11px] bg-sol-base02 text-sol-base0 px-1 rounded shrink-0 break-all">{tag}</span>
                           ))}
                           {/* Directories never get a share; files keep the existing one. */}
                           {!publicMode && !isDirectory && (
@@ -749,10 +777,10 @@ export default function TraceView({
                           )}
                         </div>
                         <div className="flex items-baseline gap-2 mt-0.5">
-                          <p className={`text-[0.7rem] whitespace-pre-wrap min-w-0 break-words ${degraded ? "text-sol-base00" : "text-sol-base1"}`}>
+                          <p className={`text-xs whitespace-pre-wrap min-w-0 break-words ${degraded ? "text-sol-base1" : "text-sol-base0"}`}>
                             {note.content_key}{isDirectory ? "/" : ""}
                           </p>
-                          {meta && <span className="ml-auto shrink-0 text-[0.6rem] font-mono text-sol-base01">{meta}</span>}
+                          {meta && <span className="ml-auto shrink-0 text-[11px] font-mono text-sol-base1">{meta}</span>}
                         </div>
                         {isDirectory && expanded && (
                           <div className="pl-4 pt-1 space-y-0.5">
@@ -770,16 +798,16 @@ export default function TraceView({
                                     onOpenFile?.(defaultWorkDir ? `${defaultWorkDir}/${entry.path}` : entry.path);
                                   }}
                                 >
-                                  <span className="text-[0.65rem] text-sol-base1 min-w-0 truncate">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
-                                  <span className="ml-auto shrink-0 text-[0.6rem] font-mono text-sol-base01">{entryMetaLabel(entry, t, language)}</span>
+                                  <span className="text-[11px] text-sol-base0 min-w-0 truncate" title={`${entry.name}${entry.kind === "dir" ? "/" : ""}`}>{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                                  <span className="ml-auto shrink-0 text-[11px] font-mono text-sol-base1">{entryMetaLabel(entry, t, language)}</span>
                                 </div>
                               );
                             })}
                             {(note.entries ?? []).length === 0 && (
-                              <div className="text-[0.6rem] text-sol-base01 italic">{t("trace.assetEmptyDir")}</div>
+                              <div className="text-[11px] text-sol-base1 italic">{t("trace.assetEmptyDir")}</div>
                             )}
                             {note.truncated && (
-                              <div className="text-[0.6rem] text-sol-base01 italic">
+                              <div className="text-[11px] text-sol-base1 italic">
                                 {t("trace.assetTruncated", { count: note.entries?.length ?? 0 })}
                               </div>
                             )}
@@ -797,10 +825,12 @@ export default function TraceView({
             {traceEvents && traceEvents.length > 0 && (
               <div className="mt-3 border border-sol-base02 rounded">
                 <button
+                  type="button"
                   onClick={() => setEventsOpen((v) => !v)}
-                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base01 hover:text-sol-base0 cursor-pointer"
+                  aria-expanded={eventsOpen}
+                  className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue"
                 >
-                  <span className="text-[0.6rem]">{eventsOpen ? "▼" : "▶"}</span>
+                  <span className="text-[11px]" aria-hidden="true">{eventsOpen ? "▼" : "▶"}</span>
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="3" y="4" width="18" height="18" rx="2" ry="2" /><line x1="16" y1="2" x2="16" y2="6" /><line x1="8" y1="2" x2="8" y2="6" /><line x1="3" y1="10" x2="21" y2="10" />
                   </svg>
@@ -816,16 +846,16 @@ export default function TraceView({
                         title={onSelectCalendarEvent ? t("trace.openInCalendar") : undefined}
                       >
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[0.7rem] text-sol-base1 truncate min-w-0 flex-1">{ev.summary}</span>
+                          <span className="text-xs text-sol-base0 truncate min-w-0 flex-1" title={ev.summary}>{ev.summary}</span>
                           {ev.source && (
-                            <span className="text-[0.55rem] bg-sol-base02 text-sol-base0 px-1 rounded shrink-0">{ev.source}</span>
+                            <span className="text-[11px] bg-sol-base02 text-sol-base0 px-1 rounded shrink-0 break-all">{ev.source}</span>
                           )}
                         </div>
-                        <div className="text-[0.65rem] text-sol-base01 mt-0.5">
+                        <div className="text-[11px] text-sol-base1 mt-0.5">
                           {formatEventTime(ev, language)}{ev.all_day ? ` · ${t("trace.allDay")}` : ""}
                         </div>
                         {ev.description && (
-                          <p className="text-[0.65rem] text-sol-base0 whitespace-pre-wrap mt-0.5">{ev.description}</p>
+                          <p className="text-[11px] text-sol-base0 whitespace-pre-wrap break-words mt-0.5">{ev.description}</p>
                         )}
                       </div>
                     ))}

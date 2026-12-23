@@ -20,7 +20,7 @@ import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { defaultLinkListIntent, handleLinkOpen, handleLinkOpenList, linkListIntentFrom, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
-import { moduleContextTag, navigateTag, openTagDetail, type TagResultItem } from "./utils/tagNavigate";
+import { cancelOpenTodo, moduleContextTag, navigateTag, openTagDetail, type TagResultItem } from "./utils/tagNavigate";
 import { useOpenModuleManagerChat } from "./utils/moduleManager";
 import {
   capLinkTabMeta,
@@ -45,10 +45,13 @@ import {
 import {
   chatClearReasonFromPayload,
   chatIdFromPayload,
+  chatTargetsEqual,
+  EMPTY_CHAT_NAV,
   openChat,
   setChatTraceFilter,
   traceIdFromPayload,
   usePublishSelectedChatIntent,
+  type ChatNavState,
 } from "./utils/chatHost";
 import {
   chatHistoryAvailability,
@@ -475,6 +478,17 @@ export default function App() {
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => initialViewSelection.chatId);
+  // Selected-chat target gate (todo 4996): pending while a todo/chat target is
+  // resolving, error with the target and reason when it fails. Published on the
+  // selected-chat intent so the chat shell masks the old session and input.
+  const [chatNav, setChatNavState] = useState<ChatNavState>(EMPTY_CHAT_NAV);
+  const chatNavRef = useRef(chatNav);
+  chatNavRef.current = chatNav;
+  const chatNavTimerRef = useRef<number | null>(null);
+  const updateChatNav = useCallback((next: ChatNavState) => {
+    chatNavRef.current = next;
+    setChatNavState(next);
+  }, []);
   const [chatListOpen, setChatListOpen] = useState(() => { const v = localStorage.getItem("chatListOpen"); return v === null ? false : v !== "false"; });
   const surfacesRef = useRef<MobileSurfaces>({ activity: false, left: false, right: false });
   surfacesRef.current = { activity: activityBarOpen, left: sidebarOpen, right: chatListOpen };
@@ -513,6 +527,26 @@ export default function App() {
   const [todoOpenRefreshKey, setTodoOpenRefreshKey] = useState(0);
   const selectedChatIdRef = useRef(selectedChatId);
   selectedChatIdRef.current = selectedChatId;
+  // Any real selection change resolves/cancels a pending target and clears any
+  // error so a stale target gate never lingers over the newly selected chat.
+  // The independent targetTodoId context is preserved: openTodo/chat.open set
+  // it together with the selection they resolve.
+  const prevSelectedChatIdRef = useRef(selectedChatId);
+  useEffect(() => {
+    if (prevSelectedChatIdRef.current === selectedChatId) return;
+    prevSelectedChatIdRef.current = selectedChatId;
+    cancelOpenTodo();
+    if (chatNavRef.current.pending || chatNavRef.current.error) {
+      updateChatNav({
+        pending: null,
+        error: null,
+        targetTodoId: chatNavRef.current.targetTodoId,
+      });
+    }
+  }, [selectedChatId, updateChatNav]);
+  useEffect(() => () => {
+    if (chatNavTimerRef.current !== null) window.clearTimeout(chatNavTimerRef.current);
+  }, []);
   // Session-scoped chat back/forward stacks (todo 4736), the chat-surface twin
   // of `fileHistory`: one entry per conversation the centre chat surface showed,
   // `null` standing for the empty new-chat composer. Not persisted, so a reload
@@ -534,12 +568,14 @@ export default function App() {
     setChatHistory((prev) => recordChatStep(prev, current, next));
   }, []);
   const handleViewerSelectChat = useCallback((id: string) => {
+    cancelOpenTodo();
+    updateChatNav(EMPTY_CHAT_NAV);
     markViewSelectionLocal("selection");
     recordChatSelection(id);
     setSelectedChatId(id);
     applySurface(surfaceActionForHostNavigation("chat-select"));
     setChatHide(false);
-  }, [markViewSelectionLocal, recordChatSelection, applySurface]);
+  }, [markViewSelectionLocal, recordChatSelection, applySurface, updateChatNav]);
   // R6: a chat created from the empty composer replaces that entry in place, so
   // back skips the empty composer and returns to the chat the user came from.
   const replaceChatSelection = useCallback(() => {
@@ -549,11 +585,13 @@ export default function App() {
   const stepSelectedChatHistory = useCallback((direction: "back" | "forward"): boolean => {
     const step = stepChatHistory(chatHistoryRef.current, selectedChatIdRef.current, direction);
     if (!step) return false;
+    cancelOpenTodo();
+    updateChatNav(EMPTY_CHAT_NAV);
     markViewSelectionLocal("selection");
     setChatHistory(step.history);
     setSelectedChatId(step.chatId);
     return true;
-  }, [markViewSelectionLocal]);
+  }, [markViewSelectionLocal, updateChatNav]);
   const [rightPanelRefreshKey, setRightPanelRefreshKey] = useState(0);
   // Generic refresh for the right module mount (todo 4153). Git keeps
   // rightPanelRefreshKey; Files still publishes its own intent refresh.
@@ -907,7 +945,14 @@ export default function App() {
     const unregisterChatOpen = registerHostCommand("chat.open", (payload) => {
       const chatId = chatIdFromPayload(payload);
       if (chatId === undefined) return;
+      // A todo-context chat entry (TraceView/TraceTodoDetail) carries its todo
+      // id as traceId: it becomes the independent targetTodoId navigation
+      // context (also mirrored to the chat-list trace filter as before).
+      const todoId = traceIdFromPayload(payload);
+      const targetTodoId = typeof todoId === "string" && todoId ? todoId : null;
+      cancelOpenTodo();
       markViewSelectionLocal("selection");
+      if (targetTodoId) applyChatTraceFilter(targetTodoId);
       recordChatSelection(chatId);
       openChat(chatId, {
         selectedChatId,
@@ -916,6 +961,25 @@ export default function App() {
         setChatListOpen: (open) => applySurface(open ? { type: "open", surface: "right" } : surfaceActionForHostNavigation("chat-select")),
         bumpChatRefresh: () => setChatRefreshKey((k) => k + 1),
       });
+      if (chatId) {
+        const target = targetTodoId
+          ? { kind: "todo" as const, id: targetTodoId }
+          : { kind: "chat" as const, id: chatId };
+        updateChatNav({ pending: target, error: null, targetTodoId });
+        if (chatNavTimerRef.current !== null) window.clearTimeout(chatNavTimerRef.current);
+        chatNavTimerRef.current = window.setTimeout(() => {
+          chatNavTimerRef.current = null;
+          if (chatTargetsEqual(chatNavRef.current.pending, target)) {
+            updateChatNav({
+              pending: null,
+              error: null,
+              targetTodoId: chatNavRef.current.targetTodoId,
+            });
+          }
+        }, 0);
+      } else {
+        updateChatNav({ pending: null, error: null, targetTodoId });
+      }
     });
     const unregisterChatHistoryStep = registerHostCommand("chat.historyStep", (payload) => {
       if (!payload || typeof payload !== "object") return;
@@ -976,7 +1040,7 @@ export default function App() {
       unregisterEntityOpen();
       unregisterRssOpen();
     };
-  }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory]);
+  }, [handleOpenFile, selectedChatId, markViewSelectionLocal, recordChatSelection, stepSelectedChatHistory, applyChatTraceFilter, updateChatNav]);
 
   // Todo 3816: Modules-row activation. `openArtifactDetail` stays a direct
   // slug opener; this command classifies the catalog row first.
@@ -1111,8 +1175,10 @@ export default function App() {
       getSelectedChatId: () => selectedChatIdRef.current,
       requestChatRefresh: () => setTodoOpenRefreshKey((k) => k + 1),
       onAfterTodoOpen: () => applySurface(surfaceActionForHostNavigation("todo-open")),
+      setChatNav: updateChatNav,
+      clearChatNav: () => updateChatNav(EMPTY_CHAT_NAV),
     });
-  }, [handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, recordChatSelection, applySurface]);
+  }, [handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, recordChatSelection, applySurface, updateChatNav]);
 
   // Todo 4774: a `link.open` payload with a link id opens a record tab keyed
   // `link:<id>` through the file preview opener (single click takes over the
@@ -1639,7 +1705,17 @@ export default function App() {
   // a send is "no explicit pick" and the backend default bot applies.
   // R7 (plan-3046-right-sidebar.md): also carries the host trace filter, so
   // the right chat panel can consume it once it opts in via usePanelLocation.
-  usePublishSelectedChatIntent(selectedChatId, null, chatListTraceId, chatRefreshKey, todoOpenRefreshKey, chatNavAvailability);
+  usePublishSelectedChatIntent(
+    selectedChatId,
+    null,
+    chatListTraceId,
+    chatRefreshKey,
+    todoOpenRefreshKey,
+    chatNavAvailability,
+    chatNav.pending,
+    chatNav.error,
+    chatNav.targetTodoId,
+  );
   // Plan H2 (pages/plan-3071-note-module.md decision 7): publish the note
   // trace-scope intent and per-location VM/work-directory context. Both
   // locations use the default node (todo 4656 removed the node picker).
@@ -1690,8 +1766,9 @@ export default function App() {
       handlePreviewFile,
       setChatListTraceId: applyChatTraceFilter,
       setSidebarPanel: (panel) => setSidebarPanel(panel),
+      clearChatNav: () => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); },
     });
-  }, [urlTraceId, handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal]);
+  }, [urlTraceId, handlePreviewFile, applyChatTraceFilter, markViewSelectionLocal, updateChatNav]);
 
   // URL ?entity_id=... → open the Entity module detail.
   useEffect(() => {
@@ -1913,13 +1990,15 @@ export default function App() {
   }, [bottomPanelHeight]);
 
   const handleChatCreated = useCallback((chatId: string) => {
+    cancelOpenTodo();
+    updateChatNav(EMPTY_CHAT_NAV);
     markViewSelectionLocal("selection");
     // R6: created from the empty composer, the new chat takes that entry's
     // place (no step recorded), so back returns to the chat the user came from.
     if (selectedChatIdRef.current === null) replaceChatSelection();
     else recordChatSelection(chatId);
     setSelectedChatId(chatId);
-  }, [markViewSelectionLocal, recordChatSelection, replaceChatSelection]);
+  }, [markViewSelectionLocal, recordChatSelection, replaceChatSelection, updateChatNav]);
 
   // D-B (pages/decision-3042-chat-shell-host-seam.md): host commands the chat
   // module shell emits that had no registerHostCommand wiring yet. `chat.open`
@@ -1936,6 +2015,8 @@ export default function App() {
       handleChatCreated(chatId);
     });
     const unregisterChatCleared = registerHostCommand("chat.cleared", (payload) => {
+      cancelOpenTodo();
+      updateChatNav(EMPTY_CHAT_NAV);
       markViewSelectionLocal("selection");
       // A user clear is a step back to the empty composer (R3). A chat that
       // 404s on load only drops the selection: recording it would push the dead
@@ -1964,7 +2045,7 @@ export default function App() {
       unregisterWorkDirChanged();
       unregisterOpenFile();
     };
-  }, [handleChatCreated, handleOpenFile, handlePreviewFile, markViewSelectionLocal, recordChatSelection]);
+  }, [handleChatCreated, handleOpenFile, handlePreviewFile, markViewSelectionLocal, recordChatSelection, updateChatNav]);
 
   // Tag module click-to-navigate: one type-dispatch callback covering all 10
   // tag carriers. The actual dispatch logic lives in utils/tagNavigate.ts; this
@@ -1973,16 +2054,24 @@ export default function App() {
   const handleTagNavigate = useCallback((entityType: string, item: TagResultItem) => {
     navigateTag(entityType, item, {
       setChatListTraceId: applyChatTraceFilter,
-      setSelectedChatId: (id) => { recordChatSelection(id); setSelectedChatId(id); },
+      setSelectedChatId: (id) => {
+        recordChatSelection(id);
+        setSelectedChatId(id);
+      },
+      clearChatNav: () => {
+        cancelOpenTodo();
+        updateChatNav(EMPTY_CHAT_NAV);
+      },
       setChatHide,
       handleOpenFile,
       handlePreviewFile,
       defaultWorkDir,
       setSidebarPanel,
       moduleCatalog: catalogFromModules(moduleCatalogRef.current.modules),
+      setChatNav: updateChatNav,
     });
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("tag-navigate"));
-  }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection]);
+  }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection, updateChatNav]);
 
   const openModulesPanel = useCallback(() => {
     if (!uiArtifactBySlug.has("module")) return;
@@ -2154,7 +2243,7 @@ export default function App() {
             <>
               {chatListTraceId && (
                 <button
-                  onClick={() => applyTodoHeaderChip(chatListTraceId, { handlePreviewFile, setChatListTraceId: applyChatTraceFilter })}
+                  onClick={() => applyTodoHeaderChip(chatListTraceId, { handlePreviewFile, setChatListTraceId: applyChatTraceFilter, clearChatNav: () => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); } })}
                   className="shrink-0 text-sol-base01 hover:text-sol-base1 text-xs font-mono cursor-pointer"
                 >
                   #{chatListTraceId.slice(0, 8)}
@@ -2295,7 +2384,7 @@ export default function App() {
             <CentreModeTabs
               mode={chatHide ? "files" : "chat"}
               onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
-              onNew={() => { markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
+              onNew={() => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
             />
             {/* Center top: FileViewer / ChatView */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">

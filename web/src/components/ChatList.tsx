@@ -137,7 +137,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
   // SWR hooks above stay null-keyed when !isLoggedIn, so this issues zero network calls.
   if (items !== undefined && !isLoggedIn) {
     return (
-      <div className="h-full bg-sol-base03 flex flex-col text-xs sm:text-[0.65rem]">
+      <div className="h-full bg-sol-base03 flex flex-col text-xs">
         <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
           {items.length === 0 ? (
             <ListEmpty label={t("list.subject.chats")} />
@@ -161,35 +161,39 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                     <div className="flex items-center gap-1 mb-0.5">
                       {firstTraceId && (
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); if (onSelectTrace) onSelectTrace(firstTraceId); else navigator.clipboard.writeText(firstTraceId); }}
-                          className={`text-[0.55rem] cursor-pointer ${TRACE_BADGE}`}
-                          title={t("chat.copyTodoId")}
+                          className={`text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${TRACE_BADGE}`}
+                          title={`${t("chat.copyTodoId")}: ${firstTraceId}`}
+                          aria-label={`${t("chat.copyTodoId")}: ${firstTraceId}`}
                         >
                           #{firstTraceId.slice(0, 8)}
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(c.chat_id); }}
-                        className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                        title={t("chat.copyChatId")}
+                        className={`gap-0.5 text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${CHAT_BADGE}`}
+                        title={`${t("chat.copyChatId")}: ${c.chat_id}`}
+                        aria-label={`${t("chat.copyChatId")}: ${c.chat_id}`}
                       >
-                        <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                        <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         {c.chat_id.slice(0, 8)}
                       </button>
-                      {c.role && <span className={`text-[0.55rem] truncate ${topicBadgeClass(c.role)}`}>{roleLabel(c.role, language)}</span>}
-                      {c.skill && c.skill !== c.role && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01">{c.skill}</span>}
+                      {c.role && <span className={`text-[11px] truncate ${topicBadgeClass(c.role)}`}>{roleLabel(c.role, language)}</span>}
+                      {c.skill && c.skill !== c.role && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[11px] bg-sol-base01/20 text-sol-base0">{c.skill}</span>}
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
-                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" />}
+                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
                     {c.status === "running" && (
-                      <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
+                      <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
                     )}
                     {c.status === "interrupted" && (
-                      <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
+                      <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
                     )}
-                    <span className="flex-1 truncate">{displayTitle}</span>
-                    {dt && <span className="text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right">{date}<br/>{time}</span>}
+                    <span className="flex-1 truncate text-sol-base0" title={displayTitle}>{displayTitle}</span>
+                    {dt && <span className="text-[11px] text-sol-base1 shrink-0 text-right">{date}<br/>{time}</span>}
                   </div>
                 </div>
               );
@@ -201,7 +205,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
   }
 
   return (
-    <div className="h-full bg-sol-base03 flex flex-col text-xs sm:text-[0.65rem]">
+    <div className="h-full bg-sol-base03 flex flex-col text-xs">
       {!hideFilters && (
         // Filter row inputs: search, trace_id (todo), role, routine, skill, bot, status. routine_id
         // can be typed directly here or supplied externally via the routineId prop (e.g.
@@ -311,14 +315,14 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
           <div className="flex gap-1 items-center flex-wrap">
             <button
               onClick={() => { const v = statusFilter === "running" ? "" : "running"; setStatusFilter(v); localStorage.setItem("chatStatusFilter", v); }}
-              className={`px-1.5 py-0.5 rounded text-[0.6rem] cursor-pointer transition-colors ${statusFilter === "running" ? "bg-sol-blue/30 text-sol-blue" : "bg-sol-base02 text-sol-base01 hover:text-sol-base0"}`}
+              className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${statusFilter === "running" ? "bg-sol-blue/30 text-sol-blue" : "bg-sol-base02 text-sol-base1 hover:text-sol-base0"}`}
             >
               {t("chat.filter.running")}
             </button>
             {onToggleRoutineOnly && (
               <button
                 onClick={() => onToggleRoutineOnly()}
-                className={`px-1.5 py-0.5 rounded text-[0.6rem] cursor-pointer transition-colors ${routineOnly ? "bg-sol-cyan/30 text-sol-cyan" : "bg-sol-base02 text-sol-base01 hover:text-sol-base0"}`}
+                className={`px-1.5 py-0.5 rounded text-[11px] cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${routineOnly ? "bg-sol-cyan/30 text-sol-cyan" : "bg-sol-base02 text-sol-base1 hover:text-sol-base0"}`}
               >
                 {t("chat.filter.routineOnly")}
               </button>
@@ -329,37 +333,50 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
       {pinnedManager && (
         <div className="border-b border-sol-base02 p-1.5">
           <div
+            role="button"
+            tabIndex={0}
+            aria-label={chatDisplayTitle(pinnedManager.title) || pinnedManager.chat_id}
             onClick={() => handleClick(pinnedManager.chat_id)}
-            className={`px-2 py-1.5 rounded cursor-pointer hover:bg-sol-base02 transition-colors border-l-2 border-sol-blue ${
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleClick(pinnedManager.chat_id);
+              }
+            }}
+            title={[chatDisplayTitle(pinnedManager.title), `#${pinnedManager.chat_id.slice(0, 8)}`].filter(Boolean).join(" · ")}
+            className={`px-2 py-1.5 rounded cursor-pointer hover:bg-sol-base02 transition-colors border-l-2 border-sol-blue focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${
               pinnedManager.chat_id === selectedChatId ? "ring-1 ring-sol-blue bg-sol-base02/50" : ""
             }`}
           >
             <div className="flex items-center gap-1 mb-0.5">
-              <span className={`text-[0.55rem] ${topicBadgeClass("manager")}`}>{roleLabel("manager", language)}</span>
+              <span className={`text-[11px] ${topicBadgeClass("manager")}`}>{roleLabel("manager", language)}</span>
               <button
+                type="button"
                 onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(pinnedManager.chat_id); }}
-                className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                title={t("chat.copyChatId")}
+                className={`gap-0.5 text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${CHAT_BADGE}`}
+                title={`${t("chat.copyChatId")}: ${pinnedManager.chat_id}`}
+                aria-label={`${t("chat.copyChatId")}: ${pinnedManager.chat_id}`}
               >
-                <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 {pinnedManager.chat_id.slice(0, 8)}
               </button>
             </div>
             <div className="flex items-center gap-1.5">
-              {pinnedManager.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" />}
+              {pinnedManager.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
               {pinnedManager.status === "running" && (
-                <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
+                <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
               )}
               {pinnedManager.status === "interrupted" && (
-                <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
+                <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
               )}
-              <span className="flex-1 truncate">{chatDisplayTitle(pinnedManager.title)}</span>
+              <span className="flex-1 truncate text-sol-base0" title={chatDisplayTitle(pinnedManager.title)}>{chatDisplayTitle(pinnedManager.title)}</span>
               {(() => {
                 const dt = pinnedManager.updated_at || pinnedManager.created_at ? new Date(pinnedManager.updated_at || pinnedManager.created_at!) : null;
                 if (!dt) return null;
                 const date = formatDate(dt, language);
                 const time = formatTime(dt, language, { seconds: true });
-                return <span className="text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right">{date}<br/>{time}</span>;
+                return <span className="text-[11px] text-sol-base1 shrink-0 text-right">{date}<br/>{time}</span>;
               })()}
             </div>
           </div>
@@ -386,8 +403,19 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
               return (
                 <div
                   key={c.chat_id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={displayTitle || c.chat_id}
                   onClick={() => handleClick(c.chat_id)}
-                  className={`px-2 py-1.5 rounded cursor-pointer hover:bg-sol-base02 transition-colors ${
+                  onKeyDown={(e) => {
+                    if (e.target !== e.currentTarget) return;
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      handleClick(c.chat_id);
+                    }
+                  }}
+                  title={[displayTitle, firstTraceId ? `#${firstTraceId}` : ""].filter(Boolean).join(" · ")}
+                  className={`px-2 py-1.5 rounded cursor-pointer hover:bg-sol-base02 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${
                     sel ? "ring-1 ring-sol-blue bg-sol-base02/50" : ""
                   }`}
                 >
@@ -395,25 +423,29 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                     <div className="flex items-center gap-1 mb-0.5">
                       {firstTraceId && (
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); filterByTrace(firstTraceId); }}
-                          className={`text-[0.55rem] cursor-pointer ${TRACE_BADGE}`}
+                          className={`text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${TRACE_BADGE}`}
                           title={t("chat.filterByTodo", { id: firstTraceId })}
                         >
                           #{firstTraceId.slice(0, 8)}
                         </button>
                       )}
                       <button
+                        type="button"
                         onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(c.chat_id); }}
-                        className={`gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
-                        title={t("chat.copyChatId")}
+                        className={`gap-0.5 text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${CHAT_BADGE}`}
+                        title={`${t("chat.copyChatId")}: ${c.chat_id}`}
+                        aria-label={`${t("chat.copyChatId")}: ${c.chat_id}`}
                       >
-                        <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                        <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                         {c.chat_id.slice(0, 8)}
                       </button>
                       {c.role && (
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); filterByRole(c.role!); }}
-                          className={`text-[0.55rem] truncate cursor-pointer ${topicBadgeClass(c.role)}`}
+                          className={`text-[11px] truncate cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${topicBadgeClass(c.role)}`}
                           title={t("chat.filterByRole", { role: c.role })}
                         >
                           {roleLabel(c.role, language)}
@@ -421,22 +453,24 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                       )}
                       {c.skill && c.skill !== c.role && (
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); filterBySkill(c.skill!); }}
-                          className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01 cursor-pointer"
+                          className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[11px] bg-sol-base01/20 text-sol-base0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                           title={t("chat.filterBySkill", { skill: c.skill })}
                         >
                           {c.skill}
                         </button>
                       )}
                       {c.bot_name && (
-                        <button onClick={(e) => { e.stopPropagation(); filterByBot(c.bot_name!); }} className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-violet/20 text-sol-violet cursor-pointer" title={t("chat.filterByBot", { bot: c.bot_name })}>
+                        <button type="button" onClick={(e) => { e.stopPropagation(); filterByBot(c.bot_name!); }} className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[11px] bg-sol-violet/20 text-sol-violet cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue" title={t("chat.filterByBot", { bot: c.bot_name })}>
                           {c.bot_name}
                         </button>
                       )}
                       {c.routine_id && (
                         <button
+                          type="button"
                           onClick={(e) => { e.stopPropagation(); filterByRoutine(c.routine_name || ""); }}
-                          className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-cyan/20 text-sol-cyan cursor-pointer"
+                          className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[11px] bg-sol-cyan/20 text-sol-cyan cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                           title={t("chat.filterByRoutine", { name: c.routine_name || c.routine_id })}
                         >
                           {c.routine_name || t("chat.filter.routineOnly")}
@@ -445,15 +479,15 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                     </div>
                   )}
                   <div className="flex items-center gap-1.5">
-                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" />}
+                    {c.unread && <span className="w-1.5 h-1.5 rounded-full bg-sol-blue shrink-0" aria-label={t("chat.panel.unread")} />}
                     {c.status === "running" && (
-                      <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
+                      <svg className="w-3 h-3 text-sol-blue animate-spin shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
                     )}
                     {c.status === "interrupted" && (
-                      <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
+                      <svg className="w-3 h-3 text-sol-orange shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
                     )}
-                    <span className="flex-1 truncate">{displayTitle}</span>
-                    <span className="text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right">{date}<br/>{time}</span>
+                    <span className="flex-1 truncate text-sol-base0" title={displayTitle}>{displayTitle}</span>
+                    <span className="text-[11px] text-sol-base1 shrink-0 text-right">{date}<br/>{time}</span>
                   </div>
                 </div>
               );

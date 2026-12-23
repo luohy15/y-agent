@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API, authFetch, getToken } from "../api";
 import { runHostCommand } from "../host/commands";
+import { useArtifactIntent } from "../host/intents";
 import { useReaderLayout } from "../host/readerLayout";
 import { useI18n } from "../i18n";
 import { enterIsImeConfirm, usesNewlineOnEnter } from "./enter-policy";
@@ -22,6 +23,29 @@ interface ChatFallbackViewProps {
   onChatCreated?: (chatId: string) => void;
 }
 
+interface FallbackTarget {
+  kind: "todo" | "chat";
+  id: string;
+}
+
+interface FallbackChatIntent {
+  kind?: string;
+  pending?: FallbackTarget | null;
+  error?: { target?: FallbackTarget | null; message?: string } | null;
+  targetTodoId?: string | null;
+}
+
+function parseFallbackTarget(raw: unknown): FallbackTarget | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as { kind?: unknown; id?: unknown };
+  if ((obj.kind !== "todo" && obj.kind !== "chat") || typeof obj.id !== "string" || !obj.id) return null;
+  return { kind: obj.kind, id: obj.id };
+}
+
+function fallbackTargetLabel(target: FallbackTarget): string {
+  return target.kind === "todo" ? `#${target.id}` : `chat ${target.id.slice(0, 8)}`;
+}
+
 export default function ChatFallbackView({
   chatId,
   vmName,
@@ -29,16 +53,49 @@ export default function ChatFallbackView({
   onChatCreated,
 }: ChatFallbackViewProps) {
   const { t } = useI18n();
+  const intent = useArtifactIntent<FallbackChatIntent>("chat");
+  const pendingTarget = intent?.kind === "selected"
+    ? parseFallbackTarget(intent.pending)
+    : null;
+  const rawError = intent?.kind === "selected" && intent.error && typeof intent.error === "object"
+    ? intent.error
+    : null;
+  const intentError = rawError
+    ? {
+      target: parseFallbackTarget(rawError.target),
+      message: typeof rawError.message === "string" ? rawError.message.trim() : "",
+    }
+    : null;
+  const navBusy = Boolean(pendingTarget || intentError);
+  // While a host target resolves or failed, mask the old conversation and
+  // never load/send against it (todo 4996 fallback parity with the shell).
+  const activeChatId = navBusy ? null : chatId;
   const [messages, setMessages] = useState<HostMessage[]>([]);
   const [completed, setCompleted] = useState(false);
-  const [draft, setDraft] = useState("");
+  const [loadedChatId, setLoadedChatId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  // Drafts stay per chat id ("" is the empty new-chat composer), so switching
+  // chats never carries one conversation's draft into another (todo 4996).
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
   const composingRef = useRef(false);
   const esRef = useRef<EventSource | null>(null);
+  const chatIdRef = useRef(chatId);
+  chatIdRef.current = chatId;
+  const activeChatIdRef = useRef(activeChatId);
+  activeChatIdRef.current = activeChatId;
+  const navBusyRef = useRef(navBusy);
+  navBusyRef.current = navBusy;
   const idxRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const displayMessages = filterTrailingEmptyAssistantMessages(messages);
+  const draftKey = chatId ?? "";
+  const draft = drafts[draftKey] ?? "";
+  const setDraft = useCallback((value: string) => {
+    setDrafts((prev) => ({ ...prev, [draftKey]: value }));
+  }, [draftKey]);
 
   const addMessage = useCallback((msg: HostMessage) => {
     setMessages((prev) => [...prev, msg]);
@@ -63,6 +120,7 @@ export default function ChatFallbackView({
       esRef.current = es;
 
       const handleMessage = (raw: string) => {
+        if (activeChatIdRef.current !== id) return;
         try {
           const evt = JSON.parse(raw);
           idxRef.current = (evt.index ?? idxRef.current) + 1;
@@ -88,12 +146,18 @@ export default function ChatFallbackView({
         es.addEventListener(t, (e) => handleMessage((e as MessageEvent).data));
       }
       es.addEventListener("done", () => {
+        if (activeChatIdRef.current !== id) {
+          es.close();
+          if (esRef.current === es) esRef.current = null;
+          return;
+        }
         setCompleted(true);
         es.close();
-        esRef.current = null;
+        if (esRef.current === es) esRef.current = null;
         authFetch(`${API}/api/chat/messages/snapshot?chat_id=${encodeURIComponent(id)}`)
           .then((r) => r.json())
           .then((data) => {
+            if (activeChatIdRef.current !== id) return;
             const rawMessages = data.messages || [];
             setMessages(parseChatMessages(rawMessages));
             idxRef.current = rawMessages.length;
@@ -106,47 +170,59 @@ export default function ChatFallbackView({
   );
 
   useEffect(() => {
-    if (!chatId) {
+    if (!activeChatId) {
       setMessages([]);
       setCompleted(false);
+      setLoadedChatId(null);
+      setLoadError(null);
       idxRef.current = 0;
       return;
     }
+    const loadingId = activeChatId;
     setMessages([]);
     setCompleted(false);
+    setLoadedChatId(null);
+    setLoadError(null);
     idxRef.current = 0;
     let cancelled = false;
 
-    authFetch(`${API}/api/chat/messages/snapshot?chat_id=${encodeURIComponent(chatId)}`)
+    authFetch(`${API}/api/chat/messages/snapshot?chat_id=${encodeURIComponent(loadingId)}`)
       .then(async (r) => {
         if (r.status === 404 || r.status === 403) {
           // A restored chat that no longer exists (or is no longer accessible)
           // degrades silently to no selection; never fall through to SSE or an
           // error surface (todo 4468).
-          if (!cancelled) {
+          if (!cancelled && activeChatIdRef.current === loadingId) {
             setMessages([]);
             setCompleted(false);
+            setLoadedChatId(null);
             idxRef.current = 0;
             runHostCommand("chat.cleared", {});
           }
           return null;
         }
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json();
       })
       .then((data) => {
-        if (!data || cancelled) return;
+        if (!data || cancelled || activeChatIdRef.current !== loadingId) return;
         setMessages(parseChatMessages(data.messages || []));
         idxRef.current = data.messages?.length ?? 0;
         if (data.interrupted) {
           setCompleted(true);
         } else if (data.running) {
-          connectSSE(chatId, idxRef.current);
+          connectSSE(loadingId, idxRef.current);
         } else if ((data.messages?.length ?? 0) > 0) {
           setCompleted(true);
         }
+        setLoadedChatId(loadingId);
       })
-      .catch(() => {
-        if (!cancelled) connectSSE(chatId, 0);
+      .catch((err: unknown) => {
+        // Load failure stays a failure: never connect SSE or release sending,
+        // and expose a retry that keeps the per-chat draft (todo 4996).
+        if (cancelled || activeChatIdRef.current !== loadingId) return;
+        setLoadedChatId(null);
+        setLoadError(err instanceof Error && err.message ? err.message : t("chat.shell.loadFailed"));
       });
 
     return () => {
@@ -156,15 +232,21 @@ export default function ChatFallbackView({
         esRef.current = null;
       }
     };
-  }, [chatId, connectSSE]);
+  }, [activeChatId, connectSSE, reloadKey, t]);
 
   const send = useCallback(async () => {
-    const text = draft.trim();
+    if (navBusy || navBusyRef.current || loadError) return;
+    const targetChatId = activeChatId;
+    const key = targetChatId ?? "";
+    const text = (drafts[key] ?? "").trim();
     if (!text || sending || sendingRef.current) return;
+    // Sending is gated on the loaded conversation for an existing chat; the
+    // empty composer (chatId null) creates a new chat without a load step.
+    if (targetChatId && loadedChatId !== targetChatId) return;
     sendingRef.current = true;
     setSending(true);
     try {
-      if (!chatId) {
+      if (!targetChatId) {
         if (!onChatCreated) return;
         const res = await authFetch(`${API}/api/chat`, {
           method: "POST",
@@ -177,22 +259,27 @@ export default function ChatFallbackView({
         });
         if (!res.ok) return;
         const data = await res.json();
-        setDraft("");
+        setDrafts((prev) => (prev[key] ? { ...prev, [key]: "" } : prev));
         onChatCreated(data.chat_id);
         return;
       }
-      await authFetch(`${API}/api/chat/message`, {
+      const res = await authFetch(`${API}/api/chat/message`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          chat_id: chatId,
+          chat_id: targetChatId,
           prompt: text,
           ...(vmName ? { vm_name: vmName } : {}),
           ...(botName ? { bot_name: botName } : {}),
         }),
       });
-      setDraft("");
-      connectSSE(chatId, idxRef.current);
+      if (!res.ok) return;
+      // Leave the draft when the send fails so the user can retry (todo 4996).
+      setDrafts((prev) => (prev[key] ? { ...prev, [key]: "" } : prev));
+      // A send that resolves after the user switched chats (or a target gate
+      // became active) must not connect the old chat's SSE into the new view.
+      if (activeChatIdRef.current !== targetChatId || navBusyRef.current) return;
+      connectSSE(targetChatId, idxRef.current);
     } catch {
       // Leave the draft. Callers already ignore non-OK responses; a rejected
       // fetch must release the same-tick lock without a second post.
@@ -200,9 +287,10 @@ export default function ChatFallbackView({
       sendingRef.current = false;
       setSending(false);
     }
-  }, [draft, sending, chatId, vmName, botName, onChatCreated, connectSSE]);
+  }, [drafts, sending, activeChatId, loadedChatId, loadError, navBusy, vmName, botName, onChatCreated, connectSSE]);
 
   const { expanded: readerExpanded } = useReaderLayout();
+  const chatLoading = Boolean(activeChatId) && loadedChatId !== activeChatId;
 
   const composer = (
     <div className="mx-4 border-t border-sol-base02 shrink-0">
@@ -224,7 +312,7 @@ export default function ChatFallbackView({
           }}
           enterKeyHint="enter"
           rows={1}
-          disabled={sending}
+          disabled={sending || chatLoading}
           placeholder={chatId ? t("chatFallback.sendMessage") : t("chatFallback.startChat")}
           className="flex-1 min-w-0 bg-transparent text-sol-base1 text-sm sm:text-[0.775rem] font-mono outline-none resize-none leading-[1.4] placeholder:text-sol-base01/60 disabled:opacity-50"
         />
@@ -232,7 +320,7 @@ export default function ChatFallbackView({
           type="button"
           aria-label={t("chatFallback.send")}
           onClick={() => void send()}
-          disabled={sending || !draft.trim()}
+          disabled={sending || chatLoading || !draft.trim()}
           className="ml-2 self-center h-5 max-h-5 px-2 leading-none bg-sol-cyan text-sol-base03 rounded text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan"
         >
           {sending ? "…" : t("chatFallback.send")}
@@ -241,17 +329,83 @@ export default function ChatFallbackView({
     </div>
   );
 
+  const degradedBanner = (
+    <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base01 border-b border-sol-base02 bg-sol-base03 shrink-0">
+      Degraded chat (module shell unavailable)
+    </div>
+  );
+
+  if (navBusy) {
+    const activeTarget = pendingTarget ?? intentError?.target ?? null;
+    return (
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-x-hidden h-full">
+        {degradedBanner}
+        <div
+          className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center"
+          role={intentError ? "alert" : "status"}
+          aria-live="polite"
+        >
+          {activeTarget && (
+            <span className="font-mono text-xs text-sol-base0" title={activeTarget.id}>
+              {fallbackTargetLabel(activeTarget)}
+            </span>
+          )}
+          {intentError ? (
+            <>
+              <p className="text-sm text-sol-base0 break-words max-w-xl">
+                {t("chat.shell.loadFailed")}
+              </p>
+              {intentError.message && (
+                <p className="text-xs text-sol-red break-words max-w-xl">{intentError.message}</p>
+              )}
+              {intentError.target && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = intentError.target;
+                    if (!target) return;
+                    if (target.kind === "todo") runHostCommand("todo.open", { todoId: target.id });
+                    else runHostCommand("chat.open", { chatId: target.id });
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-blue/20 text-sol-base0 hover:bg-sol-blue/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
+                >
+                  {t("trace.retry")}
+                </button>
+              )}
+            </>
+          ) : (
+            <p className="text-sm text-sol-base0">
+              {pendingTarget
+                ? t("chat.shell.opening", { target: fallbackTargetLabel(pendingTarget) })
+                : t("chat.shell.loadingConversation", { id: (chatId ?? "").slice(0, 8) })}
+            </p>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-x-hidden h-full">
-      <div className="px-3 py-1 text-[0.65rem] font-mono text-sol-base01 border-b border-sol-base02 bg-sol-base03 shrink-0">
-        Degraded chat (module shell unavailable)
-      </div>
-      {chatId ? (
+      {degradedBanner}
+      {loadError && activeChatId ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center" role="alert">
+          <p className="text-sm text-sol-base0 break-words max-w-xl">{t("chat.shell.loadFailed")}</p>
+          <p className="text-xs text-sol-red break-words max-w-xl">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => { setLoadError(null); setReloadKey((k) => k + 1); }}
+            className="px-2.5 py-1 text-xs font-semibold rounded bg-sol-blue/20 text-sol-base0 hover:bg-sol-blue/30 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-blue"
+          >
+            {t("trace.retry")}
+          </button>
+        </div>
+      ) : activeChatId ? (
         <div className="flex-1 flex min-h-0 relative">
           <HostMessageView
             messages={displayMessages}
             running={!completed}
-            scopeId={chatId}
+            scopeId={activeChatId}
             scrollContainerRef={scrollRef}
           />
         </div>

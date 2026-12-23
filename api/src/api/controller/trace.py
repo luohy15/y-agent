@@ -183,9 +183,11 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             attach_language,
             attach_next_wakeup,
             attach_pending_release_waiter,
+            attach_runtime_evidence,
         )
         attach_next_wakeup(user_id, [todo])
         attach_pending_release_waiter(user_id, [todo])
+        attach_runtime_evidence(user_id, [todo])
         attach_language(user_id, [todo])
         open_chat = resolve_open_chat(
             find_chats_by_trace_id(user_id, trace_id), todo.handle_chat, todo.status)
@@ -205,6 +207,7 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             "open_chat": open_chat.chat_id if open_chat is not None else None,
             "next_wakeup_at_unix": todo.next_wakeup_at_unix,
             "has_pending_release_waiter": todo.has_pending_release_waiter,
+            "runtime": todo.runtime,
             "completed_at": todo.completed_at,
             "created_at": todo.created_at,
             "updated_at": todo.updated_at,

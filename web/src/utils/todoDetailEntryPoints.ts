@@ -3,7 +3,8 @@
 // the same wiring App uses, and so payload/route/filter ids cannot be hard-coded
 // at the App call site without editing this seam (which the suite covers).
 import { registerHostCommand } from "../host/commands";
-import { openTodo, type OpenTodoDeps } from "./tagNavigate";
+import type { ChatNavState } from "./chatHost";
+import { cancelOpenTodo, openTodo, type OpenTodoDeps } from "./tagNavigate";
 import {
   handleChatOpenTrace,
   handleTodoOpenTrace,
@@ -24,6 +25,11 @@ export interface TodoDetailEntryPointDeps {
   /** Mobile drawer close after todo.open; optional so unit tests can omit it. */
   onAfterTodoOpen?: () => void;
   setSidebarPanel?: (panel: "artifact:todo") => void;
+  /** Selected-chat pending/error gate (todo 4996). */
+  setChatNav?: (state: ChatNavState) => void;
+  /** Cancel a pending chat target / clear its error when a record tab opens
+   * explicitly (todo 4996). */
+  clearChatNav?: () => void;
 }
 
 /**
@@ -39,10 +45,15 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
     handlePreviewFile: deps.handlePreviewFile,
     getSelectedChatId: deps.getSelectedChatId,
     requestChatRefresh: deps.requestChatRefresh,
+    setChatNav: deps.setChatNav,
   };
   const recordDeps = {
     handlePreviewFile: deps.handlePreviewFile,
     setChatListTraceId: deps.setChatListTraceId,
+  };
+  const clearChatNav = () => {
+    cancelOpenTodo();
+    deps.clearChatNav?.();
   };
   const unregisterOpen = registerHostCommand("todo.open", (payload) => {
     const todoId = todoIdFromPayload(payload);
@@ -50,9 +61,11 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
     if (openTodo(todoId, openTodoDeps)) deps.onAfterTodoOpen?.();
   });
   const unregisterOpenTrace = registerHostCommand("todo.openTrace", (payload) => {
+    clearChatNav();
     handleTodoOpenTrace(payload, recordDeps);
   });
   const unregisterChatOpenTrace = registerHostCommand("chat.openTrace", (payload) => {
+    clearChatNav();
     handleChatOpenTrace(payload, recordDeps);
   });
   return () => {
@@ -65,15 +78,17 @@ export function registerTodoDetailEntryPoints(deps: TodoDetailEntryPointDeps): (
 /** `/trace/:traceId` deep-link body. App must pass the route param as-is. */
 export function applyTodoDeepLink(
   urlTraceId: string | null | undefined,
-  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId" | "setSidebarPanel">,
+  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId" | "setSidebarPanel" | "clearChatNav">,
 ): void {
+  deps.clearChatNav?.();
   openTodoDetailFromDeepLink(urlTraceId, deps);
 }
 
 /** Header trace-chip body. App must pass chatListTraceId as-is. */
 export function applyTodoHeaderChip(
   chatListTraceId: string | null,
-  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId">,
+  deps: Pick<TodoDetailEntryPointDeps, "handlePreviewFile" | "setChatListTraceId" | "clearChatNav">,
 ): void {
+  deps.clearChatNav?.();
   openTodoDetailFromHeaderChip(chatListTraceId, deps);
 }
