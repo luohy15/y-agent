@@ -226,7 +226,7 @@ export default function Landing() {
             <h2 className="m-0 text-xl font-semibold tracking-[-0.015em] text-sol-base2">What the record becomes</h2>
             <p className="m-0 text-xs text-sol-base00">same record, later</p>
           </div>
-          <div className="overflow-x-auto">
+          <div className="hidden overflow-x-auto min-[640px]:block">
             <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr>
@@ -254,6 +254,27 @@ export default function Landing() {
               </tbody>
             </table>
           </div>
+          <ul className="m-0 list-none p-0 min-[640px]:hidden">
+            {LEDGER.map((row) => (
+              <li key={row.record} className="border-b border-sol-base02 py-[13px]">
+                <div className="text-[13px] font-semibold text-sol-base2">{row.record}</div>
+                <dl className="m-0 mt-2 grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.35fr)] gap-x-3">
+                  <div>
+                    <dt className="mb-1 text-[11px] font-medium uppercase tracking-[0.06em] text-sol-base00">Year 1</dt>
+                    <dd className="m-0 break-words text-xs leading-snug text-sol-base0">{row.y1}</dd>
+                  </div>
+                  <div>
+                    <dt className="mb-1 text-[11px] font-medium uppercase tracking-[0.06em] text-sol-base00">Year 3</dt>
+                    <dd className="m-0 break-words text-xs leading-snug text-sol-base0">{row.y3}</dd>
+                  </div>
+                  <div>
+                    <dt className="mb-1 text-[11px] font-medium uppercase tracking-[0.06em] text-sol-base00">Year 5</dt>
+                    <dd className="m-0 break-words text-xs leading-snug text-sol-base2 before:mr-2 before:inline-block before:h-[5px] before:w-[5px] before:rounded-full before:bg-sol-blue before:align-[2px] before:content-['']">{row.y5}</dd>
+                  </div>
+                </dl>
+              </li>
+            ))}
+          </ul>
           <p className="mt-4 max-w-[70ch] text-[12.5px] text-sol-base00">
             These are uses of the record, not automatic reports. You ask; the agent works from what is actually there.
           </p>
