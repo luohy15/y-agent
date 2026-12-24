@@ -3,13 +3,26 @@
 Plain `def` routes: module-carrier search delegates to the published module's
 JSON route through `published_module_json`, which must run off the event loop
 (FastAPI executes sync routes in a worker thread with the request owner bound).
+Note-path existence/opening falls back from owner note rows to a node stat of
+an unregistered file under a filesystem-backed note root.
 """
+
+import asyncio
 
 from fastapi import APIRouter, Query, Request
 
 from storage.service import reference as reference_service
 
 router = APIRouter(prefix="/reference")
+
+
+def _note_root_file_exists(user_id: int, value: str) -> bool:
+    """Check an unregistered note-root file on the owner's node."""
+    if not reference_service.is_note_root_file_path(value):
+        return False
+    from api.note_file_meta import note_file_exists
+
+    return asyncio.run(note_file_exists(user_id, value.strip()))
 
 
 @router.get("/types")
@@ -36,9 +49,12 @@ def note_reference_path(
     request: Request,
     note_id: str = Query(""),
 ):
-    """Resolve a note reference id to its owner-scoped content_key (empty when absent)."""
+    """Resolve a note id or content_key path to its content_key (empty when absent)."""
     user_id = request.state.user_id
-    return {"content_key": reference_service.note_content_key(user_id, note_id) or ""}
+    content_key = reference_service.note_content_key(user_id, note_id)
+    if not content_key and _note_root_file_exists(user_id, note_id):
+        content_key = note_id.strip()
+    return {"content_key": content_key or ""}
 
 
 @router.get("/exists")
@@ -49,4 +65,7 @@ def reference_exists(
 ):
     """Owner-scoped existence check for one referenced object."""
     user_id = request.state.user_id
-    return {"exists": reference_service.exists(user_id, entity_type, id)}
+    found = reference_service.exists(user_id, entity_type, id)
+    if not found and entity_type == "note":
+        found = _note_root_file_exists(user_id, id)
+    return {"exists": found}

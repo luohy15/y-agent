@@ -127,6 +127,16 @@ def is_markdown(content_key) -> bool:
     return isinstance(content_key, str) and content_key.lower().endswith(".md")
 
 
+async def note_file_exists(user_id: int, content_key: str) -> bool:
+    """True when content_key is an existing regular file on the owner's node."""
+    try:
+        metas = await batch_note_meta(user_id, [content_key])
+    except Exception:
+        return False
+    meta = metas.get(content_key)
+    return bool(meta and meta.get("exists") and meta.get("kind") == "file")
+
+
 async def batch_note_meta(user_id: int, keys) -> dict:
     """Stat every key in one node round-trip; returns ``{content_key: meta}``.
 

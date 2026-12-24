@@ -472,16 +472,57 @@ def _module_carrier_exists(user_id: int, entity_type: str, entity_id: str) -> bo
     return False
 
 
+# Filesystem-backed note roots; keep aligned with the note module BROWSE_ROOTS.
+NOTE_FILE_ROOTS: Tuple[str, ...] = ("pages", "journals", "finance/tickers")
+NOTE_PATH_MAX_LENGTH = 256
+NOTE_PATH_FORBIDDEN = frozenset('\\?#:*"<>|')
+
+
+def _valid_note_path_text(text: str) -> bool:
+    if not text or len(text) > NOTE_PATH_MAX_LENGTH or "/" not in text:
+        return False
+    if text.startswith("/") or text.endswith("/") or "//" in text:
+        return False
+    for char in text:
+        if char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F or char in NOTE_PATH_FORBIDDEN:
+            return False
+    return all(segment not in ("", ".", "..") for segment in text.split("/"))
+
+
+def is_note_root_file_path(value: Any) -> bool:
+    """True when value is an immediate regular-file path under a note root."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not _valid_note_path_text(text):
+        return False
+    for root in NOTE_FILE_ROOTS:
+        prefix = f"{root}/"
+        if text.startswith(prefix):
+            return "/" not in text[len(prefix):]
+    return False
+
+
+def is_note_path_candidate(value: Any) -> bool:
+    """Note content_key path candidate: a home-relative `.md` path or an
+    immediate file under one of the filesystem-backed note roots."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not _valid_note_path_text(text):
+        return False
+    return text.lower().endswith(".md") or is_note_root_file_path(text)
+
+
 def note_content_key(user_id: int, note_id: str) -> Optional[str]:
-    """Resolve a live owner note's content_key for host note navigation."""
+    """Resolve a live owner note's content_key for host note navigation.
+
+    Accepts either a note id or a note content_key path.
+    """
     ident = note_id.strip() if isinstance(note_id, str) else ""
     if not ident:
         return None
     with get_db() as session:
         row = session.query(NoteEntity.content_key).filter(
             NoteEntity.user_id == user_id,
-            NoteEntity.note_id == ident,
             NoteEntity.deleted_at.is_(None),
+            or_(NoteEntity.note_id == ident, NoteEntity.content_key == ident),
         ).first()
         if not row or not isinstance(row[0], str) or not row[0].strip():
             return None
@@ -509,8 +550,8 @@ def exists(user_id: int, entity_type: str, entity_id: str) -> bool:
         if entity_type == "note":
             return session.query(NoteEntity.id).filter(
                 NoteEntity.user_id == user_id,
-                NoteEntity.note_id == ident,
                 NoteEntity.deleted_at.is_(None),
+                or_(NoteEntity.note_id == ident, NoteEntity.content_key == ident),
             ).first() is not None
         if entity_type == "entity":
             return session.query(EntityEntity.id).filter(

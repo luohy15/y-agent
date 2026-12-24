@@ -31,7 +31,7 @@ import { CopyButton } from "../chat/messageChrome";
 import { useI18n } from "../../i18n";
 import type { LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
-import { parseEntityHref } from "../../utils/entityLinks";
+import { isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
 
 /** Marks the `<code>` elements rendered inside a fenced block. A fenced block
  * may have no language class (` ``` `), so the class alone cannot tell inline
@@ -330,6 +330,42 @@ export function MarkdownPathCode({
   }, [chatTarget, fenced, raw, className, resolver, open]);
   const usable = useVerifiedPathTarget(target, verify);
   const label = target ? markdownPathTargetLabel(target) : "";
+  const notePathCandidate = Boolean(
+    entityTarget && entityTarget.entityType === "note" && isNotePathCandidate(entityTarget.id),
+  );
+  const pathNode = (!target || !usable || !open)
+    ? <code className={className} {...domProps}>{children}</code>
+    : (
+      <span className="group/path relative inline">
+        <code
+          {...domProps}
+          role="link"
+          tabIndex={0}
+          title={label}
+          aria-label={label}
+          className={`${className ?? ""} ${PATH_LINK_CLASSES}`.trim()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            open(target);
+          }}
+          onKeyDown={(event) => openOnKey(event, () => open(target))}
+        >
+          {children}
+        </code>
+        {copyable && (
+          // Out of the inline flow: the affordance appears over the gap after the
+          // path on hover/focus and disappears again without moving any text.
+          // While hidden it ignores pointer events, so it cannot swallow a click
+          // meant for the neighbouring text.
+          <CopyButton
+            text={target.path}
+            label={t("file.copyPath")}
+            className={COPY_OVERLAY_CLASSES}
+          />
+        )}
+      </span>
+    );
 
   if (entityTarget) {
     return (
@@ -338,7 +374,7 @@ export function MarkdownPathCode({
         id={entityTarget.id}
         verifyEntity={verifyEntity}
         onOpenEntity={onOpenEntity}
-        rejected={<code className={className} {...domProps}>{children}</code>}
+        rejected={notePathCandidate ? pathNode : <code className={className} {...domProps}>{children}</code>}
       >
         {children}
       </EntityReferenceChip>
@@ -372,40 +408,7 @@ export function MarkdownPathCode({
     );
   }
 
-  if (!target || !usable || !open) {
-    return <code className={className} {...domProps}>{children}</code>;
-  }
-  return (
-    <span className="group/path relative inline">
-      <code
-        {...domProps}
-        role="link"
-        tabIndex={0}
-        title={label}
-        aria-label={label}
-        className={`${className ?? ""} ${PATH_LINK_CLASSES}`.trim()}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          open(target);
-        }}
-        onKeyDown={(event) => openOnKey(event, () => open(target))}
-      >
-        {children}
-      </code>
-      {copyable && (
-        // Out of the inline flow: the affordance appears over the gap after the
-        // path on hover/focus and disappears again without moving any text.
-        // While hidden it ignores pointer events, so it cannot swallow a click
-        // meant for the neighbouring text.
-        <CopyButton
-          text={target.path}
-          label={t("file.copyPath")}
-          className={COPY_OVERLAY_CLASSES}
-        />
-      )}
-    </span>
-  );
+  return pathNode;
 }
 
 export interface MarkdownPathAnchorProps extends AnchorHTMLAttributes<HTMLAnchorElement> {

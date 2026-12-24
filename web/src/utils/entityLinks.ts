@@ -6,7 +6,8 @@
 //   the composer appends on send. The id is percent-encoded so any id
 //   character survives the URI. `parseEntityHref` decodes it.
 // - Inline code keeps the existing bare 6-hex chat id plus typed forms for all
-//   entity types (`` `chat:b548cc` ``, `` `todo:5011` ``).
+//   entity types (`` `chat:b548cc` ``, `` `todo:5011` ``), and recognizes
+//   note `content_key` paths (`` `journals/2026-12-24.md` ``) as note refs.
 // - Prose needs a type keyword (`todo #5011`, `待办 #5011`, `chat b548cc`,
 //   `会话 b548cc`); a bare `#5011` is never recognized, and a space-separated
 //   form requires an id-shaped token (6-hex or containing a digit) so ordinary
@@ -24,6 +25,9 @@ const HOST_ID_OR_HEX_RE = /^(?:[0-9]+|[0-9a-f]{6})$/;
 const ZERO_WIDTH_RE = /[\u200b-\u200d\ufeff]/g;
 const ID_TOKEN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._~%/-]*[A-Za-z0-9_~%])?$/;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
+const NOTE_FILE_ROOTS = ["pages", "journals", "finance/tickers"] as const;
+const NOTE_PATH_MAX_LENGTH = 256;
+const NOTE_PATH_FORBIDDEN_RE = /[\u0000-\u001f\u007f\s\\?#:*"<>|]/;
 const NON_ENTITY_SCHEMES = new Set([
   "http", "https", "mailto", "tel", "file", "cite", "data", "ftp", "ftps",
   "javascript", "blob", "about", "ws", "wss", "ssh",
@@ -84,6 +88,39 @@ export function isEntityType(value: string): boolean {
 
 export function isHostEntityType(value: string): boolean {
   return (HOST_ENTITY_TYPES as readonly string[]).includes(value);
+}
+
+function notePathText(value: string | null | undefined): string {
+  return typeof value === "string" ? value.replace(ZERO_WIDTH_RE, "").trim() : "";
+}
+
+function validNotePathText(text: string): boolean {
+  if (!text || text.length > NOTE_PATH_MAX_LENGTH || !text.includes("/")) return false;
+  if (text.startsWith("/") || text.endsWith("/") || text.includes("//")) return false;
+  if (NOTE_PATH_FORBIDDEN_RE.test(text)) return false;
+  return !text.split("/").some((segment) => !segment || segment === "." || segment === "..");
+}
+
+/** True when the text is an immediate regular-file path under one of the
+ * filesystem-backed note roots (`pages`, `journals`, `finance/tickers`). */
+export function isNoteRootFilePath(value: string | null | undefined): boolean {
+  const text = notePathText(value);
+  if (!validNotePathText(text)) return false;
+  for (const root of NOTE_FILE_ROOTS) {
+    const prefix = `${root}/`;
+    if (text.startsWith(prefix)) return !text.slice(prefix.length).includes("/");
+  }
+  return false;
+}
+
+/** Note `content_key` path candidate: a home-relative path ending in `.md` or
+ * an immediate file under a filesystem-backed note root. The owner-scoped
+ * existence check decides whether it is an actual note; rejected candidates
+ * keep their ordinary inline-code / file-link rendering. */
+export function isNotePathCandidate(value: string | null | undefined): boolean {
+  const text = notePathText(value);
+  if (!validNotePathText(text)) return false;
+  return text.toLowerCase().endsWith(".md") || isNoteRootFilePath(text);
 }
 
 /** Canonical Markdown href for one reference. The caller escapes the label;
@@ -169,19 +206,26 @@ export function entityReferenceFromInlineCode(
     return { entityType: "chat", id: text.slice(1) };
   }
   if (CHAT_ID_RE.test(text)) return { entityType: "chat", id: text };
+  if (isNotePathCandidate(text)) return { entityType: "note", id: text };
   const { pattern, types } = keywordTable(extraTypes);
   if (!pattern) return null;
   const typed = new RegExp(`^(${pattern})\\s*(?::\\/\\/|[:：#])\\s*([A-Za-z0-9][A-Za-z0-9._~%/-]*)$`, "i").exec(text);
   if (typed) {
     const entityType = types.get(typed[1].toLowerCase());
     if (!entityType) return null;
-    return usableReference(entityType, typed[2], true);
+    const reference = usableReference(entityType, typed[2], true);
+    if (reference) return reference;
+    if (entityType === "note" && isNotePathCandidate(typed[2])) return { entityType, id: typed[2] };
+    return null;
   }
   const spaced = new RegExp(`^(${pattern})\\s+([A-Za-z0-9][A-Za-z0-9._~%/-]*)$`, "i").exec(text);
   if (spaced) {
     const entityType = types.get(spaced[1].toLowerCase());
     if (!entityType) return null;
-    return usableReference(entityType, spaced[2], false);
+    const reference = usableReference(entityType, spaced[2], false);
+    if (reference) return reference;
+    if (entityType === "note" && isNotePathCandidate(spaced[2])) return { entityType, id: spaced[2] };
+    return null;
   }
   return null;
 }
