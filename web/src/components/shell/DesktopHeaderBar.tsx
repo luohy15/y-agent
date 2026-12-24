@@ -43,8 +43,9 @@ export default function DesktopHeaderBar({
         {onOpenFileSearch && (
           <button
             onClick={onOpenFileSearch}
-            className="hidden pointer-coarse:flex p-2 rounded cursor-pointer text-sol-base01 hover:text-sol-base1"
+            className="p-1 rounded cursor-pointer text-sol-base01 hover:text-sol-base1"
             title={t("shell.searchFiles")}
+            aria-label={t("shell.searchFiles")}
           >
             <svg className="w-4 h-4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />

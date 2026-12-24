@@ -248,6 +248,7 @@
   "share.customPassword": "Custom password",
   "share.passwordPlaceholder": "password",
   "module.agent": "Agent",
+  "module.fullViewButton": "Full view",
   "module.contextButton": "Context",
   "module.managerButton": "Chat",
   "module.benchmark": "Benchmark",

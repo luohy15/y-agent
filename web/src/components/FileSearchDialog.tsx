@@ -1,6 +1,7 @@
 import { Fragment, useState, useEffect, useRef, useCallback } from "react";
 import { API, authFetch } from "../api";
 import { runHostCommand } from "../host/commands";
+import { useI18n } from "../i18n";
 import { buildPaletteEntries, type PaletteEntry, type PaletteModule, type PaletteTabMeta } from "../utils/paletteEntries";
 
 interface FileSearchDialogProps {
@@ -12,10 +13,15 @@ interface FileSearchDialogProps {
   openFiles?: string[];
   modules?: PaletteModule[];
   tabMeta?: Record<string, PaletteTabMeta>;
+  onOpenModuleContext?: (slug: string) => void;
+  onOpenModuleChat?: (slug: string) => void;
+  onPrefetchModuleChat?: (slug: string) => void;
+  openingModuleChat?: boolean;
   onCloseAll?: () => void;
 }
 
-export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onCloseAll }: FileSearchDialogProps) {
+export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleContext, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll }: FileSearchDialogProps) {
+  const { t } = useI18n();
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
@@ -65,12 +71,36 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
     }
   }, [vmQuery, workDir]);
 
+  const moduleSlugOf = (entry: PaletteEntry): string | null => {
+    if (entry.kind === "module") return entry.slug;
+    return entry.kind === "tab" ? entry.moduleSlug ?? null : null;
+  };
+
   const handleSelect = (entry: PaletteEntry) => {
     if (entry.kind === "module") {
       runHostCommand("module.openView", { slug: entry.slug });
     } else {
       onSelectFile(entry.path);
     }
+    onClose();
+  };
+
+  const handleOpenModuleFullView = (entry: PaletteEntry, slug: string) => {
+    if (entry.kind === "module") {
+      runHostCommand("module.openView", { slug });
+    } else {
+      onSelectFile(entry.path);
+    }
+    onClose();
+  };
+
+  const handleOpenModuleContext = (slug: string) => {
+    onOpenModuleContext?.(slug);
+    onClose();
+  };
+
+  const handleOpenModuleChat = (slug: string) => {
+    onOpenModuleChat?.(slug);
     onClose();
   };
 
@@ -93,8 +123,6 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
       } else {
         doSearch(query);
       }
-    } else if (e.key === "Escape") {
-      onClose();
     }
   };
 
@@ -105,6 +133,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
       <div
         className="w-full max-w-lg bg-sol-base03 border border-sol-base01 rounded shadow-float overflow-hidden"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
       >
         <div className="flex items-center px-3 py-2 border-b border-sol-base02">
           <input
@@ -152,14 +181,58 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                     )}
                   </div>
                 )}
-                <div
-                  onClick={() => handleSelect(entry)}
-                  className={`px-3 py-1 text-xs cursor-pointer truncate ${
-                    i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
-                  }`}
-                >
-                  {entry.label}
-                </div>
+                {moduleSlugOf(entry) ? (
+                  <div
+                    onClick={() => handleSelect(entry)}
+                    className={`px-3 py-1 text-xs cursor-pointer flex items-center gap-2 ${
+                      i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
+                    }`}
+                  >
+                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); handleOpenModuleFullView(entry, moduleSlugOf(entry)!); }}
+                        title={t("shell.openFullView", { label: entry.label })}
+                        className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-base02/50 text-sol-base1 hover:bg-sol-base01/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                      >
+                        {t("module.fullViewButton")}
+                      </button>
+                      {onOpenModuleContext && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); handleOpenModuleContext(moduleSlugOf(entry)!); }}
+                          title={t("module.contextButton")}
+                          className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                        >
+                          {t("module.contextButton")}
+                        </button>
+                      )}
+                      {onOpenModuleChat && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); handleOpenModuleChat(moduleSlugOf(entry)!); }}
+                          onPointerEnter={() => onPrefetchModuleChat?.(moduleSlugOf(entry)!)}
+                          onFocus={() => onPrefetchModuleChat?.(moduleSlugOf(entry)!)}
+                          disabled={openingModuleChat}
+                          title={t("module.managerButton", { label: entry.label })}
+                          className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                        >
+                          {t("module.managerButton")}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => handleSelect(entry)}
+                    className={`px-3 py-1 text-xs cursor-pointer truncate ${
+                      i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
+                    }`}
+                  >
+                    {entry.label}
+                  </div>
+                )}
               </Fragment>
             ))}
           </div>

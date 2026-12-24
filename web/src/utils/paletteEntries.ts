@@ -14,7 +14,7 @@ export interface PaletteTabMeta {
 }
 
 export type PaletteEntry =
-  | { kind: "tab"; path: string; label: string; keywords?: readonly string[] }
+  | { kind: "tab"; path: string; label: string; keywords?: readonly string[]; moduleSlug?: string }
   | { kind: "module"; slug: string; label: string };
 
 export function buildPaletteEntries(
@@ -38,6 +38,7 @@ export function buildPaletteEntries(
       path,
       label: meta?.label?.trim() || (slug ? catalog.get(slug)?.label || slug : path),
       keywords: meta?.keywords ?? [],
+      ...(slug ? { moduleSlug: slug } : {}),
     };
   }).filter((entry) => matches(entry.label, entry.path, entry.keywords));
   const available: PaletteEntry[] = [...catalog.values()]

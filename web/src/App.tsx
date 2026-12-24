@@ -2603,6 +2603,10 @@ export default function App() {
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}
         modules={paletteModules}
         tabMeta={paletteTabMeta}
+        onOpenModuleContext={uiArtifactBySlug.has("tag") ? (slug) => openTagDetail(moduleContextTag(slug), handleOpenFile) : undefined}
+        onOpenModuleChat={(slug) => void openModuleManagerChat(slug)}
+        onPrefetchModuleChat={prefetchModuleManagerChat}
+        openingModuleChat={openingModuleManager}
         onCloseAll={handleCloseAllFiles}
       />
     </div>
