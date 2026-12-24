@@ -700,8 +700,10 @@ export default function TraceView({
               </div>
             )}
 
-            {/* Related Notes */}
-            {traceNotes && traceNotes.length > 0 && (
+            {/* Related Notes. Authenticated views keep the section so an empty
+                list still offers the link-existing-note entry (todo 5002);
+                public shares never show that entry and stay hidden when empty. */}
+            {(!publicMode || (traceNotes && traceNotes.length > 0)) && (
               <div className="mt-3 border border-sol-base02 rounded">
                 <button
                   type="button"
@@ -713,7 +715,7 @@ export default function TraceView({
                   <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" />
                   </svg>
-                  <span className="font-medium text-sol-base1">{t("trace.notesCount", { count: traceNotes.length })}</span>
+                  <span className="font-medium text-sol-base1">{t("trace.notesCount", { count: traceNotes?.length ?? 0 })}</span>
                 </button>
                 {notesOpen && (
                   <div className="px-2 pb-2 space-y-1">
@@ -722,7 +724,22 @@ export default function TraceView({
                         {t("trace.assetUnavailableHint")}
                       </div>
                     )}
-                    {traceNotes.map((note) => {
+                    {!publicMode && (traceNotes ?? []).length === 0 && (
+                      <div className="flex items-center gap-2 text-xs text-sol-base1">
+                        <span className="italic">{t("trace.noLinkedNotes")}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const todoId = todoInfo?.todo_id ?? selectedTraceId;
+                            if (todoId) runHostCommand("note.openAssociate", { todoId });
+                          }}
+                          className="text-xs font-mono px-2 py-1 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                        >
+                          {t("trace.linkExistingNote")}
+                        </button>
+                      </div>
+                    )}
+                    {(traceNotes ?? []).map((note) => {
                       const isDirectory = note.kind === "dir";
                       const unavailable = !!note.unavailable;
                       const missing = note.exists === false;

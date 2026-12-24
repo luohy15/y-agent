@@ -187,6 +187,8 @@
   "trace.relatedLinks": "Related Links ({count})",
   "trace.previewContent": "Preview content",
   "trace.notesCount": "Notes ({count})",
+  "trace.noLinkedNotes": "No linked notes",
+  "trace.linkExistingNote": "Link existing note",
   "trace.calendarEvents": "Calendar Events ({count})",
   "trace.openInCalendar": "Open in calendar",
   "trace.allDay": "all-day",

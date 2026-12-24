@@ -187,6 +187,8 @@
   "trace.relatedLinks": "相关链接（{count}）",
   "trace.previewContent": "预览内容",
   "trace.notesCount": "笔记（{count}）",
+  "trace.noLinkedNotes": "暂无关联笔记",
+  "trace.linkExistingNote": "关联已有笔记",
   "trace.calendarEvents": "日历事件（{count}）",
   "trace.openInCalendar": "在日历中打开",
   "trace.allDay": "全天",

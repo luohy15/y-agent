@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useParams } from "react-router";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { useAuth } from "./hooks/useAuth";
 import { useUserPreference } from "./hooks/useUserPreference";
 import { API, jsonFetcher } from "./api";
@@ -122,7 +122,7 @@ import { clearUserViewCaches } from "./utils/userViewCache";
 import { closeTabShortcutLabel, isApplePlatform } from "./utils/platform";
 import { isHtmlPreviewFindShortcut, openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
 import FileSearchDialog from "./components/FileSearchDialog";
-import { usePublishNoteIntent } from "./utils/noteHost";
+import { publishNoteIntent, todoIdFromPayload, usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useI18n } from "./i18n";
@@ -268,6 +268,7 @@ export default function App() {
   }, []);
   const fileWorkspacePref = useUserPreference<unknown>("fileWorkspace", { enabled: auth.isLoggedIn });
   const viewSelectionPref = useUserPreference<ViewSelectionValue>(VIEW_SELECTION_KEY, { enabled: auth.isLoggedIn });
+  const { mutate: globalMutate } = useSWRConfig();
   // One /api/module/list subscription feeds both the full module catalog
   // (Modules panel + visibility authorization) and the enabled rail catalog.
   const {
@@ -1714,6 +1715,33 @@ export default function App() {
   // trace-scope intent and per-location VM/work-directory context. Both
   // locations use the default node (todo 4656 removed the node picker).
   usePublishNoteIntent(chatListTraceId, null, defaultWorkDir ?? null, null, defaultWorkDir ?? null);
+  // Todo 5002: the host routes the todo detail's "link existing note" action to
+  // the right Notes panel with a one-shot picker request, and revalidates the
+  // trace detail and note-scoped todo detail after the Note module changes a
+  // relation. Both keys are plain SWR cache keys shared with those surfaces.
+  useEffect(() => {
+    const unregisterOpenAssociate = registerHostCommand("note.openAssociate", (payload) => {
+      const todoId = todoIdFromPayload(payload);
+      if (!todoId || !uiArtifactBySlug.has("note")) return;
+      publishNoteIntent(todoId, null, defaultWorkDir ?? null, null, defaultWorkDir ?? null, {
+        todoId,
+        nonce: Date.now(),
+      });
+      setRightPanel("artifact:note");
+      setRightPanelCollapsed(false);
+      if (window.innerWidth < 768) applySurface({ type: "open", surface: "right" });
+    });
+    const unregisterRelationsChanged = registerHostCommand("note.relationsChanged", (payload) => {
+      const todoId = todoIdFromPayload(payload);
+      if (!todoId) return;
+      void globalMutate(`${API}/api/trace/chats?trace_id=${encodeURIComponent(todoId)}`);
+      void globalMutate(`${API}/api/todo/detail?todo_id=${encodeURIComponent(todoId)}`);
+    });
+    return () => {
+      unregisterOpenAssociate();
+      unregisterRelationsChanged();
+    };
+  }, [applySurface, defaultWorkDir, globalMutate, uiArtifactBySlug]);
   // Drop the pre-H3 selectedTraceId key; selection authority is the Todo module.
   // Also drop the removed node-picker key (todo 4656): the live chat module
   // still falls back to the stored node pick for `vm_name`, and a stale
