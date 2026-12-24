@@ -209,6 +209,23 @@ def _chat_tag_clause(session, user_id: int, tag: str):
     return or_(*clauses)
 
 
+def _trace_filter_clause(trace_id: str, linked_chat_ids: List[str]):
+    """Trace predicate with optional linked archive chats (todo 5016).
+
+    Linked chat ids are materialized by the caller into a Python list so the
+    planner can index each branch (`idx_chat_user_trace_updated` and
+    `chat_user_id_chat_id_key`) via BitmapOr instead of scanning
+    `idx_chat_user_updated` with a hashed SubPlan (todo 4980 pattern). An
+    empty list keeps the plain `trace_id` predicate.
+    """
+    if not linked_chat_ids:
+        return ChatEntity.trace_id == trace_id
+    return or_(
+        ChatEntity.trace_id == trace_id,
+        ChatEntity.chat_id.in_(linked_chat_ids),
+    )
+
+
 def _entity_to_chat(entity: ChatEntity) -> Chat:
     """Hydrate the Chat DTO from `json_content`, then apply the promoted columns.
 
@@ -338,13 +355,12 @@ async def list_chats(
                 # and are associated to a todo only through chat_todo_link.
                 # Default list_chats semantics stay trace_id-only.
                 from storage.entity.chat_todo_link import ChatTodoLinkEntity
-                linked_chat_ids = session.query(ChatTodoLinkEntity.chat_id).filter_by(
-                    user_id=user_id, todo_id=trace_id,
-                )
-                q = q.filter(or_(
-                    ChatEntity.trace_id == trace_id,
-                    ChatEntity.chat_id.in_(linked_chat_ids),
-                ))
+                linked_chat_ids = [
+                    row.chat_id for row in session.query(ChatTodoLinkEntity.chat_id).filter_by(
+                        user_id=user_id, todo_id=trace_id,
+                    ).all()
+                ]
+                q = q.filter(_trace_filter_clause(trace_id, linked_chat_ids))
             else:
                 q = q.filter(ChatEntity.trace_id == trace_id)
         if role:
