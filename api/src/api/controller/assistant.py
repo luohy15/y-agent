@@ -88,11 +88,22 @@ HANDOFF_REASON_CODES = frozenset({
     "login_or_captcha", "credential_entry", "system_dialog",
     "user_judgment", "other",
 })
+# Fixed confirmation reason enum synced with the yovy client
+# AssistantConfirmReasonCode: model confirm, context policy rules (focus unknown,
+# goal mismatch, submit intent, goal constraint, sensitive text, high-impact
+# action, non-left click, unsafe key), and forced re-confirmation after handoff.
 CONFIRM_REASON_CODES = frozenset({
-    "model_confirm", "browser_address_bar", "browser_text_input",
-    "browser_focus_unknown", "non_left_click", "keyboard_shortcut_or_key",
-    "forced_reconfirm",
+    "model_confirm", "browser_focus_unknown", "goal_mismatch", "submit_intent",
+    "goal_constraint", "sensitive_text", "high_impact_action", "non_left_click",
+    "keyboard_shortcut_or_key", "forced_reconfirm",
 })
+# Older yovy clients still send these historic reason codes in /reply pending
+# payloads until the installed app is updated; accept them without logging
+# content. New policy decisions emit the synced enum above.
+LEGACY_CONFIRM_REASON_CODES = frozenset({
+    "browser_address_bar", "browser_text_input",
+})
+ACCEPTED_CONFIRM_REASON_CODES = CONFIRM_REASON_CODES | LEGACY_CONFIRM_REASON_CODES
 CONFIRM_SOURCES = frozenset({"model_confirm", "policy_rule"})
 STEP_RESPONSE_KEYS = frozenset({
     "decision", "action", "message", "requires_confirmation", "risk_reason",
@@ -161,6 +172,24 @@ ASSISTANT_STEP_SYSTEM_PROMPT = (
     "- done, blocked, failed: {\"decision\":\"done|blocked|failed\",\"message\":\"short summary\"}; "
     "message is required and nonempty. Do not include action, risk_reason, or reason_code; "
     "requires_confirmation must not be true.\n"
+    "Decision policy: the goal is the user's only authorization. Prefer act for "
+    "low-risk steps that clearly carry out the goal, even when they use keys, "
+    "the address bar, or page text input: opening a new tab or window, focusing "
+    "the address bar, typing a URL, domain, or search query named in the goal, "
+    "navigating to that destination, ordinary left clicks and scrolling, and "
+    "typing page text that the goal explicitly gives while the goal does not ask "
+    "to send or submit it. Choose confirm only when the action is high-impact or "
+    "irreversible (such as sending, deleting, paying, installing, signing in, or "
+    "changing settings, permissions, or accounts), transmits sensitive data "
+    "(passwords, tokens, card numbers, or verification codes), falls outside the "
+    "goal or contradicts a goal constraint (the destination, text, or target is "
+    "not authorized by the goal, or the goal says not to send or submit), or the "
+    "intended target is ambiguous. Choose needs_user only when the user must "
+    "handle a login or CAPTCHA, enter credentials, answer a system dialog, make "
+    "a judgment, or take another manual action. A confirm decision is never "
+    "treated as approval and the client never downgrades it to allow. Keep "
+    "message and risk_reason short and free of passwords, tokens, or other "
+    "secrets. "
     "Action shapes by kind:\n"
     "- move_pointer: {\"kind\":\"move_pointer\",\"x\":0..1,\"y\":0..1}\n"
     "- click: {\"kind\":\"click\",\"x\":0..1,\"y\":0..1} plus optional "
@@ -648,7 +677,7 @@ def _validate_reply_request(req: AssistantReplyRequest) -> dict:
             raise HTTPException(status_code=400, detail="confirm_source is invalid")
         if "reason_code" not in pending_fields or pending.reason_code is None:
             raise HTTPException(status_code=400, detail="confirm pending requires reason_code")
-        if pending.reason_code not in CONFIRM_REASON_CODES:
+        if pending.reason_code not in ACCEPTED_CONFIRM_REASON_CODES:
             raise HTTPException(status_code=400, detail="reason_code is invalid")
         action_payload = pending.action.model_dump(exclude_unset=True)
         try:
