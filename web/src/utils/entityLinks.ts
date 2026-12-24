@@ -324,6 +324,8 @@ export function splitEntityContent(
           entityType: reference.entityType,
           id: reference.id,
           label: match[4].trim(),
+          // Original inline-code span for the rejected note-path fallback.
+          ...(reference.entityType === "note" && isNotePathCandidate(reference.id) ? { text: match[0] } : {}),
         });
       } else {
         parts.push({ text: match[0] });

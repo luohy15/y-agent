@@ -209,6 +209,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
                       id={part.id}
                       verifyEntity={verifyEntity}
                       onOpenEntity={onOpenEntity}
+                      rejected={part.text ? <span>{part.text}</span> : undefined}
                     >
                       {part.label || part.id}
                     </EntityReferenceChip>
