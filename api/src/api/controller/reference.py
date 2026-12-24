@@ -31,6 +31,16 @@ def search_references(
     return reference_service.search(user_id, entity_type, q, limit)
 
 
+@router.get("/note-path")
+def note_reference_path(
+    request: Request,
+    note_id: str = Query(""),
+):
+    """Resolve a note reference id to its owner-scoped content_key (empty when absent)."""
+    user_id = request.state.user_id
+    return {"content_key": reference_service.note_content_key(user_id, note_id) or ""}
+
+
 @router.get("/exists")
 def reference_exists(
     request: Request,

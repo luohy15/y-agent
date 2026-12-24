@@ -133,9 +133,25 @@ export function navigateTag(entityType: string, item: TagResultItem, deps: TagNa
     case "todo":
       openTodo(item.id, deps);
       break;
-    case "note":
-      deps.handlePreviewFile(deps.defaultWorkDir ? `${deps.defaultWorkDir}/${item.title || ""}` : (item.title || ""));
+    case "note": {
+      // Note references carry the note_id as id; the visible label arrives in
+      // title (todo 5011 module composer) and is never a preview path. Resolve
+      // the owner-scoped note's content_key by id before opening its file.
+      authFetch(`${API}/api/reference/note-path?note_id=${encodeURIComponent(item.id)}`)
+        .then((r) => {
+          if (r.ok === false) throw new Error(`HTTP ${r.status}`);
+          return r.json();
+        })
+        .then((d) => {
+          const contentKey = typeof d?.content_key === "string" ? d.content_key.trim() : "";
+          if (!contentKey) return;
+          deps.handlePreviewFile(
+            deps.defaultWorkDir ? `${deps.defaultWorkDir}/${contentKey}` : contentKey,
+          );
+        })
+        .catch(() => { /* unresolved note reference stays a no-op */ });
       break;
+    }
     case "chat":
       flushSync(() => {
         deps.clearChatNav?.();

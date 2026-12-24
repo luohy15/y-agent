@@ -472,6 +472,22 @@ def _module_carrier_exists(user_id: int, entity_type: str, entity_id: str) -> bo
     return False
 
 
+def note_content_key(user_id: int, note_id: str) -> Optional[str]:
+    """Resolve a live owner note's content_key for host note navigation."""
+    ident = note_id.strip() if isinstance(note_id, str) else ""
+    if not ident:
+        return None
+    with get_db() as session:
+        row = session.query(NoteEntity.content_key).filter(
+            NoteEntity.user_id == user_id,
+            NoteEntity.note_id == ident,
+            NoteEntity.deleted_at.is_(None),
+        ).first()
+        if not row or not isinstance(row[0], str) or not row[0].strip():
+            return None
+        return row[0].strip()
+
+
 def exists(user_id: int, entity_type: str, entity_id: str) -> bool:
     if not isinstance(entity_type, str) or not isinstance(entity_id, str):
         return False
