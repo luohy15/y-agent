@@ -94,6 +94,16 @@ export function parseChatMessages(rawMessages: unknown[]): HostMessage[] {
   return filterTrailingEmptyAssistantMessages(messages);
 }
 
-export default function HostMessageView({ messages, running = false, centered = false, scopeId, scrollContainerRef, allowLocalAttachments }: { messages: HostMessage[]; running?: boolean; centered?: boolean; scopeId: string; scrollContainerRef?: React.RefObject<HTMLDivElement | null>; allowLocalAttachments?: boolean }) {
-  return <ChatTurnList messages={messages} scopeId={scopeId} running={running} centered={centered} scrollContainerRef={scrollContainerRef} allowLocalAttachments={allowLocalAttachments} />;
+export default function HostMessageView({ messages, running = false, centered = false, scopeId, scrollContainerRef, allowLocalAttachments, onOpenEntity, verifyEntity, entityTypes }: {
+  messages: HostMessage[];
+  running?: boolean;
+  centered?: boolean;
+  scopeId: string;
+  scrollContainerRef?: React.RefObject<HTMLDivElement | null>;
+  allowLocalAttachments?: boolean;
+  onOpenEntity?: (entityType: string, id: string, options?: { title?: string; newTab?: boolean }) => void;
+  verifyEntity?: (entityType: string, id: string) => boolean | Promise<boolean>;
+  entityTypes?: readonly string[];
+}) {
+  return <ChatTurnList messages={messages} scopeId={scopeId} running={running} centered={centered} scrollContainerRef={scrollContainerRef} allowLocalAttachments={allowLocalAttachments} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} />;
 }

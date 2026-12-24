@@ -31,6 +31,7 @@ import { CopyButton } from "../chat/messageChrome";
 import { useI18n } from "../../i18n";
 import type { LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
+import { parseEntityHref } from "../../utils/entityLinks";
 
 /** Marks the `<code>` elements rendered inside a fenced block. A fenced block
  * may have no language class (` ``` `), so the class alone cannot tell inline
@@ -72,6 +73,101 @@ export type MarkdownPathVerifier = (target: LocalFileReference) => boolean | Pro
  * referenced by `ChatMessagePresentation` / `ChatTurnList`; referentially
  * stable for the same reason. */
 export type MarkdownChatVerifier = (chatId: string) => boolean | Promise<boolean>;
+
+/** Entity-reference counterpart (todo 5011). Verifies one `(entityType, id)`
+ * pair for the current owner; referentially stable for the same reason. */
+export type MarkdownEntityVerifier = (entityType: string, id: string) => boolean | Promise<boolean>;
+
+export interface MarkdownEntityOpenOptions {
+  /** Visible label text, useful as a title for module record tabs. */
+  title?: string;
+  /** True when a modifier key asked for a new tab/window. */
+  newTab?: boolean;
+}
+
+/** Opens one verified entity reference. A missing opener or verifier renders
+ * the reference as an inert chip (public/read-only views). */
+export type MarkdownEntityOpener = (
+  entityType: string,
+  id: string,
+  options?: MarkdownEntityOpenOptions,
+) => void;
+
+const ENTITY_REF_CLASSES =
+  "inline-flex items-baseline gap-1 rounded-[3px] border px-1 py-0.5 font-mono text-[10px] font-semibold leading-none no-underline whitespace-nowrap align-baseline";
+const ENTITY_REF_ACTIVE_CLASSES =
+  "border-sol-violet/30 bg-sol-violet/10 text-sol-violet cursor-pointer hover:bg-sol-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-violet";
+const ENTITY_REF_INERT_CLASSES =
+  "border-sol-base02 bg-sol-base01/10 text-sol-base0 cursor-default";
+const ENTITY_TAG_CLASSES =
+  "inline-flex items-center h-4 rounded-[3px] px-1 font-mono text-[8.5px] font-bold leading-none text-sol-violet bg-sol-violet/15";
+
+function entityChildrenText(children: ReactNode): string {
+  if (typeof children === "string") return children;
+  if (typeof children === "number") return String(children);
+  if (Array.isArray(children)) return children.map(entityChildrenText).join("");
+  return "";
+}
+
+/** One entity reference chip. With both capabilities the target is verified
+ * first: a passing target becomes focusable/clickable, a rejected one stays
+ * plain text (no dead link). Without capabilities (public share, read-only
+ * snapshot, fallback view) it renders an inert chip and makes no request. */
+export function EntityReferenceChip({
+  entityType,
+  id,
+  children,
+  verifyEntity,
+  onOpenEntity,
+  rejected,
+}: {
+  entityType: string;
+  id: string;
+  children?: ReactNode;
+  verifyEntity?: MarkdownEntityVerifier;
+  onOpenEntity?: MarkdownEntityOpener;
+  rejected?: ReactNode;
+}) {
+  const target = useMemo(() => ({ entityType, id }), [entityType, id]);
+  const usable = useVerifiedTargetKey(
+    target,
+    `${entityType}:${id}`,
+    verifyEntity ? (value) => verifyEntity(value.entityType, value.id) : undefined,
+  );
+  const label = entityChildrenText(children);
+  const title = label || `${entityType} ${id}`;
+  const tag = <span className={ENTITY_TAG_CLASSES}>{entityType}</span>;
+  if (onOpenEntity && verifyEntity) {
+    if (!usable) return <>{rejected ?? <span>{children}</span>}</>;
+    return (
+      <a
+        role="link"
+        tabIndex={0}
+        title={title}
+        aria-label={title}
+        className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_ACTIVE_CLASSES}`}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onOpenEntity(entityType, id, {
+            title,
+            newTab: Boolean(event.metaKey || event.ctrlKey || event.shiftKey),
+          });
+        }}
+        onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title }))}
+      >
+        {tag}
+        {children}
+      </a>
+    );
+  }
+  return (
+    <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
+      <span className="opacity-70">{tag}</span>
+      {children}
+    </span>
+  );
+}
 
 export function markdownPathTargetLabel(target: LocalFileReference): string {
   const suffix = typeof target.line === "number"
@@ -156,6 +252,11 @@ export interface MarkdownPathCodeProps {
   chatId?: string | null;
   onOpenChat?: (chatId: string) => void;
   verifyChat?: MarkdownChatVerifier;
+  /** Entity reference marker (todo 5011); generalizes the chat-only branch. */
+  entityType?: string | null;
+  entityId?: string | null;
+  onOpenEntity?: MarkdownEntityOpener;
+  verifyEntity?: MarkdownEntityVerifier;
   /** Inline paths copy their resolved target from a hover/focus affordance. The
    * button is an absolute overlay so it never reserves inline space: no blank
    * gap after the path and no reflow when it appears. */
@@ -178,6 +279,10 @@ export function MarkdownPathCode({
   chatId,
   onOpenChat,
   verifyChat,
+  entityType,
+  entityId,
+  onOpenEntity,
+  verifyEntity,
   copyable = false,
   children,
   rest,
@@ -186,10 +291,28 @@ export function MarkdownPathCode({
   const fenced = useContext(FencedCodeContext);
   const insideLink = useContext(LinkTextContext);
   // react-markdown's ExtraProps carries the mdast node; it is not a DOM prop.
-  // The remark plugin's `data-chat-id` marker is leaf input only: never let it
+  // The remark plugin's marker props are leaf input only: never let them
   // reach the DOM, in the linked or the fallback state (todo 4730 round 2).
-  const { node: _node, "data-chat-id": _chatIdMarker, ...domProps } = rest ?? {};
+  const {
+    node: _node,
+    "data-chat-id": _chatIdMarker,
+    "data-entity-type": entityTypeMarker,
+    "data-entity-id": entityIdMarker,
+    ...domProps
+  } = rest ?? {};
+  const resolvedEntityType = typeof entityType === "string"
+    ? entityType
+    : (typeof entityTypeMarker === "string" ? entityTypeMarker : null);
+  const resolvedEntityId = typeof entityId === "string"
+    ? entityId
+    : (typeof entityIdMarker === "string" ? entityIdMarker : null);
+  const entityTarget = useMemo(() => {
+    if (fenced || className || insideLink) return null;
+    if (!resolvedEntityType || !resolvedEntityId) return null;
+    return { entityType: resolvedEntityType, id: resolvedEntityId };
+  }, [fenced, className, insideLink, resolvedEntityType, resolvedEntityId]);
   const chatTarget = useMemo(() => {
+    if (entityTarget) return null;
     if (fenced || className || insideLink) return null;
     if (chatId === null) return null;
     if (chatId !== undefined) return isChatId(chatId) ? chatId : null;
@@ -207,6 +330,20 @@ export function MarkdownPathCode({
   }, [chatTarget, fenced, raw, className, resolver, open]);
   const usable = useVerifiedPathTarget(target, verify);
   const label = target ? markdownPathTargetLabel(target) : "";
+
+  if (entityTarget) {
+    return (
+      <EntityReferenceChip
+        entityType={entityTarget.entityType}
+        id={entityTarget.id}
+        verifyEntity={verifyEntity}
+        onOpenEntity={onOpenEntity}
+        rejected={<code className={className} {...domProps}>{children}</code>}
+      >
+        {children}
+      </EntityReferenceChip>
+    );
+  }
 
   if (chatTarget && onOpenChat && verifyChat && chatUsable) {
     const chatLabel = `#${chatTarget}`;
@@ -280,6 +417,10 @@ export interface MarkdownPathAnchorProps extends AnchorHTMLAttributes<HTMLAnchor
    * here so one leaf owns both target kinds (contract v41, todo 4730). */
   onOpenChat?: (chatId: string) => void;
   verifyChat?: MarkdownChatVerifier;
+  /** Generic entity reference target: `<entity_type>://<id>` href (todo 5011).
+   * Legacy chat-only `onOpenChat` / `verifyChat` remain supported. */
+  onOpenEntity?: MarkdownEntityOpener;
+  verifyEntity?: MarkdownEntityVerifier;
   children?: ReactNode;
   /** react-markdown's ExtraProps carries the mdast node; it is not a DOM prop. */
   node?: unknown;
@@ -298,12 +439,18 @@ export function MarkdownPathAnchor({
   verify,
   onOpenChat,
   verifyChat,
+  onOpenEntity,
+  verifyEntity,
   children,
   node: _node,
   ...anchorProps
 }: MarkdownPathAnchorProps) {
   const { t } = useI18n();
-  const chatId = parseChatHref(href);
+  const entityRef = parseEntityHref(href);
+  const genericEntity = Boolean(entityRef && onOpenEntity && verifyEntity);
+  const chatId = entityRef && !genericEntity && entityRef.entityType === "chat" && onOpenChat && verifyChat
+    ? parseChatHref(href)
+    : null;
   const chatUsable = useVerifiedTargetKey(chatId, chatId ?? "", verifyChat);
   const target = useMemo(() => {
     if (chatId || !resolver || !open) return null;
@@ -311,6 +458,24 @@ export function MarkdownPathAnchor({
   }, [chatId, href, resolver, open]);
   const usable = useVerifiedPathTarget(target, verify);
   const label = target ? markdownPathTargetLabel(target) : "";
+
+  if (entityRef && !chatId) {
+    // Generic entity reference (`<entity_type>://<id>`). With capabilities the
+    // leaf verifies before rendering a clickable chip; without any capability
+    // (public share, read-only snapshot, fallback) it renders an inert chip and
+    // sends no request. A legacy chat-only caller still takes the chat branch
+    // below when its href is a valid chat id.
+    return (
+      <EntityReferenceChip
+        entityType={entityRef.entityType}
+        id={entityRef.id}
+        verifyEntity={genericEntity ? verifyEntity : undefined}
+        onOpenEntity={genericEntity ? onOpenEntity : undefined}
+      >
+        {children}
+      </EntityReferenceChip>
+    );
+  }
 
   if (chatId) {
     // No open callback, no verifier or a rejected id: keep the prose text, no

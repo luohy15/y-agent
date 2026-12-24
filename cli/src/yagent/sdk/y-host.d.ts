@@ -544,26 +544,66 @@ declare module "@y/host" {
   export function MarkdownPreview(props: MarkdownPreviewProps): any;
 
   // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
-  // todo 4730) — the one shared in-app file-path and chat-id leaf. Inline-code
-  // and Markdown-link paths render through it in the chat bubble and the
-  // markdown preview; resolution and the open action stay caller-supplied, so a
-  // module can add existence validation without its own copy of the
-  // click/keyboard/hover/copy behavior. A chat id reaches it as `chatId`, as a
-  // `chat://<id>` href, or from the inline code's own text: when the remark
-  // marker never arrives the leaf re-derives the id with the plugin's rule, so
-  // `chatId: undefined` means "not marked" and `chatId: null` means the caller
-  // forbids it (link text, a surface without chat access). It becomes clickable
-  // only when both `onOpenChat` and `verifyChat` are present and the
-  // verification passes; every other case keeps plain text (no unverified link
-  // can render). A leaf-rendered anchor also marks its own children as link
-  // text, so an inline code inside it stays plain.
+  // todo 4730; entity branch v47, todo 5011) — the one shared in-app file-path,
+  // chat-id and entity-reference leaf. Inline-code and Markdown-link paths
+  // render through it in the chat bubble and the markdown preview; resolution
+  // and the open action stay caller-supplied, so a module can add existence
+  // validation without its own copy of the click/keyboard/hover/copy behavior.
+  // A chat id reaches it as `chatId`, as a `chat://<id>` href, or from the
+  // inline code's own text: when the remark marker never arrives the leaf
+  // re-derives the id with the plugin's rule, so `chatId: undefined` means
+  // "not marked" and `chatId: null` means the caller forbids it (link text, a
+  // surface without chat access). It becomes clickable only when both
+  // `onOpenChat` and `verifyChat` are present and the verification passes.
+  // Entity references (`<entity_type>://<id>`, `entityType`/`entityId`) use
+  // `onOpenEntity`/`verifyEntity` the same way; when both are absent (public
+  // share, read-only snapshot, fallback) the leaf renders an inert chip and
+  // sends no existence request. A rejected target stays plain text. A
+  // leaf-rendered anchor also marks its own children as link text, so an inline
+  // code inside it stays plain.
   export type MarkdownPathResolver = (
     raw?: string | null,
     options?: { allowRelative?: boolean },
   ) => LocalFileReference | null;
   export type MarkdownPathVerifier = (target: LocalFileReference) => boolean | Promise<boolean>;
   export type MarkdownChatVerifier = (chatId: string) => boolean | Promise<boolean>;
+  export type MarkdownEntityVerifier = (entityType: string, id: string) => boolean | Promise<boolean>;
+  export interface MarkdownEntityOpenOptions {
+    title?: string;
+    newTab?: boolean;
+  }
+  export type MarkdownEntityOpener = (
+    entityType: string,
+    id: string,
+    options?: MarkdownEntityOpenOptions,
+  ) => void;
   export function markdownPathTargetLabel(target: LocalFileReference): string;
+  export interface EntityReference {
+    entityType: string;
+    id: string;
+  }
+  export interface EntityReferencePart {
+    text: string;
+    entityType?: string;
+    id?: string;
+  }
+  export interface EntityContentPart {
+    text?: string;
+    entityType?: string;
+    id?: string;
+    label?: string;
+  }
+  export type HostEntityType =
+    | "todo"
+    | "chat"
+    | "note"
+    | "calendar_event"
+    | "link"
+    | "entity"
+    | "reminder"
+    | "routine"
+    | "email"
+    | "rss_feed";
   /** Wrap a Markdown `pre` renderer's children so fenced blocks are never
    * scanned for paths (works even when a fence has no language class). */
   export function MarkdownFencedBlock(props: { children?: any }): any;
@@ -577,6 +617,11 @@ declare module "@y/host" {
     chatId?: string | null;
     onOpenChat?: (chatId: string) => void;
     verifyChat?: MarkdownChatVerifier;
+    /** Entity reference marker (todo 5011). */
+    entityType?: string | null;
+    entityId?: string | null;
+    onOpenEntity?: MarkdownEntityOpener;
+    verifyEntity?: MarkdownEntityVerifier;
     copyable?: boolean;
     children?: any;
     rest?: Record<string, unknown>;
@@ -589,10 +634,21 @@ declare module "@y/host" {
     verify?: MarkdownPathVerifier;
     onOpenChat?: (chatId: string) => void;
     verifyChat?: MarkdownChatVerifier;
+    onOpenEntity?: MarkdownEntityOpener;
+    verifyEntity?: MarkdownEntityVerifier;
     children?: any;
     [key: string]: unknown;
   }
   export function MarkdownPathAnchor(props: MarkdownPathAnchorProps): any;
+  export interface EntityReferenceChipProps {
+    entityType: string;
+    id: string;
+    children?: any;
+    verifyEntity?: MarkdownEntityVerifier;
+    onOpenEntity?: MarkdownEntityOpener;
+    rejected?: any;
+  }
+  export function EntityReferenceChip(props: EntityReferenceChipProps): any;
 
   // shell/FrontMatterCard.tsx (contract v28, todo 3884) — presentational
   // front-matter card. `tags` replaces the read-only chips. `forceTagsBlock`
@@ -669,6 +725,12 @@ declare module "@y/host" {
     /** Chat-id existence check for rendered `chat://<id>` references; absent
      * means no chat-id linkification (contract v41, todo 4730). */
     verifyChat?: MarkdownChatVerifier;
+    /** Entity-reference capability (contract v47, todo 5011). Absent both =
+     * inert chips with no existence request (public/read-only views). */
+    verifyEntity?: MarkdownEntityVerifier;
+    onOpenEntity?: MarkdownEntityOpener;
+    /** Extra entity type codes (module carriers) recognized in prose/code. */
+    entityTypes?: readonly string[];
     /** Play-control capability for `voice`; absent = text only. */
     voiceControl?: (voice: PresentedVoice) => any;
   }
@@ -710,6 +772,10 @@ declare module "@y/host" {
     getFullContent?: GetPresentedContent;
     /** Chat-id existence check forwarded to every bubble (contract v41). */
     verifyChat?: ChatMessagePresentationProps["verifyChat"];
+    /** Entity-reference capability forwarded to every bubble (contract v47). */
+    verifyEntity?: ChatMessagePresentationProps["verifyEntity"];
+    onOpenEntity?: ChatMessagePresentationProps["onOpenEntity"];
+    entityTypes?: ChatMessagePresentationProps["entityTypes"];
     /** Play-control capability for `message.voice`; absent = text only. */
     voiceControl?: (voice: PresentedVoice) => any;
   }
@@ -933,6 +999,30 @@ declare module "@y/host" {
   // file-path branch.
   export function remarkChatReferences(): (tree: unknown) => void;
   export function parseChatHref(href?: string | null): string | null;
+
+  // entityLinks.ts / remarkEntityReferences.ts (contract v47, todo 5011) — the
+  // generic entity-reference rules (`[label](<entity_type>://<id>)`, typed
+  // inline code and prose keywords) and the remark plugin that marks them.
+  // `parseEntityHref` decodes the percent-encoded id; `entityHref` produces
+  // the canonical link; `splitEntityContent` tokenizes user-message text.
+  export function remarkEntityReferences(options?: {
+    extraTypes?: readonly string[];
+  }): (tree: unknown) => void;
+  export function parseEntityHref(href?: string | null): EntityReference | null;
+  export function entityHref(entityType: string, id: string): string;
+  export function entityReferenceFromInlineCode(
+    raw: string | null | undefined,
+    extraTypes?: readonly string[],
+  ): EntityReference | null;
+  export function splitEntityReferences(
+    value: string,
+    extraTypes?: readonly string[],
+  ): EntityReferencePart[];
+  export function splitEntityContent(
+    value: string,
+    extraTypes?: readonly string[],
+  ): EntityContentPart[];
+  export const HOST_ENTITY_TYPES: readonly HostEntityType[];
 
   // exportImage.ts / messageExport.ts (contract v5, R2 + V2b) — PNG capture
   // primitive and its pure helpers; the caller supplies the React element to

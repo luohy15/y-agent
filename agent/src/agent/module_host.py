@@ -334,6 +334,14 @@ Todo 5000 bumps 58 to 59: `chat_list` rows drop `unread`; attention is binary
 (an older module ignores a missing `unread` on a v59 host), while an older
 module UI would still call the removed `/api/chat/read` and
 `/api/chat/trace/read*` routes if the host deployed first.
+Todo 5011 bumps 59 to 60: the tag-carrier module contract adds
+`POST /tag-carriers/<type>/search` with body `{query, limit}` (limit 1..6) and
+response `{items: [{id, title}]}`, over the existing owner-bound
+`published_module_json` capability. The host reference picker calls it from
+`/api/reference/search` and degrades any module failure to an empty list. No
+new host capability function is added; the version bump records the new module
+route contract. Deploy this host v60 before publishing the carrier modules
+(search) and the chat module (which declares `min_backend_version: 60`).
 """
 
 from __future__ import annotations
@@ -353,7 +361,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 59
+BACKEND_CONTRACT_VERSION = 60
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0

@@ -47,13 +47,17 @@ export interface ChatTurnListProps {
   onSelectTrace?: (traceId: string) => void;
   /** Chat-id existence check; forwarded to every bubble (contract v41). */
   verifyChat?: ChatMessagePresentationProps["verifyChat"];
+  /** Entity-reference capability (contract v47, todo 5011). */
+  verifyEntity?: ChatMessagePresentationProps["verifyEntity"];
+  onOpenEntity?: ChatMessagePresentationProps["onOpenEntity"];
+  entityTypes?: ChatMessagePresentationProps["entityTypes"];
   onLoadFullContent?: LoadPresentedContent;
   getFullContent?: GetPresentedContent;
   /** Play-control capability for `message.voice`; absent = text only. */
   voiceControl?: (voice: PresentedVoice) => ReactNode;
 }
 
-type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "verifyChat" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
+type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "verifyChat" | "verifyEntity" | "onOpenEntity" | "entityTypes" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
 
 const Bubble = memo(function Bubble({ message, caps, dimmed, messageIndex, onShowSources }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; messageIndex?: number; onShowSources?: ChatTurnListProps["onShowSources"] }) {
   const handleShowSources = useMemo(
@@ -149,17 +153,20 @@ function ProcessSummary({ toolCounts, roundMessages, roundStartIndex, defaultExp
   );
 }
 
-function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocalAttachments, showProgress, scrollContainerRef, selectMode, selectedIndices, onToggleSelect, onShowSources, resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, onLoadFullContent, getFullContent, voiceControl }: ChatTurnListProps) {
+function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocalAttachments, showProgress, scrollContainerRef, selectMode, selectedIndices, onToggleSelect, onShowSources, resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, verifyEntity, onOpenEntity, entityTypes, onLoadFullContent, getFullContent, voiceControl }: ChatTurnListProps) {
   const caps = useMemo<Capabilities>(() => ({
     resolveFileReference,
     onOpenFile,
     onSelectChat,
     onSelectTrace,
     verifyChat,
+    verifyEntity,
+    onOpenEntity,
+    entityTypes,
     onLoadFullContent,
     getFullContent,
     voiceControl,
-  }), [resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, onLoadFullContent, getFullContent, voiceControl]);
+  }), [resolveFileReference, onOpenFile, onSelectChat, onSelectTrace, verifyChat, verifyEntity, onOpenEntity, entityTypes, onLoadFullContent, getFullContent, voiceControl]);
   const internalRef = useRef<HTMLDivElement | null>(null);
   const containerRef = scrollContainerRef || internalRef;
   const [rootEl, setRootEl] = useState<HTMLDivElement | null>(null);

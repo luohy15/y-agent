@@ -6,12 +6,12 @@ import { ChatImage, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
 import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
 import remarkStripComments from "../../utils/remarkStripComments";
-import remarkChatReferences from "../../utils/remarkChatReferences";
-import { parseChatHref } from "../../utils/chatLinks";
+import remarkEntityReferences from "../../utils/remarkEntityReferences";
+import { parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
-import { MarkdownFencedBlock, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
+import { EntityReferenceChip, MarkdownFencedBlock, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -74,6 +74,20 @@ export interface ChatMessagePresentationProps {
    * `onSelectChat`: without either one the ids stay plain text.
    */
   verifyChat?: (chatId: string) => boolean | Promise<boolean>;
+  /**
+   * Entity-reference capability (todo 5011, contract v47): verify one
+   * `(entityType, id)` and open it through the caller (the chat module calls
+   * the host `tag.open` command). Absent both = inert chip with no request
+   * (public share / read-only snapshot); a rejected target stays plain text.
+   */
+  verifyEntity?: (entityType: string, id: string) => boolean | Promise<boolean>;
+  onOpenEntity?: (
+    entityType: string,
+    id: string,
+    options?: { title?: string; newTab?: boolean },
+  ) => void;
+  /** Extra entity type codes (module carriers) recognized in prose/inline code. */
+  entityTypes?: readonly string[];
   /**
    * Renders the play control for `voice`. Absent capability = text only, so
    * public/share/fallback views never gain voice logic (contract v35).
@@ -158,7 +172,7 @@ function codeTextFromPreNode(node?: HastNode): string | null {
 
 const USER_MSG_MAX_LINES = 3;
 
-function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace">) {
+function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes">) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [clamped, setClamped] = useState(false);
@@ -168,6 +182,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
   const displayContent = cleanContent;
+  const contentParts = splitEntityContent(displayContent, entityTypes);
   const hasBody = cleanContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || markers.length === 0;
   useEffect(() => {
     const el = contentRef.current;
@@ -185,7 +200,22 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
           <div className="flex items-baseline">
             <span className="text-sol-base1 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
             <div className="min-w-0 flex-1">
-              <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{displayContent}</div>
+              <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{contentParts.map((part, index) => {
+                if (part.entityType && part.id) {
+                  return (
+                    <EntityReferenceChip
+                      key={`ref-${index}`}
+                      entityType={part.entityType}
+                      id={part.id}
+                      verifyEntity={verifyEntity}
+                      onOpenEntity={onOpenEntity}
+                    >
+                      {part.label || part.id}
+                    </EntityReferenceChip>
+                  );
+                }
+                return <span key={`text-${index}`}>{part.text ?? ""}</span>;
+              })}</div>
               {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
               {voice && voiceControl ? voiceControl(voice) : null}
               <ChatMessageImages images={images} />
@@ -225,7 +255,8 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   const {
     role, content, images, files, voice, links, toolName, arguments: args, timestamp, dimmed, toolCallId,
     contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
-    onSelectChat, onSelectTrace, resolveFileReference, verifyChat, voiceControl,
+    onSelectChat, onSelectTrace, resolveFileReference, verifyChat, verifyEntity, onOpenEntity,
+    entityTypes, voiceControl,
   } = props;
   const { t } = useI18n();
   if (role === "system") return <div data-testid="message-system" className="self-center text-sol-base1 y-chat-system-text py-1">{content}</div>;
@@ -246,18 +277,24 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       />
     );
   }
-  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />;
+  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} />;
 
   const markdownContent = preprocessCitationLinks(content, links);
   const citationLinks = normalizeLinks(links);
-  // Chat-id links need both halves of the capability: somewhere to open the chat
-  // and a verifier that proves the id exists for this user. Without either one
-  // the plugin is absent, so prose stays plain text and no `chat://` href is
-  // produced (todo 4730; a v41 host with a pre-v41 chat module must not linkify).
-  const chatLinks = Boolean(onSelectChat && verifyChat);
-  const remarkPlugins = chatLinks
-    ? [remarkGfm, remarkStripComments, remarkChatReferences]
-    : [remarkGfm, remarkStripComments];
+  // Legacy chat-only callers (a pre-v47 chat module) still get chat links: map
+  // their pair into the generic entity capability for the chat type, while a
+  // public/read-only view has neither capability and renders inert chips with
+  // no existence requests (todo 5011).
+  const legacyChat = Boolean(onSelectChat && verifyChat);
+  const entityOpen = onOpenEntity ?? (legacyChat
+    ? (entityType: string, id: string) => { if (entityType === "chat") onSelectChat?.(id); }
+    : undefined);
+  const entityVerify = verifyEntity ?? (legacyChat
+    ? (entityType: string, id: string) => (entityType === "chat" ? verifyChat?.(id) ?? false : false)
+    : undefined);
+  const remarkPlugins = entityTypes?.length
+    ? [remarkGfm, remarkStripComments, [remarkEntityReferences, { extraTypes: entityTypes }]] as any
+    : [remarkGfm, remarkStripComments, remarkEntityReferences];
   return (
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
@@ -265,7 +302,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
-          urlTransform={(url: string) => url.startsWith("cite://") || url.startsWith("chat://") ? url : defaultUrlTransform(url)}
+          urlTransform={(url: string) => url.startsWith("cite://") || parseEntityHref(url) ? url : defaultUrlTransform(url)}
           components={{
             img: ChatImage,
             pre({ children, node }: { children?: ReactNode; node?: HastNode }) {
@@ -282,7 +319,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
               const rawHref = href || node?.url;
               const citationIndices = parseCitationHref(rawHref);
               if (citationIndices) return <CitationChip citationIndices={citationIndices} citationLinks={citationLinks} fallback={typeof children === "string" ? children : ""} />;
-              if (parseChatHref(rawHref)) return <MarkdownPathAnchor href={rawHref} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
+              if (parseEntityHref(rawHref)) return <MarkdownPathAnchor href={rawHref} onOpenEntity={entityOpen} verifyEntity={entityVerify} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
               const fileRef = resolveFileReference?.(rawHref);
               if (fileRef && onOpenFile) {
                 return <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
@@ -293,6 +330,8 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
               // The remark plugin marks a recognised inline-code chat id with
               // `data-chat-id`; fenced blocks never carry it (todo 4730).
               const chatId = typeof codeProps["data-chat-id"] === "string" ? codeProps["data-chat-id"] : undefined;
+              const entityType = typeof codeProps["data-entity-type"] === "string" ? codeProps["data-entity-type"] : undefined;
+              const entityId = typeof codeProps["data-entity-id"] === "string" ? codeProps["data-entity-id"] : undefined;
               return (
                 <MarkdownPathCode
                   raw={String(children).replace(/\n$/, "")}
@@ -300,6 +339,10 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
                   chatId={chatId}
                   onOpenChat={onSelectChat}
                   verifyChat={verifyChat}
+                  entityType={entityType}
+                  entityId={entityId}
+                  onOpenEntity={entityOpen}
+                  verifyEntity={entityVerify}
                   resolver={resolveFileReference}
                   open={onOpenFile ? (target) => onOpenFile(target.path, target.line) : undefined}
                   copyable

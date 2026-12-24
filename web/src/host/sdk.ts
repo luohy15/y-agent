@@ -65,8 +65,10 @@ import {
 import remarkStripComments from "../utils/remarkStripComments";
 import remarkChatReferences from "../utils/remarkChatReferences";
 import { parseChatHref } from "../utils/chatLinks";
+import remarkEntityReferences from "../utils/remarkEntityReferences";
+import { HOST_ENTITY_TYPES, entityHref, entityReferenceFromInlineCode, parseEntityHref, splitEntityContent, splitEntityReferences } from "../utils/entityLinks";
 import { isAbsoluteHttpHref, isFileLikePath, isRelativeLocalHref, parseLocalFileReference, resolveRelativeFilePath } from "../utils/localFileLinks";
-import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode, markdownPathTargetLabel } from "../components/shell/MarkdownPathLink";
+import { EntityReferenceChip, MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode, markdownPathTargetLabel } from "../components/shell/MarkdownPathLink";
 import { HANDOFF_MARKER_TOKENS, splitHandoffMarkers } from "../utils/handoffMarker";
 import { citationDomain, citationHostname } from "../components/citationDomain";
 import { artifactIcon } from "../components/panelCatalog";
@@ -224,13 +226,14 @@ export const hostSdk = {
   MarkdownPreview,
 
   // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
-  // todo 4730) — the one shared in-app file-path and chat-id leaf. Inline-code
-  // and Markdown-link paths render through it in the chat bubble and the
-  // markdown preview; resolution and the open action stay caller-supplied, so a
-  // module can add existence validation without its own copy of the
-  // click/keyboard/hover/copy behavior. `chatId` / `onOpenChat` / `verifyChat`
-  // are the chat counterparts; the chat module supplies the verifier, and a
-  // chat id becomes a link only when both capabilities are present.
+  // todo 4730; entity branch v47, todo 5011) — the one shared in-app file-path,
+  // chat-id and entity-reference leaf. Inline-code and Markdown-link paths
+  // render through it in the chat bubble and the markdown preview; resolution
+  // and the open action stay caller-supplied, so a module can add existence
+  // validation without its own copy of the click/keyboard/hover/copy behavior.
+  // `chatId` / `onOpenChat` / `verifyChat` are the chat counterparts; entity
+  // refs use `entityType` / `entityId` / `onOpenEntity` / `verifyEntity` and
+  // render an inert chip when both capabilities are absent (public views).
   MarkdownPathCode,
   MarkdownPathAnchor,
   MarkdownFencedBlock,
@@ -285,6 +288,19 @@ export const hostSdk = {
   // with the caller (the shared MarkdownPathLink leaf does the rendering).
   remarkChatReferences,
   parseChatHref,
+
+  // entityLinks.ts / remarkEntityReferences.ts (contract v47, todo 5011) — the
+  // generic entity-reference rules (`[label](<type>://<id>)`, typed prose and
+  // inline code) and the remark plugin that marks them. The shared leaf renders
+  // verified clickable chips or inert chips when no capability is supplied.
+  remarkEntityReferences,
+  parseEntityHref,
+  entityHref,
+  entityReferenceFromInlineCode,
+  splitEntityReferences,
+  splitEntityContent,
+  HOST_ENTITY_TYPES,
+  EntityReferenceChip,
 
   // utils/handoffMarker.ts (contract v38, todo 4673) — display-only split of
   // the stored `[context-handoff-reminder]` / `[context-handoff-turn]` head into
@@ -344,9 +360,18 @@ export type {
   MarkdownPathAnchorProps,
   MarkdownPathCodeProps,
   MarkdownChatVerifier,
+  MarkdownEntityVerifier,
+  MarkdownEntityOpener,
+  MarkdownEntityOpenOptions,
   MarkdownPathResolver,
   MarkdownPathVerifier,
 } from "../components/shell/MarkdownPathLink";
+export type {
+  EntityReference,
+  EntityReferencePart,
+  EntityContentPart,
+  HostEntityType,
+} from "../utils/entityLinks";
 export type { MarkdownBodyPreviewProps, MarkdownBodyHeading } from "../components/shell/MarkdownBodyPreview";
 export type { FrontMatterCardProps } from "../components/shell/FrontMatterCard";
 export type {
