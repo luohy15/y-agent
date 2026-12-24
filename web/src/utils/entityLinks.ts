@@ -28,6 +28,16 @@ const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
 const NOTE_FILE_ROOTS = ["pages", "journals", "finance/tickers"] as const;
 const NOTE_PATH_MAX_LENGTH = 256;
 const NOTE_PATH_FORBIDDEN_RE = /[\u0000-\u001f\u007f\s\\?#:*"<>|]/;
+const WORKSPACE_HOME = "/Users/roy/luohy15";
+const NOTE_PROSE_SEGMENT_SOURCE = String.raw`[\p{L}\p{N}._~%\-]+`;
+const NOTE_PROSE_FIRST_SEGMENT_SOURCE = String.raw`[A-Za-z0-9._~%\-]+`;
+const NOTE_PROSE_PATH_RE = new RegExp(
+  String.raw`\/Users\/roy\/luohy15\/${NOTE_PROSE_SEGMENT_SOURCE}(?:\/${NOTE_PROSE_SEGMENT_SOURCE})*|(?:${NOTE_PROSE_FIRST_SEGMENT_SOURCE}\/)+${NOTE_PROSE_SEGMENT_SOURCE}`,
+  "gu",
+);
+const PROSE_TRAILING_PUNCT_RE = /[.,;:!?)\]}>'"]+$/;
+const PROSE_PATH_BOUNDARY_RE = /[A-Za-z0-9._~%/\-:@=&?#]/;
+const DOMAIN_LIKE_SEGMENT_RE = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const NON_ENTITY_SCHEMES = new Set([
   "http", "https", "mailto", "tel", "file", "cite", "data", "ftp", "ftps",
   "javascript", "blob", "about", "ws", "wss", "ssh",
@@ -113,14 +123,31 @@ export function isNoteRootFilePath(value: string | null | undefined): boolean {
   return false;
 }
 
-/** Note `content_key` path candidate: a home-relative path ending in `.md` or
- * an immediate file under a filesystem-backed note root. The owner-scoped
- * existence check decides whether it is an actual note; rejected candidates
- * keep their ordinary inline-code / file-link rendering. */
-export function isNotePathCandidate(value: string | null | undefined): boolean {
+/** Normalize a note path to its home-relative `content_key` candidate. A
+ * workspace absolute path (`/Users/roy/luohy15/...`) is mapped to its relative
+ * key; other absolute paths, schemes and URLs are rejected. */
+export function noteContentKeyFromPath(value: string | null | undefined): string | null {
   const text = notePathText(value);
-  if (!validNotePathText(text)) return false;
-  return text.toLowerCase().endsWith(".md") || isNoteRootFilePath(text);
+  if (!text) return null;
+  let relative = text;
+  if (text.startsWith(`${WORKSPACE_HOME}/`)) {
+    relative = text.slice(WORKSPACE_HOME.length + 1);
+  } else if (text.startsWith("/")) {
+    return null;
+  }
+  if (!validNotePathText(relative)) return null;
+  const firstSegment = relative.split("/")[0] ?? "";
+  if (DOMAIN_LIKE_SEGMENT_RE.test(firstSegment)) return null;
+  return relative.toLowerCase().endsWith(".md") || isNoteRootFilePath(relative) ? relative : null;
+}
+
+/** Note `content_key` path candidate: a home-relative `.md` path, a workspace
+ * absolute path inside the home, or an immediate file under a filesystem-backed
+ * note root. The owner-scoped existence check decides whether it is an actual
+ * note; rejected candidates keep their ordinary inline-code / file-link
+ * rendering and prose stays original text. */
+export function isNotePathCandidate(value: string | null | undefined): boolean {
+  return noteContentKeyFromPath(value) !== null;
 }
 
 /** Canonical Markdown href for one reference. The caller escapes the label;
@@ -206,7 +233,8 @@ export function entityReferenceFromInlineCode(
     return { entityType: "chat", id: text.slice(1) };
   }
   if (CHAT_ID_RE.test(text)) return { entityType: "chat", id: text };
-  if (isNotePathCandidate(text)) return { entityType: "note", id: text };
+  const noteContentKey = noteContentKeyFromPath(text);
+  if (noteContentKey) return { entityType: "note", id: noteContentKey };
   const { pattern, types } = keywordTable(extraTypes);
   if (!pattern) return null;
   const typed = new RegExp(`^(${pattern})\\s*(?::\\/\\/|[:：#])\\s*([A-Za-z0-9][A-Za-z0-9._~%/-]*)$`, "i").exec(text);
@@ -215,7 +243,10 @@ export function entityReferenceFromInlineCode(
     if (!entityType) return null;
     const reference = usableReference(entityType, typed[2], true);
     if (reference) return reference;
-    if (entityType === "note" && isNotePathCandidate(typed[2])) return { entityType, id: typed[2] };
+    if (entityType === "note") {
+      const typedContentKey = noteContentKeyFromPath(typed[2]);
+      if (typedContentKey) return { entityType, id: typedContentKey };
+    }
     return null;
   }
   const spaced = new RegExp(`^(${pattern})\\s+([A-Za-z0-9][A-Za-z0-9._~%/-]*)$`, "i").exec(text);
@@ -224,48 +255,109 @@ export function entityReferenceFromInlineCode(
     if (!entityType) return null;
     const reference = usableReference(entityType, spaced[2], false);
     if (reference) return reference;
-    if (entityType === "note" && isNotePathCandidate(spaced[2])) return { entityType, id: spaced[2] };
+    if (entityType === "note") {
+      const spacedContentKey = noteContentKeyFromPath(spaced[2]);
+      if (spacedContentKey) return { entityType, id: spacedContentKey };
+    }
     return null;
   }
   return null;
 }
 
+interface ProseEntityMatch {
+  start: number;
+  end: number;
+  entityType: string;
+  id: string;
+  text: string;
+}
+
+function findProseNotePathMatches(value: string): ProseEntityMatch[] {
+  const matches: ProseEntityMatch[] = [];
+  NOTE_PROSE_PATH_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = NOTE_PROSE_PATH_RE.exec(value)) !== null) {
+    const raw = match[0];
+    const start = match.index;
+    const prev = start > 0 ? value[start - 1] : "";
+    if (prev && PROSE_PATH_BOUNDARY_RE.test(prev)) {
+      NOTE_PROSE_PATH_RE.lastIndex = start + 1;
+      continue;
+    }
+    const trimmed = raw.replace(PROSE_TRAILING_PUNCT_RE, "");
+    if (!trimmed) {
+      NOTE_PROSE_PATH_RE.lastIndex = start + 1;
+      continue;
+    }
+    const end = start + trimmed.length;
+    if (value[end] === "/") {
+      NOTE_PROSE_PATH_RE.lastIndex = start + 1;
+      continue;
+    }
+    let tokenStart = start;
+    while (tokenStart > 0 && !/\s/.test(value[tokenStart - 1])) tokenStart -= 1;
+    const prefix = value.slice(tokenStart, start);
+    if (prefix.includes("://") || /^[A-Za-z][A-Za-z0-9+.-]*:$/.test(prefix)) {
+      NOTE_PROSE_PATH_RE.lastIndex = start + 1;
+      continue;
+    }
+    const contentKey = noteContentKeyFromPath(trimmed);
+    if (!contentKey) {
+      NOTE_PROSE_PATH_RE.lastIndex = start + 1;
+      continue;
+    }
+    matches.push({ start, end, entityType: "note", id: contentKey, text: trimmed });
+  }
+  return matches;
+}
+
 /** Prose reference splitter. Recognized references keep their complete source
  * text as `text` so the visible prose never changes; only the renderer changes
- * (chip instead of plain text). */
+ * (chip instead of plain text). Note path strings (`journals/2026-12-24.md`
+ * and `/Users/roy/luohy15/...`) are recognized alongside typed references. */
 export function splitEntityReferences(
   value: string,
   extraTypes?: readonly string[],
 ): EntityReferencePart[] {
   const parts: EntityReferencePart[] = [];
   if (!value) return parts;
+  const matches: ProseEntityMatch[] = [];
   const { pattern, types } = keywordTable(extraTypes);
-  if (!pattern) return [{ text: value }];
-  const re = new RegExp(
-    `(^|[^A-Za-z0-9_])(${pattern})(\\s*#\\s*|\\s*[:：]\\s*|\\s+)([A-Za-z0-9][A-Za-z0-9._~%/-]*)`,
-    "gi",
-  );
+  if (pattern) {
+    const re = new RegExp(
+      `(^|[^A-Za-z0-9_])(${pattern})(\\s*#\\s*|\\s*[:：]\\s*|\\s+)([A-Za-z0-9][A-Za-z0-9._~%/-]*)`,
+      "gi",
+    );
+    for (const match of value.matchAll(re)) {
+      const index = match.index ?? 0;
+      const lead = match[1] ?? "";
+      const keyword = match[2] ?? "";
+      const separator = match[3] ?? "";
+      const rawId = (match[4] ?? "").replace(TRAILING_PUNCT_RE, "");
+      const entityType = types.get(keyword.toLowerCase());
+      if (!entityType) continue;
+      const explicit = /[#:：]/.test(separator);
+      const reference = usableReference(entityType, rawId, explicit);
+      if (!reference) continue;
+      const start = index + lead.length;
+      const end = start + keyword.length + separator.length + rawId.length;
+      matches.push({
+        start,
+        end,
+        entityType: reference.entityType,
+        id: reference.id,
+        text: value.slice(start, end),
+      });
+    }
+  }
+  matches.push(...findProseNotePathMatches(value));
+  matches.sort((a, b) => a.start - b.start || b.end - a.end);
   let cursor = 0;
-  for (const match of value.matchAll(re)) {
-    const index = match.index ?? 0;
-    const lead = match[1] ?? "";
-    const keyword = match[2] ?? "";
-    const separator = match[3] ?? "";
-    const rawId = (match[4] ?? "").replace(TRAILING_PUNCT_RE, "");
-    const entityType = types.get(keyword.toLowerCase());
-    if (!entityType) continue;
-    const explicit = /[#:：]/.test(separator);
-    const reference = usableReference(entityType, rawId, explicit);
-    if (!reference) continue;
-    const start = index + lead.length;
-    if (start > cursor) parts.push({ text: value.slice(cursor, start) });
-    const end = index + lead.length + keyword.length + separator.length + rawId.length;
-    parts.push({
-      text: value.slice(start, end),
-      entityType: reference.entityType,
-      id: reference.id,
-    });
-    cursor = end;
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    if (match.start > cursor) parts.push({ text: value.slice(cursor, match.start) });
+    parts.push({ text: match.text, entityType: match.entityType, id: match.id });
+    cursor = match.end;
   }
   if (cursor < value.length) parts.push({ text: value.slice(cursor) });
   return parts;

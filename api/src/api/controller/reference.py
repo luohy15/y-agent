@@ -16,13 +16,17 @@ from storage.service import reference as reference_service
 router = APIRouter(prefix="/reference")
 
 
-def _note_root_file_exists(user_id: int, value: str) -> bool:
-    """Check an unregistered note-root file on the owner's node."""
-    if not reference_service.is_note_root_file_path(value):
+def _note_path_file_exists(user_id: int, value: str) -> bool:
+    """Check a note-root or live-note-directory file on the owner's node."""
+    ident = value.strip() if isinstance(value, str) else ""
+    if not ident or not (
+        reference_service.is_note_root_file_path(ident)
+        or reference_service.is_under_live_note_directory(user_id, ident)
+    ):
         return False
     from api.note_file_meta import note_file_exists
 
-    return asyncio.run(note_file_exists(user_id, value.strip()))
+    return asyncio.run(note_file_exists(user_id, ident))
 
 
 @router.get("/types")
@@ -52,7 +56,7 @@ def note_reference_path(
     """Resolve a note id or content_key path to its content_key (empty when absent)."""
     user_id = request.state.user_id
     content_key = reference_service.note_content_key(user_id, note_id)
-    if not content_key and _note_root_file_exists(user_id, note_id):
+    if not content_key and _note_path_file_exists(user_id, note_id):
         content_key = note_id.strip()
     return {"content_key": content_key or ""}
 
@@ -67,5 +71,5 @@ def reference_exists(
     user_id = request.state.user_id
     found = reference_service.exists(user_id, entity_type, id)
     if not found and entity_type == "note":
-        found = _note_root_file_exists(user_id, id)
+        found = _note_path_file_exists(user_id, id)
     return {"exists": found}

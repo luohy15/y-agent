@@ -510,6 +510,31 @@ def is_note_path_candidate(value: Any) -> bool:
     return text.lower().endswith(".md") or is_note_root_file_path(text)
 
 
+def note_directory_prefixes(content_key: Any) -> List[str]:
+    """Ancestor directory content_keys of a relative note path."""
+    text = content_key.strip() if isinstance(content_key, str) else ""
+    if not _valid_note_path_text(text):
+        return []
+    parts = text.split("/")
+    return ["/".join(parts[:index]) for index in range(1, len(parts))]
+
+
+def is_under_live_note_directory(user_id: int, content_key: Any) -> bool:
+    """True when a live owner note row is an ancestor directory of the path."""
+    text = content_key.strip() if isinstance(content_key, str) else ""
+    if not is_note_path_candidate(text):
+        return False
+    prefixes = note_directory_prefixes(text)
+    if not prefixes:
+        return False
+    with get_db() as session:
+        return session.query(NoteEntity.id).filter(
+            NoteEntity.user_id == user_id,
+            NoteEntity.deleted_at.is_(None),
+            NoteEntity.content_key.in_(prefixes),
+        ).first() is not None
+
+
 def note_content_key(user_id: int, note_id: str) -> Optional[str]:
     """Resolve a live owner note's content_key for host note navigation.
 
