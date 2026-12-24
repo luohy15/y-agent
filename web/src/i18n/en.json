@@ -739,7 +739,7 @@
   "chat.sources.count": "{count} source(s)",
   "chat.sources.close": "Close sources",
   "chat.sources.updated": "Updated {date}",
-  "chat.handoff.label": "Context handed off to a new session",
+  "chat.handoff.label": "Context handoff reminder",
   "chat.handoff.showDetail": "Show the handoff detail",
   "chat.handoff.hideDetail": "Hide the handoff detail",
   "chat.toc.pin": "Pin TOC open",

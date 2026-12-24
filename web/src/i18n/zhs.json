@@ -739,7 +739,7 @@
   "chat.sources.count": "{count} 个来源",
   "chat.sources.close": "关闭来源",
   "chat.sources.updated": "更新于 {date}",
-  "chat.handoff.label": "上下文已移交给新会话",
+  "chat.handoff.label": "上下文交接提醒",
   "chat.handoff.showDetail": "查看移交详情",
   "chat.handoff.hideDetail": "收起移交详情",
   "chat.toc.pin": "固定目录展开",
