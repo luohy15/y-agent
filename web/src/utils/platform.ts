@@ -15,3 +15,10 @@ export function closeTabShortcutLabel(
 ): string {
   return isApplePlatform(navigatorLike) ? "⌘W" : "Alt+W";
 }
+
+/** Platform label for opening the selected module's Chat from the Ctrl+P dialog. */
+export function moduleChatShortcutLabel(
+  navigatorLike: Pick<Navigator, "userAgent" | "platform"> = navigator,
+): string {
+  return isApplePlatform(navigatorLike) ? "⌘Enter" : "Ctrl+Enter";
+}

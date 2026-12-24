@@ -251,6 +251,7 @@
   "module.fullViewButton": "Full view",
   "module.contextButton": "Context",
   "module.managerButton": "Chat",
+  "module.managerButtonShortcut": "Chat ({shortcut})",
   "module.benchmark": "Benchmark",
   "module.bot": "Bots",
   "module.calendar": "Calendar",

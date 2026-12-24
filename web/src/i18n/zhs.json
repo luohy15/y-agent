@@ -251,6 +251,7 @@
   "module.fullViewButton": "完整视图",
   "module.contextButton": "上下文",
   "module.managerButton": "对话",
+  "module.managerButtonShortcut": "对话（{shortcut}）",
   "module.benchmark": "基准",
   "module.bot": "机器人",
   "module.calendar": "日历",

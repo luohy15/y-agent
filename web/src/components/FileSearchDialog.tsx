@@ -3,6 +3,7 @@ import { API, authFetch } from "../api";
 import { runHostCommand } from "../host/commands";
 import { useI18n } from "../i18n";
 import { buildPaletteEntries, type PaletteEntry, type PaletteModule, type PaletteTabMeta } from "../utils/paletteEntries";
+import { moduleChatShortcutLabel } from "../utils/platform";
 
 interface FileSearchDialogProps {
   open: boolean;
@@ -108,6 +109,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
     ? results.map((path) => ({ kind: "tab", path, label: path }))
     : buildPaletteEntries(openFiles, modules, query, tabMeta);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
+  const chatShortcut = moduleChatShortcutLabel();
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
@@ -117,6 +119,9 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
       e.preventDefault();
       setSelectedIndex((activeIndex - 1 + (displayList.length || 1)) % (displayList.length || 1));
     } else if (e.key === "Enter") {
+      // Cmd/Ctrl+Enter is the selected module row's Chat shortcut, handled on
+      // the dialog so it works from any focus inside the dialog.
+      if (e.metaKey || e.ctrlKey) return;
       e.preventDefault();
       if (displayList.length > 0) {
         handleSelect(displayList[activeIndex]);
@@ -126,6 +131,23 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
     }
   };
 
+  const handleDialogKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      onClose();
+      return;
+    }
+    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.repeat) return;
+    // Resolve the row that owns the keyboard focus (a row's action button) so
+    // the shortcut always targets the row the user is focused on; fall back to
+    // the selected row when focus is in the search input or dialog chrome.
+    const focusedSlug = (e.target as Element | null)?.closest?.("[data-module-slug]")?.getAttribute("data-module-slug") ?? null;
+    const entry = displayList[activeIndex];
+    const slug = focusedSlug || (entry ? moduleSlugOf(entry) : null);
+    if (!slug || !onOpenModuleChat || openingModuleChat) return;
+    e.preventDefault();
+    handleOpenModuleChat(slug);
+  };
+
   if (!open) return null;
 
   return (
@@ -133,7 +155,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
       <div
         className="w-full max-w-lg bg-sol-base03 border border-sol-base01 rounded shadow-float overflow-hidden"
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}
+        onKeyDown={handleDialogKeyDown}
       >
         <div className="flex items-center px-3 py-2 border-b border-sol-base02">
           <input
@@ -183,6 +205,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                 )}
                 {moduleSlugOf(entry) ? (
                   <div
+                    data-module-slug={moduleSlugOf(entry)}
                     onClick={() => handleSelect(entry)}
                     className={`px-3 py-1 text-xs cursor-pointer flex items-center gap-2 ${
                       i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
@@ -193,6 +216,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                       <button
                         type="button"
                         onClick={(e) => { e.stopPropagation(); handleOpenModuleFullView(entry, moduleSlugOf(entry)!); }}
+                        onFocus={() => setSelectedIndex(i)}
                         title={t("shell.openFullView", { label: entry.label })}
                         className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-base02/50 text-sol-base1 hover:bg-sol-base01/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                       >
@@ -202,6 +226,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                         <button
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleOpenModuleContext(moduleSlugOf(entry)!); }}
+                          onFocus={() => setSelectedIndex(i)}
                           title={t("module.contextButton")}
                           className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                         >
@@ -213,9 +238,10 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                           type="button"
                           onClick={(e) => { e.stopPropagation(); handleOpenModuleChat(moduleSlugOf(entry)!); }}
                           onPointerEnter={() => onPrefetchModuleChat?.(moduleSlugOf(entry)!)}
-                          onFocus={() => onPrefetchModuleChat?.(moduleSlugOf(entry)!)}
+                          onFocus={() => { setSelectedIndex(i); onPrefetchModuleChat?.(moduleSlugOf(entry)!); }}
                           disabled={openingModuleChat}
-                          title={t("module.managerButton", { label: entry.label })}
+                          title={t("module.managerButtonShortcut", { shortcut: chatShortcut })}
+                          aria-keyshortcuts="Meta+Enter Control+Enter"
                           className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
                         >
                           {t("module.managerButton")}
