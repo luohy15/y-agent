@@ -238,34 +238,66 @@ def _search_entities(session, user_id: int, needle: str, limit: int) -> Dict[str
 
 
 def _search_chats(session, user_id: int, needle: str, limit: int) -> Dict[str, Any]:
+    from sqlalchemy import func
+
     encrypted = active(session, user_id)
+    # Keep search_text out of the projection so it is only an indexable SQL
+    # predicate, never detoasted into Python (todo 5013).
     query = session.query(
         ChatEntity.chat_id,
         ChatEntity.title,
-        ChatEntity.search_text,
         ChatEntity.enc_version,
         ChatEntity.updated_at_unix,
     ).filter(ChatEntity.user_id == user_id)
-    if needle and not encrypted:
-        pattern = f"%{needle.lower()}%"
-        from sqlalchemy import func
 
-        query = query.filter(or_(
-            ChatEntity.chat_id.ilike(f"%{needle}%"),
-            func.lower(ChatEntity.title).like(pattern),
-            func.lower(ChatEntity.search_text).like(pattern),
-        ))
-    candidates = []
-    for chat_id, title, search_text, enc_version, updated_at_unix in query.all():
+    def chat_item(chat_id, title, enc_version):
         opened = open_projected(
             session, user_id=user_id, table="chat", column="title",
             public_id=chat_id, enc_version=enc_version, value=title,
         )
-        if needle and encrypted and not _matches(needle, chat_id, opened):
+        return _item(chat_id, opened)
+
+    if not needle:
+        total = session.query(func.count(ChatEntity.id)).filter(
+            ChatEntity.user_id == user_id,
+        ).scalar() or 0
+        rows = query.order_by(
+            ChatEntity.updated_at_unix.desc(),
+            ChatEntity.id.desc(),
+        ).limit(limit).all()
+        items = [chat_item(chat_id, title, enc_version) for chat_id, title, enc_version, _ in rows]
+        return {"items": items, "total": total}
+
+    # Exact chat_id lookup first (todo 4980/5013): the (user_id, chat_id)
+    # unique index resolves a hex id instantly, matching /api/chat/list.
+    exact = query.filter(ChatEntity.chat_id == needle).first()
+    if exact is not None:
+        chat_id, title, enc_version, _ = exact
+        return {"items": [chat_item(chat_id, title, enc_version)], "total": 1}
+
+    if not encrypted:
+        # Case-insensitive substring search over the pg_bigm GIN expression
+        # indexes (migration 4688): pg_bigm serves LIKE, not ILIKE. Patterns
+        # shorter than 2 characters have no pg_bigm index entries, so they
+        # check only title (plus the exact chat_id branch).
+        pattern = f"%{needle.lower()}%"
+        filters = [
+            func.lower(ChatEntity.title).like(pattern),
+            ChatEntity.chat_id == needle,
+        ]
+        if len(needle) >= 2:
+            filters.append(func.lower(ChatEntity.search_text).like(pattern))
+        query = query.filter(or_(*filters))
+
+    candidates = []
+    for chat_id, title, enc_version, updated_at_unix in query.all():
+        opened = open_projected(
+            session, user_id=user_id, table="chat", column="title",
+            public_id=chat_id, enc_version=enc_version, value=title,
+        )
+        if encrypted and not _matches(needle, chat_id, opened):
             continue
-        if needle and not encrypted and not _matches(needle, chat_id, opened, search_text):
-            continue
-        candidates.append((_item(chat_id, opened or chat_id), updated_at_unix))
+        candidates.append((_item(chat_id, opened), updated_at_unix))
     return _finish(candidates, needle, limit)
 
 
