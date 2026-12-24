@@ -109,6 +109,16 @@ function entityChildrenText(children: ReactNode): string {
   return "";
 }
 
+/** Note reference chips show only the file name (basename). The note path can
+ * live in the id (`content_key`) or in the original visible label; the full
+ * label stays in the chip title and in the rejected fallback. */
+function noteReferenceChipLabel(id: string, label: string): string {
+  const path = id.includes("/") ? id : label.includes("/") ? label : "";
+  if (!path) return label;
+  const slash = path.lastIndexOf("/");
+  return slash >= 0 && slash < path.length - 1 ? path.slice(slash + 1) : label;
+}
+
 /** One entity reference chip. With both capabilities the target is verified
  * first: a passing target becomes focusable/clickable, a rejected one stays
  * plain text (no dead link). Without capabilities (public share, read-only
@@ -136,6 +146,9 @@ export function EntityReferenceChip({
   );
   const label = entityChildrenText(children);
   const title = label || `${entityType} ${id}`;
+  const renderedChildren = entityType === "note" && label
+    ? noteReferenceChipLabel(id, label)
+    : children;
   const tag = <span className={ENTITY_TAG_CLASSES}>{entityType}</span>;
   if (onOpenEntity && verifyEntity) {
     if (!usable) return <>{rejected ?? <span>{children}</span>}</>;
@@ -157,14 +170,14 @@ export function EntityReferenceChip({
         onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title }))}
       >
         {tag}
-        {children}
+        {renderedChildren}
       </a>
     );
   }
   return (
     <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
       <span className="opacity-70">{tag}</span>
-      {children}
+      {renderedChildren}
     </span>
   );
 }
