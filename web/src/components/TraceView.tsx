@@ -605,7 +605,6 @@ export default function TraceView({
                 setHistoryOpen={setHistoryOpen}
                 onDirtyChange={publicMode ? undefined : onTraceTodoDirtyChange}
                 onSelectChat={selectTraceChat}
-                todoChatIds={(traceChats ?? []).map((chat) => chat.chat_id)}
                 onSave={publicMode ? undefined : async (patch: TodoPatch) => {
                   const res = await authFetch(`${API}/api/todo/update`, {
                     method: "POST",
