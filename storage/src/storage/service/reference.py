@@ -506,6 +506,7 @@ def _module_carrier_exists(user_id: int, entity_type: str, entity_id: str) -> bo
 
 # Filesystem-backed note roots; keep aligned with the note module BROWSE_ROOTS.
 NOTE_FILE_ROOTS: Tuple[str, ...] = ("pages", "journals", "finance/tickers")
+ASSET_FILE_ROOT = "assets"
 NOTE_PATH_MAX_LENGTH = 256
 NOTE_PATH_FORBIDDEN = frozenset('\\?#:*"<>|')
 
@@ -533,13 +534,30 @@ def is_note_root_file_path(value: Any) -> bool:
     return False
 
 
-def is_note_path_candidate(value: Any) -> bool:
-    """Note content_key path candidate: a home-relative `.md` path or an
-    immediate file under one of the filesystem-backed note roots."""
+def is_asset_file_path(value: Any) -> bool:
+    """True when value is a file-shaped path under the workspace assets root,
+    i.e. the final segment carries a `.` (todo 5028)."""
     text = value.strip() if isinstance(value, str) else ""
     if not _valid_note_path_text(text):
         return False
-    return text.lower().endswith(".md") or is_note_root_file_path(text)
+    prefix = f"{ASSET_FILE_ROOT}/"
+    if not text.startswith(prefix):
+        return False
+    return "." in text.rsplit("/", 1)[-1]
+
+
+def is_note_path_candidate(value: Any) -> bool:
+    """Note content_key path candidate: a home-relative `.md` path, an
+    immediate file under one of the filesystem-backed note roots, or a
+    file-shaped path under the workspace assets root."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not _valid_note_path_text(text):
+        return False
+    return (
+        text.lower().endswith(".md")
+        or is_note_root_file_path(text)
+        or is_asset_file_path(text)
+    )
 
 
 def note_directory_prefixes(content_key: Any) -> List[str]:

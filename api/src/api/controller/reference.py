@@ -4,7 +4,7 @@ Plain `def` routes: module-carrier search delegates to the published module's
 JSON route through `published_module_json`, which must run off the event loop
 (FastAPI executes sync routes in a worker thread with the request owner bound).
 Note-path existence/opening falls back from owner note rows to a node stat of
-an unregistered file under a filesystem-backed note root.
+an unregistered file under a filesystem-backed note root or the assets root.
 """
 
 import asyncio
@@ -17,10 +17,11 @@ router = APIRouter(prefix="/reference")
 
 
 def _note_path_file_exists(user_id: int, value: str) -> bool:
-    """Check a note-root or live-note-directory file on the owner's node."""
+    """Check a note-root, assets or live-note-directory file on the owner's node."""
     ident = value.strip() if isinstance(value, str) else ""
     if not ident or not (
         reference_service.is_note_root_file_path(ident)
+        or reference_service.is_asset_file_path(ident)
         or reference_service.is_under_live_note_directory(user_id, ident)
     ):
         return False

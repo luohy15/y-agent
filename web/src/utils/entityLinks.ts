@@ -7,7 +7,9 @@
 //   character survives the URI. `parseEntityHref` decodes it.
 // - Inline code keeps the existing bare 6-hex chat id plus typed forms for all
 //   entity types (`` `chat:b548cc` ``, `` `todo:5011` ``), and recognizes
-//   note `content_key` paths (`` `journals/2026-12-24.md` ``) as note refs.
+//   note `content_key` paths (`` `journals/2026-12-24.md` ``) and file-shaped
+//   workspace `assets/` paths (`` `assets/5027-email-layout/design-5027.html` ``)
+//   as note refs (todo 5028).
 // - Prose needs a type keyword (`todo #5011`, `待办 #5011`, `chat b548cc`,
 //   `会话 b548cc`); a bare `#5011` is never recognized, and a space-separated
 //   form requires an id-shaped token (6-hex or containing a digit) so ordinary
@@ -26,6 +28,7 @@ const ZERO_WIDTH_RE = /[\u200b-\u200d\ufeff]/g;
 const ID_TOKEN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9._~%/-]*[A-Za-z0-9_~%])?$/;
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/;
 const NOTE_FILE_ROOTS = ["pages", "journals", "finance/tickers"] as const;
+const ASSET_FILE_ROOT = "assets";
 const NOTE_PATH_MAX_LENGTH = 256;
 const NOTE_PATH_FORBIDDEN_RE = /[\u0000-\u001f\u007f\s\\?#:*"<>|]/;
 const WORKSPACE_HOME = "/Users/roy/luohy15";
@@ -123,6 +126,18 @@ export function isNoteRootFilePath(value: string | null | undefined): boolean {
   return false;
 }
 
+/** True when the text is a file-shaped path under the workspace `assets/`
+ * root: the final segment carries a `.` so `assets/.../<name>` files match while
+ * directory paths like `assets/5027-email-layout` stay directories (todo 5028). */
+export function isAssetFilePath(value: string | null | undefined): boolean {
+  const text = notePathText(value);
+  if (!validNotePathText(text)) return false;
+  const prefix = `${ASSET_FILE_ROOT}/`;
+  if (!text.startsWith(prefix)) return false;
+  const lastSegment = text.slice(prefix.length).split("/").pop() ?? "";
+  return lastSegment.includes(".");
+}
+
 /** Normalize a note path to its home-relative `content_key` candidate. A
  * workspace absolute path (`/Users/roy/luohy15/...`) is mapped to its relative
  * key; other absolute paths, schemes and URLs are rejected. */
@@ -138,12 +153,17 @@ export function noteContentKeyFromPath(value: string | null | undefined): string
   if (!validNotePathText(relative)) return null;
   const firstSegment = relative.split("/")[0] ?? "";
   if (DOMAIN_LIKE_SEGMENT_RE.test(firstSegment)) return null;
-  return relative.toLowerCase().endsWith(".md") || isNoteRootFilePath(relative) ? relative : null;
+  return relative.toLowerCase().endsWith(".md")
+    || isNoteRootFilePath(relative)
+    || isAssetFilePath(relative)
+    ? relative
+    : null;
 }
 
 /** Note `content_key` path candidate: a home-relative `.md` path, a workspace
  * absolute path inside the home, or an immediate file under a filesystem-backed
- * note root. The owner-scoped existence check decides whether it is an actual
+ * note root, or a file-shaped path under the workspace assets root. The
+ * owner-scoped existence check decides whether it is an actual
  * note; rejected candidates keep their ordinary inline-code / file-link
  * rendering and prose stays original text. */
 export function isNotePathCandidate(value: string | null | undefined): boolean {
