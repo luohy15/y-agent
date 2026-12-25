@@ -11,6 +11,41 @@ from storage.util import generate_message_id, get_unix_timestamp, get_utc_iso860
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
+_FINISH_REASONS = frozenset({
+    "stop", "length", "content_filter", "tool_calls", "function_call",
+})
+_CONTENT_TYPES = frozenset({
+    "str", "NoneType", "list", "dict", "int", "float", "bool",
+})
+
+
+def response_metadata(content, response_data: dict) -> dict:
+    """Return content-free metadata for one chat-completion response."""
+    finish_reason = "none"
+    usage = response_data.get("usage") if isinstance(response_data, dict) else None
+    choices = response_data.get("choices") if isinstance(response_data, dict) else None
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        raw_finish_reason = choices[0].get("finish_reason")
+        if isinstance(raw_finish_reason, str) and raw_finish_reason in _FINISH_REASONS:
+            finish_reason = raw_finish_reason
+        elif raw_finish_reason is not None:
+            finish_reason = "other"
+    type_name = type(content).__name__
+    content_type = type_name if type_name in _CONTENT_TYPES else "other"
+    content_chars = len(content) if isinstance(content, str) else 0
+    output_tokens = "unknown"
+    if isinstance(usage, dict):
+        tokens = usage.get("completion_tokens")
+        if type(tokens) is not int:
+            tokens = usage.get("output_tokens")
+        if type(tokens) is int:
+            output_tokens = tokens
+    return {
+        "finish_reason": finish_reason,
+        "content_type": content_type,
+        "content_chars": content_chars,
+        "output_tokens": output_tokens,
+    }
 
 
 def resolve_base_url(base_url: Optional[str]) -> str:

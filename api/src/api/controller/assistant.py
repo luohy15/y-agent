@@ -31,6 +31,8 @@ from api.controller.inline import INLINE_BOT_NAME, INLINE_MAX_TOKENS
 router = APIRouter(prefix="/assistant")
 
 ASSISTANT_TIMEOUT = 25.0
+ASSISTANT_STEP_MAX_TOKENS = 8192
+ASSISTANT_MAX_INVALID_OUTPUT_EXCERPT_CHARS = 500
 ASSISTANT_MAX_QUESTION_CHARS = 2000
 ASSISTANT_MAX_IMAGE_SIDE = 1280
 ASSISTANT_MAX_IMAGE_PIXELS = 1280 * 1280
@@ -83,7 +85,9 @@ INVALID_DECISION_REASONS = frozenset({
     "invalid_scroll",
     "invalid_risk_reason",
     "invalid_reason_code",
+    "output_truncated",
 })
+INVALID_DECISION_REASON_CODES = frozenset({"output_truncated"})
 HANDOFF_REASON_CODES = frozenset({
     "login_or_captcha", "credential_entry", "system_dialog",
     "user_judgment", "other",
@@ -391,6 +395,7 @@ class AssistantStepResponse(BaseModel):
     requires_confirmation: bool | None = None
     risk_reason: StrictStr | None = None
     reason_code: StrictStr | None = None
+    invalid_output_excerpt: StrictStr | None = None
 
 
 class AssistantReplyPending(BaseModel):
@@ -1140,13 +1145,14 @@ def _validate_reply_output(raw, pending_kind: str) -> str:
     return reply_kind
 
 
-async def _call_model(bot_config, messages: list[dict], *, system_prompt: str) -> tuple[str, dict]:
+async def _call_model(bot_config, messages: list[dict], *, system_prompt: str,
+                      max_tokens: int) -> tuple[str, dict]:
     from agent.openai_chat import openai_chat_completion
 
     return await openai_chat_completion(
         messages,
         bot_config,
-        max_tokens=INLINE_MAX_TOKENS,
+        max_tokens=max_tokens,
         system_prompt=system_prompt,
         timeout=ASSISTANT_TIMEOUT,
     )
@@ -1225,13 +1231,14 @@ def _load_bot_config(user_id: int, *, endpoint: str, started: float,
 
 async def _call_model_and_map(request: Request, user_id: int, bot_config, messages: list[dict],
                               *, endpoint: str, system_prompt: str, started: float,
+                              max_tokens: int,
                               byte_size: int | None = None, width: int | None = None,
                               height: int | None = None,
-                              log_fields: dict[str, object] | None = None) -> tuple[str, int]:
+                              log_fields: dict[str, object] | None = None) -> tuple[str, int, dict]:
     try:
         result, response_data = await _await_with_cancel(
             request,
-            _call_model(bot_config, messages, system_prompt=system_prompt),
+            _call_model(bot_config, messages, system_prompt=system_prompt, max_tokens=max_tokens),
             ASSISTANT_TIMEOUT,
         )
     except _RequestCancelled:
@@ -1259,10 +1266,12 @@ async def _call_model_and_map(request: Request, user_id: int, bot_config, messag
         logger.warning("assistant {} model error_type={}", endpoint, type(exc).__name__)
         raise HTTPException(status_code=502, detail="model request failed") from None
 
+    from agent.openai_chat import response_metadata
+
     duration_ms = _elapsed_ms(started)
     usage = response_data.get("usage") if isinstance(response_data, dict) else {}
     _record_usage(user_id, bot_config, usage, duration_ms, endpoint=endpoint)
-    return result, duration_ms
+    return result, duration_ms, response_metadata(result, response_data)
 
 
 @router.post(
@@ -1291,10 +1300,10 @@ async def assistant_ask(request: Request) -> AssistantAskResponse:
         started=started,
     )
     messages = _build_vision_messages(question, mime, data_base64)
-    result, duration_ms = await _call_model_and_map(
+    result, duration_ms, _ = await _call_model_and_map(
         request, user_id, bot_config, messages, endpoint="ask",
-        system_prompt=ASSISTANT_SYSTEM_PROMPT, byte_size=byte_size, width=width,
-        height=height, started=started,
+        system_prompt=ASSISTANT_SYSTEM_PROMPT, max_tokens=INLINE_MAX_TOKENS,
+        byte_size=byte_size, width=width, height=height, started=started,
     )
     answer = (result or "").strip()
     if not answer:
@@ -1342,23 +1351,37 @@ async def assistant_step(request: Request) -> AssistantStepResponse:
         started=started, log_fields=log_fields,
     )
     messages = _build_step_messages(validated)
-    result, duration_ms = await _call_model_and_map(
+    result, duration_ms, metadata = await _call_model_and_map(
         request, user_id, bot_config, messages, endpoint="step",
-        system_prompt=ASSISTANT_STEP_SYSTEM_PROMPT, byte_size=byte_size, width=width,
-        height=height, started=started, log_fields=log_fields,
+        system_prompt=ASSISTANT_STEP_SYSTEM_PROMPT, max_tokens=ASSISTANT_STEP_MAX_TOKENS,
+        byte_size=byte_size, width=width, height=height, started=started, log_fields=log_fields,
     )
+    truncated = metadata.get("finish_reason") == "length"
     try:
         decision = _validate_decision(result, validated["allowed_actions"])
     except _InvalidModelOutput as exc:
-        _log_result("step", "invalid_decision", byte_size=byte_size, width=width,
-                    height=height, duration_ms=duration_ms, reason=exc.reason,
-                    log_fields=log_fields)
-        return AssistantStepResponse(
-            decision="failed", message=ASSISTANT_INVALID_DECISION_MESSAGE,
-        )
-    _log_result("step", "ok", byte_size=byte_size, width=width, height=height,
-                duration_ms=duration_ms, log_fields=log_fields)
-    return AssistantStepResponse(**decision)
+        reason = exc.reason
+    else:
+        if not truncated:
+            _log_result("step", "ok", byte_size=byte_size, width=width, height=height,
+                        duration_ms=duration_ms, log_fields=log_fields)
+            return AssistantStepResponse(**decision)
+        reason = "output_truncated"
+    _log_result(
+        "step", "invalid_decision", byte_size=byte_size, width=width,
+        height=height, duration_ms=duration_ms, reason=reason,
+        log_fields={**(log_fields or {}), **metadata},
+    )
+    response_fields = {
+        "decision": "failed", "message": ASSISTANT_INVALID_DECISION_MESSAGE,
+    }
+    if truncated:
+        response_fields["reason_code"] = "output_truncated"
+        if isinstance(result, str) and result:
+            response_fields["invalid_output_excerpt"] = result[
+                :ASSISTANT_MAX_INVALID_OUTPUT_EXCERPT_CHARS
+            ]
+    return AssistantStepResponse(**response_fields)
 
 
 @router.post(
@@ -1389,10 +1412,10 @@ async def assistant_reply(request: Request) -> AssistantReplyResponse:
         user_id, endpoint="reply", started=started, log_fields=log_fields,
     )
     messages = _build_reply_messages(validated)
-    result, duration_ms = await _call_model_and_map(
+    result, duration_ms, _ = await _call_model_and_map(
         request, user_id, bot_config, messages, endpoint="reply",
-        system_prompt=ASSISTANT_REPLY_SYSTEM_PROMPT, started=started,
-        log_fields=log_fields,
+        system_prompt=ASSISTANT_REPLY_SYSTEM_PROMPT, max_tokens=ASSISTANT_STEP_MAX_TOKENS,
+        started=started, log_fields=log_fields,
     )
     try:
         reply_kind = _validate_reply_output(result, validated["pending"]["kind"])
