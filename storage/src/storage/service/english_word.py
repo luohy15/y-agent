@@ -8,6 +8,7 @@ Todo 5036 replaces the scan flow with spaced review over the Unknown queue.
 
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -24,6 +25,16 @@ REVIEW_OFFSETS = (
     600_000, 86_400_000, 259_200_000, 604_800_000, 1_209_600_000, 2_592_000_000, 5_184_000_000,
 )
 REVIEW_GRADES = ("again", "good", "easy", "known")
+DEFINITION_MAX_LENGTH = 500
+DEFINITION_SYSTEM_PROMPT = (
+    "You are an English vocabulary tutor. Given an English word or short phrase and "
+    "the context where it was captured, write a concise English definition and its "
+    "Simplified Chinese explanation. Return ONLY a JSON object with exactly two "
+    'non-empty string fields: {"en": "...", "zh": "..."}. The "en" value must be '
+    'written in English; the "zh" value must be written in Simplified Chinese. '
+    "No markdown fences, no extra text."
+)
+_MARKDOWN_FENCE_RE = re.compile(r"^```[^\n]*\n?(.*?)\n?```$", re.DOTALL)
 
 # yovy/dictate action presets (Sources/DictateCore/ActionManifest.swift). The
 # translate preset expands {{target}} before posting to /api/inline, so both
@@ -281,6 +292,72 @@ def grade_word(
     now = int(now_unix) if now_unix is not None else get_unix_timestamp()
     state = next_review_state(row.review_step, grade, now)
     return word_repo.apply_review_grade(user_id, word_id.strip(), grade, state, now)
+
+
+def parse_definition_json(text: str) -> Dict[str, str]:
+    """Parse the inline bot reply into non-empty `en` / `zh` definitions."""
+    if not isinstance(text, str):
+        raise ValueError("definition response must be text")
+    body = text.strip()
+    fence = _MARKDOWN_FENCE_RE.match(body)
+    if fence:
+        body = fence.group(1).strip()
+    try:
+        data = json.loads(body)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"definition response is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("definition response must be a JSON object")
+    parsed: Dict[str, str] = {}
+    for key in ("en", "zh"):
+        value = data.get(key)
+        if not isinstance(value, str):
+            raise ValueError(f"definition {key} must be a non-empty string")
+        value = value.strip()
+        if not value:
+            raise ValueError(f"definition {key} must be a non-empty string")
+        if len(value) > DEFINITION_MAX_LENGTH:
+            raise ValueError(f"definition {key} exceeds {DEFINITION_MAX_LENGTH} characters")
+        parsed[key] = value
+    return {"en": parsed["en"], "zh": parsed["zh"]}
+
+
+def definition_messages(word: EnglishWord) -> List[Dict[str, str]]:
+    """Build the definition prompt context from the word and latest capture."""
+    lines = [f"Word: {word.display_word or word.word}"]
+    capture = word.capture or {}
+    source_text = (capture.get("source_text") or "").strip()
+    result_text = (capture.get("result_text") or "").strip()
+    if source_text:
+        lines.append(f"Captured context: {source_text}")
+    if result_text:
+        lines.append(f"Captured reply: {result_text}")
+    return [{"role": "user", "content": "\n".join(lines)}]
+
+
+def get_word(user_id: int, word_id: str) -> Optional[EnglishWord]:
+    if not isinstance(word_id, str) or not word_id.strip():
+        return None
+    return word_repo.get_word(user_id, word_id.strip())
+
+
+def save_definition(
+    user_id: int,
+    word_id: str,
+    definition_en: str,
+    definition_zh: str,
+    generated_at_unix: Optional[int] = None,
+) -> Optional[EnglishWord]:
+    if not isinstance(word_id, str) or not word_id.strip():
+        return None
+    en = (definition_en or "").strip()
+    zh = (definition_zh or "").strip()
+    if not en or not zh:
+        raise ValueError("definition en and zh must be non-empty")
+    if len(en) > DEFINITION_MAX_LENGTH or len(zh) > DEFINITION_MAX_LENGTH:
+        raise ValueError(f"definition exceeds {DEFINITION_MAX_LENGTH} characters")
+    generated_at = int(generated_at_unix) if generated_at_unix is not None else get_unix_timestamp()
+    return word_repo.save_definition(user_id, word_id.strip(), en, zh, generated_at)
 
 
 def stats(user_id: int) -> Dict:

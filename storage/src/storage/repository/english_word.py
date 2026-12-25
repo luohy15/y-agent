@@ -21,6 +21,7 @@ def _entity_to_dto(entity: EnglishWordEntity, capture: Optional[Dict] = None) ->
     review_due = entity.review_due_unix
     reviewed_unix = entity.reviewed_at_unix
     review_step = entity.review_step
+    definition_generated = entity.definition_generated_at_unix
     rank = entity.rank
     return EnglishWord(
         word_id=entity.word_id,
@@ -35,6 +36,11 @@ def _entity_to_dto(entity: EnglishWordEntity, capture: Optional[Dict] = None) ->
         review_due_unix=int(review_due) if review_due is not None else None,
         review_step=int(review_step) if review_step is not None else 0,
         reviewed_at_unix=int(reviewed_unix) if reviewed_unix is not None else None,
+        definition_en=entity.definition_en,
+        definition_zh=entity.definition_zh,
+        definition_generated_at_unix=(
+            int(definition_generated) if definition_generated is not None else None
+        ),
         capture=capture,
         created_at=entity.created_at if entity.created_at else None,
         updated_at=entity.updated_at if entity.updated_at else None,
@@ -358,6 +364,40 @@ def get_unknown_word(user_id: int, word_id: str) -> Optional[EnglishWord]:
         )
         if row is None:
             return None
+        return _entity_to_dto(row, _latest_captures(session, [row.id]).get(row.id))
+
+
+def get_word(user_id: int, word_id: str) -> Optional[EnglishWord]:
+    with get_db() as session:
+        row = (
+            session.query(EnglishWordEntity)
+            .filter_by(user_id=user_id, word_id=word_id)
+            .first()
+        )
+        if row is None:
+            return None
+        return _entity_to_dto(row, _latest_captures(session, [row.id]).get(row.id))
+
+
+def save_definition(
+    user_id: int,
+    word_id: str,
+    definition_en: str,
+    definition_zh: str,
+    generated_at_unix: int,
+) -> Optional[EnglishWord]:
+    with get_db() as session:
+        row = (
+            session.query(EnglishWordEntity)
+            .filter_by(user_id=user_id, word_id=word_id)
+            .first()
+        )
+        if row is None:
+            return None
+        row.definition_en = definition_en
+        row.definition_zh = definition_zh
+        row.definition_generated_at_unix = int(generated_at_unix)
+        session.flush()
         return _entity_to_dto(row, _latest_captures(session, [row.id]).get(row.id))
 
 

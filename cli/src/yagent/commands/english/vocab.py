@@ -139,6 +139,25 @@ def vocab_grade(word, grade):
     )
 
 
+@english_vocab_group.command("definition")
+@click.argument("word")
+def vocab_definition(word):
+    """Show or generate the English/Chinese definition of an Unknown word."""
+    row = _resolve_unknown_word(word)
+    if row is None:
+        raise click.ClickException(f"Unknown word not found: {word}")
+    resp = api_request(
+        "POST",
+        "/api/english/vocab/review/definition",
+        json={"word_id": row["word_id"]},
+    )
+    data = resp.json()
+    label = data.get("display_word") or data.get("word")
+    click.echo(f"Word: {label}")
+    click.echo(f"EN: {data.get('definition_en') or '-'}")
+    click.echo(f"ZH: {data.get('definition_zh') or '-'}")
+
+
 @english_vocab_group.command("mark")
 @click.argument("words", nargs=-1, required=True)
 @click.option("--unknown", "status", flag_value="unknown")

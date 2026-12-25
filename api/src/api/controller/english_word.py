@@ -3,7 +3,10 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from api.controller.inline import INLINE_BOT_NAME, INLINE_MAX_TOKENS, INLINE_TIMEOUT
+from storage.service import bot_config as bot_service
 from storage.service import english_word as vocab_service
+from storage.util import get_unix_timestamp
 
 router = APIRouter(prefix="/english/vocab")
 
@@ -30,6 +33,10 @@ class ImportRequest(BaseModel):
 class GradeRequest(BaseModel):
     word_id: str
     grade: str
+
+
+class DefinitionRequest(BaseModel):
+    word_id: str
 
 
 @router.get("/list")
@@ -102,6 +109,48 @@ async def grade_word(req: GradeRequest, request: Request):
     if row is None:
         raise HTTPException(status_code=404, detail="unknown word")
     return row.to_dict()
+
+
+@router.post("/review/definition")
+async def ensure_definition(req: DefinitionRequest, request: Request):
+    user_id = _get_user_id(request)
+    word_id = (req.word_id or "").strip()
+    if not word_id:
+        raise HTTPException(status_code=400, detail="word_id is required")
+    row = vocab_service.get_word(user_id, word_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="word not found")
+    if row.definition_en and row.definition_zh:
+        return row.to_dict()
+    bot_config = bot_service.get_config(user_id, INLINE_BOT_NAME)
+    if not bot_config or not bot_config.api_key or not bot_config.model:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Bot {INLINE_BOT_NAME!r} is not configured for this user (api_key and model required)",
+        )
+    from agent.openai_chat import openai_chat_completion
+
+    try:
+        result, _ = await openai_chat_completion(
+            vocab_service.definition_messages(row),
+            bot_config,
+            max_tokens=INLINE_MAX_TOKENS,
+            system_prompt=vocab_service.DEFINITION_SYSTEM_PROMPT,
+            timeout=INLINE_TIMEOUT,
+        )
+        parsed = vocab_service.parse_definition_json(result)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Definition generation failed: {e}") from e
+    updated = vocab_service.save_definition(
+        user_id,
+        word_id,
+        parsed["en"],
+        parsed["zh"],
+        get_unix_timestamp(),
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="word not found")
+    return updated.to_dict()
 
 
 @router.post("/ignore")

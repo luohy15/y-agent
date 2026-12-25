@@ -5,6 +5,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     text,
 )
@@ -29,6 +30,9 @@ class EnglishWordEntity(Base, BaseEntity):
     review_due_unix = Column(BigInteger, nullable=True)
     review_step = Column(Integer, nullable=False, default=0, server_default=text("0"))
     reviewed_at_unix = Column(BigInteger, nullable=True)
+    definition_en = Column(Text, nullable=True)
+    definition_zh = Column(Text, nullable=True)
+    definition_generated_at_unix = Column(BigInteger, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "word"),

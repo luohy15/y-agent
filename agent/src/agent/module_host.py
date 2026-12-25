@@ -352,6 +352,15 @@ progress in `/stats`) and adds spaced review over the Unknown queue:
 13-digit unix millisecond convention. Apply `migration/5036_english_word_review.sql`
 before deploying this host v61, then publish the English module that declares
 `min_backend_version: 61`.
+Todo 5036 also bumps 61 to 62: each English word caches a bilingual definition
+(`definition_en`, `definition_zh`, `definition_generated_at_unix`; the
+generated-at timestamp is a 13-digit unix millisecond value).
+`POST /api/english/vocab/review/definition` with body `{word_id}` returns the
+cached word DTO, or lazily generates and saves the definition through the
+owner's `inline` bot (502 without writing on a missing bot, model or parse
+failure); review and list word DTOs carry the three fields. Apply
+`migration/5036_english_word_definition.sql` before deploying this host v62,
+then publish the English module that declares `min_backend_version: 62`.
 """
 
 from __future__ import annotations
@@ -371,7 +380,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 61
+BACKEND_CONTRACT_VERSION = 62
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0

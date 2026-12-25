@@ -16,6 +16,9 @@ class EnglishWord:
     review_due_unix: Optional[int] = None
     review_step: int = 0
     reviewed_at_unix: Optional[int] = None
+    definition_en: Optional[str] = None
+    definition_zh: Optional[str] = None
+    definition_generated_at_unix: Optional[int] = None
     capture: Optional[Dict] = None
     created_at: Optional[str] = None
     updated_at: Optional[str] = None
@@ -29,6 +32,7 @@ class EnglishWord:
         review_due = data.get("review_due_unix")
         review_step = data.get("review_step")
         reviewed_unix = data.get("reviewed_at_unix")
+        definition_generated = data.get("definition_generated_at_unix")
         rank = data.get("rank")
         return cls(
             word_id=data["word_id"],
@@ -43,6 +47,11 @@ class EnglishWord:
             review_due_unix=int(review_due) if review_due is not None else None,
             review_step=int(review_step) if review_step is not None else 0,
             reviewed_at_unix=int(reviewed_unix) if reviewed_unix is not None else None,
+            definition_en=data.get("definition_en"),
+            definition_zh=data.get("definition_zh"),
+            definition_generated_at_unix=(
+                int(definition_generated) if definition_generated is not None else None
+            ),
             capture=data.get("capture"),
             created_at=data.get("created_at"),
             updated_at=data.get("updated_at"),
@@ -64,6 +73,9 @@ class EnglishWord:
             "review_due_unix": self.review_due_unix,
             "review_step": self.review_step,
             "reviewed_at_unix": self.reviewed_at_unix,
+            "definition_en": self.definition_en,
+            "definition_zh": self.definition_zh,
+            "definition_generated_at_unix": self.definition_generated_at_unix,
             "capture": self.capture,
         }
         if self.created_at is not None:
