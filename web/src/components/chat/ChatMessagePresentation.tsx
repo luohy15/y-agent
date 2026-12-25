@@ -191,8 +191,19 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
+    const inlineImages = Array.from(el.querySelectorAll<HTMLElement>("[data-chat-inline-image]"));
+    const previousDisplay = inlineImages.map((node) => node.style.display);
+    for (const node of inlineImages) node.style.display = "none";
+    let scrollHeight = 0;
+    try {
+      scrollHeight = el.scrollHeight;
+    } finally {
+      inlineImages.forEach((node, index) => {
+        node.style.display = previousDisplay[index];
+      });
+    }
     const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 16;
-    setClamped(el.scrollHeight > lineHeight * USER_MSG_MAX_LINES + 1);
+    setClamped(scrollHeight > lineHeight * USER_MSG_MAX_LINES + 1);
   }, [displayContent]);
   return (
     <div data-testid="message-user">
@@ -225,7 +236,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
                   if (part.entityType === "note" && isChatImagePath(part.id)) {
                     return (
                       <ChatImageReference
-                        key={`ref-${index}`}
+                        key={`ref-${index}-${expanded ? "expanded" : "collapsed"}`}
                         raw={part.label}
                         noteId={part.id}
                         fallback={chip}

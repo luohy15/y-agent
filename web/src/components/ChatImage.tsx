@@ -15,6 +15,7 @@ import { chatImageLoadPath } from "../utils/entityLinks";
 import { LazyImageLightbox as ImageLightbox } from "./lazyHeavy";
 
 export const CHAT_IMAGE_PENDING_ATTR = "data-chat-image-pending";
+const CHAT_INLINE_IMAGE_ATTR = "data-chat-inline-image";
 
 export type ChatImageScopeMode = "visible" | "export";
 
@@ -93,12 +94,14 @@ function SlotPlaceholder({
   height,
   pending,
   className,
+  inlineImage,
 }: {
   slotRef: (el: HTMLDivElement | null) => void;
   width?: string | number;
   height?: string | number;
   pending: boolean;
   className?: string;
+  inlineImage?: boolean;
 }) {
   return (
     <div
@@ -106,6 +109,7 @@ function SlotPlaceholder({
       className={className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}
       style={placeholderStyle(width, height)}
       {...(pending ? { [CHAT_IMAGE_PENDING_ATTR]: "" } : {})}
+      {...(inlineImage ? { [CHAT_INLINE_IMAGE_ATTR]: "" } : {})}
     />
   );
 }
@@ -464,6 +468,7 @@ export function ChatImageReference({ raw, noteId, fallback = null, title }: Chat
       <SlotPlaceholder
         slotRef={setSlot}
         pending={current?.status === "idle" || current?.status === "loading"}
+        inlineImage
       />
     );
   }
@@ -474,6 +479,7 @@ export function ChatImageReference({ raw, noteId, fallback = null, title }: Chat
         title={title ?? loadPath}
         onClick={() => setLightbox(true)}
         className="block cursor-zoom-in"
+        {...{ [CHAT_INLINE_IMAGE_ATTR]: "" }}
       >
         <img
           ref={setSlot}
