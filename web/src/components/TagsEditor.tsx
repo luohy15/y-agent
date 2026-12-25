@@ -223,11 +223,11 @@ export default function TagsEditor({
     <div className="relative min-w-0">
       <div className="flex flex-wrap gap-1 items-center bg-sol-base03 border border-sol-base01/30 rounded px-1.5 py-1 focus-within:border-sol-blue">
         {value.map((tag) => (
-          <span key={tag} className="inline-flex items-center gap-0.5 bg-sol-base02/50 text-sol-base1 pl-1.5 pr-1 py-0.5 rounded text-sm">
+          <span key={tag} className="inline-flex items-center gap-0.5 bg-sol-base02 text-sol-base0 pl-1.5 pr-1 py-0.5 rounded text-[0.65rem]">
             {tag}
             <button
               onClick={() => removeTag(tag)}
-              className="text-sol-base1 hover:text-sol-base2 cursor-pointer leading-none text-sm"
+              className="text-sol-base01 hover:text-sol-red cursor-pointer leading-none"
               title={t("tags.remove")}
             >
               ×
@@ -250,7 +250,7 @@ export default function TagsEditor({
             setOpen(false);
           }}
           placeholder={value.length === 0 ? t("tags.addPlaceholder") : ""}
-          className="flex-1 min-w-[4rem] bg-transparent text-sol-base1 text-sm outline-none placeholder:text-sol-base1 disabled:opacity-50"
+          className="flex-1 min-w-[4rem] bg-transparent text-sol-base1 text-xs outline-none disabled:opacity-50"
           autoComplete="off"
           disabled={vocabMissing}
           role={suggestions?.length ? "combobox" : undefined}
@@ -258,10 +258,7 @@ export default function TagsEditor({
           aria-autocomplete={suggestions?.length ? "list" : undefined}
         />
         {shownHint && (
-          <span className="w-full flex items-center gap-1 text-sm text-sol-base1">
-            <span aria-hidden="true" className="inline-block w-1.5 h-1.5 rounded-full bg-sol-red shrink-0" />
-            {shownHint}
-          </span>
+          <span className="w-full text-[0.6rem] text-sol-red">{shownHint}</span>
         )}
       </div>
       {showList && (
@@ -279,8 +276,8 @@ export default function TagsEditor({
                 pickSuggestion(tag);
               }}
               onMouseEnter={() => setHighlight(i)}
-              className={`px-1.5 py-0.5 text-sm cursor-pointer ${
-                i === highlight ? "bg-sol-base02/50 text-sol-base1" : "text-sol-base1"
+              className={`px-1.5 py-0.5 text-[0.65rem] cursor-pointer ${
+                i === highlight ? "bg-sol-base02 text-sol-base1" : "text-sol-base0"
               }`}
             >
               {tag}

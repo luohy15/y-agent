@@ -3,7 +3,7 @@ import useSWR from "swr";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API, jsonFetcher } from "../api";
-import { actionLabel, priorityLabel, statusLabel } from "./badges";
+import { actionBadgeClass, actionLabel, priorityColorClass, priorityLabel, statusLabel } from "./badges";
 import { DEFAULT_LANGUAGE, formatDateTime, translate, useI18n, type Language } from "../i18n";
 import TagsEditor from "./TagsEditor";
 import { tagVocabularyKey, toTagSuggestions } from "./tagVocabulary";
@@ -81,6 +81,8 @@ interface TraceTodoDetailProps {
   /** Authenticated navigation to the handle or awaiting reply chat. Carries the
    * todo id so the host opens the chat filtered to this todo (todo 4996). */
   onSelectChat?: (chatId: string, todoId?: string) => void;
+  /** Public share pages keep the current (post-4996) styling. */
+  modernStyle?: boolean;
 }
 
 /** Same wording as the todo module: overdue only once the receipt is past due. */
@@ -111,7 +113,6 @@ export function releaseSlotLabel(
 }
 
 const STATUS_OPTIONS = ["pending", "active", "awaiting", "completed", "deleted"] as const;
-
 const PRIORITY_OPTIONS = ["none", "high", "medium", "low"] as const;
 /** Per-task language choices (todo 4687); "" inherits the account preference. */
 const LANGUAGE_OPTIONS = ["", "en", "zhs"] as const;
@@ -143,8 +144,9 @@ const detailProseStyle = {
   "--tw-prose-td-borders": "var(--color-sol-base02)",
 } as CSSProperties;
 
-const inputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm placeholder:text-sol-base1";
-const bodyInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm leading-normal placeholder:text-sol-base1";
+const legacyInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-xs";
+const modernInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm placeholder:text-sol-base1";
+const modernBodyInputClass = "y-field w-full text-sol-base1 rounded px-2 py-1 text-sm leading-normal placeholder:text-sol-base1";
 
 // Cap auto-grow so a huge field still scrolls instead of taking over the panel.
 const MAX_EXPANDED_HEIGHT = 600;
@@ -184,8 +186,14 @@ export default function TraceTodoDetail({
   onDirtyChange,
   onOpenNote,
   onSelectChat,
+  modernStyle = false,
 }: TraceTodoDetailProps) {
   const { t, language } = useI18n();
+  const st = (legacy: string, current: string) => (modernStyle ? current : legacy);
+  const inputClass = modernStyle ? modernInputClass : legacyInputClass;
+  const bodyInputClass = modernStyle ? modernBodyInputClass : legacyInputClass;
+  const labelCls = st("text-sol-base01", "text-sol-base1");
+  const valueCls = st("text-sol-base0", "text-sol-base1");
   const editable = !!onSave;
   const [patch, setPatch] = useState<TodoPatch>({});
   const [tagsEditorKey, setTagsEditorKey] = useState(0);
@@ -329,24 +337,24 @@ export default function TraceTodoDetail({
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue"
+        className={st("w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base01 hover:text-sol-base0 cursor-pointer", "w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue")}
       >
-        <span className="text-xs" aria-hidden="true">{open ? "▼" : "▶"}</span>
-        <span className="font-medium text-sol-base1">{t("todoDetail.title")}</span>
+        <span className={st("text-[0.6rem]", "text-xs")} aria-hidden="true">{open ? "▼" : "▶"}</span>
+        <span className={st("font-medium text-sol-base0", "font-medium text-sol-base1")}>{t("todoDetail.title")}</span>
       </button>
       {open && (
         <>
           <div className="px-2 pb-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
             {editable ? (
               <>
-                <span className="text-sol-base1 pt-1">{t("todoDetail.name")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.name")}</span>
                 <input
                   value={nameValue}
                   onChange={(e) => handleName(e.target.value)}
                   className={inputClass}
                 />
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.status")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.status")}</span>
                 <select
                   value={statusValue}
                   onChange={(e) => handleStatus(e.target.value)}
@@ -359,30 +367,30 @@ export default function TraceTodoDetail({
 
                 {wakeupText && (
                   <>
-                    <span className="text-sol-base1 pt-1">{t("todoDetail.wakeup")}</span>
-                    <span className="text-sol-base1">{wakeupText}</span>
+                    <span className={`${labelCls} pt-1`}>{t("todoDetail.wakeup")}</span>
+                    <span className={valueCls}>{wakeupText}</span>
                   </>
                 )}
 
                 {releaseText && (
                   <>
-                    <span className="text-sol-base1 pt-1">{t("todoDetail.release")}</span>
-                    <span className="text-sol-base1">{releaseText}</span>
+                    <span className={`${labelCls} pt-1`}>{t("todoDetail.release")}</span>
+                    <span className={valueCls}>{releaseText}</span>
                   </>
                 )}
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.desc")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.desc")}</span>
                 <textarea
                   ref={descRef}
                   value={descValue}
                   onChange={(e) => handleDesc(e.target.value)}
                   rows={3}
                   placeholder={t("todoDetail.addDescription")}
-                  className={`${bodyInputClass} resize-none w-full overflow-y-auto`}
+                  className={`${modernStyle ? bodyInputClass : inputClass} resize-none w-full overflow-y-auto`}
                 />
 
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.priority")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.priority")}</span>
                 <select
                   value={priorityValue || "none"}
                   onChange={(e) => handlePriority(e.target.value)}
@@ -393,7 +401,7 @@ export default function TraceTodoDetail({
                   ))}
                 </select>
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.language")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.language")}</span>
                 <div className="flex items-center gap-1 min-w-0">
                   <select
                     value={languageValue}
@@ -405,12 +413,12 @@ export default function TraceTodoDetail({
                       <option key={v} value={v}>{v}</option>
                     ))}
                   </select>
-                  <span className="text-xs text-sol-base1 truncate">
+                  <span className={st("text-[0.6rem] text-sol-base01 truncate", "text-xs text-sol-base1 truncate")}>
                     {languageEffective ? `${languageEffective} (${languageLabel})` : `(${languageLabel})`}
                   </span>
                 </div>
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.due")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.due")}</span>
                 <div className="flex items-center gap-1">
                   <input
                     type="date"
@@ -420,8 +428,9 @@ export default function TraceTodoDetail({
                   />
                   {dueValue && (
                     <button
+                      type="button"
                       onClick={() => handleDue("")}
-                      className="px-1.5 py-0.5 rounded text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                      className={st("px-1.5 py-0.5 rounded text-[0.6rem] text-sol-base01 hover:text-sol-base0 cursor-pointer", "px-1.5 py-0.5 rounded text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue")}
                       title={t("todoDetail.clear")}
                       aria-label={t("todoDetail.clear")}
                     >
@@ -430,7 +439,7 @@ export default function TraceTodoDetail({
                   )}
                 </div>
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.tags")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.tags")}</span>
                 <TagsEditor
                   key={`${todoInfo.todo_id}-${tagsEditorKey}`}
                   value={tagsValue}
@@ -439,14 +448,14 @@ export default function TraceTodoDetail({
                   allowNew={false}
                 />
 
-                <span className="text-sol-base1 pt-1">{t("todoDetail.progress")}</span>
+                <span className={`${labelCls} pt-1`}>{t("todoDetail.progress")}</span>
                 <textarea
                   ref={progressRef}
                   value={progressValue}
                   onChange={(e) => handleProgress(e.target.value)}
                   rows={2}
                   placeholder={t("todoDetail.addProgress")}
-                  className={`${bodyInputClass} resize-none w-full overflow-y-auto`}
+                  className={`${modernStyle ? bodyInputClass : inputClass} resize-none w-full overflow-y-auto`}
                 />
 
               </>
@@ -454,49 +463,59 @@ export default function TraceTodoDetail({
               <>
                 {todoInfo.desc && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.desc")}</span>
-                    <div
-                      className="min-w-0 break-words text-sol-base1 prose prose-sm max-w-none text-sm [&_p]:text-sm [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:text-sm [&_code]:text-sm [&_pre]:text-sm [&_pre]:my-1 [&_pre]:overflow-x-auto [&_pre]:border [&_pre]:border-sol-base02 [&_a]:underline [&_a]:decoration-sol-blue [&_h1]:text-base [&_h2]:text-base [&_h3]:text-sm"
-                      style={detailProseStyle}
-                    >
-                      <ReactMarkdown remarkPlugins={[remarkGfm]}>{todoInfo.desc}</ReactMarkdown>
-                    </div>
+                    <span className={labelCls}>{t("todoDetail.desc")}</span>
+                    {modernStyle ? (
+                      <div
+                        className="min-w-0 break-words text-sol-base1 prose prose-sm max-w-none text-sm [&_p]:text-sm [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_li]:text-sm [&_code]:text-sm [&_pre]:text-sm [&_pre]:my-1 [&_pre]:overflow-x-auto [&_pre]:border [&_pre]:border-sol-base02 [&_a]:underline [&_a]:decoration-sol-blue [&_h1]:text-base [&_h2]:text-base [&_h3]:text-sm"
+                        style={detailProseStyle}
+                      >
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{todoInfo.desc}</ReactMarkdown>
+                      </div>
+                    ) : (
+                      <div className="min-w-0 break-words text-sol-base0 prose prose-sm prose-invert max-w-none [&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_pre]:my-1 [&_pre]:overflow-x-auto [&_h1]:text-sm [&_h2]:text-sm [&_h3]:text-xs">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>{todoInfo.desc}</ReactMarkdown>
+                      </div>
+                    )}
                   </>
                 )}
                 {todoInfo.priority && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.priority")}</span>
-                    <span className="inline-flex items-center gap-1 text-sol-base1">
-                      <span aria-hidden="true" className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${priorityDotClass(todoInfo.priority)}`} />
-                      {priorityLabel(todoInfo.priority, language)}
-                    </span>
+                    <span className={labelCls}>{t("todoDetail.priority")}</span>
+                    {modernStyle ? (
+                      <span className="inline-flex items-center gap-1 text-sol-base1">
+                        <span aria-hidden="true" className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${priorityDotClass(todoInfo.priority)}`} />
+                        {priorityLabel(todoInfo.priority, language)}
+                      </span>
+                    ) : (
+                      <span className={priorityColorClass(todoInfo.priority)}>{priorityLabel(todoInfo.priority, language)}</span>
+                    )}
                   </>
                 )}
                 {todoInfo.due_date && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.due")}</span>
-                    <span className="text-sol-base1">{todoInfo.due_date}</span>
+                    <span className={labelCls}>{t("todoDetail.due")}</span>
+                    <span className={valueCls}>{todoInfo.due_date}</span>
                   </>
                 )}
                 {todoInfo.tags && todoInfo.tags.length > 0 && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.tags")}</span>
+                    <span className={labelCls}>{t("todoDetail.tags")}</span>
                     <div className="flex flex-wrap gap-1">
                       {todoInfo.tags.map((tag) => (
-                        <span key={tag} className="bg-sol-base02/50 text-sol-base1 px-1.5 py-0.5 rounded text-xs break-all">{tag}</span>
+                        <span key={tag} className={st("bg-sol-base02 text-sol-base0 px-1.5 py-0.5 rounded text-[0.6rem]", "bg-sol-base02/50 text-sol-base1 px-1.5 py-0.5 rounded text-xs break-all")}>{tag}</span>
                       ))}
                     </div>
                   </>
                 )}
                 {todoInfo.progress && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.progress")}</span>
-                    <span className="text-sol-base1 text-sm whitespace-pre-wrap break-words min-w-0">{todoInfo.progress}</span>
+                    <span className={labelCls}>{t("todoDetail.progress")}</span>
+                    <span className={st("text-sol-base0 whitespace-pre-wrap", "text-sol-base1 text-sm whitespace-pre-wrap break-words min-w-0")}>{todoInfo.progress}</span>
                   </>
                 )}
                 {sharedNotes.length > 0 && (
                   <>
-                    <span className="text-sol-base1">{t("todoDetail.notes")}</span>
+                    <span className={labelCls}>{t("todoDetail.notes")}</span>
                     <div className="flex flex-col gap-1 min-w-0">
                       {sharedNotes.map((note) => {
                         const title = typeof note.front_matter?.title === "string" && note.front_matter.title.trim()
@@ -515,7 +534,7 @@ export default function TraceTodoDetail({
                               e.preventDefault();
                               onOpenNote(note);
                             }}
-                            className="text-sol-base1 underline underline-offset-2 decoration-sol-blue hover:decoration-sol-base1 break-all"
+                            className={st("text-sol-blue hover:text-sol-cyan underline underline-offset-2 break-all", "text-sol-base1 underline underline-offset-2 decoration-sol-blue hover:decoration-sol-base1 break-all")}
                           >
                             {title}
                           </a>
@@ -528,53 +547,55 @@ export default function TraceTodoDetail({
             )}
             {talkChat && (
               <>
-                <span className="text-sol-base1">{t("todoDetail.talkTo")}</span>
+                <span className={labelCls}>{t("todoDetail.talkTo")}</span>
                 {onSelectChat ? (
                   <button
                     type="button"
                     onClick={() => onSelectChat(talkChat, todoInfo.todo_id)}
-                    className="font-mono text-sol-base1 underline underline-offset-2 decoration-sol-blue hover:decoration-sol-base1 break-all cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                    className={st("font-mono text-sol-blue hover:text-sol-cyan underline underline-offset-2 break-all cursor-pointer", "font-mono text-sol-base1 underline underline-offset-2 decoration-sol-blue hover:decoration-sol-base1 break-all cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue")}
                     title={t("todoDetail.openChat", { chatId: talkChat })}
                   >
                     {talkChat}
                   </button>
                 ) : (
-                  <span className="font-mono text-sol-base1 break-all">{talkChat}</span>
+                  <span className={st("font-mono text-sol-base0 break-all", "font-mono text-sol-base1 break-all")}>{talkChat}</span>
                 )}
               </>
             )}
             {todoInfo.created_at && (
               <>
-                <span className="text-sol-base1">{t("todoDetail.created")}</span>
-                <span className="text-sol-base1 font-mono text-xs">{formatDateTime(todoInfo.created_at, language, { seconds: true })}</span>
+                <span className={labelCls}>{t("todoDetail.created")}</span>
+                <span className={st("text-sol-base0 font-mono text-[0.65rem]", "text-sol-base1 font-mono text-xs")}>{formatDateTime(todoInfo.created_at, language, { seconds: true })}</span>
               </>
             )}
             {todoInfo.updated_at && (
               <>
-                <span className="text-sol-base1">{t("todoDetail.updated")}</span>
-                <span className="text-sol-base1 font-mono text-xs">{formatDateTime(todoInfo.updated_at, language, { seconds: true })}</span>
+                <span className={labelCls}>{t("todoDetail.updated")}</span>
+                <span className={st("text-sol-base0 font-mono text-[0.65rem]", "text-sol-base1 font-mono text-xs")}>{formatDateTime(todoInfo.updated_at, language, { seconds: true })}</span>
               </>
             )}
             {todoInfo.completed_at && (
               <>
-                <span className="text-sol-base1">{t("todoDetail.completed")}</span>
-                <span className="text-sol-base1 font-mono text-xs">{formatDateTime(todoInfo.completed_at, language, { seconds: true })}</span>
+                <span className={labelCls}>{t("todoDetail.completed")}</span>
+                <span className={st("text-sol-green font-mono text-[0.65rem]", "text-sol-base1 font-mono text-xs")}>{formatDateTime(todoInfo.completed_at, language, { seconds: true })}</span>
               </>
             )}
           </div>
           {editable && dirty && (
             <div className="px-2 pb-2 flex justify-end gap-1.5">
               <button
+                type="button"
                 onClick={handleCancel}
                 disabled={saving}
-                className="px-3 py-0.5 rounded text-xs bg-sol-base02/50 text-sol-base1 hover:underline cursor-pointer disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                className={st("px-3 py-0.5 rounded text-[0.65rem] bg-sol-base02 text-sol-base0 hover:opacity-90 cursor-pointer disabled:opacity-50", "px-3 py-0.5 rounded text-xs bg-sol-base02/50 text-sol-base1 hover:underline cursor-pointer disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue")}
               >
                 {t("todoDetail.cancel")}
               </button>
               <button
+                type="button"
                 onClick={handleSave}
                 disabled={saving}
-                className="px-3 py-0.5 rounded text-xs bg-sol-base1 text-sol-base03 hover:underline cursor-pointer disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                className={st("px-3 py-0.5 rounded text-[0.65rem] bg-sol-blue text-sol-base03 hover:opacity-90 cursor-pointer disabled:opacity-50", "px-3 py-0.5 rounded text-xs bg-sol-base1 text-sol-base03 hover:underline cursor-pointer disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue")}
               >
                 {saving ? t("todoDetail.saving") : t("todoDetail.save")}
               </button>
@@ -586,21 +607,21 @@ export default function TraceTodoDetail({
                 type="button"
                 onClick={() => setHistoryOpen(!historyOpen)}
                 aria-expanded={historyOpen}
-                className="flex items-center gap-1.5 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer mb-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                className={st("flex items-center gap-1.5 text-[0.65rem] text-sol-base01 hover:text-sol-base0 cursor-pointer mb-1", "flex items-center gap-1.5 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer mb-1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue")}
               >
-                <span className="text-xs" aria-hidden="true">{historyOpen ? "▼" : "▶"}</span>
+                <span className={st("text-[0.55rem]", "text-xs")} aria-hidden="true">{historyOpen ? "▼" : "▶"}</span>
                 <span>{t("todoDetail.history", { count: todoInfo.history.length })}</span>
               </button>
               {historyOpen && (
                 <div className="ml-1 border-l border-sol-base02 pl-2 space-y-1.5">
                   {todoInfo.history.map((h, i) => (
                     <div key={i} className="flex items-start gap-1.5 relative">
-                      <div className="absolute -left-[calc(0.5rem+1px)] top-1 w-1.5 h-1.5 rounded-full bg-sol-base1 border border-sol-base02" />
-                      <span className="text-xs text-sol-base1 font-mono shrink-0">
+                      <div className={`absolute -left-[calc(0.5rem+1px)] top-1 w-1.5 h-1.5 rounded-full border border-sol-base02 ${st("bg-sol-base01", "bg-sol-base1")}`} />
+                      <span className={st("text-[0.6rem] text-sol-base01 font-mono shrink-0", "text-xs text-sol-base1 font-mono shrink-0")}>
                         {formatDateTime(h.timestamp, language, { style: "short" })}
                       </span>
-                      <span className="text-xs px-1 rounded shrink-0 bg-sol-base02/50 text-sol-base1">{actionLabel(h.action, language)}</span>
-                      {h.note && <span className="text-xs text-sol-base1 break-words min-w-0">{h.note}</span>}
+                      <span className={modernStyle ? "text-xs px-1 rounded shrink-0 bg-sol-base02/50 text-sol-base1" : `text-[0.55rem] px-1 rounded shrink-0 ${actionBadgeClass(h.action)}`}>{actionLabel(h.action, language)}</span>
+                      {h.note && <span className={st("text-[0.6rem] text-sol-base0 break-all", "text-xs text-sol-base1 break-words min-w-0")}>{h.note}</span>}
                     </div>
                   ))}
                 </div>

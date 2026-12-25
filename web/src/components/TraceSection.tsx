@@ -1,6 +1,6 @@
 import { useState } from "react";
 import WaterfallChart, { lastSegmentEnd, type TraceChat } from "./WaterfallChart";
-import { chatDisplayTitle, getTopicSolColor, roleLabel } from "./badges";
+import { CHAT_BADGE, chatDisplayTitle, getTopicSolColor, roleLabel, topicBadgeClass } from "./badges";
 import { formatDate, formatTime, useI18n } from "../i18n";
 
 const ROLE_BORDER: Record<string, string> = {
@@ -27,10 +27,13 @@ interface TraceSectionProps {
   todoId?: string;
   onSelectChat?: (chatId: string, todoId?: string) => void;
   showChatRows?: boolean;
+  /** Public share pages keep the current (post-4996) styling. */
+  modernStyle?: boolean;
 }
 
-export default function TraceSection({ chats, todoId, onSelectChat, showChatRows = true }: TraceSectionProps) {
+export default function TraceSection({ chats, todoId, onSelectChat, showChatRows = true, modernStyle = false }: TraceSectionProps) {
   const { t, language } = useI18n();
+  const st = (legacy: string, current: string) => (modernStyle ? current : legacy);
   const [traceOpen, setTraceOpen] = useState(true);
   const waterfallChats = chats.filter((chat) => !chat.linked);
   const orderedChats = chats.map((chat) => ({ chat, end: lastSegmentEnd(chat.segments) }))
@@ -48,19 +51,19 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
         type="button"
         onClick={() => setTraceOpen((v) => !v)}
         aria-expanded={traceOpen}
-        className="w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue"
+        className={st("w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base01 hover:text-sol-base0 cursor-pointer", "w-full flex items-center gap-2 px-2 py-1 text-xs text-sol-base1 hover:text-sol-base2 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-sol-blue")}
       >
-        <span className="text-xs" aria-hidden="true">{traceOpen ? "▼" : "▶"}</span>
+        <span className={st("text-[0.6rem]", "text-xs")} aria-hidden="true">{traceOpen ? "▼" : "▶"}</span>
         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
           <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z" />
         </svg>
-        <span className="font-medium text-sol-base1">{t("trace.chatCount", { count: chats.length })}</span>
+        <span className={st("font-medium text-sol-base0", "font-medium text-sol-base1")}>{t("trace.chatCount", { count: chats.length })}</span>
       </button>
       {traceOpen && (
         <div className="px-2 pb-2">
           {chats.length > 0 ? (
             <>
-              <WaterfallChart chats={waterfallChats} onClickChat={selectChat} />
+              <WaterfallChart chats={waterfallChats} onClickChat={selectChat} modernStyle={modernStyle} />
               {showChatRows && (
                 <div className="mt-2 pt-2 border-t border-sol-base02/60 space-y-0.5" data-testid="trace-context-links">
                   {orderedChats.map(({ chat, end }) => {
@@ -70,14 +73,14 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
                       <div
                         key={chat.chat_id}
                         onClick={() => selectChat(chat.chat_id)}
-                        className="px-2 py-1.5 rounded hover:bg-sol-base02/70 transition-colors cursor-pointer"
+                        className={st("px-2 py-1.5 rounded hover:bg-sol-base02 transition-colors cursor-pointer", "px-2 py-1.5 rounded hover:bg-sol-base02/70 transition-colors cursor-pointer")}
                         title={[title, todoId ? `#${todoId}` : ""].filter(Boolean).join(" · ")}
                       >
                         <div className="flex flex-wrap items-center gap-1 mb-0.5">
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(chat.chat_id); }}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-blue bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                            className={modernStyle ? "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-blue bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue" : `gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
                             title={`${t("chat.copyChatId")}: ${chat.chat_id}`}
                             aria-label={`${t("chat.copyChatId")}: ${chat.chat_id}`}
                           >
@@ -85,28 +88,46 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
                             {chat.chat_id.slice(0, 8)}
                           </button>
                           {chat.role && (
-                            <span className={`inline-flex items-center px-1 py-0.5 rounded border bg-sol-base02/50 text-sol-base1 text-xs truncate ${roleBorderClass(chat.role)}`}>
-                              {roleLabel(chat.role, language)}
-                            </span>
+                            modernStyle ? (
+                              <span className={`inline-flex items-center px-1 py-0.5 rounded border bg-sol-base02/50 text-sol-base1 text-xs truncate ${roleBorderClass(chat.role)}`}>
+                                {roleLabel(chat.role, language)}
+                              </span>
+                            ) : (
+                              <span className={`text-[0.55rem] truncate ${topicBadgeClass(chat.role)}`}>{roleLabel(chat.role, language)}</span>
+                            )
                           )}
-                          {chat.skill && chat.skill !== chat.role && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1">{chat.skill}</span>}
-                          {chat.origin === "codex_desktop" && <span className="inline-flex items-center px-1 py-0.5 rounded border border-sol-cyan bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs">{t("trace.codexDesktop")}</span>}
-                          {chat.read_only && <span className="inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1">{t("trace.readOnly")}</span>}
+                          {chat.skill && chat.skill !== chat.role && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01", "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{chat.skill}</span>}
+                          {chat.origin === "codex_desktop" && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-cyan/20 text-sol-cyan", "inline-flex items-center px-1 py-0.5 rounded border border-sol-cyan bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs")}>{t("trace.codexDesktop")}</span>}
+                          {chat.read_only && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01", "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{t("trace.readOnly")}</span>}
                           {onSelectChat && (
-                            <button
-                              type="button"
-                              onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
-                              className="ml-auto shrink-0 text-xs font-medium px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
-                              title={chatTitleFor(chat.chat_id)}
-                              aria-label={chatTitleFor(chat.chat_id)}
-                            >
-                              {t("trace.openChat")}
-                            </button>
+                            modernStyle ? (
+                              <button
+                                type="button"
+                                onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
+                                className="ml-auto shrink-0 text-xs font-medium px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                                title={chatTitleFor(chat.chat_id)}
+                                aria-label={chatTitleFor(chat.chat_id)}
+                              >
+                                {t("trace.openChat")}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ml-auto shrink-0 text-[0.6rem] font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02 text-sol-base01 hover:text-sol-base0"
+                                data-testid={`trace-context-${chat.chat_id}`}
+                                data-chat-id={chat.chat_id}
+                                title={chatTitleFor(chat.chat_id)}
+                                aria-label={chatTitleFor(chat.chat_id)}
+                                onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
+                              >
+                                {t("trace.context")}
+                              </button>
+                            )
                           )}
                         </div>
                         <div className="flex items-center gap-1.5">
-                          <span className="flex-1 min-w-0 truncate text-sm text-sol-base1" title={title}>{title}</span>
-                          {timestamp && <span className="text-xs text-sol-base1 shrink-0 text-right">{timestamp.date}<br/>{timestamp.time}</span>}
+                          <span className={st("flex-1 min-w-0 truncate text-[0.65rem] text-sol-base0", "flex-1 min-w-0 truncate text-sm text-sol-base1")} title={title}>{title}</span>
+                          {timestamp && <span className={st("text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right", "text-xs text-sol-base1 shrink-0 text-right")}>{timestamp.date}<br/>{timestamp.time}</span>}
                         </div>
                       </div>
                     );
@@ -115,7 +136,7 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
               )}
             </>
           ) : (
-            <p className="text-sol-base1 italic text-xs mt-1">{t("trace.noChats")}</p>
+            <p className={st("text-sol-base01 italic text-xs mt-1", "text-sol-base1 italic text-xs mt-1")}>{t("trace.noChats")}</p>
           )}
         </div>
       )}
