@@ -194,21 +194,37 @@ def list_tags(user_id: int, entity_type: str, entity_id: str) -> List[str]:
         return [r.tag for r in rows]
 
 
+def family_tag_clause(session, user_id: int, tag: str):
+    """SQL predicate over EntityTagEntity matching `tag` and all descendants.
+
+    Exact reads expand the single-parent vocabulary hierarchy by default (todo
+    5048); encrypted tenants match the blind index of every family spelling.
+    """
+    from storage.crypto.query import match_any_bidx
+
+    tags = vocabulary_repo.expand_tag_family(session, user_id, tag)
+    return match_any_bidx(
+        session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tags,
+    )
+
+
 def find_by_tag(user_id: int, tag: str, prefix: bool = False) -> List[Tuple[str, str]]:
-    """Return (entity_type, entity_id) pairs matching `tag` (exact, or prefix e.g. 'work/')."""
+    """Return (entity_type, entity_id) pairs matching `tag` (exact, or prefix e.g. 'work/').
+
+    Exact lookup expands the tag family (todo 5048) and de-dupes; the legacy
+    prefix mode keeps the old LIKE/pattern behavior and is exact-only under
+    encryption.
+    """
     with get_db() as session:
-        from storage.crypto.query import prefix_or_exact
         query = session.query(EntityTagEntity.entity_type, EntityTagEntity.entity_id)
-        # Prefix matches de-dupe because one entity can carry more than one tag.
-        # Encrypted tenants have no server-side prefix index, so prefix is exact-only.
-        query = query.filter(
-            EntityTagEntity.user_id == user_id,
-            prefix_or_exact(
-                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag, prefix,
-            ),
-        )
         if prefix:
-            query = query.distinct()
+            from storage.crypto.query import prefix_or_exact
+            clause = prefix_or_exact(
+                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag, prefix,
+            )
+        else:
+            clause = family_tag_clause(session, user_id, tag)
+        query = query.filter(EntityTagEntity.user_id == user_id, clause).distinct()
         return [(r.entity_type, r.entity_id) for r in query.all()]
 
 
@@ -231,17 +247,19 @@ def find_by_tag_with_carriers(
         & (ModuleVersionEntity.version_id == ModuleEntity.active_version_id),
     ).where(ModuleEntity.user_id == user_id, ModuleEntity.enabled.is_(True))
     with get_db() as session:
-        from storage.crypto.query import prefix_or_exact
+        if prefix:
+            from storage.crypto.query import prefix_or_exact
+            clause = prefix_or_exact(
+                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag, prefix,
+            )
+        else:
+            clause = family_tag_clause(session, user_id, tag)
         pairs = select(
             kind, EntityTagEntity.entity_type.label("a"), EntityTagEntity.entity_id.label("b")
         ).where(
             EntityTagEntity.user_id == user_id,
-            prefix_or_exact(
-                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag, prefix,
-            ),
-        )
-        if prefix:
-            pairs = pairs.distinct()
+            clause,
+        ).distinct()
         rows = session.execute(union_all(pairs, claims)).all()
     found: List[Tuple[str, str]] = []
     claimed: List[Tuple[str, str]] = []
@@ -308,13 +326,15 @@ def memberships_for(user_id: int, entity_type: str, entity_ids: List[str]) -> di
 def ids_for_exact_tag(
     user_id: int, entity_type: str, tag: str, *, cursor: Optional[str], limit: int
 ) -> List[str]:
-    """Distinct ids holding this exact tag, ordered by id, strictly after `cursor`."""
+    """Distinct ids holding `tag` or a descendant, ordered by id after `cursor`."""
     tag = normalize_tag(tag)
     if not tag:
         return []
     with get_db() as session:
-        query = session.query(EntityTagEntity.entity_id).filter_by(
-            user_id=user_id, entity_type=entity_type, tag=tag
+        query = session.query(EntityTagEntity.entity_id).filter(
+            EntityTagEntity.user_id == user_id,
+            EntityTagEntity.entity_type == entity_type,
+            family_tag_clause(session, user_id, tag),
         )
         if cursor is not None:
             query = query.filter(EntityTagEntity.entity_id > cursor)

@@ -225,11 +225,10 @@ def list_todos(
                     | TodoEntity.desc.ilike(pattern) | (TodoEntity.global_id == query)
                 )
         if tag:
-            from storage.crypto.query import match_bidx
             tagged_ids = session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "todo",
-                match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                tag_repo.family_tag_clause(session, user_id, tag),
             )
             q = q.filter(TodoEntity.todo_id.in_(tagged_ids))
         if on is not None or from_ is not None or to is not None:

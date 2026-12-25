@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, UniqueConstraint, SmallInteger
+from sqlalchemy import Column, Index, Integer, String, ForeignKey, UniqueConstraint, SmallInteger
 from .base import Base, BaseEntity
 
 
@@ -20,7 +20,13 @@ class TagVocabularyEntity(Base, BaseEntity):
     tag = Column(String, nullable=False)
     tag_bidx = Column(String, nullable=True)
     enc_version = Column(SmallInteger, nullable=False, server_default="0", default=0)
+    # Single-parent hierarchy (todo 5048): internal parent vocabulary row id
+    # for the same owner, NULL for a root tag. Identity stays stable across
+    # rename because the link is by row id, not by tag text (and encrypted
+    # tenants keep the link outside the blind index).
+    parent_id = Column(Integer, ForeignKey('tag_vocabulary.id'), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "tag"),
+        Index("ix_tag_vocabulary_user_parent", "user_id", "parent_id"),
     )

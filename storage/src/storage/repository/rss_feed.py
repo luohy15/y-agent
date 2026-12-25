@@ -64,11 +64,11 @@ def list_feeds(
         if not include_deleted:
             query = query.filter(RssFeedEntity.deleted_at.is_(None))
         if tag is not None:
+            from storage.repository.entity_tag import family_tag_clause
             tagged_feed_ids = session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "rss_feed",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                family_tag_clause(session, user_id, tag),
             )
             query = query.filter(RssFeedEntity.rss_feed_id.in_(tagged_feed_ids))
         query = apply_time_filter(query, RssFeedEntity.last_fetched_at, on=on, from_=from_, to=to)

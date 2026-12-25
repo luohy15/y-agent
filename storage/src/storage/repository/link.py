@@ -315,11 +315,11 @@ def _apply_activity_filters(
     if activity_ids is not None:
         q = q.filter(LinkActivityEntity.activity_id.in_(activity_ids))
     if tag is not None:
+        from storage.repository.entity_tag import family_tag_clause
         tagged_activity_ids = session.query(EntityTagEntity.entity_id).filter(
             EntityTagEntity.user_id == user_id,
             EntityTagEntity.entity_type == "link",
-            match_bidx(
-                session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+            family_tag_clause(session, user_id, tag),
         )
         q = q.filter(LinkActivityEntity.activity_id.in_(tagged_activity_ids))
     if source_feed_id is not None:

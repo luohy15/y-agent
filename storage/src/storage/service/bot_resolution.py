@@ -214,7 +214,7 @@ def _tag_known(user_id: int, tag: str) -> bool:
     from storage.service import tag as tag_service
 
     canonical = normalize_tags([tag])[0]
-    names = {name for name, _count in tag_service.list_vocabulary(user_id)}
+    names = {row["tag"] for row in tag_service.list_vocabulary(user_id)}
     return canonical in names
 
 

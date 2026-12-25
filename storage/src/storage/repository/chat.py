@@ -178,11 +178,9 @@ def _chat_tag_clause(session, user_id: int, tag: str):
     literal `IN` lists and the planner can use the chat indexes (todo 4980)
     instead of scanning `idx_chat_user_updated` with hashed SubPlans.
     """
-    from storage.crypto.query import match_bidx
     from storage.entity.entity_tag import EntityTagEntity
-    tag_clause = match_bidx(
-        session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag,
-    )
+    from storage.repository.entity_tag import family_tag_clause
+    tag_clause = family_tag_clause(session, user_id, tag)
     tagged_trace_ids = [
         row.entity_id for row in session.query(EntityTagEntity.entity_id).filter(
             EntityTagEntity.user_id == user_id,

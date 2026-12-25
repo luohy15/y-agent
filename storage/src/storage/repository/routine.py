@@ -6,7 +6,6 @@ from storage.dto.routine import Routine
 from storage.role import legacy_topic_to_role
 from storage.database.base import get_db
 from storage.util import apply_time_filter
-from storage.crypto.query import match_bidx
 
 
 def _entity_to_dto(entity: RoutineEntity) -> Routine:
@@ -58,12 +57,12 @@ def list_routines(
             query = query.filter_by(enabled=enabled)
         if tag:
             from storage.entity.entity_tag import EntityTagEntity
+            from storage.repository.entity_tag import family_tag_clause
             query = query.filter(RoutineEntity.routine_id.in_(
                 session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "routine",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                family_tag_clause(session, user_id, tag),
             )
             ))
         query = apply_time_filter(query, RoutineEntity.last_run_at, on=on, from_=from_, to=to)

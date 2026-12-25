@@ -152,11 +152,11 @@ def list_emails(
                     | (EmailEntity.content.like(pattern))
                 )
         if tag is not None:
+            from storage.repository.entity_tag import family_tag_clause
             tagged_thread_ids = session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "email",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                family_tag_clause(session, user_id, tag),
             )
             q = q.filter(func.coalesce(EmailEntity.thread_id, EmailEntity.email_id).in_(tagged_thread_ids))
         q = apply_time_filter(q, EmailEntity.date, on=on, from_=from_, to=to, field_type="unix_ms")
@@ -199,11 +199,11 @@ def list_threads(
         thread_key = func.coalesce(EmailEntity.thread_id, EmailEntity.email_id)
         base = session.query(EmailEntity).filter(EmailEntity.user_id == user_id)
         if tag is not None:
+            from storage.repository.entity_tag import family_tag_clause
             tagged_thread_ids = session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "email",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                family_tag_clause(session, user_id, tag),
             )
             base = base.filter(thread_key.in_(tagged_thread_ids))
         if account:

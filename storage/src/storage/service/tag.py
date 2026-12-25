@@ -404,6 +404,15 @@ def get_by_tag(user_id: int, tag: str, prefix: bool = False) -> Dict[str, List[D
     from storage.service.module_carrier import carrier_map
 
     pairs, claim_rows = tag_repo.find_by_tag_with_carriers(user_id, tag, prefix=prefix)
+    # Exact lookups expand the tag family (todo 5048), so one carrier can carry
+    # both a parent and a child tag; keep each carrier once in projection order.
+    seen_pairs = set()
+    unique_pairs = []
+    for pair in pairs:
+        if pair not in seen_pairs:
+            seen_pairs.add(pair)
+            unique_pairs.append(pair)
+    pairs = unique_pairs
     carriers = carrier_map(claim_rows)
     ids_by_type: Dict[str, List[str]] = defaultdict(list)
     for entity_type, entity_id in pairs:
@@ -426,34 +435,40 @@ def get_by_tag(user_id: int, tag: str, prefix: bool = False) -> Dict[str, List[D
     return dict(grouped)
 
 
-def list_vocabulary(user_id: int) -> List[Tuple[str, int]]:
-    """Durable vocabulary tags for the user with usage counts (0 for an unused tag).
+def list_vocabulary(user_id: int) -> List[Dict[str, object]]:
+    """Durable vocabulary rows with direct usage counts (0 for an unused tag).
 
-    Left-joins tag_vocabulary with entity_tag rather than reading
-    entity_tag.distinct_tags() directly, so a tag created via
-    create_vocabulary() with no carrier yet still appears, with count 0.
+    Each row is {"tag", "count", "parent"} where count is the tag's own direct
+    entity_tag uses (no family roll-up; todo 5048 decision 4) and parent is the
+    single parent tag spelling or None. Reads tag_vocabulary rather than
+    entity_tag.distinct_tags() so a tag created via create_vocabulary() with no
+    carrier yet still appears, with count 0.
     """
     with get_db() as session:
         from storage.crypto.query import active
+        vocabulary = session.query(TagVocabularyEntity).filter_by(user_id=user_id).all()
         if active(session, user_id):
-            vocabulary = session.query(TagVocabularyEntity).filter_by(user_id=user_id).all()
             usage: dict[str, int] = {}
             for row in session.query(EntityTagEntity).filter_by(user_id=user_id).all():
                 usage[row.tag] = usage.get(row.tag, 0) + 1
-            return sorted((row.tag, usage.get(row.tag, 0)) for row in vocabulary)
-        rows = (
-            session.query(TagVocabularyEntity.tag, func.count(EntityTagEntity.id))
-            .outerjoin(
-                EntityTagEntity,
-                (EntityTagEntity.user_id == TagVocabularyEntity.user_id)
-                & (EntityTagEntity.tag == TagVocabularyEntity.tag),
-            )
-            .filter(TagVocabularyEntity.user_id == user_id)
-            .group_by(TagVocabularyEntity.tag)
-            .order_by(TagVocabularyEntity.tag)
-            .all()
-        )
-        return [(row[0], row[1]) for row in rows]
+        else:
+            usage = {
+                row[0]: row[1]
+                for row in session.query(EntityTagEntity.tag, func.count(EntityTagEntity.id))
+                .filter_by(user_id=user_id)
+                .group_by(EntityTagEntity.tag)
+                .all()
+            }
+        tags_by_id = {row.id: row.tag for row in vocabulary}
+        rows = [
+            {
+                "tag": row.tag,
+                "count": usage.get(row.tag, 0),
+                "parent": tags_by_id.get(row.parent_id),
+            }
+            for row in vocabulary
+        ]
+        return sorted(rows, key=lambda row: row["tag"])
 
 
 class TagVocabularyError(ValueError):
@@ -494,16 +509,34 @@ def create_vocabulary(user_id: int, tag: str, *, allow_unusual: bool = False) ->
 
 
 def delete_vocabulary(user_id: int, tag: str) -> Dict[str, object]:
-    """Retire an exact spelling only when no memberships or Manager bindings remain.
+    """Retire an exact spelling only when no memberships, children or Manager bindings remain.
 
     Raises TagVocabularyError for blank input, LookupError for an absent tag,
-    and vocabulary_repo.TagVocabularyConflict for nonempty vocabulary or a tag
-    still bound to chat Manager sessions (including historical rows).
+    and vocabulary_repo.TagVocabularyConflict for nonempty vocabulary, a tag
+    that still has child tags, or a tag still bound to chat Manager sessions
+    (including historical rows).
     """
     if not isinstance(tag, str) or not tag.strip():
         raise TagVocabularyError("tag must not be blank")
     vocabulary_repo.delete_empty(user_id, tag)
     return {"tag": tag, "deleted": True}
+
+
+def set_vocabulary_parent(
+    user_id: int, tag: str, parent: Optional[str] = None
+) -> Dict[str, object]:
+    """Set or clear (parent=None) one tag's single parent (todo 5048).
+
+    Raises TagVocabularyError for blank input, LookupError when the tag or its
+    proposed parent is not in this owner's vocabulary, and
+    vocabulary_repo.TagVocabularyConflict for a self-parent or a cycle.
+    """
+    if not isinstance(tag, str) or not tag.strip():
+        raise TagVocabularyError("tag must not be blank")
+    if parent is not None:
+        if not isinstance(parent, str) or not parent.strip():
+            raise TagVocabularyError("parent must be a non-empty string or null")
+    return vocabulary_repo.set_parent(user_id, tag, parent)
 
 
 # Authoring-surface carriers that predate entity_tag and need a one-shot backfill.
@@ -756,6 +789,7 @@ def compute_plan_hash(plan: Dict) -> str:
             plan.get("manager_chats", []), key=lambda c: c["chat_id"],
         ),
         "manager_chat_conflict": plan.get("manager_chat_conflict", False),
+        "hierarchy": plan.get("hierarchy"),
         "carriers": sorted(
             [
                 {
@@ -796,9 +830,103 @@ def _active_chat_identity_clause(identity: str):
     return ChatEntity.manager_identity == identity
 
 
+def _hierarchy_plan(rows, source: str, target: str):
+    """Plan vocabulary parent links for a rename/merge; returns (info, blocker).
+
+    Children of `source` move under `target`; a new or parentless `target`
+    adopts `source`'s parent. A conflicting existing target parent and any
+    resulting cycle are blockers resolved by the caller.
+    """
+    by_id = {row.id: row for row in rows}
+    source_row = next((row for row in rows if row.tag == source), None)
+    target_row = next((row for row in rows if row.tag == target), None)
+
+    def parent_tag(row):
+        if row is None or row.parent_id is None:
+            return None
+        parent = by_id.get(row.parent_id)
+        return parent.tag if parent is not None else None
+
+    hierarchy = {
+        "source_parent": parent_tag(source_row),
+        "target_parent": parent_tag(target_row),
+        "children": sorted(
+            row.tag for row in rows
+            if source_row is not None and row.parent_id == source_row.id
+        ),
+    }
+    if source_row is None:
+        return hierarchy, None
+    source_parent_id = source_row.parent_id
+    if (
+        target_row is not None
+        and source_parent_id is not None
+        and source_parent_id != target_row.id
+        and target_row.parent_id is not None
+        and target_row.parent_id != source_parent_id
+        and target_row.parent_id != source_row.id
+    ):
+        return hierarchy, {
+            "kind": "hierarchy_parent_conflict",
+            "source": source,
+            "target": target,
+            "source_parent": hierarchy["source_parent"],
+            "target_parent": hierarchy["target_parent"],
+        }
+    target_node = target_row.id if target_row is not None else "__new_target__"
+    parent_map = {row.id: row.parent_id for row in rows}
+    parent_map.pop(source_row.id)
+    if target_row is None:
+        parent_map[target_node] = source_parent_id
+    elif target_row.parent_id == source_row.id:
+        parent_map[target_row.id] = source_parent_id
+    elif target_row.parent_id is None and source_parent_id != target_row.id:
+        parent_map[target_row.id] = source_parent_id
+    for row in rows:
+        if row.parent_id == source_row.id and (target_row is None or row.id != target_row.id):
+            parent_map[row.id] = target_node
+    for node in parent_map:
+        seen = set()
+        cursor = node
+        while cursor is not None:
+            if cursor in seen:
+                return hierarchy, {
+                    "kind": "hierarchy_cycle",
+                    "source": source,
+                    "target": target,
+                }
+            seen.add(cursor)
+            cursor = parent_map.get(cursor)
+    return hierarchy, None
+
+
+def _verify_hierarchy(session, user_id: int) -> None:
+    """Fail closed if a rename/merge left a dangling parent or a cycle."""
+    rows = vocabulary_repo.all_rows(session, user_id)
+    by_id = {row.id: row for row in rows}
+    for row in rows:
+        if row.parent_id is not None and row.parent_id not in by_id:
+            raise TagRenameConflict(
+                f"tag {row.tag!r} has a dangling parent reference after rename"
+            )
+    for row in rows:
+        seen = {row.id}
+        cursor = row.parent_id
+        while cursor is not None:
+            if cursor in seen:
+                raise TagRenameConflict(
+                    f"tag hierarchy cycle remains after rename at {row.tag!r}"
+                )
+            seen.add(cursor)
+            parent = by_id.get(cursor)
+            cursor = parent.parent_id if parent is not None else None
+
+
 def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
     targets = _validate_rename_args(source, target)
-    if not session.query(TagVocabularyEntity.id).filter_by(user_id=user_id, tag=target).first():
+    vocabulary_rows = vocabulary_repo.all_rows(session, user_id)
+    vocabulary_by_tag = {row.tag: row for row in vocabulary_rows}
+    if target not in vocabulary_by_tag:
         try:
             _validate_tag_syntax(target)
         except TagVocabularyError as exc:
@@ -815,11 +943,10 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
     carrier_keys = sorted({(etype, eid) for etype, eid in source_pairs})
 
     vocabulary_tags = {
-        row.tag for row in session.query(TagVocabularyEntity.tag).filter(
-            TagVocabularyEntity.user_id == user_id,
-            TagVocabularyEntity.tag.in_([source, target]),
-        ).all()
+        row.tag for row in (vocabulary_by_tag.get(source), vocabulary_by_tag.get(target))
+        if row is not None
     }
+    hierarchy, hierarchy_blocker = _hierarchy_plan(vocabulary_rows, source, target)
     manager_chat_rows = (
         session.query(ChatEntity.chat_id, ChatEntity.role, ChatEntity.topic)
         .filter_by(user_id=user_id, manager_identity=source)
@@ -883,6 +1010,8 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
 
     carriers = []
     blockers = []
+    if hierarchy_blocker is not None:
+        blockers.append(hierarchy_blocker)
     for entity_type, entity_id in carrier_keys:
         if entity_type in AUTHORING_TYPES:
             row = _load_authoring_row(session, user_id, entity_type, entity_id)
@@ -1007,6 +1136,7 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
         "target_exists": target_exists,
         "manager_chats": manager_chats,
         "manager_chat_conflict": manager_chat_conflict,
+        "hierarchy": hierarchy,
         "carriers": carriers,
         "files": files,
         "blockers": blockers,
@@ -1041,6 +1171,7 @@ def _public_plan(plan: Dict) -> Dict:
         "target_exists": plan["target_exists"],
         "manager_chats": plan["manager_chats"],
         "manager_chat_conflict": plan["manager_chat_conflict"],
+        "hierarchy": plan.get("hierarchy", {}),
         "carriers": plan["carriers"],
         "files": plan["files"],
         "blockers": plan["blockers"],
@@ -1291,6 +1422,12 @@ def apply_rename(
             # authoring/entity_tag changes below and roll them back together
             # with a spurious vocabulary race.
             vocabulary_repo.ensure(session, user_id, target)
+            session.flush()
+            source_vocab_row = vocabulary_repo.find_row(session, user_id, source)
+            target_vocab_row = vocabulary_repo.find_row(session, user_id, target)
+            source_parent_id = (
+                source_vocab_row.parent_id if source_vocab_row is not None else None
+            )
 
             # Lock every affected authoring + projection row before mutating so a
             # concurrent writer cannot slip a change past the exact-value check.
@@ -1364,13 +1501,35 @@ def apply_rename(
                         row.topic = "manager-archived"
             session.flush()
 
+            # Migrate the vocabulary hierarchy with the identity: source's
+            # children move under target, and a new or parentless target adopts
+            # source's parent (todo 5048). The plan blocker/plan_hash gate
+            # rejects parent conflicts and cycles before this point.
+            if source_vocab_row is not None and target_vocab_row is not None:
+                if target_vocab_row.parent_id == source_vocab_row.id:
+                    target_vocab_row.parent_id = source_parent_id
+                elif (
+                    target_vocab_row.parent_id is None
+                    and source_parent_id != target_vocab_row.id
+                ):
+                    target_vocab_row.parent_id = source_parent_id
+                for child in session.query(TagVocabularyEntity).filter_by(
+                    user_id=user_id, parent_id=source_vocab_row.id,
+                ).all():
+                    if child.id != target_vocab_row.id:
+                        child.parent_id = target_vocab_row.id
+                session.flush()
+
             _verify_after_apply(session, user_id, plan)
 
             # The source spelling is retired: entity_tag holds none of it after
             # a verified rename/merge, so its vocabulary identity should not
             # linger as a duplicate zero-use row of the tag it was just folded
             # into or renamed to.
-            session.query(TagVocabularyEntity).filter_by(user_id=user_id, tag=source).delete()
+            if source_vocab_row is not None:
+                session.delete(source_vocab_row)
+                session.flush()
+            _verify_hierarchy(session, user_id)
         except TagRenameConflict:
             raise
         except (NoResultFound, IntegrityError) as exc:

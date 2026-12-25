@@ -5,7 +5,6 @@ from storage.entity.reminder import ReminderEntity
 from storage.dto.reminder import Reminder
 from storage.database.base import get_db
 from storage.util import apply_time_filter
-from storage.crypto.query import match_bidx
 
 
 def _entity_to_dto(entity: ReminderEntity) -> Reminder:
@@ -46,12 +45,12 @@ def list_reminders(
             query = query.filter_by(status=status)
         if tag:
             from storage.entity.entity_tag import EntityTagEntity
+            from storage.repository.entity_tag import family_tag_clause
             query = query.filter(ReminderEntity.reminder_id.in_(
                 session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "reminder",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                family_tag_clause(session, user_id, tag),
             )
             ))
         query = apply_time_filter(query, ReminderEntity.remind_at, on=on, from_=from_, to=to)

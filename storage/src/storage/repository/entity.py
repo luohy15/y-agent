@@ -7,7 +7,6 @@ from storage.dto.entity import Entity
 from storage.database.base import get_db
 from storage.repository import entity_tag as tag_repo
 from storage.util import apply_time_filter
-from storage.crypto.query import match_bidx
 
 
 def _entity_to_dto(row: EntityEntity) -> Entity:
@@ -47,8 +46,7 @@ def list_entities(
             tagged_ids = session.query(EntityTagEntity.entity_id).filter(
                 EntityTagEntity.user_id == user_id,
                 EntityTagEntity.entity_type == "entity",
-                match_bidx(
-                    session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
+                tag_repo.family_tag_clause(session, user_id, tag),
             )
             q = q.filter(EntityEntity.entity_id.in_(tagged_ids))
         q = apply_time_filter(q, EntityEntity.updated_at, on=on, from_=from_, to=to)

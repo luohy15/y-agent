@@ -371,6 +371,17 @@ export `Y_MANAGER_TAG=<tag>` and `Y_MANAGER_IDENTITY=<tag>`, with a runtime
 `module-manager` -> `tag-manager` skill alias until the skill row backfill
 runs. Deploy this host v63 before publishing the chat/tag modules that
 declare `min_backend_version: 63`.
+Todo 5048 bumps 63 to 64: tag vocabulary gains a single-parent hierarchy
+(`tag_vocabulary.parent_id`, migration/5048_tag_vocabulary_parent.sql).
+`tag_list_vocabulary` rows add `parent` (the parent tag spelling or null).
+New owner-bound `tag_set_vocabulary_parent(user_id, tag, parent=None)` sets or
+clears one tag's parent (`parent=None` clears), rejecting unknown tags,
+self-parenting and cycles; cross-owner parents are rejected. Exact tag reads
+already expand to all descendants by default: `tag_get`,
+`tag_ids_for_exact_tag`, host carrier `--tag` filters and chat/email tag
+filters include child tags and de-duplicate a carrier tagged with both parent
+and child; legacy `--prefix` stays unchanged. Deploy this host v64 before
+publishing the tag module that declares `min_backend_version: 64`.
 """
 
 from __future__ import annotations
@@ -390,7 +401,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 63
+BACKEND_CONTRACT_VERSION = 64
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -1270,18 +1281,17 @@ def _require_tag_owner(user_id: int) -> None:
 
 
 def tag_list_vocabulary(user_id: int) -> list[dict[str, Any]]:
-    """Owner-scoped vocabulary rows with usage counts as plain dictionaries.
+    """Owner-scoped vocabulary rows with direct usage counts.
 
     A durably created but never-attached tag (todo 3290) appears here with
-    count 0, so this is no longer just distinct entity_tag values.
+    count 0, so this is no longer just distinct entity_tag values. Each row is
+    {"tag", "count", "parent"}; count stays the direct usage count and parent
+    is the single parent tag spelling or None (todo 5048).
     """
     _require_tag_owner(user_id)
     from storage.service import tag as tag_service
 
-    return [
-        {"tag": tag, "count": count}
-        for tag, count in tag_service.list_vocabulary(user_id)
-    ]
+    return tag_service.list_vocabulary(user_id)
 
 
 def tag_get(
@@ -1290,7 +1300,11 @@ def tag_get(
     *,
     prefix: bool = False,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Hydrated owner-scoped tag lookup grouped by entity_type."""
+    """Hydrated owner-scoped tag lookup grouped by entity_type.
+
+    Exact lookup expands the tag family to descendants and de-duplicates
+    (todo 5048); prefix=True keeps the legacy prefix behavior.
+    """
     _require_tag_owner(user_id)
     from storage.service import tag as tag_service
 
@@ -1528,12 +1542,32 @@ def tag_delete_vocabulary(user_id: int, tag: str) -> dict[str, Any]:
 
     Returns {"tag": tag, "deleted": True}. Map TagVocabularyConflict to 409,
     other ValueError to 400, LookupError to 404, and PermissionError to 403.
-    No membership or authored content is removed.
+    No membership or authored content is removed. A tag that still has child
+    tags (todo 5048) raises TagVocabularyConflict (409).
     """
     _require_tag_owner(user_id)
     from storage.service import tag as tag_service
 
     return tag_service.delete_vocabulary(user_id, tag)
+
+
+def tag_set_vocabulary_parent(
+    user_id: int,
+    tag: str,
+    parent: Optional[str] = None,
+) -> dict[str, Any]:
+    """Set or clear (parent=None) one owner vocabulary tag's single parent.
+
+    Backend contract v64 (todo 5048). Returns {"tag": canonical, "parent":
+    parent_tag_or_None}; the parent must belong to the same owner. Raises
+    ValueError on blank input, LookupError when either tag is not in the
+    owner's vocabulary, and TagVocabularyConflict for a self-parent or cycle
+    (map by class name without importing storage.*).
+    """
+    _require_tag_owner(user_id)
+    from storage.service import tag as tag_service
+
+    return tag_service.set_vocabulary_parent(user_id, tag, parent)
 
 
 # ---------------------------------------------------------------------------
@@ -2160,9 +2194,10 @@ def tag_ids_for_exact_tag(
     cursor: Optional[str] = None,
     limit: int = 200,
 ) -> dict[str, Any]:
-    """One page of ids of a declared module carrier type holding this exact tag.
+    """One page of ids of a declared module carrier type holding this tag.
 
-    Returns `{"ids": [...], "next_cursor": str | None}` ordered by id; pass
+    Includes descendants of `tag` and de-duplicates (todo 5048). Returns
+    `{"ids": [...], "next_cursor": str | None}` ordered by id; pass
     `next_cursor` back until it is None. `limit` is 1..200.
     """
     _require_tag_owner(user_id)

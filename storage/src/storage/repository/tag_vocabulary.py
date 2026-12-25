@@ -7,7 +7,7 @@ upsert for explicit creation and coordinated rename only. Membership writers
 validate existing vocabulary under the same owner lock; they never register it.
 """
 
-from typing import Tuple
+from typing import List, Optional, Tuple
 
 from sqlalchemy import text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -37,17 +37,88 @@ def lock_owner(session, user_id: int) -> None:
         )
 
 
+def find_row(session, user_id: int, tag: str) -> Optional[TagVocabularyEntity]:
+    """Resolve one owner-scoped vocabulary row by exact tag spelling."""
+    from storage.crypto.query import match_bidx
+    return session.query(TagVocabularyEntity).filter(
+        TagVocabularyEntity.user_id == user_id,
+        match_bidx(session, user_id, TagVocabularyEntity.tag, TagVocabularyEntity.tag_bidx, "tag", tag),
+    ).first()
+
+
+def all_rows(session, user_id: int) -> List[TagVocabularyEntity]:
+    """Load every vocabulary row for one owner (tags opened by the ORM)."""
+    return session.query(TagVocabularyEntity).filter_by(user_id=user_id).all()
+
+
+def expand_tag_family(session, user_id: int, tag: str) -> List[str]:
+    """Return `tag` plus every descendant tag for this owner.
+
+    An unknown tag (no vocabulary row) expands to itself so legacy projection
+    rows still resolve. Traversal walks parent_id downward and guards against
+    an unexpected stored cycle.
+    """
+    row = find_row(session, user_id, tag)
+    if row is None:
+        return [tag]
+    result = [row.tag]
+    seen = {row.id}
+    frontier = [row.id]
+    while frontier:
+        children = session.query(TagVocabularyEntity).filter(
+            TagVocabularyEntity.user_id == user_id,
+            TagVocabularyEntity.parent_id.in_(frontier),
+        ).order_by(TagVocabularyEntity.id).all()
+        frontier = []
+        for child in children:
+            if child.id in seen:
+                continue
+            seen.add(child.id)
+            result.append(child.tag)
+            frontier.append(child.id)
+    return result
+
+
+def set_parent(user_id: int, tag: str, parent: Optional[str]) -> dict:
+    """Set or clear (parent=None) one tag's single owner-scoped parent."""
+    with get_db() as session:
+        lock_owner(session, user_id)
+        row = find_row(session, user_id, tag)
+        if row is None:
+            raise LookupError("Tag is not in the vocabulary")
+        if parent is None:
+            row.parent_id = None
+            return {"tag": row.tag, "parent": None}
+        parent_row = find_row(session, user_id, parent)
+        if parent_row is None:
+            raise LookupError("Parent tag is not in the vocabulary")
+        if parent_row.id == row.id:
+            raise TagVocabularyConflict("A tag cannot be its own parent")
+        cursor = parent_row.parent_id
+        seen = {parent_row.id}
+        while cursor is not None:
+            if cursor == row.id or cursor in seen:
+                raise TagVocabularyConflict("Tag hierarchy cannot contain a cycle")
+            seen.add(cursor)
+            cursor = session.query(TagVocabularyEntity.parent_id).filter_by(
+                user_id=user_id, id=cursor,
+            ).scalar()
+        row.parent_id = parent_row.id
+        return {"tag": row.tag, "parent": parent_row.tag}
+
+
 def delete_empty(user_id: int, tag: str) -> None:
     """Delete only an existing, unused exact vocabulary spelling for this owner."""
     with get_db() as session:
         lock_owner(session, user_id)
-        from storage.crypto.query import match_bidx
-        row = session.query(TagVocabularyEntity).filter(
-            TagVocabularyEntity.user_id == user_id,
-            match_bidx(session, user_id, TagVocabularyEntity.tag, TagVocabularyEntity.tag_bidx, "tag", tag),
-        ).first()
+        row = find_row(session, user_id, tag)
         if row is None:
             raise LookupError("Tag is not in the vocabulary")
+        if session.query(TagVocabularyEntity.id).filter_by(
+            user_id=user_id, parent_id=row.id,
+        ).first():
+            raise TagVocabularyConflict("Tag still has child tags")
+        from storage.crypto.query import match_bidx
         if session.query(EntityTagEntity.id).filter(
             EntityTagEntity.user_id == user_id,
             match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
