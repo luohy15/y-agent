@@ -68,7 +68,7 @@ export default function MarkdownPreview({ content, currentFilePath, onOpenFile, 
     <MarkdownBodyPreview
       headings={headings}
       articleRef={articleRef}
-      articleClassName={`flex-1 min-w-0 overflow-auto p-4 prose prose-invert prose-sm max-w-none text-sol-base0 break-words [&_pre]:overflow-x-auto ${MARKDOWN_ARTICLE_TABLE_CLASSES} [&_img]:max-w-full relative`}
+      articleClassName={`flex-1 min-w-0 overflow-auto p-4 prose prose-invert prose-sm max-w-none text-sol-base0 break-words [&_pre]:overflow-x-auto ${MARKDOWN_ARTICLE_TABLE_CLASSES} [&_img]:max-w-full relative y-markdown-inline-code`}
       metadata={<FrontMatterCard data={frontMatter} />}
     >
       <ReactMarkdown

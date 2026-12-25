@@ -246,15 +246,22 @@ export function markdownPathTargetLabel(target: LocalFileReference): string {
   return `${target.path}${suffix}`;
 }
 
-/** Shared path-link affordance. Chat message inline code overrides the text
- * color and underline with the neutral pill recipe in `style.css` (todo 5038);
- * other Markdown surfaces keep this link treatment. */
+/** Shared path-link affordance. Chat message inline code and Markdown
+ * surfaces override the text color and underline with the shared inline-code
+ * pill recipe in `style.css` (todos 5038 / 5052); prose links keep this
+ * treatment. */
 const PATH_LINK_CLASSES =
   "cursor-pointer text-sol-cyan decoration-dotted underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan";
 
+/** Inline-code path links get color, hover and focus from the shared
+ * `.y-chat-message-text` / `.y-markdown-inline-code` recipe, so no underline
+ * utilities are emitted here (todo 5052). */
+const CODE_PATH_LINK_CLASSES =
+  "cursor-pointer text-sol-cyan focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan";
+
 /** Fallback marker for path-like inline code that is not clickable (read-only,
- * rejected or missing target); the chat stylesheet gives it the quieter inert
- * tint (todo 5038). */
+ * rejected or missing target); the shared inline-code stylesheet gives it the
+ * quieter inert tint (todos 5038 / 5052). */
 const INERT_CODE_CLASS = "y-inline-code-inert";
 
 /** Hover/focus copy affordance, out of the inline flow: no reserved blank gap
@@ -402,10 +409,11 @@ export function MarkdownPathCode({
     return chatIdFromInlineCode(raw);
   }, [fenced, className, insideLink, chatId, raw]);
   const chatUsable = useVerifiedTargetKey(chatTarget, chatTarget ?? "", verifyChat);
-  const target = useMemo(() => {
-    if (chatTarget || fenced || className || !resolver || !open) return null;
+  const pathCandidate = useMemo(() => {
+    if (chatTarget || fenced || className || !resolver) return null;
     return resolver(raw, { allowRelative: true });
-  }, [chatTarget, fenced, raw, className, resolver, open]);
+  }, [chatTarget, fenced, raw, className, resolver]);
+  const target = useMemo(() => (open ? pathCandidate : null), [open, pathCandidate]);
   const usable = useVerifiedPathTarget(target, verify);
   const label = target ? markdownPathTargetLabel(target) : "";
   const notePathCandidate = Boolean(
@@ -415,7 +423,7 @@ export function MarkdownPathCode({
   const inertCode = inlineCode && !insideLink && Boolean(
     entityTarget
       || chatTarget
-      || target
+      || pathCandidate
       || (!resolver && parseLocalFileReference(raw, { allowRelative: true })),
   );
   const fallbackClassName = inertCode
@@ -431,7 +439,7 @@ export function MarkdownPathCode({
           tabIndex={0}
           title={label}
           aria-label={label}
-          className={`${className ?? ""} ${PATH_LINK_CLASSES}`.trim()}
+          className={`${className ?? ""} ${CODE_PATH_LINK_CLASSES}`.trim()}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -479,7 +487,7 @@ export function MarkdownPathCode({
           tabIndex={0}
           title={chatLabel}
           aria-label={chatLabel}
-          className={`${className ?? ""} ${PATH_LINK_CLASSES}`.trim()}
+          className={`${className ?? ""} ${CODE_PATH_LINK_CLASSES}`.trim()}
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();

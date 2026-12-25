@@ -241,13 +241,18 @@ body.y-panel-resizing iframe {
   line-height: calc(1 / 0.75);
 }
 
-/* Chat message inline code (todo 5038, design-5038-reference-chips variant D):
- * ordinary inline code keeps the neutral base01/15 pill recipe without the
- * typography plugin's backtick pseudo-elements. Clickable code paths use the
- * entity-chip cyan recipe (cyan/12 tint + cyan text, no underline); hover
- * deepens to cyan/22 and keyboard focus draws a 2px cyan ring. Read-only,
- * rejected or missing targets use the quieter base01/10 tint with gray text. */
-.y-chat-message-text :not(pre) > code {
+/* Chat message and Markdown-surface inline code (todo 5038, design-5038-
+ * reference-chips variant D; todo 5052 shares the recipe with Markdown
+ * previews): ordinary inline code keeps the neutral base01/15 pill recipe
+ * without the typography plugin's backtick pseudo-elements. Clickable code
+ * paths use the entity-chip cyan recipe (cyan/12 tint + cyan text, no
+ * underline); hover deepens to cyan/22 and keyboard focus draws a 2px cyan
+ * ring. Read-only, rejected or missing targets use the quieter base01/10 tint
+ * with gray text. `.y-markdown-inline-code` is the shared scope class for host
+ * and module Markdown articles (append-only host CSS contract); the
+ * `.y-chat-message-text` pair keeps existing chat appearance unchanged. */
+.y-chat-message-text :not(pre) > code,
+.y-markdown-inline-code :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.857143em;
   font-weight: 500;
@@ -260,16 +265,20 @@ body.y-panel-resizing iframe {
 }
 
 .y-chat-message-text :not(pre) > code::before,
-.y-chat-message-text :not(pre) > code::after {
+.y-chat-message-text :not(pre) > code::after,
+.y-markdown-inline-code :not(pre) > code::before,
+.y-markdown-inline-code :not(pre) > code::after {
   content: none;
 }
 
-.y-chat-message-text code.y-inline-code-inert {
+.y-chat-message-text code.y-inline-code-inert,
+.y-markdown-inline-code code.y-inline-code-inert {
   background: color-mix(in srgb, var(--color-sol-base01) 10%, transparent);
   color: var(--color-sol-base0);
 }
 
-.y-chat-message-text code[role="link"] {
+.y-chat-message-text code[role="link"],
+.y-markdown-inline-code code[role="link"] {
   background: color-mix(in srgb, var(--color-sol-cyan) 12%, transparent);
   color: var(--color-sol-cyan);
   cursor: pointer;
@@ -277,11 +286,13 @@ body.y-panel-resizing iframe {
   transition: background .12s;
 }
 
-.y-chat-message-text .group\/path:hover > code[role="link"] {
+.y-chat-message-text .group\/path:hover > code[role="link"],
+.y-markdown-inline-code .group\/path:hover > code[role="link"] {
   background: color-mix(in srgb, var(--color-sol-cyan) 22%, transparent);
 }
 
-.y-chat-message-text code[role="link"]:focus-visible {
+.y-chat-message-text code[role="link"]:focus-visible,
+.y-markdown-inline-code code[role="link"]:focus-visible {
   outline: 2px solid var(--color-sol-cyan);
   outline-offset: 1px;
 }
@@ -544,8 +555,9 @@ body.y-panel-resizing iframe {
 
 /*
  * Host→module CSS contract (append-only class names):
- * .y-check / .y-field. Do not rename while older module versions remain
- * rollback-reachable. Ordinary utilities may still override per site.
+ * .y-check / .y-field / .y-markdown-inline-code. Do not rename while older
+ * module versions remain rollback-reachable. Ordinary utilities may still
+ * override per site.
  */
 @layer components {
   .y-check {
