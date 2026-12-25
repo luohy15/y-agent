@@ -22,6 +22,8 @@ export interface FileTabStripProps {
   /** Optional non-scrolling slot rendered before the tab strip's horizontal
    * scroller (e.g. back/forward controls). */
   leading?: ReactNode;
+  /** Hide the tab row while keeping the optional breadcrumb (mobile fullscreen). */
+  hideTabs?: boolean;
   /** Optional breadcrumb row rendered under the tab strip. */
   breadcrumb?: ReactNode;
   /** Platform shortcut label shown on the close control tooltip (e.g. ⌘W / Alt+W). */
@@ -70,6 +72,7 @@ export default function FileTabStrip({
   onReorder,
   onDoubleClick,
   leading,
+  hideTabs = false,
   breadcrumb,
   closeHint,
   className = "",
@@ -82,6 +85,7 @@ export default function FileTabStrip({
 
   return (
     <div className={className}>
+      {!hideTabs && (
       <div className="flex items-center bg-sol-base02 shrink-0">
         {leading}
         <div ref={touch.containerRef} className="flex items-center overflow-x-auto">
@@ -158,6 +162,7 @@ export default function FileTabStrip({
           })}
         </div>
       </div>
+      )}
       {breadcrumb}
     </div>
   );

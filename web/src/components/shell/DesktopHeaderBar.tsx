@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { useI18n } from "../../i18n";
+import MaximizeIcon from "./MaximizeIcon";
 
 export interface DesktopHeaderBarProps {
   /** Centred meta slot (trace id, VM, bot, work dir, etc.). */
@@ -97,21 +98,7 @@ export default function DesktopHeaderBar({
             className={`p-1 rounded cursor-pointer ${maximized ? "text-sol-base1" : "text-sol-base01 hover:text-sol-base1"}`}
             title={t(maximized ? "header.restorePanels" : "header.maximizeCenter")}
           >
-            {maximized ? (
-              <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
-                <polyline points="14,6 10,6 10,2" />
-                <line x1="14" y1="2" x2="10" y2="6" />
-                <polyline points="2,10 6,10 6,14" />
-                <line x1="2" y1="14" x2="6" y2="10" />
-              </svg>
-            ) : (
-              <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1">
-                <polyline points="10,2 14,2 14,6" />
-                <line x1="9" y1="7" x2="14" y2="2" />
-                <polyline points="6,14 2,14 2,10" />
-                <line x1="7" y1="9" x2="2" y2="14" />
-              </svg>
-            )}
+            <MaximizeIcon maximized={maximized} />
           </button>
         )}
       </div>

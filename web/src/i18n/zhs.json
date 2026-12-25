@@ -9,6 +9,8 @@
   "shell.loadingChatSurface": "正在加载聊天界面…",
   "shell.openFullView": "打开{label}完整视图",
   "shell.diff": "差异",
+  "shell.enterFullscreen": "进入全屏",
+  "shell.exitFullscreen": "退出全屏",
   "header.hideLeftSidebar": "隐藏左侧栏",
   "header.showLeftSidebar": "显示左侧栏",
   "header.hideBottomPanel": "隐藏底部面板",

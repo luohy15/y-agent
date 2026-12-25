@@ -13,6 +13,7 @@ import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
+import MaximizeIcon from "./components/shell/MaximizeIcon";
 import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
 import SidebarModuleHeader from "./components/SidebarModuleHeader";
 import CommandPalette, { CommandAction } from "./components/CommandPalette";
@@ -451,6 +452,7 @@ export default function App() {
   // panel rather than being promised up front for a panel-only artifact.
   const [uiArtifactHasDetail, setUiArtifactHasDetail] = useState<Record<string, boolean>>({});
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
+  const [mobileFullscreen, setMobileFullscreen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => initialViewSelection.chatId);
   // Selected-chat target gate (todo 4996): pending while a todo/chat target is
@@ -2165,6 +2167,15 @@ export default function App() {
   };
 
   const viewportWidth = useViewportWidth();
+  const isMobileViewport = viewportWidth < 768;
+  // Mobile reading fullscreen hides the three header rows while keeping the
+  // file path bar and content. It only applies to the mobile file view; a
+  // resize to desktop, leaving file mode, or closing all tabs exits it.
+  useEffect(() => {
+    if (!isMobileViewport || !chatHide || !workspaceVisible || !activeFile) setMobileFullscreen(false);
+  }, [isMobileViewport, chatHide, workspaceVisible, activeFile]);
+  const mobileFullscreenAvailable = isMobileViewport && chatHide && workspaceVisible && !!activeFile;
+  const mobileFullscreenActive = mobileFullscreen && mobileFullscreenAvailable;
   // Expanded markdown reader (todo 4635): this toggle already hides both side
   // panes, so it also switches the file/entity markdown detail to the centred
   // reading column + active TOC (see host/readerLayout.ts).
@@ -2179,7 +2190,7 @@ export default function App() {
     <ErrorBoundary className="h-dvh">
     <div className="h-dvh flex flex-col overflow-hidden">
       {/* Mobile-only nav bar */}
-      {auth.isLoggedIn && (
+      {auth.isLoggedIn && !mobileFullscreenActive && (
         <div data-drawer-background="" className="md:hidden flex items-center gap-1 px-2 py-1.5 border-b border-sol-base02 bg-sol-base03 shrink-0">
           <button
             onClick={() => applySurface({ type: "toggle", surface: "activity" })}
@@ -2362,11 +2373,13 @@ export default function App() {
           <ReaderLayoutProvider expanded={centerMaximized}>
           <div data-drawer-background="" className="flex-1 flex flex-col min-w-0 min-h-0">
             {/* Center mode switcher header */}
-            <CentreModeTabs
-              mode={chatHide ? "files" : "chat"}
-              onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
-              onNew={() => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
-            />
+            {!mobileFullscreenActive && (
+              <CentreModeTabs
+                mode={chatHide ? "files" : "chat"}
+                onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
+                onNew={() => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
+              />
+            )}
             {/* Center top: FileViewer / ChatView */}
             <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
               {!viewSelectionReady && (
@@ -2439,7 +2452,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden and no target gate paints) */}
               <div className={`absolute inset-0 ${!chatHide || chatNavGateActive ? "hidden" : ""}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileFullscreenActive} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
@@ -2548,6 +2561,23 @@ export default function App() {
           </RightContentDrawer>
         </div>
       </div>
+      {auth.isLoggedIn && mobileFullscreenAvailable && (
+        <button
+          type="button"
+          data-testid="mobile-fullscreen-toggle"
+          onClick={() => setMobileFullscreen((v) => !v)}
+          aria-pressed={mobileFullscreenActive}
+          title={t(mobileFullscreenActive ? "shell.exitFullscreen" : "shell.enterFullscreen")}
+          aria-label={t(mobileFullscreenActive ? "shell.exitFullscreen" : "shell.enterFullscreen")}
+          className={`fixed right-3 bottom-3 z-30 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 ${
+            mobileFullscreenActive
+              ? "text-sol-cyan border-sol-cyan bg-sol-base02"
+              : "text-sol-base1 border-sol-base01 bg-sol-base02 hover:bg-sol-base01/30"
+          }`}
+        >
+          <MaximizeIcon maximized={mobileFullscreenActive} />
+        </button>
+      )}
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} actions={commandActions} />
       {/* Host search is always available (zero-tab shell). Use the caller's
           VM/work-dir context for both the query and the result open identity. */}

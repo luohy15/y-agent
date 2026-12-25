@@ -65,6 +65,8 @@ interface FileViewerProps {
   // instance so close/preview-replace can consult a tab's dirty registry.
   // Absent (public viewer) falls back to a viewer-local instance.
   tabRefreshChrome?: TabRefreshChrome;
+  /** Mobile fullscreen hides the tab row while keeping breadcrumb/content. */
+  hideTabStrip?: boolean;
   // Public trace projection: render note tabs keyed by `share_id ?? note_id`, with content
   // fetched from the public `/api/trace/share/note` endpoint (same password gate as the
   // payload; legacy notes fall back to their note_share snapshot server-side).
@@ -198,7 +200,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
@@ -397,6 +399,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
         onClose={onCloseFile}
         onReorder={onReorderFiles}
         leading={tabHistoryNav}
+        hideTabs={hideTabStrip}
         closeHint={closeTabShortcutLabel()}
         onDoubleClick={(filePath) => { if (filePath === previewFile && onPinFile) onPinFile(filePath); }}
         breadcrumb={activeFile && !fileTabs[activeFile] && !isSharedItem && !isLinkTab ? (

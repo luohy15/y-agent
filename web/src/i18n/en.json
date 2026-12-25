@@ -9,6 +9,8 @@
   "shell.loadingChatSurface": "Loading chat surface…",
   "shell.openFullView": "Open {label} full view",
   "shell.diff": "Diff",
+  "shell.enterFullscreen": "Enter fullscreen",
+  "shell.exitFullscreen": "Exit fullscreen",
   "header.hideLeftSidebar": "Hide left sidebar",
   "header.showLeftSidebar": "Show left sidebar",
   "header.hideBottomPanel": "Hide bottom panel",
