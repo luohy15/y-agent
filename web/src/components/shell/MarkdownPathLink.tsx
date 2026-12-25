@@ -94,13 +94,13 @@ export type MarkdownEntityOpener = (
 ) => void;
 
 const ENTITY_REF_CLASSES =
-  "inline-flex items-baseline gap-1 rounded-[3px] border px-1 py-0.5 font-mono text-[10px] font-semibold leading-none no-underline whitespace-nowrap align-baseline";
-const ENTITY_REF_ACTIVE_CLASSES =
-  "border-sol-violet/30 bg-sol-violet/10 text-sol-violet cursor-pointer hover:bg-sol-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-violet";
+  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[0.6rem] font-medium leading-none no-underline whitespace-nowrap align-middle";
+const ENTITY_REF_ACTIVE_BLUE_CLASSES =
+  "bg-sol-blue/20 text-sol-blue cursor-pointer hover:bg-sol-blue/[0.32] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue";
+const ENTITY_REF_ACTIVE_VIOLET_CLASSES =
+  "bg-sol-violet/20 text-sol-violet cursor-pointer hover:bg-sol-violet/[0.32] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-violet";
 const ENTITY_REF_INERT_CLASSES =
-  "border-sol-base02 bg-sol-base01/10 text-sol-base0 cursor-default";
-const ENTITY_TAG_CLASSES =
-  "inline-flex items-center h-4 rounded-[3px] px-1 font-mono text-[8.5px] font-bold leading-none text-sol-violet bg-sol-violet/15";
+  "bg-sol-base01/15 text-sol-base0 cursor-default";
 
 function entityChildrenText(children: ReactNode): string {
   if (typeof children === "string") return children;
@@ -145,11 +145,22 @@ export function EntityReferenceChip({
     verifyEntity ? (value) => verifyEntity(value.entityType, value.id) : undefined,
   );
   const label = entityChildrenText(children);
-  const title = label || `${entityType} ${id}`;
+  const noteTitle = entityType === "note" && label
+    ? (label.includes("/") ? label : id.includes("/") ? id : label)
+    : label;
+  const title = noteTitle || `${entityType} ${id}`;
   const renderedChildren = entityType === "note" && label
     ? noteReferenceChipLabel(id, label)
     : children;
-  const tag = <span className={ENTITY_TAG_CLASSES}>{entityType}</span>;
+  const activeClasses = entityType === "chat"
+    ? ENTITY_REF_ACTIVE_BLUE_CLASSES
+    : ENTITY_REF_ACTIVE_VIOLET_CLASSES;
+  const content = (
+    <>
+      <span className="font-bold">{entityType}</span>
+      <span>{renderedChildren}</span>
+    </>
+  );
   if (onOpenEntity && verifyEntity) {
     if (!usable) return <>{rejected ?? <span>{children}</span>}</>;
     return (
@@ -158,7 +169,7 @@ export function EntityReferenceChip({
         tabIndex={0}
         title={title}
         aria-label={title}
-        className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_ACTIVE_CLASSES}`}
+        className={`${ENTITY_REF_CLASSES} ${activeClasses}`}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
@@ -169,15 +180,13 @@ export function EntityReferenceChip({
         }}
         onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title }))}
       >
-        {tag}
-        {renderedChildren}
+        {content}
       </a>
     );
   }
   return (
     <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
-      <span className="opacity-70">{tag}</span>
-      {renderedChildren}
+      {content}
     </span>
   );
 }
