@@ -123,13 +123,7 @@ def remove_tag(user_id: int, entity_id: str, tag: str) -> bool:
 
 
 def _resolve_tagged_emails(user_id: int, thread_ids: List[str]) -> dict:
-    return {
-        email.thread_id or email.email_id: {
-            "id": email.thread_id or email.email_id,
-            "title": email.subject or email.from_addr,
-        }
-        for email in email_repo.get_thread_representatives(user_id, thread_ids)
-    }
+    return email_repo.find_tag_rows_by_ids(user_id, thread_ids)
 
 
 tag_service.register_resolver("email", _resolve_tagged_emails)

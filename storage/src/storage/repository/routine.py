@@ -1,6 +1,6 @@
 """Function-based routine repository using SQLAlchemy sessions."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 from storage.entity.routine import RoutineEntity
 from storage.dto.routine import Routine
 from storage.role import legacy_topic_to_role
@@ -93,6 +93,31 @@ def get_routines_by_ids(user_id: int, routine_ids: List[str]) -> List[Routine]:
             .all()
         )
         return [_entity_to_dto(row) for row in rows]
+
+
+def find_tag_rows_by_ids(user_id: int, routine_ids: List[str]) -> Dict[str, Dict]:
+    """Owner-scoped batch tag hydration (v65): routine row fields."""
+    if not routine_ids:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(RoutineEntity)
+            .filter(
+                RoutineEntity.user_id == user_id,
+                RoutineEntity.routine_id.in_(routine_ids),
+            )
+            .all()
+        )
+        return {
+            row.routine_id: {
+                "id": row.routine_id,
+                "title": row.name or "",
+                "enabled": bool(row.enabled),
+                "last_run_status": row.last_run_status,
+                "last_run_at": row.last_run_at,
+            }
+            for row in rows
+        }
 
 
 def save_routine(user_id: int, routine: Routine) -> Routine:

@@ -1385,11 +1385,8 @@ async def delete_chat(user_id: int, chat_id: str) -> bool:
 
 
 def _resolve_chats_for_tag(user_id: int, entity_ids: List[str]):
-    """Batch hydration resolver for y tag get (public id + title)."""
-    return {
-        chat_id: {"id": chat_id, "title": title}
-        for chat_id, title in chat_repo.get_chat_metas(user_id, entity_ids).items()
-    }
+    """Batch hydration resolver for y tag get (v65 chat sidebar fields)."""
+    return chat_repo.find_tag_rows_by_ids(user_id, entity_ids)
 
 
 from storage.service.tag import register_resolver  # noqa: E402

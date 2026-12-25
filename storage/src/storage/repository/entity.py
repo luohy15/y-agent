@@ -90,22 +90,31 @@ def get_entities_by_ids(user_id: int, entity_ids: List[str]) -> List[Entity]:
 
 
 def find_tag_rows_by_ids(user_id: int, entity_ids: List[str]) -> Dict[str, Dict]:
-    """Column-projected tag hydration: {entity_id: {id, title}}."""
+    """Column-projected tag hydration (v65): {entity_id: {id, title, type}}."""
     if not entity_ids:
         return {}
     with get_db() as session:
         from storage.crypto.orm import open_projected
         rows = (
-            session.query(EntityEntity.entity_id, EntityEntity.name, EntityEntity.enc_version)
+            session.query(
+                EntityEntity.entity_id,
+                EntityEntity.name,
+                EntityEntity.enc_version,
+                EntityEntity.type,
+            )
             .filter(EntityEntity.user_id == user_id, EntityEntity.entity_id.in_(entity_ids))
             .all()
         )
         return {
-            entity_id: {"id": entity_id, "title": open_projected(
-                session, user_id=user_id, table="entity", column="name", public_id=entity_id,
-                enc_version=enc_version, value=name,
-            )}
-            for entity_id, name, enc_version in rows
+            entity_id: {
+                "id": entity_id,
+                "title": open_projected(
+                    session, user_id=user_id, table="entity", column="name", public_id=entity_id,
+                    enc_version=enc_version, value=name,
+                ),
+                "type": entity_type,
+            }
+            for entity_id, name, enc_version, entity_type in rows
         }
 
 

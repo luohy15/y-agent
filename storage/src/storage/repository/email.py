@@ -1,6 +1,9 @@
 """Function-based email repository using SQLAlchemy sessions."""
 
-from typing import List, Optional
+import html
+import re
+from html.parser import HTMLParser
+from typing import Dict, List, Optional
 from sqlalchemy import Text, cast, func
 from storage.entity.email import EmailEntity
 from storage.entity.entity_tag import EntityTagEntity
@@ -299,6 +302,94 @@ def get_thread_representatives(user_id: int, thread_ids: List[str]) -> List[Emai
             key = row.thread_id or row.email_id
             representatives.setdefault(key, row)
         return [_row_to_dto(row) for row in representatives.values()]
+
+
+_EMAIL_SNIPPET_MAX = 200
+_EMAIL_HTML_RE = re.compile(
+    r"<(?:!doctype|html|head|body|table|div|p|br|span|a|img|style)[\s/>]", re.I,
+)
+_EMAIL_QUOTED_RE = re.compile(r"^>?\s*On .+wrote:\s*$", re.M)
+
+
+class _EmailTextExtractor(HTMLParser):
+    """Strip tags and script/style text from an HTML email body."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.parts: List[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("style", "script", "title"):
+            self._skip += 1
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "script", "title") and self._skip:
+            self._skip -= 1
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.parts.append(data)
+
+
+def _plain_email_snippet(content: Optional[str]) -> str:
+    """One-line plain-text snippet, at most 200 characters."""
+    if not content:
+        return ""
+    if _EMAIL_HTML_RE.search(content):
+        parser = _EmailTextExtractor()
+        try:
+            parser.feed(content)
+            parser.close()
+            text = "".join(parser.parts)
+        except Exception:
+            text = re.sub(r"<[^>]+>", " ", content)
+        text = html.unescape(text)
+    else:
+        match = _EMAIL_QUOTED_RE.search(content)
+        text = content[:match.start()] if match else content
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:_EMAIL_SNIPPET_MAX]
+
+
+def find_tag_rows_by_ids(user_id: int, thread_ids: List[str]) -> Dict[str, Dict]:
+    """Owner-scoped batch tag hydration (v65): email thread row fields."""
+    if not thread_ids:
+        return {}
+    with get_db() as session:
+        thread_key = func.coalesce(EmailEntity.thread_id, EmailEntity.email_id)
+        rows = (
+            session.query(EmailEntity)
+            .filter(EmailEntity.user_id == user_id, thread_key.in_(thread_ids))
+            .order_by(EmailEntity.date.desc())
+            .all()
+        )
+        representatives = {}
+        for row in rows:
+            key = row.thread_id or row.email_id
+            representatives.setdefault(key, row)
+        tags_by_thread: Dict[str, List[str]] = {}
+        if representatives:
+            tag_rows = session.query(EntityTagEntity.entity_id, EntityTagEntity.tag).filter(
+                EntityTagEntity.user_id == user_id,
+                EntityTagEntity.entity_type == "email",
+                EntityTagEntity.entity_id.in_(list(representatives)),
+            ).order_by(EntityTagEntity.entity_id, EntityTagEntity.tag).all()
+            for entity_id, tag in tag_rows:
+                tags_by_thread.setdefault(entity_id, []).append(tag)
+        hydrated: Dict[str, Dict] = {}
+        for thread_id, row in representatives.items():
+            from_addr = row.from_addr or ""
+            subject = row.subject or ""
+            hydrated[thread_id] = {
+                "id": thread_id,
+                "title": subject or from_addr,
+                "from_addr": from_addr,
+                "date": row.date,
+                "tags": tags_by_thread.get(thread_id, []),
+                "snippet": _plain_email_snippet(row.content),
+            }
+        return hydrated
 
 
 def thread_exists(user_id: int, thread_id: str) -> bool:

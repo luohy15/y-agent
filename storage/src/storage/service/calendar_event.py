@@ -181,13 +181,8 @@ def list_events(
 
 
 def _resolve_calendar_events_for_tag(user_id: int, entity_ids: List[str]):
-    """Batch hydration resolver for y tag get (public id + summary)."""
-    return {
-        event.event_id: {"id": event.event_id, "title": event.summary or ""}
-        for event in event_repo.get_events_by_ids(
-            user_id, entity_ids, include_deleted=True
-        )
-    }
+    """Batch hydration resolver for y tag get (v65 calendar row fields)."""
+    return event_repo.find_tag_rows_by_ids(user_id, entity_ids, include_deleted=True)
 
 
 from storage.service.tag import register_resolver  # noqa: E402

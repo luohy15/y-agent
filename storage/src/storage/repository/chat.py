@@ -655,6 +655,76 @@ def get_chat_metas(user_id: int, chat_ids: List[str]) -> dict:
         }
 
 
+def find_tag_rows_by_ids(user_id: int, chat_ids: List[str]) -> Dict[str, Dict]:
+    """Column-projected tag hydration (v65): chat sidebar row fields."""
+    if not chat_ids:
+        return {}
+    from storage.crypto.orm import open_projected
+    from storage.entity.routine import RoutineEntity
+
+    with get_db() as session:
+        rows = (
+            session.query(
+                ChatEntity.chat_id,
+                ChatEntity.title,
+                ChatEntity.enc_version,
+                ChatEntity.role,
+                ChatEntity.topic,
+                ChatEntity.skill,
+                ChatEntity.bot_name,
+                ChatEntity.trace_id,
+                ChatEntity.routine_id,
+                ChatEntity.backend,
+                ChatEntity.execution_target,
+                ChatEntity.origin,
+                ChatEntity.status,
+                ChatEntity.needs_attention,
+                ChatEntity.created_at,
+                ChatEntity.updated_at,
+            )
+            .filter(ChatEntity.user_id == user_id, ChatEntity.chat_id.in_(chat_ids))
+            .all()
+        )
+        routine_ids = sorted({row.routine_id for row in rows if row.routine_id})
+        routine_names: Dict[str, str] = {}
+        if routine_ids:
+            routine_names = {
+                routine_id: open_projected(
+                    session, user_id=user_id, table="routine", column="name", public_id=routine_id,
+                    enc_version=enc_version, value=name,
+                ) or ""
+                for routine_id, name, enc_version in session.query(
+                    RoutineEntity.routine_id, RoutineEntity.name, RoutineEntity.enc_version,
+                ).filter(
+                    RoutineEntity.user_id == user_id,
+                    RoutineEntity.routine_id.in_(routine_ids),
+                ).all()
+            }
+        hydrated: Dict[str, Dict] = {}
+        for row in rows:
+            hydrated[row.chat_id] = {
+                "id": row.chat_id,
+                "title": open_projected(
+                    session, user_id=user_id, table="chat", column="title",
+                    public_id=row.chat_id, enc_version=row.enc_version, value=row.title,
+                ) or "",
+                "role": effective_role(row.role, row.topic) or "",
+                "skill": row.skill or "",
+                "bot_name": row.bot_name or "",
+                "trace_id": row.trace_id or "",
+                "routine_id": row.routine_id or "",
+                "routine_name": routine_names.get(row.routine_id or "", ""),
+                "backend": row.backend or "",
+                "execution_target": row.execution_target or "",
+                "origin": row.origin or "",
+                "status": row.status or "idle",
+                "needs_attention": bool(row.needs_attention),
+                "created_at": row.created_at or "",
+                "updated_at": row.updated_at or "",
+            }
+        return hydrated
+
+
 def _extract_content_text(content) -> str:
     """Extract plain text from message content (str or list of ContentPart)."""
     if isinstance(content, str):

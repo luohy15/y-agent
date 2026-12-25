@@ -188,11 +188,8 @@ def list_routines(
 
 
 def _resolve_routines_for_tag(user_id: int, entity_ids: List[str]):
-    """Batch hydration resolver for y tag get (public id + name)."""
-    return {
-        routine.routine_id: {"id": routine.routine_id, "title": routine.name or ""}
-        for routine in routine_repo.get_routines_by_ids(user_id, entity_ids)
-    }
+    """Batch hydration resolver for y tag get (v65 routine row fields)."""
+    return routine_repo.find_tag_rows_by_ids(user_id, entity_ids)
 
 
 from storage.service.tag import register_resolver  # noqa: E402

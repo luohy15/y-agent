@@ -382,6 +382,20 @@ already expand to all descendants by default: `tag_get`,
 filters include child tags and de-duplicate a carrier tagged with both parent
 and child; legacy `--prefix` stays unchanged. Deploy this host v64 before
 publishing the tag module that declares `min_backend_version: 64`.
+Todo 5068 bumps 64 to 65: `tag_get` hydrates each carrier type with the fields
+its native list row needs (batch queries per type, missing rows stay bare
+`{"id"}`): todo adds `status`, `priority`, `due_date`, `pinned`, `updated_at`;
+note adds `updated_at`; entity adds `type`; chat adds sidebar row fields
+(`role`, `skill`, `bot_name`, `trace_id`, `routine_id`, `routine_name`,
+`backend`, `execution_target`, `origin`, `status`, `needs_attention`,
+`created_at`, `updated_at`); calendar_event adds `start_time`, `end_time`,
+`all_day`, `source`, `timezone`; reminder adds `remind_at`, `status`; routine
+adds `enabled`, `last_run_status`, `last_run_at`; link adds `link_id`, `url`,
+`base_url`, `timestamp`, `source`, `source_feed_id`, `download_status`,
+`content_key`; email adds `from_addr`, `date`, `tags`, `snippet` (plain text,
+at most 200 characters; subject stays in `title`). Deploy this host v65 before
+publishing the tag module that declares `min_backend_version: 65`; roll the
+tag module back before lowering the host below v65.
 """
 
 from __future__ import annotations
@@ -401,7 +415,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 64
+BACKEND_CONTRACT_VERSION = 65
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0

@@ -127,7 +127,7 @@ def get_notes_by_ids(
 
 
 def find_tag_rows_by_ids(user_id: int, note_ids: List[str]) -> Dict[str, Dict]:
-    """Column-projected live-note tag hydration: {note_id: {id, title, created_at}}."""
+    """Column-projected live-note tag hydration (v65): {note_id: {id, title, ...}}."""
     if not note_ids:
         return {}
     with get_db() as session:
@@ -136,6 +136,7 @@ def find_tag_rows_by_ids(user_id: int, note_ids: List[str]) -> Dict[str, Dict]:
                 NoteEntity.note_id,
                 NoteEntity.content_key,
                 NoteEntity.created_at,
+                NoteEntity.updated_at,
             )
             .filter(
                 NoteEntity.user_id == user_id,
@@ -149,8 +150,9 @@ def find_tag_rows_by_ids(user_id: int, note_ids: List[str]) -> Dict[str, Dict]:
                 "id": note_id,
                 "title": content_key,
                 "created_at": created_at,
+                "updated_at": updated_at,
             }
-            for note_id, content_key, created_at in rows
+            for note_id, content_key, created_at, updated_at in rows
         }
 
 

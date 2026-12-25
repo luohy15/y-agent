@@ -370,7 +370,7 @@ def find_todos_by_ids(user_id: int, todo_ids: List[str]) -> dict:
 
 
 def find_tag_rows_by_ids(user_id: int, todo_ids: List[str]) -> Dict[str, Dict]:
-    """Column-projected tag hydration: {todo_id: {id, title, updated_at_unix, created_at}}."""
+    """Column-projected tag hydration (v65): {todo_id: {id, title, ...}}."""
     if not todo_ids:
         return {}
     with get_db() as session:
@@ -382,6 +382,11 @@ def find_tag_rows_by_ids(user_id: int, todo_ids: List[str]) -> Dict[str, Dict]:
                 TodoEntity.enc_version,
                 TodoEntity.updated_at_unix,
                 TodoEntity.created_at,
+                TodoEntity.updated_at,
+                TodoEntity.status,
+                TodoEntity.priority,
+                TodoEntity.due_date,
+                TodoEntity.pinned,
             )
             .filter(TodoEntity.user_id == user_id, TodoEntity.todo_id.in_(todo_ids))
             .all()
@@ -395,8 +400,16 @@ def find_tag_rows_by_ids(user_id: int, todo_ids: List[str]) -> Dict[str, Dict]:
                 ),
                 "updated_at_unix": updated_at_unix,
                 "created_at": created_at,
+                "updated_at": updated_at,
+                "status": status,
+                "priority": priority,
+                "due_date": due_date,
+                "pinned": bool(pinned),
             }
-            for todo_id, name, enc_version, updated_at_unix, created_at in rows
+            for (
+                todo_id, name, enc_version, updated_at_unix, created_at,
+                updated_at, status, priority, due_date, pinned,
+            ) in rows
         }
 
 

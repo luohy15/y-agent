@@ -1,6 +1,6 @@
 """Function-based reminder repository using SQLAlchemy sessions."""
 
-from typing import List, Optional
+from typing import Dict, List, Optional
 from storage.entity.reminder import ReminderEntity
 from storage.dto.reminder import Reminder
 from storage.database.base import get_db
@@ -81,6 +81,30 @@ def get_reminders_by_ids(user_id: int, reminder_ids: List[str]) -> List[Reminder
             .all()
         )
         return [_entity_to_dto(row) for row in rows]
+
+
+def find_tag_rows_by_ids(user_id: int, reminder_ids: List[str]) -> Dict[str, Dict]:
+    """Owner-scoped batch tag hydration (v65): reminder row fields."""
+    if not reminder_ids:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(ReminderEntity)
+            .filter(
+                ReminderEntity.user_id == user_id,
+                ReminderEntity.reminder_id.in_(reminder_ids),
+            )
+            .all()
+        )
+        return {
+            row.reminder_id: {
+                "id": row.reminder_id,
+                "title": row.title or "",
+                "remind_at": row.remind_at,
+                "status": row.status,
+            }
+            for row in rows
+        }
 
 
 def save_reminder(user_id: int, reminder: Reminder) -> Reminder:

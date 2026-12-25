@@ -6,7 +6,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
-from typing import Callable, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from sqlalchemy import Float, and_, cast, func, or_
@@ -903,6 +903,38 @@ def get_links_by_activity_ids(user_id: int, activity_ids: List[str]) -> List[Lin
             .all()
         )
         return [_row_to_dto(activity, link) for activity, link in rows]
+
+
+def find_tag_rows_by_ids(user_id: int, activity_ids: List[str]) -> Dict[str, Dict]:
+    """Owner-scoped batch tag hydration (v65): link row fields."""
+    if not activity_ids:
+        return {}
+    with get_db() as session:
+        rows = (
+            session.query(LinkActivityEntity, LinkEntity)
+            .join(LinkEntity, LinkActivityEntity.link_id == LinkEntity.id)
+            .filter(
+                LinkActivityEntity.user_id == user_id,
+                LinkActivityEntity.activity_id.in_(activity_ids),
+            )
+            .all()
+        )
+        hydrated: Dict[str, Dict] = {}
+        for activity, link in rows:
+            link_row = _row_to_dto(activity, link)
+            hydrated[link_row.activity_id] = {
+                "id": link_row.activity_id,
+                "title": link_row.title or link_row.base_url or "",
+                "link_id": link_row.link_id,
+                "url": link_row.url,
+                "base_url": link_row.base_url,
+                "timestamp": link_row.timestamp,
+                "source": link_row.source,
+                "source_feed_id": link_row.source_feed_id,
+                "download_status": link_row.download_status,
+                "content_key": link_row.content_key,
+            }
+        return hydrated
 
 
 _YOUTUBE_HOSTS = ("youtube.com", "youtu.be")
