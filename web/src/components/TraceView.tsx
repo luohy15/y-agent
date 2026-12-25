@@ -33,7 +33,7 @@ export interface TraceViewProps {
   onBack?: () => void;
   /**
    * When true, a successful authenticated payload without a valid `todo` is treated
-   * as unavailable (stale/deleted selection) rather than an empty detail. Public
+   * as unavailable (stale selection) rather than an empty detail. Public
    * injected mode ignores this flag.
    */
   requireTodo?: boolean;
@@ -376,8 +376,9 @@ export default function TraceView({
   // individual rows still carry their `(unavailable)` tag.
   const hasUnavailableNote = !publicMode && (traceNotes ?? []).some((note) => note.unavailable);
   const hasValidTodo = !!(todoInfo && typeof todoInfo.todo_id === "string" && todoInfo.todo_id);
-  // A soft-deleted todo is gone for selection purposes even though the trace
-  // endpoint still returns its row: never render its title or detail (todo 4468).
+  // A soft-deleted todo stays viewable in the authenticated detail (todo 5063),
+  // but sharing it stays disabled because the backend refuses shares on deleted
+  // rows (todo 4468).
   const todoDeleted = !publicMode && !!todoInfo && todoInfo.status === "deleted";
   const { data: outgoing, error: grantsError, mutate: mutateGrants } = useSWR<OutgoingGrant[]>(
     !publicMode && isLoggedIn && hasValidTodo && !todoDeleted ? `${API}/api/todo/shares` : null, fetcher,
@@ -386,7 +387,7 @@ export default function TraceView({
   // A public payload without a live todo is unavailable (the server 404s one);
   // an authed trace only enforces that when the caller requires a todo.
   const unavailable = loaded && !fetchFailed && (
-    todoDeleted || (publicMode ? !hasValidTodo : (requireTodo && !hasValidTodo))
+    publicMode ? !hasValidTodo : (requireTodo && !hasValidTodo)
   );
 
   const [todoDetailOpen, setTodoDetailOpen] = useState(true);
@@ -420,7 +421,7 @@ export default function TraceView({
     setExpandedNotes(new Set());
   }, [selectedTraceId]);
 
-  // Module detail: a required todo that resolved missing/malformed/deleted is
+  // Module detail: a required todo that resolved missing/malformed is
   // unavailable. Transient fetch failures never fire this (parent keeps the
   // selection for retry). A layout effect lets the caller clear a restored
   // selection before the unavailable panel paints, so a stale local id degrades
@@ -551,7 +552,7 @@ export default function TraceView({
                   </span>
                 )
               )}
-              {!publicMode && loaded && hasValidTodo && <SharePopover
+              {!publicMode && loaded && hasValidTodo && !todoDeleted && <SharePopover
                 key={selectedTraceId}
                 onCreate={createTraceShare}
                 buildUrl={buildTraceShareUrl}
