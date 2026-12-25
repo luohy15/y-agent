@@ -26,11 +26,10 @@ interface TraceSectionProps {
    * to this todo (todo 4996). */
   todoId?: string;
   onSelectChat?: (chatId: string, todoId?: string) => void;
-  onOpenContext?: (chatId: string) => void;
   showChatRows?: boolean;
 }
 
-export default function TraceSection({ chats, todoId, onSelectChat, onOpenContext, showChatRows = true }: TraceSectionProps) {
+export default function TraceSection({ chats, todoId, onSelectChat, showChatRows = true }: TraceSectionProps) {
   const { t, language } = useI18n();
   const [traceOpen, setTraceOpen] = useState(true);
   const waterfallChats = chats.filter((chat) => !chat.linked);
@@ -104,17 +103,6 @@ export default function TraceSection({ chats, todoId, onSelectChat, onOpenContex
                               {t("trace.openChat")}
                             </button>
                           )}
-                          <button
-                            type="button"
-                            className={`${onSelectChat ? "" : "ml-auto "}shrink-0 text-xs font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue`}
-                            data-testid={`trace-context-${chat.chat_id}`}
-                            data-chat-id={chat.chat_id}
-                            title={t("trace.openContext")}
-                            aria-label={`${t("trace.openContext")} ${chat.chat_id.slice(0, 8)}`}
-                            onClick={(e) => { e.stopPropagation(); onOpenContext?.(chat.chat_id); }}
-                          >
-                            {t("trace.context")}
-                          </button>
                         </div>
                         <div className="flex items-center gap-1.5">
                           <span className="flex-1 min-w-0 truncate text-sm text-sol-base1" title={title}>{title}</span>

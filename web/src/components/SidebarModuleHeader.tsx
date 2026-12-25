@@ -6,30 +6,24 @@ import TabRefreshButton from "./shell/TabRefreshButton";
 export default function SidebarModuleHeader({
   label,
   fullViewLabel,
-  tagModuleAvailable,
   canRefresh,
   openingChat,
   refreshing,
-  contextLabel,
   chatLabel,
   refreshLabel,
   onOpenFullView,
-  onOpenContext,
   onOpenChat,
   onPrefetchChat,
   onRefresh,
 }: {
   label: string;
   fullViewLabel: string | null;
-  tagModuleAvailable: boolean;
   canRefresh: boolean;
   openingChat: boolean;
   refreshing: boolean;
-  contextLabel: string;
   chatLabel: string;
   refreshLabel: string;
   onOpenFullView: () => void;
-  onOpenContext: () => void;
   onOpenChat: () => void;
   onPrefetchChat?: () => void;
   onRefresh: () => void;
@@ -54,16 +48,6 @@ export default function SidebarModuleHeader({
         >
           {label}
         </span>
-      )}
-      {tagModuleAvailable && (
-        <button
-          type="button"
-          onClick={onOpenContext}
-          title={contextLabel}
-          className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
-        >
-          {contextLabel}
-        </button>
       )}
       <button
         type="button"

@@ -21,7 +21,7 @@ import { openCalendarFocusDate } from "./utils/calendarNavigate";
 import { handleEntityOpen, openEntity } from "./utils/entityNavigate";
 import { defaultLinkListIntent, handleLinkOpen, handleLinkOpenList, linkListIntentFrom, type LinkListIntent, type LinkTabTarget } from "./utils/linkNavigate";
 import { handleRssOpen } from "./utils/rssNavigate";
-import { cancelOpenTodo, moduleContextTag, navigateTag, openTagDetail, type TagResultItem } from "./utils/tagNavigate";
+import { cancelOpenTodo, navigateTag, type TagResultItem } from "./utils/tagNavigate";
 import { useOpenModuleManagerChat } from "./utils/moduleManager";
 import {
   capLinkTabMeta,
@@ -932,10 +932,6 @@ export default function App() {
     }
     openHostWorkspaceTab(p);
   }, [openHostWorkspaceTab, openOrdinaryFile]);
-  const handleOpenTagContext = useCallback((tag: string) => {
-    openTagDetail(tag, handleOpenFile);
-  }, [handleOpenFile]);
-
   // Contract v3 (plan sub-task S0, pages/plan-2979-calendar-dynamic-ui.md
   // Part D): give any artifact's `openArtifactDetail(slug)` call the same
   // tab-open path the "Open <label> full view" button already uses.
@@ -1069,6 +1065,15 @@ export default function App() {
       runModuleOpenRecord(payload, catalogFromModules(moduleCatalogRef.current.modules), handleOpenFile);
     });
   }, [handleOpenFile]);
+
+  useEffect(() => {
+    return registerHostCommand("module.openManagerChat", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const slug = (payload as { slug?: unknown }).slug;
+      if (typeof slug !== "string" || !slug.trim()) return;
+      void openModuleManagerChat(slug);
+    });
+  }, [openModuleManagerChat]);
 
   useEffect(() => {
     // Todo 4797: the retired RSS sidebar lands on Links.
@@ -2352,15 +2357,12 @@ export default function App() {
               ? {
                   label: moduleLabel(sidebarArtifact),
                   fullViewLabel,
-                  tagModuleAvailable: uiArtifactBySlug.has("tag"),
                   canRefresh: auth.isLoggedIn,
                   openingChat: openingModuleManager,
                   refreshing: sidebarRefreshChrome.isRefreshing(sidebarRefreshKey),
-                  contextLabel: t("module.contextButton"),
                   chatLabel: t("module.managerButton", { label: moduleLabel(sidebarArtifact) }),
                   refreshLabel: t("shell.refresh"),
                   onOpenFullView: () => handleOpenFile(artifactTabKey(sidebarArtifact.slug)),
-                  onOpenContext: () => openTagDetail(moduleContextTag(sidebarArtifact.slug), handleOpenFile),
                   onOpenChat: () => void openModuleManagerChat(sidebarArtifact.slug),
                   onPrefetchChat: () => prefetchModuleManagerChat(sidebarArtifact.slug),
                   onRefresh: () => sidebarRefreshChrome.triggerScoped(sidebarRefreshKey),
@@ -2482,7 +2484,7 @@ export default function App() {
               {/* FileViewer (shown when chat hidden and no target gate paints) */}
               <div className={`absolute inset-0 ${!chatHide || chatNavGateActive ? "hidden" : ""}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} onOpenTagContext={handleOpenTagContext} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
@@ -2603,7 +2605,6 @@ export default function App() {
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}
         modules={paletteModules}
         tabMeta={paletteTabMeta}
-        onOpenModuleContext={uiArtifactBySlug.has("tag") ? (slug) => openTagDetail(moduleContextTag(slug), handleOpenFile) : undefined}
         onOpenModuleChat={(slug) => void openModuleManagerChat(slug)}
         onPrefetchModuleChat={prefetchModuleManagerChat}
         openingModuleChat={openingModuleManager}

@@ -157,11 +157,6 @@ export function normalizeTraceData(raw: unknown): TraceChatsResponse | null {
   };
 }
 
-/** Authenticated trace only. Shares render through injected data and never get this. */
-function openParticipantContext(chatId: string) {
-  runHostCommand("module.openRecord", { slug: "chat", type: "context", id: chatId });
-}
-
 function getDomain(url: string): string {
   try {
     return new URL(url).hostname;
@@ -627,7 +622,6 @@ export default function TraceView({
               chats={traceChats}
               todoId={todoInfo?.todo_id ?? selectedTraceId ?? undefined}
               onSelectChat={selectTraceChat}
-              onOpenContext={publicMode ? undefined : openParticipantContext}
               showChatRows={!publicMode}
             />
 

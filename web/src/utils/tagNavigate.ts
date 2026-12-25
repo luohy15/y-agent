@@ -3,8 +3,7 @@
 import { flushSync } from "react-dom";
 import { API, authFetch } from "../api";
 import type { SidebarPanel } from "../components/ActivityBar";
-import { artifactPanelKey, artifactTabKey } from "../host/artifacts";
-import { setArtifactIntent } from "../host/intents";
+import { artifactPanelKey } from "../host/artifacts";
 import { openCalendarFocusDate } from "./calendarNavigate";
 import { openEmailThread } from "./emailNavigate";
 import { openEntity } from "./entityNavigate";
@@ -18,15 +17,6 @@ import type { ChatNavState } from "./chatHost";
 export interface TagResultItem {
   id: string;
   title?: string;
-}
-
-export function moduleContextTag(slug: string): string {
-  return `y-agent-${slug}`;
-}
-
-export function openTagDetail(tag: string, handleOpenFile: (path: string) => void): void {
-  setArtifactIntent("tag", { kind: "select-tag", tag, nonce: Date.now() });
-  handleOpenFile(artifactTabKey("tag"));
 }
 
 export interface OpenTodoDeps {

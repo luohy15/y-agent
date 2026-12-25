@@ -26,7 +26,6 @@ import { parseSharedItemTab, sharedItemLabel } from "../utils/sharedItemTabs";
 import { diffTabPath, isDiffTab, type DiffWorkDirs } from "../utils/diffTab";
 import { linkTabLabel, linkTabTitle, parseLinkTab, type LinkTabMeta, type LinkTabSibling } from "../utils/linkTab";
 import { parseTodoTab, todoTabLabel, todoTabTitle } from "../utils/todoTab";
-import { moduleContextTag } from "../utils/tagNavigate";
 import { useOpenModuleManagerChat } from "../utils/moduleManager";
 
 
@@ -55,7 +54,6 @@ interface FileViewerProps {
   uiArtifactsLoaded?: boolean;
   onUiArtifactRolledBack?: () => void;
   onSelectChat?: (chatId: string) => void;
-  onOpenTagContext?: (tag: string) => void;
   previewFile?: string | null;
   onPinFile?: (path: string) => void;
   // Per-tab back/forward navigation history (todo 3288). Shown only when the
@@ -200,7 +198,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, onOpenTagContext, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
@@ -366,17 +364,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
 
   const activeModuleSlug = activeFile ? artifactSlugFromTab(activeFile) : null;
   const activeModuleLabel = activeModuleSlug && activeFile ? uiTabLabel(activeFile) : "";
-  const tagModuleAvailable = (uiArtifacts ?? []).some((artifact) => artifact.slug === "tag");
-  const moduleContextButton = activeModuleSlug && onOpenTagContext && tagModuleAvailable ? (
-    <button
-      type="button"
-      onClick={() => onOpenTagContext(moduleContextTag(activeModuleSlug))}
-      title={t("module.contextButton")}
-      className="ml-2 shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-[0.7rem] bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30"
-    >
-      {t("module.contextButton")}
-    </button>
-  ) : null;
   const moduleManagerButton = activeModuleSlug ? (
     <button
       type="button"
@@ -418,7 +405,6 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
             leading={isDiff ? <span className="text-sol-yellow font-semibold mr-1 shrink-0">DIFF</span> : undefined}
             trailing={
               <>
-                {moduleContextButton}
                 {moduleManagerButton}
                 {showRefresh && (
                   <TabRefreshButton

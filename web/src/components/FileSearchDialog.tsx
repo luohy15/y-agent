@@ -14,14 +14,13 @@ interface FileSearchDialogProps {
   openFiles?: string[];
   modules?: PaletteModule[];
   tabMeta?: Record<string, PaletteTabMeta>;
-  onOpenModuleContext?: (slug: string) => void;
   onOpenModuleChat?: (slug: string) => void;
   onPrefetchModuleChat?: (slug: string) => void;
   openingModuleChat?: boolean;
   onCloseAll?: () => void;
 }
 
-export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleContext, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll }: FileSearchDialogProps) {
+export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll }: FileSearchDialogProps) {
   const { t } = useI18n();
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
@@ -92,11 +91,6 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
     } else {
       onSelectFile(entry.path);
     }
-    onClose();
-  };
-
-  const handleOpenModuleContext = (slug: string) => {
-    onOpenModuleContext?.(slug);
     onClose();
   };
 
@@ -222,17 +216,6 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                       >
                         {t("module.fullViewButton")}
                       </button>
-                      {onOpenModuleContext && (
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); handleOpenModuleContext(moduleSlugOf(entry)!); }}
-                          onFocus={() => setSelectedIndex(i)}
-                          title={t("module.contextButton")}
-                          className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
-                        >
-                          {t("module.contextButton")}
-                        </button>
-                      )}
                       {onOpenModuleChat && (
                         <button
                           type="button"
