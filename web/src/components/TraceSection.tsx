@@ -1,7 +1,19 @@
 import { useState } from "react";
 import WaterfallChart, { lastSegmentEnd, type TraceChat } from "./WaterfallChart";
-import { CHAT_BADGE, chatDisplayTitle, getTopicSolColor, roleLabel, topicBadgeClass } from "./badges";
+import { chatDisplayTitle, getTopicColor, getTopicSolColor, roleLabel } from "./badges";
 import { formatDate, formatTime, useI18n } from "../i18n";
+
+const COMPACT_BADGE = "inline-flex items-center px-[5px] py-px rounded-[3px] font-mono font-medium shrink-0 whitespace-nowrap text-[11px]";
+
+function compactTopicBadgeClass(topic: string): string {
+  const c = getTopicColor(topic);
+  return `${COMPACT_BADGE} truncate ${c.bg} ${c.text}`;
+}
+
+function compactDateTime(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 const ROLE_BORDER: Record<string, string> = {
   blue: "border-sol-blue",
@@ -65,22 +77,27 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
             <>
               <WaterfallChart chats={waterfallChats} onClickChat={selectChat} modernStyle={modernStyle} />
               {showChatRows && (
-                <div className="mt-2 pt-2 border-t border-sol-base02/60 space-y-0.5" data-testid="trace-context-links">
+                <div className={st("mt-2 pt-2 border-t border-sol-base02/60 flex flex-col", "mt-2 pt-2 border-t border-sol-base02/60 space-y-0.5")} data-testid="trace-context-links">
                   {orderedChats.map(({ chat, end }) => {
                     const title = chatDisplayTitle(chat.title) || chat.chat_id;
-                    const timestamp = end === null ? null : { date: formatDate(new Date(end), language), time: formatTime(new Date(end), language, { seconds: true }) };
+                    const endDate = end === null ? null : new Date(end);
+                    const timestamp = endDate && {
+                      date: formatDate(endDate, language),
+                      time: formatTime(endDate, language, { seconds: true }),
+                      compact: compactDateTime(endDate),
+                    };
                     return (
                       <div
                         key={chat.chat_id}
                         onClick={() => selectChat(chat.chat_id)}
-                        className={st("px-2 py-1.5 rounded hover:bg-sol-base02 transition-colors cursor-pointer", "px-2 py-1.5 rounded hover:bg-sol-base02/70 transition-colors cursor-pointer")}
+                        className={st("px-2 py-[3px] rounded hover:bg-sol-base02 transition-colors cursor-pointer", "px-2 py-1.5 rounded hover:bg-sol-base02/70 transition-colors cursor-pointer")}
                         title={[title, todoId ? `#${todoId}` : ""].filter(Boolean).join(" · ")}
                       >
-                        <div className="flex flex-wrap items-center gap-1 mb-0.5">
+                        <div className={st("flex flex-wrap items-center gap-[3px] mb-px", "flex flex-wrap items-center gap-1 mb-0.5")}>
                           <button
                             type="button"
                             onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(chat.chat_id); }}
-                            className={modernStyle ? "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-blue bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue" : `gap-0.5 text-[0.55rem] cursor-pointer ${CHAT_BADGE}`}
+                            className={modernStyle ? "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-blue bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue" : `${COMPACT_BADGE} gap-[3px] bg-sol-blue/20 text-sol-blue cursor-pointer`}
                             title={`${t("chat.copyChatId")}: ${chat.chat_id}`}
                             aria-label={`${t("chat.copyChatId")}: ${chat.chat_id}`}
                           >
@@ -93,41 +110,31 @@ export default function TraceSection({ chats, todoId, onSelectChat, showChatRows
                                 {roleLabel(chat.role, language)}
                               </span>
                             ) : (
-                              <span className={`text-[0.55rem] truncate ${topicBadgeClass(chat.role)}`}>{roleLabel(chat.role, language)}</span>
+                              <span className={compactTopicBadgeClass(chat.role)}>{roleLabel(chat.role, language)}</span>
                             )
                           )}
-                          {chat.skill && chat.skill !== chat.role && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01", "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{chat.skill}</span>}
-                          {chat.origin === "codex_desktop" && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-cyan/20 text-sol-cyan", "inline-flex items-center px-1 py-0.5 rounded border border-sol-cyan bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs")}>{t("trace.codexDesktop")}</span>}
-                          {chat.read_only && <span className={st("inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-[0.55rem] bg-sol-base01/20 text-sol-base01", "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{t("trace.readOnly")}</span>}
-                          {onSelectChat && (
-                            modernStyle ? (
-                              <button
-                                type="button"
-                                onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
-                                className="ml-auto shrink-0 text-xs font-medium px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
-                                title={chatTitleFor(chat.chat_id)}
-                                aria-label={chatTitleFor(chat.chat_id)}
-                              >
-                                {t("trace.openChat")}
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="ml-auto shrink-0 text-[0.6rem] font-mono px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02 text-sol-base01 hover:text-sol-base0"
-                                data-testid={`trace-context-${chat.chat_id}`}
-                                data-chat-id={chat.chat_id}
-                                title={chatTitleFor(chat.chat_id)}
-                                aria-label={chatTitleFor(chat.chat_id)}
-                                onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
-                              >
-                                {t("trace.context")}
-                              </button>
-                            )
+                          {chat.skill && chat.skill !== chat.role && <span className={st(`${COMPACT_BADGE} bg-sol-base01/20 text-sol-base01`, "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{chat.skill}</span>}
+                          {!modernStyle && chat.bot_name && <span className={`${COMPACT_BADGE} bg-sol-violet/20 text-sol-violet`}>{chat.bot_name}</span>}
+                          {chat.origin === "codex_desktop" && <span className={st(`${COMPACT_BADGE} bg-sol-cyan/20 text-sol-cyan`, "inline-flex items-center px-1 py-0.5 rounded border border-sol-cyan bg-sol-base02/50 text-sol-base1 font-mono font-medium shrink-0 text-xs")}>{t("trace.codexDesktop")}</span>}
+                          {chat.read_only && <span className={st(`${COMPACT_BADGE} bg-sol-base01/20 text-sol-base01`, "inline-flex items-center px-1 py-0.5 rounded font-mono font-medium shrink-0 text-xs bg-sol-base02/50 text-sol-base1")}>{t("trace.readOnly")}</span>}
+                          {onSelectChat && modernStyle && (
+                            <button
+                              type="button"
+                              onClick={(e) => { e.stopPropagation(); selectChat(chat.chat_id); }}
+                              className="ml-auto shrink-0 text-xs font-medium px-1.5 py-0.5 rounded cursor-pointer bg-sol-base02/50 text-sol-base1 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+                              title={chatTitleFor(chat.chat_id)}
+                              aria-label={chatTitleFor(chat.chat_id)}
+                            >
+                              {t("trace.openChat")}
+                            </button>
                           )}
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          <span className={st("flex-1 min-w-0 truncate text-[0.65rem] text-sol-base0", "flex-1 min-w-0 truncate text-sm text-sol-base1")} title={title}>{title}</span>
-                          {timestamp && <span className={st("text-[0.65rem] sm:text-[0.5rem] text-sol-base01 shrink-0 text-right", "text-xs text-sol-base1 shrink-0 text-right")}>{timestamp.date}<br/>{timestamp.time}</span>}
+                        <div className={st("flex items-baseline gap-2", "flex items-center gap-1.5")}>
+                          <span className={st("flex-1 min-w-0 truncate text-[0.75rem] leading-[1.35] text-sol-base0", "flex-1 min-w-0 truncate text-sm text-sol-base1")} title={title}>{title}</span>
+                          {timestamp && (modernStyle
+                            ? <span className="text-xs text-sol-base1 shrink-0 text-right">{timestamp.date}<br/>{timestamp.time}</span>
+                            : <span className="text-[11px] leading-[1.35] text-sol-base01 shrink-0 text-right whitespace-nowrap" title={`${timestamp.date} ${timestamp.time}`}>{timestamp.compact}</span>
+                          )}
                         </div>
                       </div>
                     );
