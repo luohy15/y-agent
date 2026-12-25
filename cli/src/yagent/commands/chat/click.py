@@ -242,6 +242,8 @@ def _validate_skill_name(skill: str) -> None:
         ) from exc
     if skill in installed:
         return
+    if skill == "module-manager" and "tag-manager" in installed:
+        return
     raise click.BadParameter(
         f"unknown skill '{skill}'; not found under {', '.join(str(root) for root in roots)}. "
         f"Installed skills: {', '.join(installed)}",
@@ -277,6 +279,7 @@ def _fire_and_forget(
     reasoning_effort: Optional[str],
     backend_version: Optional[str] = None,
     provider_route: Optional[str] = None,
+    tag: Optional[str] = None,
     identity: Optional[str] = None,
     wait: bool = False,
     wait_timeout: int = 300,
@@ -316,6 +319,8 @@ def _fire_and_forget(
     if role:
         payload["role"] = role
         payload["topic"] = role
+    if tag:
+        payload["tag"] = tag
     if identity:
         payload["identity"] = identity
     if skill:
@@ -483,7 +488,8 @@ def _interactive(
 @click.option('--message', '-m', default=None, help='Message to send (fire-and-forget)')
 @click.option('--image', 'images', multiple=True, type=str, help='Image path or URL to attach. Repeat for multiple images.')
 @click.option('--role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
-@click.option('--identity', default=None, help='Persistent Manager identity: general or a module slug (implies --role manager). Without --new, hand off from the current general Manager to that module Manager\'s active session; with --new, create a new root manager session')
+@click.option('--tag', default=None, help='Persistent Manager tag identity: general or a registered tag (implies --role manager). Without --new, hand off from the current general Manager to that tag Manager\'s active session; with --new, create a new root manager session')
+@click.option('--identity', default=None, help='Alias of --tag')
 @click.option('--topic', default=None, hidden=True)
 @click.option('--skill', default=None, help='Skill to load on the target chat (defaults to role for non-manager roles)')
 @click.option('--work-dir', default=None, help='Working directory for the chat')
@@ -517,6 +523,7 @@ def chat_group(
     message: Optional[str],
     images: tuple[str, ...],
     role: Optional[str],
+    tag: Optional[str],
     identity: Optional[str],
     skill: Optional[str],
     work_dir: Optional[str],
@@ -614,7 +621,7 @@ def chat_group(
             click.echo("Error: --at requires both --chat-id and -m.", err=True)
             raise SystemExit(2)
         incompatible = {
-            '--new': force_new, '--role': role, '--identity': identity, '--skill': skill, '--wait': wait,
+            '--new': force_new, '--role': role, '--tag': tag, '--identity': identity, '--skill': skill, '--wait': wait,
             '--image': images, '-i': interactive, '--work-dir': work_dir, '--on': execution_target,
             '--bot': bot, '--tier': tier, '--effort': reasoning_effort, '--backend': backend,
             '--backend-version': backend_version, '--provider': provider,
@@ -646,17 +653,20 @@ def chat_group(
         raise click.UsageError("--provider is only allowed with --new, and not with --chat-id, --at, or -i")
     if provider and not bot:
         raise click.UsageError("--provider requires an explicit --bot")
-    if identity:
+    if tag is not None and identity is not None:
+        raise click.UsageError("--tag and --identity are aliases; provide only one")
+    if tag or identity:
         if role not in (None, 'manager'):
-            raise click.UsageError("--identity requires the manager role")
+            raise click.UsageError("--tag requires the manager role")
         if chat_id or interactive:
-            raise click.UsageError("--identity is not allowed with --chat-id or -i")
+            raise click.UsageError("--tag is not allowed with --chat-id or -i")
 
     if message is not None:
         _fire_and_forget(
             message=message,
             images=images,
             role=role,
+            tag=tag,
             identity=identity,
             skill=skill,
             chat_id=chat_id,

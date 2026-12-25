@@ -361,6 +361,16 @@ owner's `inline` bot (502 without writing on a missing bot, model or parse
 failure); review and list word DTOs carry the three fields. Apply
 `migration/5036_english_word_definition.sql` before deploying this host v62,
 then publish the English module that declares `min_backend_version: 62`.
+Todo 5051 bumps 62 to 63: Manager identities unify on bare registered tag
+names (`general` or any vocabulary tag; module names equal their tag). For
+non-general Manager rows `chat_list` and `chat_get` return the same bare tag
+as both `manager_identity` and `manager_tag` (general keeps `manager_tag`
+empty, non-root keeps `""`), and `identity` filters all rows of that tag
+identity. Tag Manager sessions set `skill='tag-manager'`; worker launches
+export `Y_MANAGER_TAG=<tag>` and `Y_MANAGER_IDENTITY=<tag>`, with a runtime
+`module-manager` -> `tag-manager` skill alias until the skill row backfill
+runs. Deploy this host v63 before publishing the chat/tag modules that
+declare `min_backend_version: 63`.
 """
 
 from __future__ import annotations
@@ -380,7 +390,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 62
+BACKEND_CONTRACT_VERSION = 63
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -804,9 +814,10 @@ async def chat_list(
     defaulting to updated_at + desc. Unknown values raise ValueError.
     `tag` (v46) and `trace_tag` (v45, retained alias) both match an exact tag on
     the todo of the chat's trace or on the chat itself; one storage predicate
-    backs both, so they are not separate filters. `identity` (v56) filters a
-    Manager identity's rows (active and historical). `include_linked` (v58) with
-    `trace_id` also returns chats linked to that todo through `chat_todo_link`.
+    backs both, so they are not separate filters. `identity` (v56, tag-unified
+    in v63) filters a Manager tag identity's rows (active and historical).
+    `include_linked` (v58) with `trace_id` also returns chats linked to that
+    todo through `chat_todo_link`.
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service

@@ -423,10 +423,10 @@ declare module "@y/host" {
    * (`{ type, id, nonce }`) on that slug; the receiving module validates the
    * type and fetches the record itself. An unknown, disabled, or
    * detail-less slug is a no-op. `module.openView` is unchanged.
-   * `module.openManagerChat` (`{ slug }`, contract v48) ensures that
-   * module's persistent Manager chat and opens it; a non-object payload or an
-   * empty/non-string slug is a no-op, and a failed ensure stays silent. See
-   * docs/prd/module-system.md.
+   * `module.openManagerChat` (`{ slug }`, contract v48; `{ tag }` added in
+   * contract v49, todo 5051) ensures that module/tag's persistent Manager chat
+   * and opens it; a non-object payload or an empty/non-string slug/tag is a
+   * no-op, and a failed ensure stays silent. See docs/prd/module-system.md.
    */
   export function runHostCommand(name: string, payload?: unknown): void;
 

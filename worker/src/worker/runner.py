@@ -793,7 +793,7 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
         user_id, chat_id, trace_id=trace_id, role=role, skill=skill,
     )
     role = chat.role
-    skill = chat.skill
+    skill = chat_service.canonical_skill_name(chat.skill)
     if chat.interrupted:
         chat_repo.mutate_chat_locked(
             chat_id, lambda current: setattr(current, "running", False)
@@ -1106,8 +1106,9 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
         cmd.extend(["--model", model])
     if reasoning_effort:
         cmd.extend(["--effort", reasoning_effort])
-    if chat.skill and not resume:
-        cmd.extend(["--append-system-prompt", f"IMPORTANT: Before doing anything else, you MUST use the Skill tool to load the '{chat.skill}' skill."])
+    skill = chat_service.canonical_skill_name(chat.skill)
+    if skill and not resume:
+        cmd.extend(["--append-system-prompt", f"IMPORTANT: Before doing anything else, you MUST use the Skill tool to load the '{skill}' skill."])
 
     # Build env
     api_base_url = provider_base_url(
@@ -1316,7 +1317,12 @@ def apply_session_language(params: dict, language: str) -> None:
 
 
 def apply_manager_identity(params: dict, chat) -> None:
-    """Export the Manager identity/tag env for root Manager launches (todo 4959)."""
+    """Export the Manager identity/tag env for root Manager launches.
+
+    Tag Manager identities are bare registered tags (todo 5051);
+    `Y_MANAGER_IDENTITY` carries the same value as `Y_MANAGER_TAG` for
+    compatibility, while the general Manager exports only the identity.
+    """
     identity = getattr(chat, "manager_identity", None)
     if getattr(chat, "role", None) == "manager":
         identity = identity or "general"
@@ -1324,7 +1330,7 @@ def apply_manager_identity(params: dict, chat) -> None:
         return
     env = {**params.get("env", {}), "Y_MANAGER_IDENTITY": identity}
     if identity != "general":
-        env["Y_MANAGER_TAG"] = f"y-agent-{identity}"
+        env["Y_MANAGER_TAG"] = identity
     params["env"] = env
 
 
@@ -1438,7 +1444,9 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
     if reasoning_effort:
         cmd.extend(["-c", f'model_reasoning_effort="{reasoning_effort}"'])
 
-    user_prompt = with_codex_skill_preamble(user_prompt, chat.skill, resume)
+    user_prompt = with_codex_skill_preamble(
+        user_prompt, chat_service.canonical_skill_name(chat.skill), resume,
+    )
 
     env.update(build_codex_env(bot_config, chat_id, trace_id, role, last_message_id,
                                api_key=_entry_api_key(entry, bot_config),
@@ -1531,7 +1539,9 @@ def _build_pi_params(chat, chat_id, user_id, bot_config, vm_name=None,
                             from_chat=from_chat,
                             api_key=_entry_api_key(entry, bot_config)))
     return {
-        "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
+        "prompt": with_codex_skill_preamble(
+            prompt, chat_service.canonical_skill_name(chat.skill), bool(session_id),
+        ),
         "images": images, "input_ids": [m.id for m in selected if m.id],
         "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
         "session_id": session_id, "resume": bool(session_id),
@@ -1598,7 +1608,9 @@ def _build_agy_params(chat, chat_id, user_id, bot_config, vm_name=None,
     env.update(build_agy_env(chat_id, trace_id, role, last_message_id,
                              from_chat=from_chat))
     return {
-        "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
+        "prompt": with_codex_skill_preamble(
+            prompt, chat_service.canonical_skill_name(chat.skill), bool(session_id),
+        ),
         "images": [], "input_ids": [m.id for m in selected if m.id],
         "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
         "session_id": session_id, "resume": bool(session_id),
@@ -1907,7 +1919,9 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     if dev_context_window and selected:
         patch_started_at = getattr(selected[-1], "unix_timestamp", None)
     return {
-        "prompt": with_codex_skill_preamble(prompt, chat.skill, bool(session_id)),
+        "prompt": with_codex_skill_preamble(
+            prompt, chat_service.canonical_skill_name(chat.skill), bool(session_id),
+        ),
         "images": images, "input_ids": [m.id for m in selected if m.id],
         "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
         "session_id": session_id, "resume": bool(session_id),

@@ -132,9 +132,10 @@ class SendMessageRequest(BaseModel):
     # carrying any of these is dispatch-shaped: see `_is_dispatch_shaped`.
     topic: Optional[str] = None  # deprecated input alias
     role: Optional[str] = None
-    # Persistent Manager identity ('general' or a module slug) (todo 4959).
-    # Implies the manager role; without force_new it hands off to that module
-    # Manager's active session.
+    # Persistent Manager tag identity ('general' or a registered tag) (todo
+    # 5051; `identity` is the legacy alias). Implies the manager role; without
+    # force_new it hands off to that tag Manager's active session.
+    tag: Optional[str] = None
     identity: Optional[str] = None
     skill: Optional[str] = None
     trace_id: Optional[str] = None
@@ -184,7 +185,8 @@ class SendMessageResponse(BaseModel):
 
 
 class EnsureManagerRequest(BaseModel):
-    identity: str
+    tag: Optional[str] = None
+    identity: Optional[str] = None
 
 
 class StopChatRequest(BaseModel):
@@ -760,8 +762,9 @@ def _is_dispatch_shaped(req: SendMessageRequest) -> bool:
     behave exactly like the pre-unification `/message` route.
     """
     return bool(
-        req.trace_id or req.from_role or req.from_chat_id or req.role or req.identity or req.topic
-        or req.from_topic or req.skill or req.force_new or req.backend_version
+        req.trace_id or req.from_role or req.from_chat_id or req.role or req.tag
+        or req.identity or req.topic or req.from_topic or req.skill or req.force_new
+        or req.backend_version
     )
 
 
@@ -861,26 +864,33 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         req.backend_version, backend=req.backend, new_chat=bool(req.force_new),
     )
 
-    # Manager identity without --new is a one-way handoff to a module Manager
-    # (todo 4959): ensure/reuse that identity's active session and deliver the
-    # message without a dispatch trace prefix or callback target.
-    if req.identity is not None and not req.force_new:
+    # Manager tag identity without --new is a one-way handoff to that tag's
+    # Manager (todo 4959, tag-unified in 5051): ensure/reuse that identity's
+    # active session and deliver the message without a dispatch trace prefix
+    # or callback target.
+    if req.tag is not None and req.identity is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="tag and identity are aliases; provide only one",
+        )
+    requested_identity = req.tag if req.tag is not None else req.identity
+    if requested_identity is not None and not req.force_new:
         if req.role not in (None, "manager"):
-            raise HTTPException(status_code=400, detail="identity requires the manager role")
+            raise HTTPException(status_code=400, detail="tag identity requires the manager role")
         if req.chat_id:
-            raise HTTPException(status_code=400, detail="identity is not allowed with chat_id")
+            raise HTTPException(status_code=400, detail="tag identity is not allowed with chat_id")
         if req.launch_env is not None:
             raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
-        if req.skill and req.skill != chat_service.MODULE_MANAGER_SKILL:
+        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.TAG_MANAGER_SKILL:
             raise HTTPException(
                 status_code=400,
-                detail="module Manager sessions always load the module-manager skill",
+                detail="tag Manager sessions always load the tag-manager skill",
             )
         _reject_pasted_trace_prefix(req.prompt)
         from storage.service import vm_config as vm_service
         try:
             result = await chat_service.handoff_manager_conversation(
-                user_id, req.from_chat_id, req.identity, req.prompt,
+                user_id, req.from_chat_id, requested_identity, req.prompt,
             )
         except LookupError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -896,24 +906,24 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     _reject_pasted_trace_prefix(req.prompt)
     role = req.role
     identity = None
-    if req.identity is not None:
+    if requested_identity is not None:
         if req.role not in (None, "manager"):
-            raise HTTPException(status_code=400, detail="identity requires the manager role")
+            raise HTTPException(status_code=400, detail="tag identity requires the manager role")
         if req.chat_id:
-            raise HTTPException(status_code=400, detail="identity is not allowed with chat_id")
+            raise HTTPException(status_code=400, detail="tag identity is not allowed with chat_id")
         try:
-            identity = chat_service.validate_manager_identity(user_id, req.identity)
+            identity = chat_service.validate_manager_identity(user_id, requested_identity)
         except chat_service.ManagerIdentityError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         role = "manager"
     skill = _resolve_skill(req.skill, role)
     if identity and identity != chat_service.GENERAL_MANAGER_IDENTITY:
-        if req.skill and req.skill != chat_service.MODULE_MANAGER_SKILL:
+        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.TAG_MANAGER_SKILL:
             raise HTTPException(
                 status_code=400,
-                detail="module Manager sessions always load the module-manager skill",
+                detail="tag Manager sessions always load the tag-manager skill",
             )
-        skill = chat_service.MODULE_MANAGER_SKILL
+        skill = chat_service.TAG_MANAGER_SKILL
 
     # Resolve target chat: explicit chat_id > role+trace lookup > same-phase
     # worker reuse (role-free, unless force_new) > new.
@@ -1112,7 +1122,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 "Released role '{}' identity '{}' from {} previous chat(s) on new claim by {}",
                 role, manager_identity, released, chat_id,
             )
-        chat_service.tag_module_manager_chat(user_id, chat)
+        chat_service.tag_manager_chat(user_id, chat)
 
     send_chat_message(chat_id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, work_dir=work_dir, trace_id=req.trace_id, role=role, skill=skill)
 
@@ -1124,10 +1134,13 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
 @router.post("/manager/ensure")
 async def post_ensure_manager(req: EnsureManagerRequest, request: Request):
-    """Return the active Manager session for an identity, creating it if absent (todo 4959)."""
+    """Return the active Manager session for a tag, creating it if absent (todo 4959, 5051)."""
+    if (req.tag is None) == (req.identity is None):
+        raise HTTPException(status_code=400, detail="provide exactly one of tag or identity")
     user_id = _get_user_id(request)
+    requested_tag = req.tag if req.tag is not None else req.identity
     try:
-        chat = await chat_service.ensure_manager_session(user_id, req.identity)
+        chat = await chat_service.ensure_manager_session(user_id, requested_tag)
     except chat_service.ManagerIdentityError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     identity = chat_service.effective_manager_identity(chat)

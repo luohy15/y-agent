@@ -1032,9 +1032,10 @@ export default function App() {
   useEffect(() => {
     return registerHostCommand("module.openManagerChat", (payload) => {
       if (!payload || typeof payload !== "object") return;
-      const slug = (payload as { slug?: unknown }).slug;
-      if (typeof slug !== "string" || !slug.trim()) return;
-      void openModuleManagerChat(slug);
+      const { tag, slug } = payload as { tag?: unknown; slug?: unknown };
+      const identity = typeof tag === "string" ? tag : slug;
+      if (typeof identity !== "string" || !identity.trim()) return;
+      void openModuleManagerChat(identity);
     });
   }, [openModuleManagerChat]);
 

@@ -31,10 +31,11 @@ from collections import defaultdict
 from contextlib import contextmanager
 from typing import Callable, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm.attributes import flag_modified
 
 from storage.database.base import get_db
+from storage.entity.chat import ChatEntity
 from storage.entity.entity import EntityEntity
 from storage.entity.entity_tag import EntityTagEntity
 from storage.entity.note import NoteEntity
@@ -45,6 +46,8 @@ from storage.repository import entity_tag as tag_repo
 from storage.repository import note as note_repo
 from storage.repository import tag_vocabulary as vocabulary_repo
 from storage.repository import todo as todo_repo
+from storage.repository.chat import MANAGER_IDENTITY_GENERAL, effective_role_expr
+from storage.role import ROOT_ROLE, effective_role
 # Re-export write-time normalizers so carriers can keep authoring surfaces
 # (todo.tags / front_matter.tags) in the same canonical form as entity_tag.
 from storage.repository.entity_tag import normalize_tag, normalize_tags  # noqa: F401
@@ -491,10 +494,11 @@ def create_vocabulary(user_id: int, tag: str, *, allow_unusual: bool = False) ->
 
 
 def delete_vocabulary(user_id: int, tag: str) -> Dict[str, object]:
-    """Retire an exact spelling only when no raw memberships remain.
+    """Retire an exact spelling only when no memberships or Manager bindings remain.
 
     Raises TagVocabularyError for blank input, LookupError for an absent tag,
-    and vocabulary_repo.TagVocabularyConflict for nonempty vocabulary.
+    and vocabulary_repo.TagVocabularyConflict for nonempty vocabulary or a tag
+    still bound to chat Manager sessions (including historical rows).
     """
     if not isinstance(tag, str) or not tag.strip():
         raise TagVocabularyError("tag must not be blank")
@@ -748,6 +752,10 @@ def compute_plan_hash(plan: Dict) -> str:
         "mode": plan["mode"],
         "source": plan["source"],
         "target": plan["target"],
+        "manager_chats": sorted(
+            plan.get("manager_chats", []), key=lambda c: c["chat_id"],
+        ),
+        "manager_chat_conflict": plan.get("manager_chat_conflict", False),
         "carriers": sorted(
             [
                 {
@@ -782,6 +790,12 @@ def compute_plan_hash(plan: Dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def _active_chat_identity_clause(identity: str):
+    if identity == MANAGER_IDENTITY_GENERAL:
+        return or_(ChatEntity.manager_identity.is_(None), ChatEntity.manager_identity == identity)
+    return ChatEntity.manager_identity == identity
+
+
 def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
     targets = _validate_rename_args(source, target)
     if not session.query(TagVocabularyEntity.id).filter_by(user_id=user_id, tag=target).first():
@@ -806,7 +820,31 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
             TagVocabularyEntity.tag.in_([source, target]),
         ).all()
     }
-    source_exists = source in vocabulary_tags or bool(source_pairs)
+    manager_chat_rows = (
+        session.query(ChatEntity.chat_id, ChatEntity.role, ChatEntity.topic)
+        .filter_by(user_id=user_id, manager_identity=source)
+        .order_by(ChatEntity.chat_id)
+        .all()
+    )
+    manager_chats = [
+        {
+            "chat_id": row.chat_id,
+            "active": effective_role(row.role, row.topic) == ROOT_ROLE,
+        }
+        for row in manager_chat_rows
+    ]
+    target_has_active = (
+        session.query(ChatEntity.id).filter(
+            ChatEntity.user_id == user_id,
+            effective_role_expr(ROOT_ROLE),
+            _active_chat_identity_clause(target),
+        ).first()
+        is not None
+    )
+    manager_chat_conflict = target_has_active and any(
+        chat["active"] for chat in manager_chats
+    )
+    source_exists = source in vocabulary_tags or bool(source_pairs) or bool(manager_chats)
     target_exists = target in vocabulary_tags or (
         session.query(EntityTagEntity.id)
         .filter_by(user_id=user_id, tag=target)
@@ -967,6 +1005,8 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
         "target": target,
         "source_exists": source_exists,
         "target_exists": target_exists,
+        "manager_chats": manager_chats,
+        "manager_chat_conflict": manager_chat_conflict,
         "carriers": carriers,
         "files": files,
         "blockers": blockers,
@@ -979,6 +1019,7 @@ def _build_rename_plan(session, user_id: int, source: str, target: str) -> Dict:
             },
             "files": len(files),
             "blockers": len(blockers),
+            "manager_chats": len(manager_chats),
             "projection_updates": len(projection["updates"]),
             "projection_deletes": len(projection["deletes"]),
             "projection_inserts": len(projection["inserts"]),
@@ -998,6 +1039,8 @@ def _public_plan(plan: Dict) -> Dict:
         "target": plan["target"],
         "source_exists": plan["source_exists"],
         "target_exists": plan["target_exists"],
+        "manager_chats": plan["manager_chats"],
+        "manager_chat_conflict": plan["manager_chat_conflict"],
         "carriers": plan["carriers"],
         "files": plan["files"],
         "blockers": plan["blockers"],
@@ -1100,6 +1143,26 @@ def _verify_after_apply(session, user_id: int, plan: Dict) -> None:
         raise TagRenameConflict(
             f"entity_tag still has source spelling {source!r} after apply"
         )
+    leftover_chat = (
+        session.query(ChatEntity.id)
+        .filter_by(user_id=user_id, manager_identity=source)
+        .first()
+    )
+    if leftover_chat:
+        raise TagRenameConflict(
+            f"chat.manager_identity still has source spelling {source!r} after apply"
+        )
+    if plan.get("manager_chat_conflict"):
+        for chat in plan.get("manager_chats", []):
+            if not chat["active"]:
+                continue
+            row = session.query(ChatEntity).filter_by(
+                user_id=user_id, chat_id=chat["chat_id"],
+            ).one_or_none()
+            if row is not None and effective_role(row.role, row.topic) == ROOT_ROLE:
+                raise TagRenameConflict(
+                    f"source Manager session {chat['chat_id']} is still active after conflict release"
+                )
 
     projected = defaultdict(set)
     carrier_keys = {(c["entity_type"], c["entity_id"]) for c in plan["carriers"]}
@@ -1156,7 +1219,9 @@ def apply_rename(
     todo.history entry per touched todo, and post-verifies. Never deletes a
     carrier or content. Also keeps tag_vocabulary coordinated with the new
     identity: registers `target`, then retires `source`'s vocabulary row once
-    entity_tag no longer holds it.
+    entity_tag no longer holds it. Bound chat Manager rows move to `target` in
+    the same transaction (historical rows included); when both sides have an
+    active Manager session, the target stays active and the source is archived.
     """
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm.exc import NoResultFound
@@ -1177,6 +1242,41 @@ def apply_rename(
 
             if not plan["source_exists"]:
                 return _public_plan(plan)
+
+            source_chat_rows = (
+                session.query(ChatEntity)
+                .filter_by(user_id=user_id, manager_identity=source)
+                .order_by(ChatEntity.chat_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+                .all()
+            )
+            actual_manager_chats = [
+                {
+                    "chat_id": row.chat_id,
+                    "active": effective_role(row.role, row.topic) == ROOT_ROLE,
+                }
+                for row in source_chat_rows
+            ]
+            if actual_manager_chats != plan["manager_chats"]:
+                raise TagRenameConflict("Manager sessions changed since the plan was built")
+            target_active_rows = (
+                session.query(ChatEntity)
+                .filter(
+                    ChatEntity.user_id == user_id,
+                    effective_role_expr(ROOT_ROLE),
+                    _active_chat_identity_clause(target),
+                )
+                .order_by(ChatEntity.chat_id)
+                .execution_options(populate_existing=True)
+                .with_for_update()
+                .all()
+            )
+            actual_conflict = bool(target_active_rows) and any(
+                chat["active"] for chat in actual_manager_chats
+            )
+            if actual_conflict != plan["manager_chat_conflict"]:
+                raise TagRenameConflict("Manager sessions changed since the plan was built")
 
             by_type = defaultdict(dict)
             for carrier in plan["carriers"]:
@@ -1254,6 +1354,14 @@ def apply_rename(
                     entity_id=item["entity_id"],
                     tag=item["to"],
                 ))
+            session.flush()
+
+            for row, chat in zip(source_chat_rows, plan["manager_chats"], strict=True):
+                row.manager_identity = target
+                if actual_conflict and chat["active"]:
+                    row.role = None
+                    if row.topic == ROOT_ROLE:
+                        row.topic = "manager-archived"
             session.flush()
 
             _verify_after_apply(session, user_id, plan)

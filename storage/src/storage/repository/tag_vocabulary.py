@@ -14,6 +14,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from storage.database.base import get_db
+from storage.entity.chat import ChatEntity
 from storage.entity.tag_vocabulary import TagVocabularyEntity
 from storage.entity.entity_tag import EntityTagEntity
 
@@ -52,6 +53,10 @@ def delete_empty(user_id: int, tag: str) -> None:
             match_bidx(session, user_id, EntityTagEntity.tag, EntityTagEntity.tag_bidx, "tag", tag),
         ).first():
             raise TagVocabularyConflict("Tag still has associated carriers")
+        if session.query(ChatEntity.id).filter_by(
+            user_id=user_id, manager_identity=tag,
+        ).first():
+            raise TagVocabularyConflict("Tag is still bound to chat Manager sessions")
         session.delete(row)
 
 

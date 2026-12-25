@@ -29,17 +29,17 @@ CHAT_SORT_ORDER_VALUES = frozenset({CHAT_SORT_ORDER_ASC, CHAT_SORT_ORDER_DESC})
 DEFAULT_CHAT_SORT_BY = CHAT_SORT_BY_UPDATED_AT
 DEFAULT_CHAT_SORT_ORDER = CHAT_SORT_ORDER_DESC
 
-# Persistent Manager identities (todo 4959): the general root manager and one
-# root manager per module slug. Legacy NULL manager rows read as `general`.
+# Persistent Manager identities (todo 4959, tag-unified in todo 5051): the
+# general root manager and one root manager per registered tag. Legacy NULL
+# manager rows read as `general`.
 MANAGER_IDENTITY_GENERAL = "general"
-MANAGER_TAG_PREFIX = "y-agent-"
 
 
 def effective_manager_identity(role, topic, manager_identity) -> str:
     """Effective Manager identity, or "" when the row never was a manager.
 
     Legacy NULL manager rows (including archived ones) read as `general`;
-    released module rows keep their slug for history.
+    released tag rows keep their tag for history.
     """
     if manager_identity:
         return manager_identity
@@ -49,10 +49,10 @@ def effective_manager_identity(role, topic, manager_identity) -> str:
 
 
 def manager_identity_tag(identity: str) -> str:
-    """Canonical module tag for a module Manager identity; "" for general."""
+    """Bare tag for a tag Manager identity; "" for general/non-root."""
     if not identity or identity == MANAGER_IDENTITY_GENERAL:
         return ""
-    return f"{MANAGER_TAG_PREFIX}{identity}"
+    return identity
 
 
 def is_general_manager(chat) -> bool:
