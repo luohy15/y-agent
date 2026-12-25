@@ -157,8 +157,8 @@ export function navigateTag(entityType: string, item: TagResultItem, deps: TagNa
       break;
     case "rss_feed":
       // Todo 4797: the RSS detail tab is retired; open the unified link list
-      // filtered to this feed as author with the RSS source and moved notice.
-      openLinkList({ source: "rss", authorId: item.id, notice: "rss-moved", reset: false }, deps.handleOpenFile);
+      // filtered to this feed as author with the RSS source.
+      openLinkList({ source: "rss", authorId: item.id, reset: false }, deps.handleOpenFile);
       break;
     case "calendar_event":
       authFetch(`${API}/api/calendar/detail?event_id=${encodeURIComponent(item.id)}`)

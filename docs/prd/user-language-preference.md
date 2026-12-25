@@ -27,7 +27,7 @@ The kernel hardcoded two opposite language rules for text the agent writes on a 
 
 ## Out of Scope
 
-- Localizing the remaining module panels (finance, rss, note, dev, english and others), skills' own hardcoded text, and public or logged-out chrome.
+- Localizing the remaining module panels (finance, note, dev, english and others), skills' own hardcoded text, and public or logged-out chrome.
 - Inline backends (they have no launch environment and return search results, not session text).
 - A task-level language for the web chrome itself: chrome follows the signed-in viewer's account preference, and only generated text follows the task.
 - Translating stored todo text, other users' rows, or shared content; rewriting historical todos.

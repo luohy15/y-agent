@@ -18,29 +18,18 @@ export interface ActivityBarVisibilityState {
   error: string | null;
 }
 
-/** Todo 4797: the rss module merged into link; a saved `rss` pin becomes `link`. */
-export function migratePinnedSlug(slug: string): string {
-  return slug === "rss" ? "link" : slug;
-}
-
 export function normalizePinnedSlugs(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
   const result: string[] = [];
   for (const item of value) {
     if (typeof item !== "string") continue;
-    const slug = migratePinnedSlug(item.trim());
+    const slug = item.trim();
     if (!slug || seen.has(slug)) continue;
     seen.add(slug);
     result.push(slug);
   }
   return result;
-}
-
-/** True when a stored preference still names the retired `rss` pin. */
-export function hasLegacyPinnedSlugs(value: unknown): boolean {
-  return Array.isArray(value)
-    && value.some((item) => typeof item === "string" && item.trim() === "rss");
 }
 
 /** Keep `artifact:<slug>` keys only for pinned slugs (and `module`). Non-module keys stay. */
@@ -58,7 +47,7 @@ export function samePinnedSlugs(a: readonly string[], b: readonly string[]): boo
 }
 
 export function withSlugPinned(pinnedSlugs: readonly string[], slug: string, pinned: boolean): string[] {
-  const canonical = migratePinnedSlug(slug.trim());
+  const canonical = slug.trim();
   const next = pinnedSlugs.filter((item) => item !== canonical);
   if (pinned && canonical) next.push(canonical);
   return next;

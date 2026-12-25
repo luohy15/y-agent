@@ -11,7 +11,6 @@ import { setArtifactIntent } from "../host/intents";
 import { linkTabKey, parseLinkTab } from "./linkTab";
 
 export type LinkListSource = "rss" | null;
-export type LinkListNotice = "rss-moved" | null;
 
 export interface LinkIntent {
   kind: "link";
@@ -22,12 +21,11 @@ export interface LinkIntent {
 }
 
 /** Focus intent for the link browser list (todo 4774 D3, extended by todo
- * 4797 with the unified RSS source / author filters and moved notice). */
+ * 4797 with the unified RSS source / author filters). */
 export interface LinkListIntent {
   kind: "link-list";
   source: LinkListSource;
   authorId: string | null;
-  notice: LinkListNotice;
   nonce: number;
 }
 
@@ -36,7 +34,6 @@ export interface LinkListIntent {
 export interface LinkListPayload {
   source: LinkListSource;
   authorId: string | null;
-  notice: LinkListNotice;
   reset: boolean;
 }
 
@@ -68,9 +65,9 @@ function optionalString(payload: Record<string, unknown>, field: string): string
 }
 
 /** Validate a `link.openList` payload. Unknown keys are ignored; a wrong type
- * or an unknown `source` / `notice` value makes the whole payload invalid
- * (returns null) so the tab is not opened. `authorId` forces `source: "rss"`;
- * `reset: true` clears source, author and notice. */
+ * or an unknown `source` value makes the whole payload invalid (returns null)
+ * so the tab is not opened. `authorId` forces `source: "rss"`; `reset: true`
+ * clears source and author. */
 export function linkListPayloadFromPayload(payload: unknown): LinkListPayload | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
   const raw = payload as Record<string, unknown>;
@@ -84,12 +81,6 @@ export function linkListPayloadFromPayload(payload: unknown): LinkListPayload | 
   const authorId = optionalString(raw, "authorId");
   if (authorId === undefined) return null;
 
-  let notice: LinkListNotice = null;
-  if (raw.notice !== undefined && raw.notice !== null) {
-    if (raw.notice !== "rss-moved") return null;
-    notice = "rss-moved";
-  }
-
   let reset = false;
   if (raw.reset !== undefined) {
     if (typeof raw.reset !== "boolean") return null;
@@ -99,9 +90,8 @@ export function linkListPayloadFromPayload(payload: unknown): LinkListPayload | 
   if (authorId) source = "rss";
   if (reset) {
     source = null;
-    notice = null;
   }
-  return { source, authorId: reset ? null : authorId, notice, reset };
+  return { source, authorId: reset ? null : authorId, reset };
 }
 
 /** Validate an already-latched `link` intent as a link-list intent. Returns
@@ -113,14 +103,13 @@ export function linkListIntentFrom(value: unknown): LinkListIntent | null {
   const authorId = optionalString(raw as Record<string, unknown>, "authorId");
   if (authorId === undefined) return null;
   const source = authorId || raw.source === "rss" ? "rss" : null;
-  const notice = raw.notice === "rss-moved" ? "rss-moved" : null;
   const nonce = typeof raw.nonce === "number" && Number.isFinite(raw.nonce) ? raw.nonce : 0;
-  return { kind: "link-list", source, authorId, notice, nonce };
+  return { kind: "link-list", source, authorId, nonce };
 }
 
-/** The default aggregate list intent: every source/author, no moved notice. */
+/** The default aggregate list intent: every source/author. */
 export function defaultLinkListIntent(now: () => number = Date.now): LinkListIntent {
-  return { kind: "link-list", source: null, authorId: null, notice: null, nonce: now() };
+  return { kind: "link-list", source: null, authorId: null, nonce: now() };
 }
 
 /** Latch the unified-list intent, then open or activate `ui:link`. Latching
@@ -135,7 +124,6 @@ export function openLinkList(
     kind: "link-list",
     source: payload.authorId ? "rss" : payload.source,
     authorId: payload.authorId,
-    notice: payload.notice,
     nonce: now(),
   } satisfies LinkListIntent);
   handleOpenFile(artifactTabKey("link"));

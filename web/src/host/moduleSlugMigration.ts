@@ -18,27 +18,3 @@ export function migrateFoodTabs<T extends { openTabs: string[]; active: string |
     preview: rename(snapshot.preview),
   };
 }
-
-/**
- * Todo 4797: the standalone RSS detail tab retired into the unified link list.
- * Rename any restored `ui:rss` tab (open, active or preview) to `ui:link` and
- * report whether one was found, so App can latch the RSS filter + notice.
- */
-export function migrateRssTabs<T extends { openTabs: string[]; active: string | null; preview: string | null }>(
-  snapshot: T,
-): { snapshot: T; migrated: boolean } {
-  const rss = (path: string | null) => path === "ui:rss";
-  if (!snapshot.openTabs.includes("ui:rss") && !rss(snapshot.active) && !rss(snapshot.preview)) {
-    return { snapshot, migrated: false };
-  }
-  const rename = (path: string | null) => path === "ui:rss" ? "ui:link" : path;
-  return {
-    snapshot: {
-      ...snapshot,
-      openTabs: [...new Set(snapshot.openTabs.map((path) => rename(path) ?? path))],
-      active: rename(snapshot.active),
-      preview: rename(snapshot.preview),
-    },
-    migrated: true,
-  };
-}
