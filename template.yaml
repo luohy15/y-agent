@@ -160,9 +160,30 @@ Parameters:
     NoEcho: true
     Default: ""
 
+  ChatImageCdnPrivateKeyParameter:
+    Type: String
+    Description: SSM name for the CloudFront signed URL private key (SecureString). Empty disables chat image CDN signing.
+    Default: /y-agent/chat-image/cloudfront-private-key
+    AllowedPattern: "^$|^/[A-Za-z0-9/_.-]{1,200}$"
+
+  ChatImageCdnPublicKeyPem:
+    Type: String
+    Description: PEM public key paired with ChatImageCdnPrivateKeyParameter for CloudFront signed chat image URLs
+    Default: |-
+      -----BEGIN PUBLIC KEY-----
+      MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2PR9hFuNDNlGgC1UypRD
+      /su7U7dzp9EmLi7JpoXf3xSc3eaKtynpNjEDRnx7ReqszJ5lXGf3Ch8ycMQCbCHr
+      LnKQqQszGvBnBQanZbVQ99PfOl+gqaNu+C21I4vbv8V8F+9o9hHmpbdGnNBhMcM/
+      nNT0/KT+8xI12h/l0YnBnXZtxIKgfcwi4XNMSvyjLg3K5JaHWBd0cv4MgPaD4bWf
+      u//lIXukQwtU84xxPCz0IVz/7HqXTutWCRAa66Fvb9TxxC4vpSoBEpMKvIvMgNG/
+      5Z/Wdg5mfjjma4Foh6y8YEg+WIfyL74s9iYh67y+TPXP3G9DB8HotbKjU1CqHUC+
+      SQIDAQAB
+      -----END PUBLIC KEY-----
+
 Conditions:
   HasCustomDomain: !Not [!Equals [!Ref DomainName, ""]]
   HasVpc: !Not [!Equals [!Ref LambdaSecurityGroupId, ""]]
+  HasYAgentS3Bucket: !Not [!Equals [!Ref YAgentS3Bucket, ""]]
 
 Globals:
   Function:
@@ -436,6 +457,132 @@ Resources:
           - CloudFrontDefaultCertificate: true
 
   # -----------------------------------------------------------------------
+  # Private S3 chat images — CloudFront OAC + signed URLs (todo 5057)
+  # -----------------------------------------------------------------------
+  ChatImageCdnOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Condition: HasYAgentS3Bucket
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub ${AWS::StackName}-chat-image-oac
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  ChatImageCdnPublicKey:
+    Type: AWS::CloudFront::PublicKey
+    Condition: HasYAgentS3Bucket
+    Properties:
+      PublicKeyConfig:
+        CallerReference: !Sub ${AWS::StackName}-${AWS::AccountId}-chat-image
+        Name: !Sub ${AWS::StackName}-chat-image
+        EncodedKey: !Ref ChatImageCdnPublicKeyPem
+
+  ChatImageCdnKeyGroup:
+    Type: AWS::CloudFront::KeyGroup
+    Condition: HasYAgentS3Bucket
+    Properties:
+      KeyGroupConfig:
+        Name: !Sub ${AWS::StackName}-chat-image
+        Items:
+          - !Ref ChatImageCdnPublicKey
+
+  ChatImageCdnCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Condition: HasYAgentS3Bucket
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub ${AWS::StackName}-chat-image
+        Comment: Chat image signed URLs; ignore signature query strings in cache key (todo 5057)
+        MinTTL: 0
+        DefaultTTL: 3600
+        MaxTTL: 3600
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          EnableAcceptEncodingBrotli: false
+          CookiesConfig:
+            CookieBehavior: none
+          HeadersConfig:
+            HeaderBehavior: none
+          QueryStringsConfig:
+            QueryStringBehavior: none
+
+  ChatImageCdnResponseHeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Condition: HasYAgentS3Bucket
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub ${AWS::StackName}-chat-image
+        Comment: CORS and private cache headers for signed chat images (todo 5057)
+        CorsConfig:
+          AccessControlAllowCredentials: false
+          AccessControlAllowHeaders:
+            Items:
+              - "*"
+          AccessControlAllowMethods:
+            Items:
+              - GET
+              - HEAD
+          AccessControlAllowOrigins:
+            Items:
+              - "*"
+          OriginOverride: true
+        CustomHeadersConfig:
+          Items:
+            - Header: Cache-Control
+              Value: private, max-age=3600
+              Override: true
+
+  ChatImageCdnDistribution:
+    Type: AWS::CloudFront::Distribution
+    Condition: HasYAgentS3Bucket
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2and3
+        Origins:
+          - Id: ChatImageS3Origin
+            DomainName: !Sub ${YAgentS3Bucket}.s3.${AWS::Region}.amazonaws.com
+            OriginAccessControlId: !Ref ChatImageCdnOriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: ChatImageS3Origin
+          ViewerProtocolPolicy: https-only
+          AllowedMethods:
+            - GET
+            - HEAD
+          CachedMethods:
+            - GET
+            - HEAD
+          Compress: false
+          CachePolicyId: !Ref ChatImageCdnCachePolicy
+          ResponseHeadersPolicyId: !Ref ChatImageCdnResponseHeadersPolicy
+          TrustedKeyGroups:
+            - !Ref ChatImageCdnKeyGroup
+      Tags:
+        - Key: Name
+          Value: !Sub ${AWS::StackName}-chat-image-cdn
+
+  ChatImageCdnBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: HasYAgentS3Bucket
+    Properties:
+      Bucket: !Ref YAgentS3Bucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AllowCloudFrontChatImageGetObject
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub arn:aws:s3:::${YAgentS3Bucket}/assets/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${ChatImageCdnDistribution}
+
+  # -----------------------------------------------------------------------
   # Layers — shared code packaged as Lambda layers
   # -----------------------------------------------------------------------
   StorageLayer:
@@ -507,6 +654,9 @@ Resources:
           XAI_MANAGEMENT_API_KEY: !Ref XaiManagementApiKey
           Y_AGENT_WECHAT_BRIDGE_KEY: !Ref WechatBridgeKey
           Y_AGENT_TENANT_MASTER_KEY_PARAMETER: !Ref TenantMasterKeyParameter
+          Y_AGENT_CHAT_IMAGE_CDN_DOMAIN: !If [HasYAgentS3Bucket, !GetAtt ChatImageCdnDistribution.DomainName, ""]
+          Y_AGENT_CHAT_IMAGE_CDN_KEY_PAIR_ID: !If [HasYAgentS3Bucket, !Ref ChatImageCdnPublicKey, ""]
+          Y_AGENT_CHAT_IMAGE_CDN_PRIVATE_KEY_PARAMETER: !If [HasYAgentS3Bucket, !Ref ChatImageCdnPrivateKeyParameter, ""]
           # Temporary /api/todo/list stage timing (todo 3788 R1); remove after B3.
           Y_AGENT_TODO_LIST_TIMING: "1"
           AWS_LAMBDA_EXEC_WRAPPER: /opt/bootstrap
@@ -811,6 +961,18 @@ Outputs:
     Value: !GetAtt CloudFrontDistribution.DomainName
     Export:
       Name: !Sub ${AWS::StackName}-cloudfront-domain
+
+  ChatImageCdnDistributionId:
+    Condition: HasYAgentS3Bucket
+    Description: Private S3 chat image CloudFront distribution ID (todo 5057)
+    Value: !Ref ChatImageCdnDistribution
+
+  ChatImageCdnDomain:
+    Condition: HasYAgentS3Bucket
+    Description: Private S3 chat image CloudFront distribution domain (todo 5057)
+    Value: !GetAtt ChatImageCdnDistribution.DomainName
+    Export:
+      Name: !Sub ${AWS::StackName}-chat-image-cdn-domain
 
   JobQueueUrl:
     Description: URL of the job queue

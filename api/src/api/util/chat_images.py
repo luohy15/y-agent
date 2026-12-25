@@ -1,18 +1,20 @@
 """Private-S3 helpers for local chat image attachments (todo 5057).
 
-Object keys mirror workspace paths relative to ``Y_AGENT_HOME``. Presigned
-GET URLs are short lived, owner-authenticated requests only, and never make
-the bucket public; callers fall back to the existing raw file proxy when a
-key cannot be presigned.
+Object keys mirror workspace paths relative to ``Y_AGENT_HOME``. Short-lived
+owner-authenticated GET URLs are CloudFront signed URLs for the private bucket
+when configured, otherwise S3 presigned URLs; neither makes the bucket public.
+Callers fall back to the existing raw file proxy when a key cannot be signed.
 """
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Optional
+from urllib.parse import quote
 
 from loguru import logger
 
@@ -33,13 +35,20 @@ URL_CACHE_REUSE_MIN_REMAINING_SECONDS = 300
 MAX_REFILL_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_URL_PATHS = 50
 SFTP_TIMEOUT_SECONDS = 8
+CDN_DOMAIN_ENV = "Y_AGENT_CHAT_IMAGE_CDN_DOMAIN"
+CDN_KEY_PAIR_ID_ENV = "Y_AGENT_CHAT_IMAGE_CDN_KEY_PAIR_ID"
+CDN_PRIVATE_KEY_PARAMETER_ENV = "Y_AGENT_CHAT_IMAGE_CDN_PRIVATE_KEY_PARAMETER"
 
 _S3_CLIENT = None
 _S3_CLIENT_LOCK = threading.Lock()
+_SSM_CLIENT = None
+_SSM_CLIENT_LOCK = threading.Lock()
 _INFLIGHT = {}
 _INFLIGHT_LOCK = threading.Lock()
 _URL_CACHE: "OrderedDict[tuple[str, str], dict[str, Any]]" = OrderedDict()
 _URL_CACHE_LOCK = threading.Lock()
+_CDN_PRIVATE_KEY_CACHE: dict[str, Any] = {}
+_CDN_PRIVATE_KEY_LOCK = threading.Lock()
 _SSH_POOL = None
 _SSH_POOL_LOCK = threading.Lock()
 
@@ -107,6 +116,72 @@ def _s3_error_code(exc) -> str:
     if isinstance(exc, ClientError):
         return str(exc.response.get("Error", {}).get("Code", ""))
     return ""
+
+
+def _ssm_client():
+    global _SSM_CLIENT
+    if _SSM_CLIENT is None:
+        with _SSM_CLIENT_LOCK:
+            if _SSM_CLIENT is None:
+                import boto3
+
+                _SSM_CLIENT = boto3.client("ssm")
+    return _SSM_CLIENT
+
+
+def _cdn_domain() -> str:
+    raw = os.environ.get(CDN_DOMAIN_ENV, "").strip()
+    if raw.startswith("https://"):
+        raw = raw[len("https://"):]
+    return raw.rstrip("/")
+
+
+def _cdn_private_key(parameter: str):
+    with _CDN_PRIVATE_KEY_LOCK:
+        cached = _CDN_PRIVATE_KEY_CACHE.get(parameter)
+        if cached is not None:
+            return cached
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    response = _ssm_client().get_parameter(Name=parameter, WithDecryption=True)
+    key = serialization.load_pem_private_key(
+        response["Parameter"]["Value"].encode("ascii"),
+        password=None,
+    )
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise ValueError("chat image CloudFront private key is not RSA")
+    with _CDN_PRIVATE_KEY_LOCK:
+        _CDN_PRIVATE_KEY_CACHE[parameter] = key
+    return key
+
+
+def _cloudfront_signed_url(key: str) -> Optional[str]:
+    domain = _cdn_domain()
+    key_pair_id = os.environ.get(CDN_KEY_PAIR_ID_ENV, "").strip()
+    parameter = os.environ.get(CDN_PRIVATE_KEY_PARAMETER_ENV, "").strip()
+    if not domain or not key_pair_id or not parameter:
+        logger.warning("chat image CloudFront sign skipped (unconfigured) key={}", key)
+        return None
+    try:
+        from botocore.signers import CloudFrontSigner
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        private_key = _cdn_private_key(parameter)
+
+        def rsa_signer(message: bytes) -> bytes:
+            return private_key.sign(message, padding.PKCS1v15(), hashes.SHA1())
+
+        resource = f"https://{domain}/{quote(key, safe='/')}"
+        signer = CloudFrontSigner(key_pair_id, rsa_signer)
+        return signer.generate_presigned_url(
+            resource,
+            date_less_than=datetime.now(timezone.utc) + timedelta(seconds=PRESIGN_EXPIRES_IN),
+        )
+    except Exception as exc:
+        logger.warning("chat image CloudFront sign failed key={}: {}", key, exc)
+        return None
 
 
 def _url_cache_get(bucket: str, key: str) -> Optional[dict[str, Any]]:
@@ -261,15 +336,17 @@ def _resolve_key(user_id: int, key: str) -> Optional[dict[str, Any]]:
                 return None
             if not _refill_object(user_id, key, bucket, s3):
                 return None
-        url = s3.generate_presigned_url(
-            "get_object",
-            Params={
-                "Bucket": bucket,
-                "Key": key,
-                "ResponseCacheControl": PRESIGN_CACHE_CONTROL,
-            },
-            ExpiresIn=PRESIGN_EXPIRES_IN,
-        )
+        url = _cloudfront_signed_url(key)
+        if url is None:
+            url = s3.generate_presigned_url(
+                "get_object",
+                Params={
+                    "Bucket": bucket,
+                    "Key": key,
+                    "ResponseCacheControl": PRESIGN_CACHE_CONTROL,
+                },
+                ExpiresIn=PRESIGN_EXPIRES_IN,
+            )
         _url_cache_put(bucket, key, url)
         return {"url": url, "expires_in": PRESIGN_EXPIRES_IN}
     except Exception as exc:
