@@ -152,16 +152,22 @@ def save_image_bytes(content: bytes, *, prefix: str, suffix: str, vm_config=None
 
     image_name = _image_name(prefix, suffix)
     assets_dir = IMAGE_ASSETS_DIR.expanduser().resolve()
+    mirror_path = None
     try:
         assets_dir.mkdir(parents=True, exist_ok=True)
         image_path = assets_dir / image_name
         image_path.write_bytes(content)
-        return str(image_path)
+        mirror_path = str(image_path)
     except OSError as exc:
         if exc.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
             raise
 
-    return ssh_put_image_bytes(content, prefix=prefix, suffix=suffix, vm_config=vm_config)
+    if mirror_path is None:
+        mirror_path = ssh_put_image_bytes(content, prefix=prefix, suffix=suffix, vm_config=vm_config)
+    from api.util.chat_images import upload_workspace_image
+
+    upload_workspace_image(mirror_path, content)
+    return mirror_path
 
 
 def normalize_image_bytes(content: bytes, *, max_bytes: int = _MAX_IMAGE_UPLOAD_BYTES) -> tuple[bytes, str]:
