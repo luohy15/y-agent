@@ -19,7 +19,10 @@ from storage.util import get_unix_timestamp
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
-REVIEW_OFFSETS = (600, 86400, 259200, 604800, 1209600, 2592000, 5184000)
+# Millisecond offsets matching the host-wide `*_unix` convention.
+REVIEW_OFFSETS = (
+    600_000, 86_400_000, 259_200_000, 604_800_000, 1_209_600_000, 2_592_000_000, 5_184_000_000,
+)
 REVIEW_GRADES = ("again", "good", "easy", "known")
 
 # yovy/dictate action presets (Sources/DictateCore/ActionManifest.swift). The
@@ -51,6 +54,7 @@ def next_review_state(step: int, grade: str, now_unix: int) -> Dict:
 
     `again` restarts at step 0 (+10m), `good` advances one step, `easy` two
     (both capped at the last step), and `known` leaves the Unknown queue.
+    `now_unix` is a 13-digit unix millisecond timestamp.
     """
     if grade not in REVIEW_GRADES:
         raise ValueError(f"invalid grade: {grade}")

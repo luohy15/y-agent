@@ -347,7 +347,9 @@ Todo 5036 bumps 60 to 61: the English vocabulary contract drops the scan flow
 progress in `/stats`) and adds spaced review over the Unknown queue:
 `GET /api/english/vocab/review` returns due cards and
 `POST /api/english/vocab/review/grade` records `again|good|easy|known`;
-`/stats` becomes a review summary. Apply `migration/5036_english_word_review.sql`
+`/stats` becomes a review summary. The review timestamps
+(`review_due_unix`, `reviewed_at_unix`, `next_due_unix`) use the host-wide
+13-digit unix millisecond convention. Apply `migration/5036_english_word_review.sql`
 before deploying this host v61, then publish the English module that declares
 `min_backend_version: 61`.
 """

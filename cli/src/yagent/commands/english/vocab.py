@@ -8,10 +8,10 @@ from yagent.api_client import api_request
 from yagent.time_filter import collect_time_params, time_filter_options
 
 
-def _format_due(unix_ts):
-    if unix_ts is None:
+def _format_due(unix_ms):
+    if unix_ms is None:
         return "now"
-    return datetime.fromtimestamp(int(unix_ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    return datetime.fromtimestamp(int(unix_ms) / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 @click.group("vocab")
