@@ -11,6 +11,7 @@ import {
 } from "react";
 import { API, authFetch, getToken } from "../api";
 import { runHostCommand } from "../host/commands";
+import { chatImageLoadPath } from "../utils/entityLinks";
 import { LazyImageLightbox as ImageLightbox } from "./lazyHeavy";
 
 export const CHAT_IMAGE_PENDING_ATTR = "data-chat-image-pending";
@@ -432,6 +433,64 @@ function ChatMessageFile({ path }: { path: string }) {
         <span className="truncate">{name}</span>
       </button>
     </span>
+  );
+}
+
+export interface ChatImageReferenceProps {
+  raw?: string;
+  noteId?: string;
+  fallback?: ReactNode;
+  title?: string;
+}
+
+/** Inline chat image reference (todo 5057). Renders a visibility-gated
+ * thumbnail for a supported local image path, sharing the chat image scope's
+ * visibility gate, authenticated blob cache and lightbox. Missing capability,
+ * disabled local access, an unsupported path or a failed load falls back to
+ * the caller's original chip / link / image. */
+export function ChatImageReference({ raw, noteId, fallback = null, title }: ChatImageReferenceProps) {
+  const controller = useChatImageController();
+  const [lightbox, setLightbox] = useState(false);
+  const loadPath = chatImageLoadPath(raw, noteId);
+  const allowed = Boolean(loadPath) && Boolean(controller?.allowLocal());
+  const entry = allowed && controller && loadPath ? controller.ensure(loadPath, "attachment") : null;
+  const current = entry ? controller?.get(entry.key) : undefined;
+  const setSlot = useSlot(entry ? controller : null, entry?.key ?? null);
+  if (!loadPath || !controller || !allowed) return <>{fallback}</>;
+  if (current?.status === "failed" || current?.status === "unavailable") return <>{fallback}</>;
+  const displayUrl = current?.displayUrl;
+  if (!displayUrl) {
+    return (
+      <SlotPlaceholder
+        slotRef={setSlot}
+        pending={current?.status === "idle" || current?.status === "loading"}
+      />
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        title={title ?? loadPath}
+        onClick={() => setLightbox(true)}
+        className="block cursor-zoom-in"
+      >
+        <img
+          ref={setSlot}
+          src={displayUrl}
+          alt={loadPath.split("/").pop() || "attached image"}
+          className="max-h-64 max-w-full rounded border border-sol-base02 object-contain"
+        />
+      </button>
+      <ImageLightbox
+        images={[displayUrl]}
+        index={lightbox ? 0 : -1}
+        prefetchNeighbors={false}
+        onClose={() => setLightbox(false)}
+        onNext={() => undefined}
+        onPrev={() => undefined}
+      />
+    </>
   );
 }
 

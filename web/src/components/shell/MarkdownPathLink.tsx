@@ -31,7 +31,7 @@ import { CopyButton } from "../chat/messageChrome";
 import { translate, useI18n } from "../../i18n";
 import { parseLocalFileReference, type LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
-import { isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
+import { isChatImagePath, isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
 
 /** Marks the `<code>` elements rendered inside a fenced block. A fenced block
  * may have no language class (` ``` `), so the class alone cannot tell inline
@@ -58,6 +58,29 @@ const LinkTextContext = createContext(false);
  * only needs it around anchors it renders outside this leaf. */
 export function MarkdownLinkText({ children }: { children?: ReactNode }) {
   return <LinkTextContext.Provider value={true}>{children}</LinkTextContext.Provider>;
+}
+
+export interface MarkdownImageReferenceRenderProps {
+  raw: string;
+  noteId?: string;
+  fallback: ReactNode;
+}
+
+export type MarkdownImageReferenceRenderer = (props: MarkdownImageReferenceRenderProps) => ReactNode;
+
+/** Host-internal hook for chat message inline code that names a local image
+ * (todo 5057). Only `ChatMessagePresentation` supplies it, so other Markdown
+ * surfaces keep their existing path rendering. */
+const MarkdownImageReferenceContext = createContext<MarkdownImageReferenceRenderer | null>(null);
+
+export function MarkdownImageReferenceProvider({
+  render,
+  children,
+}: {
+  render: MarkdownImageReferenceRenderer;
+  children?: ReactNode;
+}) {
+  return <MarkdownImageReferenceContext.Provider value={render}>{children}</MarkdownImageReferenceContext.Provider>;
 }
 
 export type MarkdownPathResolver = (
@@ -375,6 +398,7 @@ export function MarkdownPathCode({
   const { t } = useI18n();
   const fenced = useContext(FencedCodeContext);
   const insideLink = useContext(LinkTextContext);
+  const renderImageReference = useContext(MarkdownImageReferenceContext);
   // react-markdown's ExtraProps carries the mdast node; it is not a DOM prop.
   // The remark plugin's marker props are leaf input only: never let them
   // reach the DOM, in the linked or the fallback state (todo 4730 round 2).
@@ -464,7 +488,7 @@ export function MarkdownPathCode({
     );
 
   if (entityTarget) {
-    return (
+    const chip = (
       <EntityReferenceChip
         entityType={entityTarget.entityType}
         id={entityTarget.id}
@@ -475,6 +499,24 @@ export function MarkdownPathCode({
         {children}
       </EntityReferenceChip>
     );
+    if (
+      renderImageReference
+      && inlineCode
+      && !insideLink
+      && entityTarget.entityType === "note"
+      && isChatImagePath(entityTarget.id)
+    ) {
+      return (
+        <>
+          {renderImageReference({
+            raw,
+            noteId: entityTarget.id,
+            fallback: chip,
+          })}
+        </>
+      );
+    }
+    return chip;
   }
 
   if (chatTarget && onOpenChat && verifyChat && chatUsable) {

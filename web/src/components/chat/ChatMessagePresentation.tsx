@@ -2,16 +2,16 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../../i18n";
-import { ChatImage, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
+import { ChatImage, ChatImageReference, ChatMessageFiles, ChatMessageImages } from "../ChatImage";
 import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
 import remarkStripComments from "../../utils/remarkStripComments";
 import remarkEntityReferences from "../../utils/remarkEntityReferences";
-import { isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
+import { isChatImagePath, isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
-import { EntityReferenceChip, MarkdownFencedBlock, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode } from "../shell/MarkdownPathLink";
+import { EntityReferenceChip, MarkdownFencedBlock, MarkdownImageReferenceProvider, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode, type MarkdownImageReferenceRenderProps } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
@@ -172,6 +172,10 @@ function codeTextFromPreNode(node?: HastNode): string | null {
 
 const USER_MSG_MAX_LINES = 3;
 
+const renderChatImageReference = (props: MarkdownImageReferenceRenderProps) => (
+  <ChatImageReference raw={props.raw} noteId={props.noteId} fallback={props.fallback} />
+);
+
 function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes">) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -202,7 +206,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
             <div className="min-w-0 flex-1">
               <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{contentParts.map((part, index) => {
                 if (part.entityType && part.id) {
-                  return (
+                  const chip = (
                     <EntityReferenceChip
                       key={`ref-${index}`}
                       entityType={part.entityType}
@@ -218,6 +222,17 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
                       {part.label || part.id}
                     </EntityReferenceChip>
                   );
+                  if (part.entityType === "note" && isChatImagePath(part.id)) {
+                    return (
+                      <ChatImageReference
+                        key={`ref-${index}`}
+                        raw={part.label}
+                        noteId={part.id}
+                        fallback={chip}
+                      />
+                    );
+                  }
+                  return chip;
                 }
                 return <span key={`text-${index}`}>{part.text ?? ""}</span>;
               })}</div>
@@ -305,11 +320,26 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
       {!dimmed && <TimestampLine timestamp={timestamp} />}
       <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
+        <MarkdownImageReferenceProvider render={renderChatImageReference}>
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
           urlTransform={(url: string) => url.startsWith("cite://") || parseEntityHref(url) ? url : defaultUrlTransform(url)}
           components={{
-            img: ChatImage,
+            img({ src, alt, title, ...imgProps }: { src?: string; alt?: string; title?: string; [key: string]: unknown }) {
+              const raw = typeof src === "string" ? src : "";
+              const fallback = (
+                <ChatImage
+                  src={raw}
+                  alt={alt}
+                  title={title}
+                  width={typeof imgProps.width === "string" || typeof imgProps.width === "number" ? imgProps.width : undefined}
+                  height={typeof imgProps.height === "string" || typeof imgProps.height === "number" ? imgProps.height : undefined}
+                  className={typeof imgProps.className === "string" ? imgProps.className : undefined}
+                />
+              );
+              if (!raw || !isChatImagePath(raw)) return fallback;
+              return <ChatImageReference raw={raw} fallback={fallback} />;
+            },
             pre({ children, node }: { children?: ReactNode; node?: HastNode }) {
               const code = codeTextFromPreNode(node) ?? nodeText(children).replace(/\n$/, "");
               if (!code) return <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>;
@@ -324,12 +354,21 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
               const rawHref = href || node?.url;
               const citationIndices = parseCitationHref(rawHref);
               if (citationIndices) return <CitationChip citationIndices={citationIndices} citationLinks={citationLinks} fallback={typeof children === "string" ? children : ""} />;
-              if (parseEntityHref(rawHref)) return <MarkdownPathAnchor href={rawHref} onOpenEntity={entityOpen} verifyEntity={entityVerify} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
-              const fileRef = resolveFileReference?.(rawHref);
-              if (fileRef && onOpenFile) {
-                return <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
+              const entityRef = parseEntityHref(rawHref);
+              if (entityRef) {
+                const anchor = <MarkdownPathAnchor href={rawHref} onOpenEntity={entityOpen} verifyEntity={entityVerify} onOpenChat={onSelectChat} verifyChat={verifyChat}>{children}</MarkdownPathAnchor>;
+                if (entityRef.entityType === "note" && isChatImagePath(entityRef.id)) {
+                  return <ChatImageReference raw={typeof children === "string" ? children : undefined} noteId={entityRef.id} fallback={anchor} />;
+                }
+                return anchor;
               }
-              return <a href={href} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
+              const fileRef = resolveFileReference?.(rawHref);
+              const linkFallback = fileRef && onOpenFile
+                ? <a href={rawHref} onClick={(event) => { event.preventDefault(); onOpenFile(fileRef.path, fileRef.line); }} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>
+                : <a href={href} {...anchorProps}><MarkdownLinkText>{children}</MarkdownLinkText></a>;
+              const imageRaw = isChatImagePath(fileRef?.path) ? fileRef?.path : isChatImagePath(rawHref) ? rawHref : undefined;
+              if (imageRaw) return <ChatImageReference raw={imageRaw} fallback={linkFallback} />;
+              return linkFallback;
             },
             code({ children, className, ...codeProps }: { children?: ReactNode; className?: string; [key: string]: unknown }) {
               // The remark plugin marks a recognised inline-code chat id with
@@ -359,6 +398,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
             },
           } as any}
         >{markdownContent}</ReactMarkdown>
+        </MarkdownImageReferenceProvider>
         <SourceDisclosure links={citationLinks} onShowSources={onShowSources} rawLinks={links} />
         {voice && voiceControl ? voiceControl(voice) : null}
         <ChatMessageImages images={images} />

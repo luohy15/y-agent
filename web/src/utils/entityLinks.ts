@@ -138,6 +138,52 @@ export function isAssetFilePath(value: string | null | undefined): boolean {
   return lastSegment.includes(".");
 }
 
+const CHAT_IMAGE_EXT_RE = /\.(?:jpe?g|png|gif|webp)$/i;
+
+function chatImageRelativePath(text: string): string | null {
+  if (!text || NOTE_PATH_FORBIDDEN_RE.test(text)) return null;
+  let relative: string;
+  if (text.startsWith(`${WORKSPACE_HOME}/`)) {
+    relative = text.slice(WORKSPACE_HOME.length + 1);
+  } else if (text.startsWith("/")) {
+    return null;
+  } else {
+    relative = text;
+  }
+  if (!relative || relative.endsWith("/") || relative.includes("//")) return null;
+  if (relative.split("/").some((segment) => !segment || segment === "." || segment === "..")) return null;
+  return CHAT_IMAGE_EXT_RE.test(relative) ? relative : null;
+}
+
+/** Absolute workspace path for a supported local chat image file: a
+ * workspace-home absolute path or a workspace-relative `assets/...` path with
+ * the server's image extensions (case-insensitive). Other relative paths,
+ * directories, non-image paths and empty values return null (todo 5057). */
+export function chatImageLoadPath(
+  value: string | null | undefined,
+  noteId?: string | null,
+): string | null {
+  for (const candidate of [value, noteId]) {
+    const text = notePathText(candidate);
+    if (!text) continue;
+    const isAbsolute = text.startsWith(`${WORKSPACE_HOME}/`);
+    const relative = chatImageRelativePath(text);
+    if (!relative) continue;
+    if (!isAbsolute && !relative.startsWith(`${ASSET_FILE_ROOT}/`)) continue;
+    return `${WORKSPACE_HOME}/${relative}`;
+  }
+  return null;
+}
+
+/** True when the value is a local chat image path recognized by
+ * `chatImageLoadPath` (todo 5057). */
+export function isChatImagePath(
+  value: string | null | undefined,
+  noteId?: string | null,
+): boolean {
+  return chatImageLoadPath(value, noteId) !== null;
+}
+
 /** Normalize a note path to its home-relative `content_key` candidate. A
  * workspace absolute path (`/Users/roy/luohy15/...`) is mapped to its relative
  * key; other absolute paths, schemes and URLs are rejected. */
