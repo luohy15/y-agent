@@ -28,7 +28,7 @@
 // derive" for a fenced block or link text.
 import { createContext, useContext, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { CopyButton } from "../chat/messageChrome";
-import { useI18n } from "../../i18n";
+import { translate, useI18n } from "../../i18n";
 import type { LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
 import { isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
@@ -94,13 +94,23 @@ export type MarkdownEntityOpener = (
 ) => void;
 
 const ENTITY_REF_CLASSES =
-  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[0.6rem] font-medium leading-none no-underline whitespace-nowrap align-middle";
-const ENTITY_REF_ACTIVE_BLUE_CLASSES =
-  "bg-sol-blue/20 text-sol-blue cursor-pointer hover:bg-sol-blue/[0.32] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue";
-const ENTITY_REF_ACTIVE_VIOLET_CLASSES =
-  "bg-sol-violet/20 text-sol-violet cursor-pointer hover:bg-sol-violet/[0.32] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-violet";
+  "inline-flex items-center gap-[5px] rounded px-1.5 py-0.5 font-mono text-[0.6rem] font-medium leading-none no-underline whitespace-nowrap align-middle";
+const ENTITY_REF_ACTIVE_CLASSES =
+  "bg-sol-base01/15 text-sol-base1 cursor-pointer transition-colors hover:bg-sol-base01/[0.24] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1";
 const ENTITY_REF_INERT_CLASSES =
-  "bg-sol-base01/15 text-sol-base0 cursor-default";
+  "bg-sol-base01/10 text-sol-base0 cursor-default";
+const ENTITY_REF_DOT_CLASSES = "h-[5px] w-[5px] rounded-full shrink-0";
+const ENTITY_REF_TONES: Record<string, { dot: string; focus: string }> = {
+  blue: { dot: "bg-sol-blue", focus: "focus-visible:outline-sol-blue" },
+  yellow: { dot: "bg-sol-yellow", focus: "focus-visible:outline-sol-yellow" },
+  violet: { dot: "bg-sol-violet", focus: "focus-visible:outline-sol-violet" },
+};
+
+function entityReferenceTone(entityType: string): keyof typeof ENTITY_REF_TONES {
+  if (entityType === "chat") return "blue";
+  if (entityType === "todo") return "yellow";
+  return "violet";
+}
 
 function entityChildrenText(children: ReactNode): string {
   if (typeof children === "string") return children;
@@ -109,14 +119,62 @@ function entityChildrenText(children: ReactNode): string {
   return "";
 }
 
+function noteReferenceChipPath(id: string, label: string): string {
+  return id.includes("/") ? id : label.includes("/") ? label : "";
+}
+
 /** Note reference chips show only the file name (basename). The note path can
  * live in the id (`content_key`) or in the original visible label; the full
- * label stays in the chip title and in the rejected fallback. */
+ * label stays in the chip tooltip and in the rejected fallback. */
 function noteReferenceChipLabel(id: string, label: string): string {
-  const path = id.includes("/") ? id : label.includes("/") ? label : "";
-  if (!path) return label;
+  const path = noteReferenceChipPath(id, label);
+  if (!path) return label || id;
   const slash = path.lastIndexOf("/");
-  return slash >= 0 && slash < path.length - 1 ? path.slice(slash + 1) : label;
+  return slash >= 0 && slash < path.length - 1 ? path.slice(slash + 1) : label || id;
+}
+
+/** Strip the localized composer type prefix (`Link `, `链接 `, `photo `) from a
+ * reference label so the chip shows only the name/title. Stored labels keep the
+ * sender's language, so both catalogs plus the raw type token are tried. A
+ * custom Markdown label without such a prefix stays untouched. */
+function stripEntityTypePrefix(label: string, prefixes: readonly string[]): string {
+  if (!label) return label;
+  for (const prefix of prefixes) {
+    if (!prefix) continue;
+    const withSpace = `${prefix} `;
+    if (label.toLowerCase().startsWith(withSpace.toLowerCase())) {
+      return label.slice(withSpace.length) || label;
+    }
+  }
+  return label;
+}
+
+/** Tooltip target for the label-less chip (todo 5034): full note path, `#id`
+ * for chat/todo, and the name/title without the leading type word for every
+ * other entity type. */
+function entityReferenceTarget(
+  entityType: string,
+  id: string,
+  label: string,
+  strippedLabel: string,
+): string {
+  if (entityType === "note") return noteReferenceChipPath(id, label) || label || id;
+  if (entityType === "chat" || entityType === "todo") return `#${id}`;
+  return strippedLabel || id;
+}
+
+/** Visible text for the label-less chip: basename for notes, `#id` for todos,
+ * the id for chat, and the name/title (type prefix stripped) for other types. */
+function entityReferenceDisplay(
+  entityType: string,
+  id: string,
+  label: string,
+  strippedLabel: string,
+): string {
+  if (entityType === "note") return noteReferenceChipLabel(id, label);
+  if (entityType === "todo") return `#${id}`;
+  if (entityType === "chat") return id;
+  return strippedLabel || id;
 }
 
 /** One entity reference chip. With both capabilities the target is verified
@@ -138,6 +196,7 @@ export function EntityReferenceChip({
   onOpenEntity?: MarkdownEntityOpener;
   rejected?: ReactNode;
 }) {
+  const { t } = useI18n();
   const target = useMemo(() => ({ entityType, id }), [entityType, id]);
   const usable = useVerifiedTargetKey(
     target,
@@ -145,22 +204,20 @@ export function EntityReferenceChip({
     verifyEntity ? (value) => verifyEntity(value.entityType, value.id) : undefined,
   );
   const label = entityChildrenText(children);
-  const noteTitle = entityType === "note" && label
+  const typeKey = `reference.type.${entityType}`;
+  const strippedLabel = stripEntityTypePrefix(label, [
+    t(typeKey, {}, entityType),
+    translate("en", typeKey, {}, entityType),
+    translate("zhs", typeKey, {}, entityType),
+    entityType,
+  ]);
+  const tooltipTarget = entityReferenceTarget(entityType, id, label, strippedLabel);
+  const title = `${entityType} · ${tooltipTarget}`;
+  const openTitle = entityType === "note" && label
     ? (label.includes("/") ? label : id.includes("/") ? id : label)
-    : label;
-  const title = noteTitle || `${entityType} ${id}`;
-  const renderedChildren = entityType === "note" && label
-    ? noteReferenceChipLabel(id, label)
-    : children;
-  const activeClasses = entityType === "chat"
-    ? ENTITY_REF_ACTIVE_BLUE_CLASSES
-    : ENTITY_REF_ACTIVE_VIOLET_CLASSES;
-  const content = (
-    <>
-      <span className="font-bold">{entityType}</span>
-      <span>{renderedChildren}</span>
-    </>
-  );
+    : label || `${entityType} ${id}`;
+  const display = entityReferenceDisplay(entityType, id, label, strippedLabel);
+  const tone = ENTITY_REF_TONES[entityReferenceTone(entityType)];
   if (onOpenEntity && verifyEntity) {
     if (!usable) return <>{rejected ?? <span>{children}</span>}</>;
     return (
@@ -169,24 +226,26 @@ export function EntityReferenceChip({
         tabIndex={0}
         title={title}
         aria-label={title}
-        className={`${ENTITY_REF_CLASSES} ${activeClasses}`}
+        className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_ACTIVE_CLASSES} ${tone.focus}`}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
           onOpenEntity(entityType, id, {
-            title,
+            title: openTitle,
             newTab: Boolean(event.metaKey || event.ctrlKey || event.shiftKey),
           });
         }}
-        onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title }))}
+        onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title: openTitle }))}
       >
-        {content}
+        <span className={`${ENTITY_REF_DOT_CLASSES} ${tone.dot}`} aria-hidden="true" />
+        <span>{display}</span>
       </a>
     );
   }
   return (
     <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
-      {content}
+      <span className={`${ENTITY_REF_DOT_CLASSES} bg-sol-base01`} aria-hidden="true" />
+      <span>{display}</span>
     </span>
   );
 }
