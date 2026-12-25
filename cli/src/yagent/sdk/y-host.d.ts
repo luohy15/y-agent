@@ -546,6 +546,16 @@ declare module "@y/host" {
   }
   export function MarkdownPreview(props: MarkdownPreviewProps): any;
 
+  // shell/MarkdownMermaidBlock.tsx (contract v50, todo 5070) — shared renderer
+  // for `mermaid` flowchart/graph fences. A module's `pre` renderer passes the
+  // react-markdown children and its existing code-block fallback; every other
+  // block, and any parse/render failure, returns that fallback unchanged.
+  export interface MarkdownMermaidBlockProps {
+    children?: any;
+    fallback?: any;
+  }
+  export function MarkdownMermaidBlock(props: MarkdownMermaidBlockProps): any;
+
   // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
   // todo 4730; entity branch v47, todo 5011) — the one shared in-app file-path,
   // chat-id and entity-reference leaf. Inline-code and Markdown-link paths

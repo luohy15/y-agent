@@ -13,6 +13,7 @@ import { parseFrontMatter } from "../../utils/markdown";
 import { extractMarkdownHeadings } from "../../utils/markdownExport";
 import { FrontMatterCard, MARKDOWN_ARTICLE_TABLE_CLASSES } from "./FrontMatterCard";
 import MarkdownBodyPreview from "./MarkdownBodyPreview";
+import MarkdownMermaidBlock from "./MarkdownMermaidBlock";
 import { MarkdownFencedBlock, MarkdownPathAnchor, MarkdownPathCode } from "./MarkdownPathLink";
 
 export interface MarkdownPreviewProps {
@@ -90,7 +91,13 @@ export default function MarkdownPreview({ content, currentFilePath, onOpenFile, 
             }
             return <a href={href} {...props}>{children}</a>;
           },
-          pre: ({ children }) => <pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>,
+          pre: ({ children }) => (
+            <MarkdownMermaidBlock
+              fallback={<pre><MarkdownFencedBlock>{children}</MarkdownFencedBlock></pre>}
+            >
+              {children}
+            </MarkdownMermaidBlock>
+          ),
           code: ({ children, className, ...codeProps }) => (
             <MarkdownPathCode
               raw={String(children).replace(/\n$/, "")}

@@ -52,6 +52,7 @@ import {
 } from "../components/lazyHeavy";
 import MarkdownPreview from "../components/shell/MarkdownPreview";
 import MarkdownBodyPreview from "../components/shell/MarkdownBodyPreview";
+import MarkdownMermaidBlock from "../components/shell/MarkdownMermaidBlock";
 import { FrontMatterCard, MARKDOWN_ARTICLE_TABLE_CLASSES } from "../components/shell/FrontMatterCard";
 import ChatMessagePresentation from "../components/chat/ChatMessagePresentation";
 import ChatTurnList from "../components/chat/ChatTurnList";
@@ -224,6 +225,13 @@ export const hostSdk = {
   // mounts the same physical renderer as link and public-note consumers
   // instead of bundling a copy.
   MarkdownPreview,
+
+  // shell/MarkdownMermaidBlock.tsx (contract v50, todo 5070) — one shared
+  // lazy, themed, DOMPurify-sanitized renderer for `mermaid` flowchart/graph
+  // fences. Host MarkdownPreview and the file module's markdown viewer both
+  // delegate their `pre` renderer through it; any other block or failure keeps
+  // the caller's fallback code block.
+  MarkdownMermaidBlock,
 
   // shell/MarkdownPathLink.tsx (contract v40, todo 4719; chat branch v41,
   // todo 4730; entity branch v47, todo 5011) — the one shared in-app file-path,

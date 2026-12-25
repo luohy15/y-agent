@@ -32,5 +32,5 @@ Every screen in y-agent used to be compiled into the web bundle: panels were a h
 - Adding new shared modules without a deploy; extending `@y/host` or adding a shared library is a normal application release.
 - Sharing artifacts between users, a marketplace, or a selection mapping distinct from ownership.
 - Sandboxed execution for untrusted third-party artifacts; v1 assumes owner-authored code.
-- Chat-inline dynamic widgets: the artifact fence renderer was removed (todo 4772); mermaid, vega-lite, and artifact-svg fences are ordinary code blocks and chat visualizations use HTML.
+- Chat-inline dynamic widgets: the artifact fence renderer was removed (todo 4772); mermaid, vega-lite, and artifact-svg fences are ordinary code blocks in chat and chat visualizations use HTML. That removal is chat-inline only: Markdown fileviewer surfaces render `mermaid` `flowchart`/`graph` fences through the host `MarkdownMermaidBlock` leaf (todo 5070), while other mermaid diagram types, parse failures and HTML/PDF exports keep the code block.
 - Replacing built-in panels wholesale; server-side or headless rendering; a visual/no-code builder; automatic rollback on error.
