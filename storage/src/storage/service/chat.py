@@ -783,6 +783,34 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
     return chat
 
 
+def handoff_source_link(chat_id: str) -> str:
+    return f"[会话 {chat_id}](chat://{chat_id})"
+
+
+def attach_handoff_source(
+    content: str, source_chat_id: Optional[str], *, after_prefix: bool = False,
+) -> str:
+    if not source_chat_id or f"chat://{source_chat_id}" in content:
+        return content
+    link = handoff_source_link(source_chat_id)
+    if after_prefix and content.startswith("[") and "\n" in content:
+        prefix_line, body = content.split("\n", 1)
+        if prefix_line.endswith("]"):
+            return f"{prefix_line}\n{link}\n\n{body}"
+    return f"{link}\n\n{content}"
+
+
+def dispatch_handoff_source(
+    source_chat_id: Optional[str], *, force_new: bool, from_role: Optional[str], role: Optional[str],
+) -> Optional[str]:
+    """Return the source chat id when a fresh manager/leader chat restarts the same role."""
+    if not force_new or not source_chat_id or from_role != role:
+        return None
+    if role not in ("manager", "leader"):
+        return None
+    return source_chat_id
+
+
 async def handoff_manager_conversation(
     user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
 ) -> dict:
@@ -808,6 +836,7 @@ async def handoff_manager_conversation(
         raise ManagerHandoffError("handoff target must be a module identity")
     target_identity = validate_manager_identity(user_id, target_identity)
     target = await ensure_manager_session(user_id, target_identity)
+    message = attach_handoff_source(message, source.id)
     delivered = await deliver_user_message(user_id, target, message, source="handoff")
     return {"from_chat_id": source.id, "to_chat_id": delivered.id}
 

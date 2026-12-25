@@ -95,13 +95,15 @@ def _project_messages(messages) -> List[dict]:
     for message in messages or []:
         data = message.to_dict() if hasattr(message, "to_dict") else dict(message)
         role = data.get("role") or ""
+        timestamp = data.get("timestamp")
+        extra = {"timestamp": timestamp} if timestamp else {}
         if role == "tool":
-            projected.append({"role": role, "content": ""})
+            projected.append({"role": role, "content": "", **extra})
             continue
         text = _text(data.get("content"))
         if role == "assistant" and not text.strip():
             continue
-        projected.append({"role": role, "content": text})
+        projected.append({"role": role, "content": text, **extra})
     return projected
 
 

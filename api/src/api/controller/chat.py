@@ -953,8 +953,15 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     )
 
     def _dispatch_content(to_chat_id: str) -> str:
+        source_chat_id = chat_service.dispatch_handoff_source(
+            req.from_chat_id, force_new=bool(req.force_new),
+            from_role=req.from_role, role=role,
+        )
+        content = chat_service.attach_handoff_source(
+            req.prompt, source_chat_id, after_prefix=True,
+        )
         return chat_service.dispatch_content(
-            req.prompt, to_chat_id, trace_id=req.trace_id, from_role=req.from_role,
+            content, to_chat_id, trace_id=req.trace_id, from_role=req.from_role,
             role=role, from_chat_id=req.from_chat_id,
         )
 
