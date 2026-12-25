@@ -7,7 +7,7 @@ import { citationDomain, citationHostname } from "../citationDomain";
 import { normalizeLinks, type NormalizedCitationLink } from "../citationLinks";
 import remarkStripComments from "../../utils/remarkStripComments";
 import remarkEntityReferences from "../../utils/remarkEntityReferences";
-import { parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
+import { isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import HandoffTip from "./HandoffTip";
@@ -209,7 +209,11 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
                       id={part.id}
                       verifyEntity={verifyEntity}
                       onOpenEntity={onOpenEntity}
-                      rejected={part.text ? <span>{part.text}</span> : undefined}
+                      rejected={part.text
+                        ? <span>{part.text}</span>
+                        : part.entityType === "note" && isNotePathCandidate(part.id)
+                          ? <span>{part.label ?? part.id}</span>
+                          : undefined}
                     >
                       {part.label || part.id}
                     </EntityReferenceChip>

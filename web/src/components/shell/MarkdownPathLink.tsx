@@ -94,23 +94,11 @@ export type MarkdownEntityOpener = (
 ) => void;
 
 const ENTITY_REF_CLASSES =
-  "inline-flex items-center gap-[5px] rounded px-1.5 py-0.5 font-mono text-[0.6rem] font-medium leading-none no-underline whitespace-nowrap align-middle";
+  "inline-flex items-center rounded px-1.5 py-0.5 font-mono text-[0.857143em] font-medium leading-none no-underline whitespace-nowrap align-middle";
 const ENTITY_REF_ACTIVE_CLASSES =
-  "bg-sol-base01/15 text-sol-base1 cursor-pointer transition-colors hover:bg-sol-base01/[0.24] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1";
+  "bg-sol-cyan/12 text-sol-cyan cursor-pointer transition-colors hover:bg-sol-cyan/22 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan";
 const ENTITY_REF_INERT_CLASSES =
   "bg-sol-base01/10 text-sol-base0 cursor-default";
-const ENTITY_REF_DOT_CLASSES = "h-[5px] w-[5px] rounded-full shrink-0";
-const ENTITY_REF_TONES: Record<string, { dot: string; focus: string }> = {
-  blue: { dot: "bg-sol-blue", focus: "focus-visible:outline-sol-blue" },
-  yellow: { dot: "bg-sol-yellow", focus: "focus-visible:outline-sol-yellow" },
-  violet: { dot: "bg-sol-violet", focus: "focus-visible:outline-sol-violet" },
-};
-
-function entityReferenceTone(entityType: string): keyof typeof ENTITY_REF_TONES {
-  if (entityType === "chat") return "blue";
-  if (entityType === "todo") return "yellow";
-  return "violet";
-}
 
 function entityChildrenText(children: ReactNode): string {
   if (typeof children === "string") return children;
@@ -178,9 +166,11 @@ function entityReferenceDisplay(
 }
 
 /** One entity reference chip. With both capabilities the target is verified
- * first: a passing target becomes focusable/clickable, a rejected one stays
- * plain text (no dead link). Without capabilities (public share, read-only
- * snapshot, fallback view) it renders an inert chip and makes no request. */
+ * first: a passing target becomes focusable/clickable, while a rejected one
+ * renders an inert gray chip (no dead link) unless the caller supplied a
+ * `rejected` fallback such as the path-shaped note-code fallback. Without
+ * capabilities (public share, read-only snapshot, fallback view) it renders an
+ * inert chip and makes no request. */
 export function EntityReferenceChip({
   entityType,
   id,
@@ -217,34 +207,33 @@ export function EntityReferenceChip({
     ? (label.includes("/") ? label : id.includes("/") ? id : label)
     : label || `${entityType} ${id}`;
   const display = entityReferenceDisplay(entityType, id, label, strippedLabel);
-  const tone = ENTITY_REF_TONES[entityReferenceTone(entityType)];
   if (onOpenEntity && verifyEntity) {
-    if (!usable) return <>{rejected ?? <span>{children}</span>}</>;
-    return (
-      <a
-        role="link"
-        tabIndex={0}
-        title={title}
-        aria-label={title}
-        className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_ACTIVE_CLASSES} ${tone.focus}`}
-        onClick={(event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          onOpenEntity(entityType, id, {
-            title: openTitle,
-            newTab: Boolean(event.metaKey || event.ctrlKey || event.shiftKey),
-          });
-        }}
-        onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title: openTitle }))}
-      >
-        <span className={`${ENTITY_REF_DOT_CLASSES} ${tone.dot}`} aria-hidden="true" />
-        <span>{display}</span>
-      </a>
-    );
+    if (usable) {
+      return (
+        <a
+          role="link"
+          tabIndex={0}
+          title={title}
+          aria-label={title}
+          className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_ACTIVE_CLASSES}`}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenEntity(entityType, id, {
+              title: openTitle,
+              newTab: Boolean(event.metaKey || event.ctrlKey || event.shiftKey),
+            });
+          }}
+          onKeyDown={(event) => openOnKey(event, () => onOpenEntity(entityType, id, { title: openTitle }))}
+        >
+          <span>{display}</span>
+        </a>
+      );
+    }
+    if (rejected !== undefined) return <>{rejected}</>;
   }
   return (
     <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
-      <span className={`${ENTITY_REF_DOT_CLASSES} bg-sol-base01`} aria-hidden="true" />
       <span>{display}</span>
     </span>
   );
@@ -473,7 +462,7 @@ export function MarkdownPathCode({
         id={entityTarget.id}
         verifyEntity={verifyEntity}
         onOpenEntity={onOpenEntity}
-        rejected={notePathCandidate ? pathNode : <code className={fallbackClassName} {...domProps}>{children}</code>}
+        rejected={notePathCandidate ? pathNode : undefined}
       >
         {children}
       </EntityReferenceChip>
@@ -573,6 +562,7 @@ export function MarkdownPathAnchor({
         id={entityRef.id}
         verifyEntity={genericEntity ? verifyEntity : undefined}
         onOpenEntity={genericEntity ? onOpenEntity : undefined}
+        rejected={entityRef.entityType === "note" && isNotePathCandidate(entityRef.id) ? <span>{children}</span> : undefined}
       >
         {children}
       </EntityReferenceChip>
@@ -580,12 +570,21 @@ export function MarkdownPathAnchor({
   }
 
   if (chatId) {
-    // No open callback, no verifier or a rejected id: keep the prose text, no
-    // anchor and no `chat://` href, so a public/fallback view can never render a
-    // dead link, and a host deployed before a module that passes `verifyChat`
-    // degrades to plain text instead of an unverified link.
-    if (!onOpenChat || !verifyChat || !chatUsable) return <span>{children}</span>;
+    // No open callback or verifier: keep the prose text, no anchor and no
+    // `chat://` href, so a public/fallback view can never render a dead link,
+    // and a host deployed before a module that passes `verifyChat` degrades to
+    // plain text instead of an unverified link. A rejected legacy chat id uses
+    // the same inert gray chip as the generic entity reference.
+    if (!onOpenChat || !verifyChat) return <span>{children}</span>;
     const chatLabel = `#${chatId}`;
+    if (!chatUsable) {
+      const title = `chat · ${chatLabel}`;
+      return (
+        <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
+          <span>{chatId}</span>
+        </span>
+      );
+    }
     return (
       <span className="group/path relative inline">
         <a

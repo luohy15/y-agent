@@ -241,11 +241,12 @@ body.y-panel-resizing iframe {
   line-height: calc(1 / 0.75);
 }
 
-/* Chat message inline code (todo 5038, design-5038-neutral-tint): the neutral
- * base01/15 pill recipe shared with entity reference chips, without the
- * typography plugin's backtick pseudo-elements. Clickable code paths keep the
- * same tint with no underline, deepen on hover and draw a cyan focus ring;
- * read-only, rejected or missing targets stay on the quieter inert tint. */
+/* Chat message inline code (todo 5038, design-5038-reference-chips variant D):
+ * ordinary inline code keeps the neutral base01/15 pill recipe without the
+ * typography plugin's backtick pseudo-elements. Clickable code paths use the
+ * entity-chip cyan recipe (cyan/12 tint + cyan text, no underline); hover
+ * deepens to cyan/22 and keyboard focus draws a 2px cyan ring. Read-only,
+ * rejected or missing targets use the quieter base01/10 tint with gray text. */
 .y-chat-message-text :not(pre) > code {
   font-family: var(--font-mono);
   font-size: 0.857143em;
@@ -265,16 +266,19 @@ body.y-panel-resizing iframe {
 
 .y-chat-message-text code.y-inline-code-inert {
   background: color-mix(in srgb, var(--color-sol-base01) 10%, transparent);
+  color: var(--color-sol-base0);
 }
 
 .y-chat-message-text code[role="link"] {
+  background: color-mix(in srgb, var(--color-sol-cyan) 12%, transparent);
+  color: var(--color-sol-cyan);
   cursor: pointer;
   text-decoration: none;
   transition: background .12s;
 }
 
 .y-chat-message-text .group\/path:hover > code[role="link"] {
-  background: color-mix(in srgb, var(--color-sol-base01) 24%, transparent);
+  background: color-mix(in srgb, var(--color-sol-cyan) 22%, transparent);
 }
 
 .y-chat-message-text code[role="link"]:focus-visible {
