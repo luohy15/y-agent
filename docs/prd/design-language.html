@@ -81,7 +81,7 @@
     .accent span { position: absolute; top: calc(100% + 4px); width: 100%; color: var(--base01); font: 9px ui-monospace, monospace; text-align: center; }
     .type-sample { margin: 10px 0; display: flex; justify-content: space-between; align-items: baseline; color: var(--base1); border-bottom: 1px solid var(--base02); padding-bottom: 8px; }
     .type-sample span:last-child { color: var(--base01); font: 10px ui-monospace, monospace; }
-    .t-title { font-size: 22px; letter-spacing: -.035em; }.t-body { font-size: 14px; }.t-small { font-size: 12px; }.t-mono { font-size: 11px; font-family: ui-monospace, monospace; }
+    .t-title { font-size: 22px; letter-spacing: -.035em; }.t-body { font-size: 15.4px; }.t-small { font-size: 13.2px; }.t-mono { font-size: 11px; font-family: ui-monospace, monospace; }
     .ruler { display: flex; align-items: end; gap: 8px; height: 72px; margin: 14px 0; }
     .ruler div { width: 28px; background: var(--blue); opacity: .8; border-radius: 3px 3px 0 0; position: relative; }
     .ruler span { position: absolute; top: calc(100% + 4px); left: 50%; transform: translateX(-50%); font: 9px ui-monospace, monospace; color: var(--base01); }
@@ -96,7 +96,7 @@
     .check { display: inline-flex; align-items: center; gap: 8px; color: var(--base0); font-size: 12px; cursor: pointer; }.check input { width: 14px; height: 14px; }
     .custom-check { appearance: none; margin: 0; border: 1px solid color-mix(in srgb, var(--base01) 40%, transparent); border-radius: 3px; background: var(--base03); cursor: pointer; transition: background .12s, border-color .12s, box-shadow .12s; }.custom-check:hover:not(:disabled) { border-color: var(--base01); }.custom-check:focus-visible { outline: 2px solid color-mix(in srgb, var(--blue) 45%, transparent); outline-offset: 2px; }.custom-check:checked { border-color: var(--blue); background: var(--blue); box-shadow: inset 0 0 0 3px var(--base03); }.custom-check:disabled { opacity: .55; cursor: not-allowed; }
     .tabs { gap: 0; border-bottom: 1px solid var(--base02); }.tab { padding: 6px 10px; font-size: 12px; color: var(--base01); border: 0; background: transparent; cursor: pointer; }.tab.active { color: var(--base1); border-bottom: 2px solid var(--blue); }
-    .tag { padding: 2px 6px; border-radius: var(--radius); background: var(--base02); color: var(--base0); font-size: 10px; }.tag.active { background: var(--blue); color: var(--base03); }.tag.warn { background: color-mix(in srgb, var(--yellow) 19%, transparent); color: var(--yellow); }.tag.done { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+    .tag { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: var(--radius); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-weight: 500; background: var(--base02); color: var(--base01); font-size: 10px; }.tag.active { background: color-mix(in srgb, var(--blue) 20%, transparent); color: var(--blue); }.tag.awaiting { background: color-mix(in srgb, var(--cyan) 20%, transparent); color: var(--cyan); }.tag.warn { background: color-mix(in srgb, var(--yellow) 20%, transparent); color: var(--yellow); }.tag.done { background: color-mix(in srgb, var(--green) 20%, transparent); color: var(--green); }
     .ref-chip { display: inline-flex; align-items: center; padding: 2px 6px; border: 0; border-radius: var(--radius); background: color-mix(in srgb, var(--cyan) 12%, transparent); color: var(--cyan); font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: .857143em; font-weight: 500; line-height: 1; white-space: nowrap; text-decoration: none; cursor: pointer; }
     .ref-chip:hover { background: color-mix(in srgb, var(--cyan) 22%, transparent); }
     .ref-chip:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
@@ -116,17 +116,66 @@
     .floating-demo span { color: var(--base01); font-size: 11px; }
     .analytics { container-type: inline-size; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13.2px; }
     .analytics-section { border-top: 1px solid var(--base02); padding-top: 12px; margin-top: 16px; }
-    .analytics-head, .analytics-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .analytics-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .analytics-head { margin-bottom: 8px; }
     .analytics-head h3 { margin: 0; font-size: 13.2px; font-weight: 500; text-transform: uppercase; letter-spacing: .05em; }
     .analytics-meta { color: var(--base01); font-size: 11px; }
-    .analytics-row { padding: 5px 0; }
-    .analytics-row + .analytics-row { border-top: 1px solid var(--base02); }
-    .analytics-amount { color: var(--base1); font-size: 17.6px; font-weight: 600; font-variant-numeric: tabular-nums; }
     .analytics-rules { margin-top: 16px; font-size: 12px; }
     .analytics-rules p { margin-bottom: 10px; }
+    .analytics-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--base02); padding-bottom: 8px; }
+    .analytics-tab { padding: 3px 5px; border-bottom: 2px solid transparent; color: var(--base01); font-size: 12px; }
+    .analytics-tab.active { color: var(--base1); border-bottom-color: var(--blue); }
+    .analytics-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--radius); background: var(--base02); }
+    .analytics-seg span { padding: 2px 6px; border-radius: var(--radius); font-size: 11px; color: var(--base01); }
+    .analytics-seg span.active { background: var(--base03); color: var(--base1); }
+    .analytics-live-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+    .analytics-donut-wrap { min-width: 0; }
+    .analytics-donut { position: relative; width: 156px; height: 156px; margin: 8px auto 0; border-radius: 50%; display: grid; place-items: center; }
+    .analytics-donut::before { content: ""; position: absolute; width: 120px; height: 120px; border-radius: 50%; background: var(--base03); }
+    .analytics-donut-hole { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+    .analytics-hero { font-size: 20px; line-height: 1; font-weight: 600; letter-spacing: -.01em; color: var(--base1); font-variant-numeric: tabular-nums; }
+    .analytics-key { font-size: 9px; line-height: 1; letter-spacing: .06em; text-transform: uppercase; color: var(--base01); white-space: nowrap; }
+    .analytics-subkey { font-size: 8px; line-height: 1; letter-spacing: .06em; text-transform: uppercase; color: var(--base01); }
+    .analytics-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--base02); }
+    .analytics-strip.two { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 8px; }
+    .analytics-strip > div { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 0 6px; }
+    .analytics-strip > div + div { border-left: 1px solid var(--base02); }
+    .analytics-strip-value { font-size: 13px; line-height: 1.1; font-weight: 600; color: var(--base1); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .analytics-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; margin-top: 8px; font-size: 11px; color: var(--base0); }
+    .analytics-legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .analytics-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+    .analytics-bars { display: flex; align-items: flex-end; gap: 4px; height: 112px; padding-top: 4px; }
+    .analytics-bars i { flex: 1; min-width: 4px; background: var(--cyan); border-radius: 3px 3px 0 0; }
+    .analytics-bars i.partial { background: var(--base01); opacity: .55; }
+    .analytics-table { font-size: 13.2px; }
+    .analytics-table th, .analytics-table td { padding: 5px 6px; font-size: 11px; }
+    .analytics-table th { vertical-align: bottom; white-space: normal; line-height: 1.3; }
+    .analytics-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: var(--base01); white-space: nowrap; }
+    .analytics-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 5px; }
+    .analytics-badge { display: inline-flex; align-items: center; border-radius: var(--radius); padding: 1px 5px; font-size: 10px; font-weight: 600; }
+    .analytics-badge.api { background: color-mix(in srgb, var(--cyan) 15%, transparent); color: var(--cyan); }
+    .analytics-badge.sub { background: color-mix(in srgb, var(--violet) 15%, transparent); color: var(--violet); }
+    .analytics-track { display: inline-block; width: 72px; height: 4px; border-radius: 99px; background: var(--base02); overflow: hidden; vertical-align: middle; }
+    .analytics-track i { display: block; height: 100%; border-radius: 99px; background: var(--base0); }
+    .analytics-remaining { font-size: 11px; line-height: 1.35; color: var(--base01); }
+    .analytics-amount { font-size: 17.6px; line-height: 1.3; font-weight: 600; color: var(--base1); font-variant-numeric: tabular-nums; }
+    .analytics-unit { font-size: 11px; color: var(--base01); }
+    .analytics-detail { margin-top: 3px; font-size: 11px; line-height: 1.35; color: var(--base01); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .analytics-win { display: grid; grid-template-columns: 1.75rem minmax(2.5rem, 1fr) auto; column-gap: 8px; align-items: center; min-width: 0; }
+    .analytics-win + .analytics-win { margin-top: 6px; }
+    .analytics-win .w { grid-column: 1; grid-row: 1; font-size: 11px; color: var(--base01); white-space: nowrap; }
+    .analytics-win .analytics-track { grid-column: 2; grid-row: 1; width: auto; min-width: 2.5rem; }
+    .analytics-win .pct { grid-column: 3; grid-row: 1; text-align: right; white-space: nowrap; font-size: 13.2px; line-height: 1.3; color: var(--base0); font-variant-numeric: tabular-nums; }
+    .analytics-win.missing .pct { color: var(--base01); }
+    .analytics-win .reset { grid-column: 2 / 4; grid-row: 2; white-space: nowrap; font-size: 11px; line-height: 1.35; color: var(--base01); }
+    .analytics-mtd { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 13.2px; color: var(--base0); text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    .analytics-mtd.missing { color: var(--base01); }
+    .analytics-mtd .suffix { color: var(--base01); }
+    .analytics-plan { font-size: 11px; line-height: 1.4; color: var(--base01); white-space: normal; overflow-wrap: anywhere; max-width: 7rem; }
+    .analytics-updated { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: var(--base01); white-space: nowrap; }
+    .analytics-links { font-size: 11px; line-height: 1.4; color: var(--base01); white-space: normal; overflow-wrap: anywhere; max-width: 8rem; }
     footer { border-top: 1px solid var(--base02); margin-top: 52px; padding-top: 15px; color: var(--base01); font: 10px ui-monospace, monospace; }
-    @media (max-width: 760px) { .page { padding: 26px 17px 56px; } header, .component-area { display: block; }.mode-switch { margin-top: 20px; width: fit-content; }.grid.two, .grid.three { grid-template-columns: 1fr; }.accent-row, .swatches { grid-template-columns: repeat(4, 1fr); }.accent-row { row-gap: 22px; }.component-area > * + * { margin-top: 14px; } }
+    @media (max-width: 760px) { .page { padding: 26px 17px 56px; } header, .component-area { display: block; }.mode-switch { margin-top: 20px; width: fit-content; }.grid.two, .grid.three, .analytics-live-grid { grid-template-columns: 1fr; }.accent-row, .swatches { grid-template-columns: repeat(4, 1fr); }.accent-row { row-gap: 22px; }.component-area > * + * { margin-top: 14px; } }
   </style>
 </head>
 <body data-polarity="light">
@@ -143,7 +192,7 @@
       </div>
     </header>
 
-    <div class="note"><i></i><p><strong style="color:var(--base1)">Scope.</strong> Solarized is the only supported theme family. Semantic accents remain fixed; the neutral scale reverses between polarities. All samples below respond to the polarity switch.</p></div>
+    <div class="note"><i></i><p><strong style="color:var(--base1)">Scope.</strong> Solarized is the only supported theme family. Semantic accents remain fixed; the neutral scale reverses between polarities. Production tokens are named <code>--color-sol-*</code>; the <code>--base*</code> names in this self-contained preview are local shorthands for the same Solarized values. All samples below respond to the polarity switch.</p></div>
 
     <section class="section">
       <div class="section-title"><h2>Palette</h2><span>16 host tokens</span></div>
@@ -163,8 +212,13 @@
     <section class="section">
       <div class="section-title"><h2>Type and rhythm</h2><span>compact by default</span></div>
       <div class="grid two">
-        <div class="card"><h3>Type scale</h3><div class="type-sample"><span class="t-title">Section heading</span><span>22px</span></div><div class="type-sample"><span class="t-body">Body copy and controls</span><span>14px</span></div><div class="type-sample"><span class="t-small">Dense UI labels</span><span>12px</span></div><div class="type-sample"><span class="t-mono">trace:3112 · metadata</span><span>11px mono</span></div></div>
+        <div class="card"><h3>Type scale</h3><div class="type-sample"><span class="t-title">Section heading</span><span>22px</span></div><div class="type-sample"><span class="t-body">Body copy and controls</span><span>text-sm · 15.4px</span></div><div class="type-sample"><span class="t-small">Dense UI labels</span><span>text-xs · 13.2px</span></div><div class="type-sample"><span class="t-mono">trace:3112 · metadata</span><span>text-[11px] · 11px</span></div><p class="spec" style="margin:12px 0 0">The root sets <code>font-size:110%</code>, so rem-based roles render at text-xs 13.2px, text-sm 15.4px, and text-base 17.6px, while arbitrary 11px metadata stays 11px. Body inherits the mono stack.</p></div>
         <div class="card"><h3>Spacing rhythm</h3><div class="ruler"><div style="height:8px"><span>8</span></div><div style="height:16px"><span>16</span></div><div style="height:24px"><span>24</span></div><div style="height:32px"><span>32</span></div><div style="height:48px"><span>48</span></div></div><p class="spec">Most UI is assembled from 4px-adjacent increments. 8px and 12px dominate dense controls, 16px panels, and 24px section breaks.</p></div>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>Font stacks and rendered sizes</h3>
+        <p class="spec">Host tokens <code>--font-mono</code> (body default) and <code>--font-sans</code> prefer locally installed Source Code Pro / Source Sans 3, then platform Latin faces, then an explicit Simplified Chinese chain (Source Han Sans, Microsoft YaHei, PingFang SC, Hiragino Sans GB, Noto Sans CJK). Strategy is system/already-installed fonts only: no web fonts, remote font CDN, bundled CJK payload, per-component Chinese overrides, or runtime OS detection. Emoji faces stay on the sans stack. Code editors and diff chrome consume <code>--font-mono</code>; a proportional Han face inside a mono run is deliberate.</p>
+        <p class="spec">Chat uses a compact scale at every viewport width from a 0.775rem body/prompt (13.6px at the 110% root): inline code 0.857em (about 11.7px), timestamp 0.65rem, system 0.7rem, turn title 0.725rem. Chips share the inline-code 0.857em scale, while badges and other controls keep their own sizes.</p>
       </div>
     </section>
 
@@ -177,11 +231,11 @@
           <div class="demo"><div class="demo-label">Tabs</div><div class="tabs"><button class="tab active">Overview</button><button class="tab">Notes</button><button class="tab">Activity</button></div></div>
         </div>
         <div>
-          <div class="demo"><div class="demo-label">Tags and statuses</div><div class="tags"><span class="tag active">active</span><span class="tag warn">medium priority</span><span class="tag done">completed</span><span class="tag">design</span></div></div>
+          <div class="demo"><div class="demo-label">Tags and statuses</div><div class="tags"><span class="tag active">active</span><span class="tag awaiting">awaiting</span><span class="tag">pending</span><span class="tag done">completed</span></div><p class="spec" style="margin:13px 0 0">Shared badges follow <code>web/src/components/badges.tsx</code>: mono medium, 4px radius, <code>px-1.5 py-0.5</code>, accent/20 tint with accent text. Statuses are active blue/20, awaiting cyan/20, pending base02/base01, completed green/20; topic badges pick from the eight semantic accents with the same recipe, trace/chat/routine badges use base02/50, blue/20, cyan/20, and priority is text-only (high red, medium yellow, low green).</p></div>
           <div class="demo"><div class="demo-label">Entity reference chips</div><div class="tags" style="font-size:13.6px"><span class="ref-chip" title="note · assets/5032-rss-cleanup/impl-5032-rss-cleanup.md"><span>impl-5032-rss-cleanup.md</span></span><span class="ref-chip" title="chat · #cbfd27"><span>cbfd27</span></span><span class="ref-chip" title="todo · #5034"><span>#5034</span></span><span class="ref-chip" title="link · Example article"><span>Example article</span></span><span class="ref-chip inert" title="chat · #5ad099"><span>5ad099</span></span></div><p class="spec" style="margin:13px 0 0">Label-less dotless chip recipe for entity references in chat messages: 4px radius, no border, mono medium at 0.857em (matching chat inline code). Clickable chips use cyan text on a cyan/12 tint; hover deepens to cyan/22 and keyboard focus draws a 2px cyan outline at a 1px offset. Non-clickable chips (public shares, read-only snapshots, rejected targets) use base0 gray text on a base01/10 tint with default cursor and no hover or focus; the entity type appears only in the tooltip and aria-label, which read type · target. Note shows the basename, chat the 6-hex id, todo #id, and other types the reference name/title with the leading localized type prefix stripped (custom Markdown labels stay unchanged, id fallback).</p></div>
           <div class="demo"><div class="demo-label">Chat inline code</div><div class="tags" style="font-size:13.6px"><code class="ic">pending</code><code class="ic ic-path" title="config/local.yaml">config/local.yaml</code><code class="ic inert">missing-note.md</code></div><p class="spec" style="margin:13px 0 0">Pill recipe shared with entity reference chips: 4px radius, no border, mono medium at 0.857em of the message body, 1.5px/4px padding, cloned decoration across line wraps, and no typography backtick pseudo-elements. Ordinary inline code uses the neutral base01/15 tint with base1 text. Clickable file-path code uses cyan text on a cyan/12 tint with no underline; hover deepens to cyan/22 and reveals the copy control, and keyboard focus draws a 2px cyan outline at a 1px offset. Read-only, rejected or missing targets use base0 gray text on the base01/10 tint with no pointer, hover or focus. Chat message body/prompt use the compact 0.775rem scale at every width (inline code 0.857em, timestamp 0.65rem, system 0.7rem, turn title 0.725rem); chips share the inline-code 0.857em scale, while badges and other controls keep their own sizes.</p></div>
-          <div class="demo"><div class="demo-label">Checkbox treatment</div><div class="variants"><label class="check"><input class="custom-check" type="checkbox" checked>Enabled</label><label class="check"><input class="custom-check" type="checkbox">All day</label><label class="check"><input class="custom-check" type="checkbox" checked disabled>Shared</label></div><p class="spec" style="margin:13px 0 0">Host class <code>.y-check</code>: a 14px token-aware square with a 3px corner radius (the only non-4px control corner). Unchecked uses the canvas and muted border; checked becomes blue with an inset canvas mark; keyboard focus receives a blue halo; disabled is <code>opacity:.55</code>. Browser-native checkbox appearance is not part of the design language.</p></div>
-          <div class="demo"><div class="demo-label">Surface rules</div><p class="spec" style="margin:0">One radius token: <code>4px</code> (<code>rounded</code>), with <code>rounded-full</code> kept for genuinely round objects (dots, avatars, toggle tracks/knobs, progress bars, circular icon buttons, count pills). Inputs use host class <code>.y-field</code> for quieter base02/base03 fill, translucent base01 border, and blue focus halo. Non-floating surfaces have borders only. Menus, dialogs, popovers, tooltips, drawers, toasts, and FABs use one <code>shadow-float</code> elevation.</p></div>
+          <div class="demo"><div class="demo-label">Checkbox treatment</div><div class="variants"><label class="check"><input class="custom-check" type="checkbox" checked>Enabled</label><label class="check"><input class="custom-check" type="checkbox">All day</label><label class="check"><input class="custom-check" type="checkbox" checked disabled>Shared</label></div><p class="spec" style="margin:13px 0 0">Host class <code>.y-check</code>: a 14px token-aware square with a 3px corner radius. The 3px corner is shared only with the approved compact todo-detail chat-row badges (todo 5043, <code>rounded-[3px]</code>), otherwise 4px is the only control radius. Unchecked uses the canvas and muted border; checked becomes blue with an inset canvas mark; keyboard focus receives a blue halo; disabled is <code>opacity:.55</code>. Browser-native checkbox appearance is not part of the design language.</p></div>
+          <div class="demo"><div class="demo-label">Surface rules</div><p class="spec" style="margin:0">One radius token: <code>4px</code> (<code>rounded</code>), with <code>rounded-full</code> kept for genuinely round objects (dots, avatars, toggle tracks/knobs, progress bars, circular icon buttons, count pills). Inputs use host class <code>.y-field</code> for quieter base02/base03 fill, translucent base01 border, and blue focus halo; size and padding stay per-site utilities. Non-floating surfaces have borders only. Menus, dialogs, popovers, tooltips, drawers, toasts, and FABs use one <code>shadow-float</code> elevation. Host CSS classes (<code>.y-check</code>, <code>.y-field</code>, <code>.y-reading-column</code>, <code>.y-reading-toc-host/gutter/overlay</code>, <code>.y-markdown-toc-*</code>, and the chat/reader typography classes) form an append-only host-to-module contract, independent of the browser contract version; names are never renamed while older module versions remain rollback-reachable.</p></div>
         </div>
       </div>
     </section>
@@ -192,39 +246,159 @@
         <div class="panel"><div class="panel-head"><strong>Recent todos</strong><span class="mono" style="color:var(--base01);font-size:10px">3 items</span></div><div class="panel-body"><div class="row"><i class="dot"></i><div class="grow"><strong>Document design language</strong><br><small>#3112 · active</small></div><span class="tag active">active</span></div><div class="row"><i class="dot" style="background:var(--green)"></i><div class="grow"><strong>Solarized-only themes</strong><br><small>#3106 · shipped</small></div><span class="tag done">done</span></div><div class="row"><i class="dot" style="background:var(--yellow)"></i><div class="grow"><strong>Calendar checkbox drift</strong><br><small>#3109 · active</small></div><span class="tag warn">review</span></div></div></div>
         <div class="card" style="padding:11px"><table><thead><tr><th>Todo</th><th>Status</th><th>Priority</th></tr></thead><tbody><tr><td class="table-link">#3112 Design language</td><td>active</td><td class="priority">medium</td></tr><tr><td class="table-link">#3106 Themes</td><td>completed</td><td>medium</td></tr><tr><td class="table-link">#3109 Checkbox</td><td>active</td><td>low</td></tr></tbody></table></div>
       </div>
-      <div class="demo" style="margin-top:14px"><div class="demo-label">Floating layer</div><div class="floating-demo"><strong>Context menu</strong><span>One elevation token for menus, popovers, and dialogs.</span></div></div>
+      <div class="demo" style="margin-top:14px">
+        <div class="demo-label">Row menu</div>
+        <div class="floating-demo"><strong>Move to Todo</strong><span>Right-click, touch hold, or the context-menu key on a sidebar record row.</span></div>
+        <p class="spec" style="margin:13px 0 0">Module sidebar record rows carry no secondary inline action buttons; those live in the shared row menu (<code>useSidebarRowMenu</code> in y-module <code>shared/ui/row-menu.tsx</code>, used by chat, module, email, link, reminder, routine, and english rows; the host y-agent web currently has no row-menu implementation). It opens from mouse right-click, a touch hold (500ms, 10px slop, cancelled on scroll), or the keyboard context-menu key (<code>ContextMenu</code> / <code>Shift+F10</code>), uses the floating elevation, exposes <code>role="menu"</code> / <code>role="menuitem"</code>, supports Arrow/Home/End/Enter/Space/Escape/Tab, and returns focus to the originating row on close. Todo sidebar rows are a named exception: they use their own <code>TodoContextMenu</code> with the same mouse/keyboard triggers, a 500ms touch hold that cancels on any touch move (no slop), and focus restored to the previously focused element. Primary navigation, metadata badges, and form/header controls stay inline. Textual record rows are single-line non-wrapping with truncation and bounded metadata; the layout exceptions are Todo (fully displayed stacked) and Photo (thumbnail grid).</p>
+      </div>
+      <div class="card" style="margin-top:14px">
+        <h3>Table scroll boxes</h3>
+        <p class="spec" style="margin:0">Table viewports obey one scroll box, one axis: horizontal tables use horizontal-only overflow and vertical panes vertical-only; a height-constrained table with a sticky header uses the shared two-axis pattern (a horizontal-only outer scroller wrapping a vertical-only inner scroller so the sticky header sticks to the vertical scrollport), never a second horizontal wrapper, and no per-table min-width solely to force sideways scrolling. Host markdown tables are not data tables and need no wrapper. Named exceptions recorded in source: the two-axis pinned matrix, the code viewer, the fit-to-scale grid, and the metadata popover.</p>
+      </div>
     </section>
 
     <section class="section" id="analytics-surfaces">
-      <div class="section-title"><h2>Analytics surfaces</h2><span>D10–D15 · Bot Usage Live</span></div>
-      <p class="spec">One canvas inside the host panel. The bordered cards elsewhere on this sheet are documentation chrome, not nested analytics containers. This addition changes no host token or shell, and does not restyle other modules.</p>
-      <div class="analytics" aria-label="Illustrative account balances, not live data">
-        <div class="analytics-meta">Illustrative amounts · mono roles at the app's 110% root</div>
+      <div class="section-title"><h2>Analytics surfaces</h2><span>Bot detail · usage, provider, config</span></div>
+      <p class="spec">One canvas inside the host panel. The bordered cards elsewhere on this sheet are documentation chrome, not nested analytics containers. Bot detail has three tabs: <code>usage</code>, <code>provider</code>, and <code>config</code>. Usage has Live and Over-time modes sharing the Tokens/Cost/Requests/Speed/Price selector and a free-text time range; Over-time adds H/D/W/M granularity, rendering stacked bar charts for additive metrics (Tokens, Cost, Requests) and line charts for Speed and Price. The Config tab keeps the bot table with search, type filter, sortable headers, and the bot config modal. No host token or shell changes here, and other modules are not restyled.</p>
+      <div class="analytics" aria-label="Illustrative bot usage and provider data, not live data">
+        <div class="analytics-meta">Illustrative data · mono roles at the app's 110% root</div>
+        <div class="analytics-tabs" role="tablist" aria-label="Bot views"><span class="analytics-tab active" role="tab" aria-selected="true">usage</span><span class="analytics-tab" role="tab" aria-selected="false">provider</span><span class="analytics-tab" role="tab" aria-selected="false">config</span></div>
         <section class="analytics-section">
-          <div class="analytics-head"><h3>Account balances</h3><span class="analytics-meta">separate currencies</span></div>
-          <div class="analytics-row"><span>OpenRouter</span><span class="analytics-amount">$53.72</span></div>
-          <div class="analytics-row"><span>DeepSeek</span><span class="analytics-amount">¥107.75</span></div>
+          <div class="analytics-head"><h3>Usage · Live</h3><span class="analytics-meta">today · quiet segmented tracks</span></div>
+          <div class="analytics-head">
+            <h3 style="font-size:12px;text-transform:none;letter-spacing:0">Model share</h3>
+            <div class="analytics-seg"><span class="active">Tokens</span><span>Cost</span><span>Requests</span><span>Speed</span><span>Price</span></div>
+          </div>
+          <div class="analytics-live-grid">
+            <div class="analytics-donut-wrap">
+              <div class="analytics-donut" style="background:conic-gradient(var(--blue) 0 46%, var(--cyan) 46% 72%, var(--violet) 72% 90%, var(--magenta) 90% 100%)">
+                <div class="analytics-donut-hole"><span class="analytics-hero">1.42M</span><span class="analytics-key">Tokens</span><span class="analytics-subkey">all models total</span></div>
+              </div>
+              <div class="analytics-strip">
+                <div><span class="analytics-key">Cost</span><span class="analytics-strip-value">$18.40</span></div>
+                <div><span class="analytics-key">Requests</span><span class="analytics-strip-value">4,820</span></div>
+                <div><span class="analytics-key">Tok/s</span><span class="analytics-strip-value">234.4</span></div>
+              </div>
+              <div class="analytics-strip two">
+                <div><span class="analytics-key">Price</span><span class="analytics-strip-value">77.2K/$</span></div>
+                <div><span class="analytics-key">@100 price</span><span class="analytics-strip-value">88.6K/$</span></div>
+              </div>
+              <div class="analytics-legend"><span><i style="background:var(--blue)"></i>claude-sonnet</span><span><i style="background:var(--cyan)"></i>deepseek-chat</span><span><i style="background:var(--violet)"></i>gemini-pro</span><span><i style="background:var(--magenta)"></i>Other</span></div>
+            </div>
+            <div class="analytics-hourly">
+              <div class="analytics-head"><h3 style="font-size:12px;text-transform:none;letter-spacing:0">Today by hour</h3><span class="analytics-meta">Tokens</span></div>
+              <div class="analytics-bars"><i style="height:18%"></i><i style="height:34%"></i><i style="height:52%"></i><i style="height:41%"></i><i style="height:66%"></i><i style="height:88%"></i><i style="height:74%"></i><i style="height:59%"></i><i style="height:71%"></i><i style="height:95%"></i><i style="height:62%"></i><i class="partial" style="height:28%"></i></div>
+              <p class="spec" style="margin:8px 0 0;font-size:11px">Additive metrics use 112px cyan bars with the in-progress hour in faded base01; Speed and Price reuse the hourly line chart with the Price @100 toggle.</p>
+            </div>
+          </div>
+          <div class="analytics-head" style="margin-top:16px"><h3>Models</h3><span class="analytics-meta">sorted by paid tokens</span></div>
+          <table class="analytics-table">
+            <thead><tr><th>Model</th><th style="text-align:right">%</th><th style="text-align:right">Paid tokens</th><th style="text-align:right">Sub+unk tokens</th><th style="text-align:right">Cost</th><th style="text-align:right">Requests</th><th style="text-align:right">Tok/s</th><th style="text-align:right">Paid price</th></tr></thead>
+            <tbody>
+              <tr><td>claude-sonnet</td><td style="text-align:right">46.2%</td><td style="text-align:right">656K</td><td style="text-align:right">-</td><td style="text-align:right">$12.10</td><td style="text-align:right">2,410</td><td style="text-align:right">182.4</td><td style="text-align:right">54.2K/$</td></tr>
+              <tr><td>deepseek-chat</td><td style="text-align:right">25.8%</td><td style="text-align:right">366K</td><td style="text-align:right">-</td><td style="text-align:right">$3.20</td><td style="text-align:right">1,980</td><td style="text-align:right">301.6</td><td style="text-align:right">114.4K/$</td></tr>
+              <tr><td>gemini-pro</td><td style="text-align:right">17.5%</td><td style="text-align:right">-</td><td style="text-align:right">248K</td><td style="text-align:right">$3.10/mo</td><td style="text-align:right">430</td><td style="text-align:right">-</td><td style="text-align:right">-</td></tr>
+            </tbody>
+          </table>
+        </section>
+        <section class="analytics-section">
+          <div class="analytics-head"><h3>Provider</h3><span class="analytics-meta">single full-width table · sorted by provider</span></div>
+          <div class="analytics-head" style="margin-bottom:10px;justify-content:flex-start;gap:8px"><div class="analytics-seg"><span class="active">all</span><span>API</span><span>subscription</span></div><span class="analytics-meta">MTD ~5min sync · balances 60s cache · limits 30min sweep/60s poll</span></div>
+          <table class="analytics-table">
+            <thead><tr><th>Provider</th><th>Limits</th><th style="text-align:right" title="MTD cost in USD">MTD cost</th><th style="text-align:right" title="MTD tokens (total)">MTD tokens</th><th style="text-align:right" title="MTD speed (tok/s)">MTD speed</th><th style="text-align:right" title="MTD price (tok/$)">MTD price</th><th style="text-align:right" title="MTD price normalized to 100 tok/s (tok@100/$)">MTD price @100</th><th>Kind</th><th>Plan</th><th>Updated</th><th>Links</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><span class="analytics-dot" style="background:var(--green)" title="fresh"></span><span style="font-weight:500;color:var(--base1)">OpenRouter</span></td>
+                <td>
+                  <div class="analytics-remaining">Remaining</div>
+                  <div><span class="analytics-amount">$42.18</span> <span class="analytics-unit">credits</span></div>
+                  <div class="analytics-detail" title="purchased $50.00 · used $7.82">purchased $50.00 · used $7.82</div>
+                </td>
+                <td class="analytics-mtd">$8.40</td>
+                <td class="analytics-mtd">540K</td>
+                <td class="analytics-mtd">214.0</td>
+                <td class="analytics-mtd">64.3K/$</td>
+                <td class="analytics-mtd">78.1K/$</td>
+                <td><span class="analytics-badge api">API</span></td>
+                <td><div class="analytics-plan">Pay as you go</div></td>
+                <td><span class="analytics-updated">2m ago</span></td>
+                <td><div class="analytics-links"><span class="table-link">top up ↗</span> · <span class="table-link">API keys ↗</span></div></td>
+              </tr>
+              <tr>
+                <td><span class="analytics-dot" style="background:var(--yellow)" title="stale"></span><span style="font-weight:500;color:var(--base1)">DeepSeek</span></td>
+                <td>
+                  <div class="analytics-remaining">Remaining</div>
+                  <div><span class="analytics-amount">$18.20</span> <span class="analytics-unit">credits</span></div>
+                  <div class="analytics-detail" title="USD + CNY/7 · last read failed">USD + CNY/7 · last read failed</div>
+                </td>
+                <td class="analytics-mtd">$3.20</td>
+                <td class="analytics-mtd">366K</td>
+                <td class="analytics-mtd">301.6</td>
+                <td class="analytics-mtd">114.4K/$</td>
+                <td class="analytics-mtd">152.0K/$</td>
+                <td><span class="analytics-badge api">API</span></td>
+                <td><div class="analytics-plan">Pay as you go</div></td>
+                <td><span class="analytics-updated">1h ago</span></td>
+                <td><div class="analytics-links"><span class="table-link">top up ↗</span> · <span class="table-link">API keys ↗</span></div></td>
+              </tr>
+              <tr>
+                <td><span class="analytics-dot" style="background:var(--green)" title="fresh"></span><span style="font-weight:500;color:var(--base1)">GPT</span></td>
+                <td>
+                  <div class="analytics-win"><span class="w">5h</span><span class="analytics-track"><i style="width:90%;background:var(--orange)"></i></span><span class="pct">10% left</span><span class="reset">reset in 4h 53m</span></div>
+                  <div class="analytics-win"><span class="w">1w</span><span class="analytics-track"><i style="width:58%"></i></span><span class="pct">42% left</span><span class="reset">reset in 4d 19h</span></div>
+                  <div class="analytics-win missing"><span class="w">1m</span><span class="analytics-track"></span><span class="pct">–</span><span class="reset">–</span></div>
+                </td>
+                <td class="analytics-mtd">$20.00<span class="suffix">/mo</span></td>
+                <td class="analytics-mtd">1.1M</td>
+                <td class="analytics-mtd">198.2</td>
+                <td class="analytics-mtd">55.0K/$</td>
+                <td class="analytics-mtd">52.3K/$</td>
+                <td><span class="analytics-badge sub">subscription</span></td>
+                <td><div class="analytics-plan">Codex · Plus</div></td>
+                <td><span class="analytics-updated">1m ago</span></td>
+                <td><div class="analytics-links"><span class="table-link">manage ↗</span></div></td>
+              </tr>
+              <tr>
+                <td><span class="analytics-dot" style="background:var(--green)" title="fresh"></span><span style="font-weight:500;color:var(--base1)">SpaceXSI</span></td>
+                <td>
+                  <div class="analytics-remaining">Remaining</div>
+                  <div><span class="analytics-amount">$18.63</span> <span class="analytics-unit">credits</span></div>
+                </td>
+                <td class="analytics-mtd missing">–</td>
+                <td class="analytics-mtd missing">–</td>
+                <td class="analytics-mtd missing">–</td>
+                <td class="analytics-mtd missing">–</td>
+                <td class="analytics-mtd missing">–</td>
+                <td><span class="analytics-badge api">API</span></td>
+                <td><div class="analytics-plan">Pay as you go</div></td>
+                <td><span class="analytics-updated">just now</span></td>
+                <td><div class="analytics-links"><span class="table-link">manage ↗</span></div></td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="spec" style="margin:8px 0 0;font-size:11px">Limit fill is base0 below 60%, yellow at 60%, and orange at 80%; subscription windows use a two-line grid with the right-aligned <code>% left</code> on the first line and the reset text always visible on the second. Missing values use the en-dash placeholder and base01; the status dot (green ok, yellow warn, red error, base01 unavailable) stays beside the provider name. Table footer note: Missing values – · unknown cost - · estimated ~. MTD units: cost USD · tokens total · speed tok/s · price tok/$ · @100 tok@100/$.</p>
         </section>
       </div>
       <div class="analytics-rules">
-        <p><strong>D10 · One canvas.</strong> A 1px base02 top rule, 12px top padding and 16px gaps replace enclosing cards. No elevation on analytics sections.</p>
-        <p><strong>D11 · Section header.</strong> <code>text-xs font-medium uppercase tracking-wide text-sol-base1</code>, with optional 11px metadata or a quiet control on the right.</p>
-        <p><strong>D12 · Four type roles.</strong> Meta <code>text-[11px]</code> (11px); body/rows <code>text-xs</code> (13.2px); input <code>text-sm</code> (15.4px); numeric emphasis <code>text-base</code> (17.6px). These are existing utilities, not new px tokens. Weights 400/500/600, never 700; tabular figures. Chart ticks at 10px and donut keys at 9px are chart-mark exceptions. D9's host mono stack stays authoritative.</p>
-        <p><strong>D13 · Numeric emphasis.</strong> Balance amounts and donut totals share <code>text-base font-semibold tabular-nums</code>. Comparable row figures share <code>text-xs</code>; no competing sizes or weights.</p>
-        <p><strong>D14 · Color jobs.</strong> Outside charts, blue marks selection/action; status accents carry text or a titled dot. No provider letter chips or boxed LIVE badge. Limit fill is base0 below 60%, yellow at 60%, orange at 80%; green denotes freshness. Inside charts/legends the shared order is blue, cyan, violet, magenta, orange, green, yellow, red. This reuse is not a disjoint status palette or a colorblind-safe claim: adjacent-pair validation fails for blue/cyan (normal ΔE 12.4) and green/yellow (deutan 1.5). Labels, tooltips and the table remain essential.</p>
-        <p><strong>D15 · Narrow analytics order.</strong> Below 720px container width: Model share → Account balances → Subscription limits → Today by hour → Models. Wide: balances, limits and hourly activity left, donut right, Models full width below. Controls remain reachable at 320px and reset text never truncates.</p>
-        <p><strong>Table and controls.</strong> Keep caller-owned sorting, keyboard headers with <code>aria-sort</code>, right-aligned tabular numbers, scroll and sticky totals. Model/%/Tokens/Cost always show; Requests/Sessions/Turns/Avg/Input/Output join at 560px, Cache (cr/rd)/Cache Hit at 700px; totals mirror reveals. Bot's hand-rolled table retains these <code>@y/design</code> semantics without its smaller default type. Underline module tabs, a quiet Live/Over-time track and <code>.y-field</code> time input reuse existing controls.</p>
+        <p><strong>One canvas.</strong> A 1px base02 top rule, 12px top padding and 16px gaps replace enclosing cards. No elevation on analytics sections.</p>
+        <p><strong>Section header.</strong> <code>text-xs font-medium uppercase tracking-wide text-sol-base1</code>, with optional 11px metadata or a quiet control on the right.</p>
+        <p><strong>Type roles.</strong> Meta <code>text-[11px]</code> (11px); compact chat body <code>0.775rem</code> (13.6px); rows/body <code>text-xs</code> (13.2px); inputs <code>text-sm</code> (15.4px); numeric emphasis <code>text-base</code> (17.6px). These are existing utilities, not new px tokens. Weights 400/500/600, never 700; tabular figures. Chart ticks at 10px and donut keys at 9px/8px are chart-mark exceptions; the 20px donut/rate hero, 13px strip values, and the 5047 Provider combination of 17.6px API credits, 13.2px MTD values, and 11px supporting text are approved analytics exceptions from todos 4614, 4906, 4934, 4935, and 5047. The host <code>--font-mono</code> stack stays authoritative.</p>
+        <p><strong>Numeric emphasis.</strong> Donut and rate totals use the 20px semibold tabular-nums hero; Provider API credits use the 17.6px semibold base1 <code>text-base</code> amount with an 11px base01 unit and 11px detail/status text; Provider MTD cells use right-aligned <code>text-xs</code> (13.2px) mono tabular-nums, base0 when present and base01 when missing, with a base01 <code>/mo</code> suffix for subscriptions; the hairline strip pairs 13px values with 9px uppercase keys. No competing sizes or weights beyond the listed exceptions.</p>
+        <p><strong>Color jobs and selection.</strong> Outside charts, blue marks selection/action; quiet segmented controls show selection as a base03 chip on a base02 track (or a quiet base02 fill for the metric toggle), never a saturated fill. Status accents carry text or a titled dot. The Provider table drops base2 highlights: provider names are base1 medium, MTD values base0/base01, supporting text base01, and the 6px status dot uses green ok, yellow warn, red error, base01 unavailable. No provider letter chips or boxed LIVE badge. Limit fill is base0 below 60%, yellow at 60%, orange at 80%; green denotes freshness. Inside charts/legends the shared order is blue, cyan, violet, magenta, orange, green, yellow, red. This reuse is not a disjoint status palette or a colorblind-safe claim: adjacent-pair validation fails for blue/cyan (normal ΔE 12.4) and green/yellow (deutan 1.5). Labels, tooltips and the table remain essential.</p>
+        <p><strong>Live layout and order.</strong> Model share, Today by hour, then Models. Below 720px container width the order is Model share → Today by hour → Models; at 720px and above hourly activity sits left, the donut right, and Models full width below. Model share uses the top-7 slices plus Other, a 20px hero total in the 120px ring hole (9px label, 8px sublabel), the hairline strip (the two inactive additive totals plus Tok/s, then Price and @100 price), and an 11px legend with 7px dots. Speed and Price replace the donut with a 20px Total hero; Price also shows its @100 hero and has no per-model rows, while Speed adds a ranked per-model list. Provider is one full-width table. Controls remain reachable at 320px.</p>
+        <p><strong>Tables and controls.</strong> Keep caller-owned sorting, keyboard headers with <code>aria-sort</code>, right-aligned tabular numbers, scroll and sticky totals. Live Models columns always show Model/%/Paid tokens/Sub+unk tokens/Cost; Requests/Sessions/Turns/Avg requests/Input/Output/Tok/s/Paid price/Sub+unk price join at 560px; Cache (cr/rd)/Cache Hit at 700px. Provider columns always show Provider/Limits/MTD cost/MTD tokens/MTD speed/MTD price/MTD price @100/Links; Kind joins at 560px; Plan and Updated join at 760px. Provider headers are 11px base01, wrap, and align to the bottom, with active sort arrows in base1; Plan and Links are 11px and wrap within 7rem and 8rem widths; Updated is 11px mono. The Limits column is 14rem at narrow widths and 20rem at 560px and above; subscription rows use the two-line 5h/1w/1m grid with reset text always visible. MTD units live in header titles and the table footer note. Totals mirror reveals. Bot's hand-rolled table retains these <code>@y/design</code> semantics without its smaller default type. Underline module tabs, quiet Live/Over-time and Kind segmented tracks, and the <code>.y-field</code> time input reuse existing controls.</p>
       </div>
     </section>
 
     <section class="section">
       <div class="section-title"><h2>Settled conventions</h2><span>shipped in todo 3115</span></div>
       <div class="drift"><h3>Checkbox: host class <code>.y-check</code></h3><p>One custom primitive for every <code>type="checkbox"</code> in host and module UI. Spec: <code>appearance:none</code>, 14px square, <code>border-radius:3px</code>, muted base01 border on base03 fill; hover raises the border; checked is blue with an inset base03 mark; <code>:focus-visible</code> draws a 2px blue outline at offset 2px; disabled is <code>opacity:.55; cursor:not-allowed</code>. Class name is append-only while older module versions remain rollback-reachable.</p></div>
-      <div class="drift"><h3>Radius: one 4px token, round objects stay round</h3><p>Host and SDK register <code>--radius: 4px</code>; bare <code>rounded</code> resolves to it. Sized variants (<code>rounded-sm|md|lg|xs</code>) are not used. <code>rounded-full</code> remains for genuinely round objects: status dots, chart legend swatches, avatars/initials, routine toggle track and knob, progress bars/tracks, circular icon buttons and FABs, and count pills. Absolute 4px (not <code>0.25rem</code>) because root font is 110%.</p></div>
-      <div class="drift"><h3>Elevation: one Solarized-aware <code>shadow-float</code></h3><p>Ordinary panels, cards, and rows stay border-defined with no elevation. Any layer floating above the document uses <code>shadow-float</code>: light <code>0 12px 28px rgb(7 54 66 / 16%)</code>, dark <code>0 12px 28px rgb(0 0 0 / 30%)</code>. The Tailwind theme key holds a var indirection so the shadow flips with polarity at runtime. Host class <code>.y-field</code> owns input fill/border/focus only; size and padding stay per-site utilities.</p></div>
+      <div class="drift"><h3>Radius: one 4px token, round objects stay round</h3><p>Host and SDK register <code>--radius: 4px</code>; bare <code>rounded</code> resolves to it. Sized variants (<code>rounded-sm|md|lg|xs</code>) are banned in host and module source unless recorded as an explicit named exception. Approved 3px exceptions are <code>.y-check</code> and the compact todo-detail chat-row badges (todo 5043). <code>rounded-full</code> remains for genuinely round objects: status dots, chart legend swatches, avatars/initials, routine toggle track and knob, progress bars/tracks, circular icon buttons and FABs, and count pills. Absolute 4px (not <code>0.25rem</code>) because root font is 110%.</p></div>
+      <div class="drift"><h3>Elevation: one Solarized-aware <code>shadow-float</code></h3><p>Ordinary panels, cards, and rows stay border-defined with no elevation. Any layer floating above the document uses <code>shadow-float</code>: light <code>0 12px 28px rgb(7 54 66 / 16%)</code>, dark <code>0 12px 28px rgb(0 0 0 / 30%)</code>. The Tailwind theme key holds a var indirection so the shadow flips with polarity at runtime. Host class <code>.y-field</code> owns input fill/border/focus only: base02/62 base03 fill, translucent base01/48 border, hover base01/70, focus blue border with base03 fill and a 2px blue/18 halo; size and padding stay per-site utilities.</p></div>
+      <div class="drift"><h3>Compact todo-detail chat rows: approved 3px/11px exception (todo 5043)</h3><p>Logged-in todo-detail chat lists use two-row compact rows: 11px badges and timestamp, a 0.75rem single-line title, 11px <code>rounded-[3px]</code> badge corners, 3px/8px row padding, and no inline context button. The waterfall, section headers, and public share pages keep their existing styles. This is the approved exception to the 4px control radius and the general 3px-only <code>.y-check</code> rule.</p></div>
     </section>
 
-    <footer>Feature: design-language · Todo: 3112 (living reference), 4152 (analytics surfaces) · Status: approved · Host code y-agent 4069880 · Module code y-module 8ef8811 · Visual decisions recorded here; CSS authority is web/src/style.css.</footer>
+    <footer>Feature: design-language · Audited 2026-12-25 against y-agent f5725949 · y-module 05949af · y-design fe9bdb7 · Todos: 3112 (living reference), 4152 (analytics surfaces), 4614 (donut hero and throughput), 4906 / 4934 / 4935 / 5047 (Provider tab, MTD columns, and Provider visual redesign), 5034 / 5038 (chat chips and inline code), 5043 (compact todo-detail chat rows) · Status: approved · Visual decisions recorded here; CSS authority is web/src/style.css.</footer>
   </main>
   <script>
     const root = document.body;
