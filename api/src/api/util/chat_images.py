@@ -6,10 +6,12 @@ the bucket public; callers fall back to the existing raw file proxy when a
 key cannot be presigned.
 """
 
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Optional
 
 from loguru import logger
@@ -25,6 +27,9 @@ IMAGE_CONTENT_TYPES = {
 }
 PRESIGN_EXPIRES_IN = 3600
 PRESIGN_CACHE_CONTROL = "private, max-age=3600"
+URL_CACHE_MAX_SIZE = 2048
+URL_CACHE_REUSE_MAX_AGE_SECONDS = 1800
+URL_CACHE_REUSE_MIN_REMAINING_SECONDS = 300
 MAX_REFILL_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_URL_PATHS = 50
 SFTP_TIMEOUT_SECONDS = 8
@@ -33,6 +38,8 @@ _S3_CLIENT = None
 _S3_CLIENT_LOCK = threading.Lock()
 _INFLIGHT = {}
 _INFLIGHT_LOCK = threading.Lock()
+_URL_CACHE: "OrderedDict[tuple[str, str], dict[str, Any]]" = OrderedDict()
+_URL_CACHE_LOCK = threading.Lock()
 _SSH_POOL = None
 _SSH_POOL_LOCK = threading.Lock()
 
@@ -102,6 +109,43 @@ def _s3_error_code(exc) -> str:
     return ""
 
 
+def _url_cache_get(bucket: str, key: str) -> Optional[dict[str, Any]]:
+    now = time.monotonic()
+    cache_key = (bucket, key)
+    with _URL_CACHE_LOCK:
+        cached = _URL_CACHE.get(cache_key)
+        if cached is None:
+            return None
+        remaining = int(cached["expires_at"] - now)
+        if (
+            now - cached["cached_at"] > URL_CACHE_REUSE_MAX_AGE_SECONDS
+            or remaining <= URL_CACHE_REUSE_MIN_REMAINING_SECONDS
+        ):
+            del _URL_CACHE[cache_key]
+            return None
+        _URL_CACHE.move_to_end(cache_key)
+        return {"url": cached["url"], "expires_in": remaining}
+
+
+def _url_cache_put(bucket: str, key: str, url: str) -> None:
+    now = time.monotonic()
+    cache_key = (bucket, key)
+    with _URL_CACHE_LOCK:
+        _URL_CACHE[cache_key] = {
+            "url": url,
+            "expires_at": now + PRESIGN_EXPIRES_IN,
+            "cached_at": now,
+        }
+        _URL_CACHE.move_to_end(cache_key)
+        while len(_URL_CACHE) > URL_CACHE_MAX_SIZE:
+            _URL_CACHE.popitem(last=False)
+
+
+def _url_cache_invalidate(bucket: str, key: str) -> None:
+    with _URL_CACHE_LOCK:
+        _URL_CACHE.pop((bucket, key), None)
+
+
 def upload_workspace_image(image_path: str, content: bytes) -> None:
     """Best-effort mirror of an uploaded workspace image to its S3 key."""
     key = workspace_image_key(str(image_path))
@@ -115,6 +159,7 @@ def upload_workspace_image(image_path: str, content: bytes) -> None:
             Body=content,
             ContentType=_content_type(key),
         )
+        _url_cache_invalidate(bucket, key)
     except Exception as exc:
         logger.warning("chat image S3 upload failed key={}: {}", key, exc)
 
@@ -191,6 +236,7 @@ def _refill_object(user_id: int, key: str, bucket: str, s3) -> bool:
         return False
     try:
         s3.put_object(Bucket=bucket, Key=key, Body=data, ContentType=_content_type(key))
+        _url_cache_invalidate(bucket, key)
         return True
     except Exception as exc:
         logger.warning("chat image S3 refill failed key={}: {}", key, exc)
@@ -201,6 +247,9 @@ def _resolve_key(user_id: int, key: str) -> Optional[dict[str, Any]]:
     bucket = _bucket()
     if not bucket:
         return None
+    cached = _url_cache_get(bucket, key)
+    if cached is not None:
+        return cached
     try:
         s3 = _s3_client()
         try:
@@ -221,6 +270,7 @@ def _resolve_key(user_id: int, key: str) -> Optional[dict[str, Any]]:
             },
             ExpiresIn=PRESIGN_EXPIRES_IN,
         )
+        _url_cache_put(bucket, key, url)
         return {"url": url, "expires_in": PRESIGN_EXPIRES_IN}
     except Exception as exc:
         logger.warning("chat image presign failed key={}: {}", key, exc)

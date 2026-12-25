@@ -44,6 +44,8 @@ interface Entry {
   ownedBlob?: string;
   abort?: AbortController;
   signed?: boolean;
+  expiresAt?: number;
+  expiresIn?: number;
   signRetried?: boolean;
   rawQueued?: boolean;
   rawStarted?: boolean;
@@ -62,6 +64,42 @@ interface Controller {
 const RAW_FALLBACK_CONCURRENCY = 4;
 const SIGNED_BATCH_MAX = 50;
 const SIGNED_BATCH_DELAY_MS = 50;
+const SIGNED_URL_REUSE_MARGIN_MS = 300_000;
+
+interface CachedSignedUrl {
+  url: string;
+  expiresAt: number;
+  expiresIn: number;
+}
+
+// Module-level cache for owner-authenticated local image URLs (todo 5057).
+// Survives chat switches, page reloads within the session and scope teardown.
+const signedUrlCache = new Map<string, CachedSignedUrl>();
+
+function getCachedSignedUrl(path: string): CachedSignedUrl | null {
+  const cached = signedUrlCache.get(path);
+  if (!cached) return null;
+  if (cached.expiresAt - Date.now() <= SIGNED_URL_REUSE_MARGIN_MS) {
+    signedUrlCache.delete(path);
+    return null;
+  }
+  return cached;
+}
+
+function recordSignedUrl(
+  path: string,
+  result: { url?: unknown; expires_in?: unknown } | null | undefined,
+): { url: string; expiresAt?: number; expiresIn?: number } | null {
+  const url = result && typeof result.url === "string" && result.url ? result.url : null;
+  if (!url) return null;
+  const rawExpiresIn = result?.expires_in;
+  const expiresIn =
+    typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0 ? rawExpiresIn : 0;
+  if (expiresIn <= 0) return { url };
+  const expiresAt = Date.now() + expiresIn * 1000;
+  signedUrlCache.set(path, { url, expiresAt, expiresIn });
+  return { url, expiresAt, expiresIn };
+}
 
 const ChatImageContext = createContext<Controller | null>(null);
 const ChatImageVersionContext = createContext(0);
@@ -211,6 +249,8 @@ export function ChatImageScope({
       entry.ownedBlob = undefined;
       entry.displayUrl = undefined;
       entry.signed = false;
+      entry.expiresAt = undefined;
+      entry.expiresIn = undefined;
       entry.signRetried = false;
       entry.rawQueued = false;
       entry.rawStarted = false;
@@ -258,6 +298,8 @@ export function ChatImageScope({
           entry.displayUrl = url;
           entry.ownedBlob = url;
           entry.signed = false;
+          entry.expiresAt = undefined;
+          entry.expiresIn = undefined;
           entry.status = "ready";
           entry.abort = undefined;
           bump();
@@ -326,12 +368,15 @@ export function ChatImageScope({
           if (storeRef.current.get(entry.key) !== entry) return;
           if (entry.status !== "loading" || !allowLocalRef.current) return;
           const result = results[index];
-          const url = result && typeof result.url === "string" && result.url ? result.url : null;
-          if (url) {
+          const path = entry.source.kind === "local" ? entry.source.path : "";
+          const signed = path ? recordSignedUrl(path, result) : null;
+          if (signed) {
             if (entry.ownedBlob) URL.revokeObjectURL(entry.ownedBlob);
             entry.ownedBlob = undefined;
-            entry.displayUrl = url;
+            entry.displayUrl = signed.url;
             entry.signed = true;
+            entry.expiresAt = signed.expiresAt;
+            entry.expiresIn = signed.expiresIn;
             entry.status = "ready";
             entry.abort = undefined;
             changed = true;
@@ -392,9 +437,22 @@ export function ChatImageScope({
       bump();
       return;
     }
+    const cached = getCachedSignedUrl(entry.source.path);
+    if (cached) {
+      entry.status = "ready";
+      entry.displayUrl = cached.url;
+      entry.signed = true;
+      entry.expiresAt = cached.expiresAt;
+      entry.expiresIn = cached.expiresIn;
+      entry.signRetried = false;
+      bump();
+      return;
+    }
     entry.status = "loading";
     entry.abort = undefined;
     entry.signed = false;
+    entry.expiresAt = undefined;
+    entry.expiresIn = undefined;
     entry.signRetried = false;
     entry.rawQueued = false;
     entry.rawStarted = false;
@@ -406,8 +464,29 @@ export function ChatImageScope({
     const entry = storeRef.current.get(key);
     if (!entry || entry.status !== "ready") return;
     if (entry.source.kind !== "local") return;
+    const path = entry.source.path;
+    const expired = !entry.expiresAt || Date.now() >= entry.expiresAt;
+    if (entry.signed && expired) {
+      // The URL expired (or expiry is unknown): bypass the module cache for a
+      // fresh sign and reset the retry state so a later expiry never sticks on raw.
+      signedUrlCache.delete(path);
+      entry.signRetried = false;
+      entry.expiresAt = undefined;
+      entry.expiresIn = undefined;
+      entry.displayUrl = undefined;
+      entry.signed = false;
+      entry.status = "loading";
+      entry.rawQueued = false;
+      entry.rawStarted = false;
+      enqueueSigned(entry);
+      bump();
+      return;
+    }
     if (entry.signed && !entry.signRetried) {
+      signedUrlCache.delete(path);
       entry.signRetried = true;
+      entry.expiresAt = undefined;
+      entry.expiresIn = undefined;
       entry.displayUrl = undefined;
       entry.signed = false;
       entry.status = "loading";
@@ -418,8 +497,11 @@ export function ChatImageScope({
       return;
     }
     if (entry.signed) {
+      signedUrlCache.delete(path);
       entry.displayUrl = undefined;
       entry.signed = false;
+      entry.expiresAt = undefined;
+      entry.expiresIn = undefined;
       entry.status = "loading";
       entry.rawQueued = false;
       entry.rawStarted = false;
@@ -429,6 +511,8 @@ export function ChatImageScope({
     }
     entry.status = "failed";
     entry.displayUrl = undefined;
+    entry.expiresAt = undefined;
+    entry.expiresIn = undefined;
     bump();
   }, [bump, enqueueSigned, queueRaw]);
 
