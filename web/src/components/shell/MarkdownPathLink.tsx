@@ -29,7 +29,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { CopyButton } from "../chat/messageChrome";
 import { translate, useI18n } from "../../i18n";
-import type { LocalFileReference } from "../../utils/localFileLinks";
+import { parseLocalFileReference, type LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
 import { isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
 
@@ -257,8 +257,16 @@ export function markdownPathTargetLabel(target: LocalFileReference): string {
   return `${target.path}${suffix}`;
 }
 
+/** Shared path-link affordance. Chat message inline code overrides the text
+ * color and underline with the neutral pill recipe in `style.css` (todo 5038);
+ * other Markdown surfaces keep this link treatment. */
 const PATH_LINK_CLASSES =
   "cursor-pointer text-sol-cyan decoration-dotted underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sol-cyan";
+
+/** Fallback marker for path-like inline code that is not clickable (read-only,
+ * rejected or missing target); the chat stylesheet gives it the quieter inert
+ * tint (todo 5038). */
+const INERT_CODE_CLASS = "y-inline-code-inert";
 
 /** Hover/focus copy affordance, out of the inline flow: no reserved blank gap
  * and no reflow when it appears. */
@@ -414,8 +422,18 @@ export function MarkdownPathCode({
   const notePathCandidate = Boolean(
     entityTarget && entityTarget.entityType === "note" && isNotePathCandidate(entityTarget.id),
   );
+  const inlineCode = !fenced && !className;
+  const inertCode = inlineCode && !insideLink && Boolean(
+    entityTarget
+      || chatTarget
+      || target
+      || (!resolver && parseLocalFileReference(raw, { allowRelative: true })),
+  );
+  const fallbackClassName = inertCode
+    ? `${className ?? ""} ${INERT_CODE_CLASS}`.trim()
+    : className;
   const pathNode = (!target || !usable || !open)
-    ? <code className={className} {...domProps}>{children}</code>
+    ? <code className={fallbackClassName} {...domProps}>{children}</code>
     : (
       <span className="group/path relative inline">
         <code
@@ -455,7 +473,7 @@ export function MarkdownPathCode({
         id={entityTarget.id}
         verifyEntity={verifyEntity}
         onOpenEntity={onOpenEntity}
-        rejected={notePathCandidate ? pathNode : <code className={className} {...domProps}>{children}</code>}
+        rejected={notePathCandidate ? pathNode : <code className={fallbackClassName} {...domProps}>{children}</code>}
       >
         {children}
       </EntityReferenceChip>
