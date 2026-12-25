@@ -27,17 +27,15 @@ class ImportRequest(BaseModel):
     apply: bool = False
 
 
-@router.post("/seed")
-async def seed_words(request: Request):
-    user_id = _get_user_id(request)
-    return vocab_service.seed_words(user_id)
+class GradeRequest(BaseModel):
+    word_id: str
+    grade: str
 
 
 @router.get("/list")
 async def list_words(
     request: Request,
     status: Optional[str] = Query(None),
-    max_rank: Optional[int] = Query(None),
     limit: int = Query(50),
     offset: int = Query(0),
     on: Optional[str] = Query(None),
@@ -55,7 +53,6 @@ async def list_words(
         rows = vocab_service.list_words(
             user_id,
             status=status,
-            max_rank=max_rank,
             limit=limit,
             offset=offset,
             on=on,
@@ -86,6 +83,25 @@ async def mark_words(req: MarkRequest, request: Request):
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return [r.to_dict() for r in rows]
+
+
+@router.get("/review")
+async def review_words(request: Request, limit: int = Query(50)):
+    user_id = _get_user_id(request)
+    rows = vocab_service.list_due_words(user_id, limit=limit)
+    return [r.to_dict() for r in rows]
+
+
+@router.post("/review/grade")
+async def grade_word(req: GradeRequest, request: Request):
+    user_id = _get_user_id(request)
+    try:
+        row = vocab_service.grade_word(user_id, req.word_id, req.grade)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if row is None:
+        raise HTTPException(status_code=404, detail="unknown word")
+    return row.to_dict()
 
 
 @router.post("/ignore")

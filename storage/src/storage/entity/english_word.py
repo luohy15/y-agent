@@ -26,6 +26,9 @@ class EnglishWordEntity(Base, BaseEntity):
     marked_at_unix = Column(BigInteger, nullable=True)
     ignored_at = Column(String, nullable=True)
     ignored_at_unix = Column(BigInteger, nullable=True)
+    review_due_unix = Column(BigInteger, nullable=True)
+    review_step = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    reviewed_at_unix = Column(BigInteger, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("user_id", "word"),

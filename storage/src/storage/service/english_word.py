@@ -1,24 +1,26 @@
-"""English vocabulary service: packaged list, seed, list, capture, stats.
+"""English vocabulary service: capture, spaced review, stats.
 
 Todo 4833 adds vocabulary capture from translate / yovy lookup: normalization,
 candidate filtering, soft ignore, per-source context, and the inline history
 preview/apply over host `chat` rows with `skill="inline"`.
+Todo 5036 replaces the scan flow with spaced review over the Unknown queue.
 """
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from importlib import resources
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from storage.dto.english_word import EnglishWord
 from storage.repository import english_word as word_repo
 from storage.repository.english_word import VALID_CAPTURE_SOURCES, VALID_STATUSES
+from storage.util import get_unix_timestamp
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
-WORD_LIST_NAME = "english_words_10k.txt"
+REVIEW_OFFSETS = (600, 86400, 259200, 604800, 1209600, 2592000, 5184000)
+REVIEW_GRADES = ("again", "good", "easy", "known")
 
 # yovy/dictate action presets (Sources/DictateCore/ActionManifest.swift). The
 # translate preset expands {{target}} before posting to /api/inline, so both
@@ -44,11 +46,29 @@ _CANDIDATE_RE = re.compile(r"^[a-z]+(?:['-][a-z]+)*(?:\s+[a-z]+(?:['-][a-z]+)*){
 MAX_CANDIDATE_LENGTH = 64
 
 
-def load_ranked_words() -> List[Tuple[int, str]]:
-    """Load the packaged frequency list. Rank is 1-based line number."""
-    text = resources.files("storage.data").joinpath(WORD_LIST_NAME).read_text(encoding="utf-8")
-    words = [line.strip() for line in text.splitlines() if line.strip()]
-    return [(i, word) for i, word in enumerate(words, start=1)]
+def next_review_state(step: int, grade: str, now_unix: int) -> Dict:
+    """Return the schedule after grading one Unknown card.
+
+    `again` restarts at step 0 (+10m), `good` advances one step, `easy` two
+    (both capped at the last step), and `known` leaves the Unknown queue.
+    """
+    if grade not in REVIEW_GRADES:
+        raise ValueError(f"invalid grade: {grade}")
+    max_step = len(REVIEW_OFFSETS) - 1
+    step = max(0, min(int(step or 0), max_step))
+    if grade == "known":
+        return {"status": "known"}
+    if grade == "again":
+        next_step = 0
+    elif grade == "good":
+        next_step = min(step + 1, max_step)
+    else:
+        next_step = min(step + 2, max_step)
+    return {
+        "status": "unknown",
+        "review_step": next_step,
+        "review_due_unix": int(now_unix) + REVIEW_OFFSETS[next_step],
+    }
 
 
 def _prepared_text(raw: str) -> str:
@@ -168,27 +188,9 @@ def capture_word(
     return result
 
 
-def seed_words(
-    user_id: int,
-    ranked: Optional[Sequence[Tuple[int, str]]] = None,
-) -> Dict[str, int]:
-    if ranked is None:
-        ranked = load_ranked_words()
-    cleaned: List[Tuple[int, str]] = []
-    seen = set()
-    for rank, word in ranked:
-        w = (word or "").strip().lower()
-        if not w or w in seen:
-            continue
-        seen.add(w)
-        cleaned.append((int(rank), w))
-    return word_repo.seed_words(user_id, cleaned)
-
-
 def list_words(
     user_id: int,
     status: Optional[str] = None,
-    max_rank: Optional[int] = None,
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
     on: Optional[str] = None,
@@ -208,7 +210,6 @@ def list_words(
     return word_repo.list_words(
         user_id,
         status=status,
-        max_rank=max_rank,
         limit=limit,
         offset=offset,
         on=on,
@@ -252,6 +253,30 @@ def ignore_words(
     if not ids and not keys:
         raise ValueError("word_ids or words is required")
     return word_repo.ignore_words(user_id, words=keys, word_ids=ids)
+
+
+def list_due_words(user_id: int, limit: int = DEFAULT_LIMIT, now_unix: Optional[int] = None) -> List[EnglishWord]:
+    limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
+    now = int(now_unix) if now_unix is not None else get_unix_timestamp()
+    return word_repo.list_due_words(user_id, now, limit=limit)
+
+
+def grade_word(
+    user_id: int,
+    word_id: str,
+    grade: str,
+    now_unix: Optional[int] = None,
+) -> Optional[EnglishWord]:
+    if grade not in REVIEW_GRADES:
+        raise ValueError(f"invalid grade: {grade}")
+    if not isinstance(word_id, str) or not word_id.strip():
+        return None
+    row = word_repo.get_unknown_word(user_id, word_id.strip())
+    if row is None:
+        return None
+    now = int(now_unix) if now_unix is not None else get_unix_timestamp()
+    state = next_review_state(row.review_step, grade, now)
+    return word_repo.apply_review_grade(user_id, word_id.strip(), grade, state, now)
 
 
 def stats(user_id: int) -> Dict:

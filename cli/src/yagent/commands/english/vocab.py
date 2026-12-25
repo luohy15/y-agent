@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 
 import click
 from tabulate import tabulate
@@ -6,34 +7,26 @@ from tabulate import tabulate
 from yagent.api_client import api_request
 from yagent.time_filter import collect_time_params, time_filter_options
 
-TIER_MAX_RANK = {"3k": 3000, "5k": 5000, "10k": 10000}
+
+def _format_due(unix_ts):
+    if unix_ts is None:
+        return "now"
+    return datetime.fromtimestamp(int(unix_ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
 @click.group("vocab")
 def english_vocab_group():
-    """Manage the English vocabulary scan-and-mark inventory."""
+    """Review and manage the English vocabulary Unknown queue."""
     pass
-
-
-@english_vocab_group.command("seed")
-def vocab_seed():
-    """Seed the frequency-ranked top-10k list for the current user (idempotent)."""
-    resp = api_request("POST", "/api/english/vocab/seed")
-    row = resp.json()
-    click.echo(
-        f"Seeded vocabulary inserted={row['inserted']} updated={row['updated']} total={row['total']}"
-    )
 
 
 @english_vocab_group.command("list")
 @click.option("--status", "-s", default=None, help="Filter by status (unseen/known/unknown)")
-@click.option("--tier", type=click.Choice(["3k", "5k", "10k"]), default=None, help="Filter by cumulative rank band")
 @time_filter_options
 @click.option("--limit", "-l", default=50, help="Max results")
 @click.option("--offset", default=0, help="Offset")
 def vocab_list(
     status,
-    tier,
     on,
     from_,
     to,
@@ -50,8 +43,6 @@ def vocab_list(
     params = {"limit": limit, "offset": offset}
     if status:
         params["status"] = status
-    if tier:
-        params["max_rank"] = TIER_MAX_RANK[tier]
     params.update(
         collect_time_params(
             on=on,
@@ -80,6 +71,72 @@ def vocab_list(
             r.get("marked_at") or "-",
         ])
     click.echo(tabulate(table, headers=["ID", "Rank", "Word", "Status", "Marked At"], tablefmt="simple"))
+
+
+@english_vocab_group.command("due")
+@click.option("--limit", "-l", default=50, help="Max results")
+def vocab_due(limit):
+    """List Unknown words due for review now."""
+    resp = api_request("GET", "/api/english/vocab/review", params={"limit": limit})
+    rows = resp.json()
+    if not rows:
+        click.echo("No words due for review")
+        return
+    table = []
+    for r in rows:
+        table.append([
+            r.get("word_id"),
+            r.get("word"),
+            _format_due(r.get("review_due_unix")),
+            r.get("review_step"),
+        ])
+    click.echo(tabulate(table, headers=["ID", "Word", "Due", "Step"], tablefmt="simple"))
+
+
+def _resolve_unknown_word(arg):
+    target = arg.strip().lower()
+    params = {"status": "unknown", "limit": 500, "offset": 0}
+    while True:
+        rows = api_request("GET", "/api/english/vocab/list", params=params).json()
+        for r in rows:
+            if (
+                r.get("word_id") == arg
+                or (r.get("word") or "").lower() == target
+                or (r.get("display_word") or "").lower() == target
+            ):
+                return r
+        if len(rows) < 500:
+            return None
+        params["offset"] += 500
+
+
+@english_vocab_group.command("grade")
+@click.argument("word")
+@click.option("--again", "grade", flag_value="again")
+@click.option("--good", "grade", flag_value="good")
+@click.option("--easy", "grade", flag_value="easy")
+@click.option("--known", "grade", flag_value="known")
+def vocab_grade(word, grade):
+    """Grade an Unknown word: --again, --good, --easy or --known."""
+    if not grade:
+        raise click.UsageError("one of --again, --good, --easy, --known is required")
+    row = _resolve_unknown_word(word)
+    if row is None:
+        raise click.ClickException(f"Unknown word not found: {word}")
+    resp = api_request(
+        "POST",
+        "/api/english/vocab/review/grade",
+        json={"word_id": row["word_id"], "grade": grade},
+    )
+    data = resp.json()
+    label = data.get("display_word") or data.get("word")
+    if grade == "known":
+        click.echo(f"Marked {label} known")
+        return
+    click.echo(
+        f"Graded {label} {grade}: step={data.get('review_step')}"
+        f" due={_format_due(data.get('review_due_unix'))}"
+    )
 
 
 @english_vocab_group.command("mark")
@@ -173,24 +230,13 @@ def vocab_import(dry_run, apply, as_json):
 
 @english_vocab_group.command("stats")
 def vocab_stats():
-    """Show per-tier vocabulary progress."""
+    """Show Unknown queue review summary."""
     resp = api_request("GET", "/api/english/vocab/stats")
     data = resp.json()
-    reviewed = data.get("reviewed") or 0
-    total = data.get("total") or 0
-    next_rank = data.get("next_unseen_rank")
-    click.echo(f"Reviewed {reviewed} / {total}" + (f"  next unseen rank {next_rank}" if next_rank is not None else "  scan complete"))
-    tiers = data.get("tiers") or []
-    if not tiers:
-        return
-    table = []
-    for t in tiers:
-        table.append([
-            t.get("label"),
-            t.get("reviewed"),
-            t.get("total"),
-            f"{t.get('percent')}%",
-            t.get("known"),
-            t.get("unknown"),
-        ])
-    click.echo(tabulate(table, headers=["Tier", "Reviewed", "Total", "Percent", "Known", "Unknown"], tablefmt="simple"))
+    next_due = data.get("next_due_unix")
+    next_due_text = _format_due(next_due) if next_due is not None else "-"
+    click.echo(
+        f"Unknown {data.get('unknown_count') or 0}"
+        f"  due {data.get('due_count') or 0}"
+        f"  next due {next_due_text}"
+    )

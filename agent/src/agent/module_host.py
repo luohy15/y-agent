@@ -342,6 +342,14 @@ response `{items: [{id, title}]}`, over the existing owner-bound
 new host capability function is added; the version bump records the new module
 route contract. Deploy this host v60 before publishing the carrier modules
 (search) and the chat module (which declares `min_backend_version: 60`).
+Todo 5036 bumps 60 to 61: the English vocabulary contract drops the scan flow
+(`POST /api/english/vocab/seed`, the tier/`max_rank` scan query, and tier
+progress in `/stats`) and adds spaced review over the Unknown queue:
+`GET /api/english/vocab/review` returns due cards and
+`POST /api/english/vocab/review/grade` records `again|good|easy|known`;
+`/stats` becomes a review summary. Apply `migration/5036_english_word_review.sql`
+before deploying this host v61, then publish the English module that declares
+`min_backend_version: 61`.
 """
 
 from __future__ import annotations
@@ -361,7 +369,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 60
+BACKEND_CONTRACT_VERSION = 61
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
