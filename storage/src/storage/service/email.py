@@ -27,13 +27,17 @@ def list_emails(
     updated_from: Optional[str] = None,
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
+    from_addr: Optional[str] = None,
+    to_addr: Optional[str] = None,
+    subject: Optional[str] = None,
+    words: Optional[str] = None,
 ) -> List[Email]:
     return email_repo.list_emails(
         user_id, query=query, account=account, limit=limit, offset=offset,
         on=on, from_=from_, to=to,
         created_on=created_on, created_from=created_from, created_to=created_to,
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
-        tag=tag,
+        tag=tag, from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
     )
 
 
@@ -53,13 +57,17 @@ def list_threads(
     updated_from: Optional[str] = None,
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
+    from_addr: Optional[str] = None,
+    to_addr: Optional[str] = None,
+    subject: Optional[str] = None,
+    words: Optional[str] = None,
 ) -> List[Email]:
     return email_repo.list_threads(
         user_id, query=query, account=account, limit=limit, offset=offset,
         on=on, from_=from_, to=to,
         created_on=created_on, created_from=created_from, created_to=created_to,
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
-        tag=tag,
+        tag=tag, from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
     )
 
 

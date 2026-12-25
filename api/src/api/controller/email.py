@@ -184,6 +184,10 @@ async def list_emails(
     updated_on: Optional[str] = Query(None),
     updated_from: Optional[str] = Query(None),
     updated_to: Optional[str] = Query(None),
+    from_addr: Optional[str] = Query(None),
+    to_addr: Optional[str] = Query(None),
+    subject: Optional[str] = Query(None),
+    words: Optional[str] = Query(None),
 ):
     user_id = _get_user_id(request)
     emails = email_service.list_emails(
@@ -191,6 +195,7 @@ async def list_emails(
         on=on, from_=from_, to=to,
         created_on=created_on, created_from=created_from, created_to=created_to,
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+        from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
     )
     return [e.to_dict() for e in emails]
 
@@ -212,6 +217,10 @@ async def list_threads(
     updated_on: Optional[str] = Query(None),
     updated_from: Optional[str] = Query(None),
     updated_to: Optional[str] = Query(None),
+    from_addr: Optional[str] = Query(None),
+    to_addr: Optional[str] = Query(None),
+    subject: Optional[str] = Query(None),
+    words: Optional[str] = Query(None),
 ):
     user_id = _get_user_id(request)
     emails = email_service.list_threads(
@@ -219,6 +228,7 @@ async def list_threads(
         on=on, from_=from_, to=to,
         created_on=created_on, created_from=created_from, created_to=created_to,
         updated_on=updated_on, updated_from=updated_from, updated_to=updated_to,
+        from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
     )
     return [e.to_dict() for e in emails]
 

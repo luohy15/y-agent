@@ -1,7 +1,7 @@
 """Function-based email repository using SQLAlchemy sessions."""
 
 from typing import List, Optional
-from sqlalchemy import func
+from sqlalchemy import Text, cast, func
 from storage.entity.email import EmailEntity
 from storage.entity.entity_tag import EntityTagEntity
 from storage.entity.tag_vocabulary import TagVocabularyEntity
@@ -72,6 +72,42 @@ def save_emails_batch(user_id: int, emails: List[dict], account: Optional[str] =
     return count
 
 
+def _like_pattern(value: Optional[str]) -> Optional[str]:
+    if not value:
+        return None
+    term = value.strip()
+    if not term:
+        return None
+    return f"%{term}%"
+
+
+def _apply_structured_filters(
+    q,
+    *,
+    from_addr: Optional[str] = None,
+    to_addr: Optional[str] = None,
+    subject: Optional[str] = None,
+    words: Optional[str] = None,
+):
+    pattern = _like_pattern(from_addr)
+    if pattern:
+        q = q.filter(EmailEntity.from_addr.like(pattern))
+    pattern = _like_pattern(to_addr)
+    if pattern:
+        q = q.filter(cast(EmailEntity.to_addrs, Text).like(pattern))
+    pattern = _like_pattern(subject)
+    if pattern:
+        q = q.filter(EmailEntity.subject.like(pattern))
+    pattern = _like_pattern(words)
+    if pattern:
+        q = q.filter(
+            (EmailEntity.subject.like(pattern))
+            | (EmailEntity.from_addr.like(pattern))
+            | (EmailEntity.content.like(pattern))
+        )
+    return q
+
+
 def list_emails(
     user_id: int,
     query: Optional[str] = None,
@@ -88,11 +124,18 @@ def list_emails(
     updated_from: Optional[str] = None,
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
+    from_addr: Optional[str] = None,
+    to_addr: Optional[str] = None,
+    subject: Optional[str] = None,
+    words: Optional[str] = None,
 ) -> List[Email]:
     with get_db() as session:
         q = session.query(EmailEntity).filter(EmailEntity.user_id == user_id)
         if account:
             q = q.filter(EmailEntity.account == account)
+        q = _apply_structured_filters(
+            q, from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
+        )
         if query:
             from storage.crypto.query import active
             if active(session, user_id):
@@ -140,6 +183,10 @@ def list_threads(
     updated_from: Optional[str] = None,
     updated_to: Optional[str] = None,
     tag: Optional[str] = None,
+    from_addr: Optional[str] = None,
+    to_addr: Optional[str] = None,
+    subject: Optional[str] = None,
+    words: Optional[str] = None,
 ) -> List[Email]:
     """Group emails into threads (key = COALESCE(thread_id, email_id)).
 
@@ -161,6 +208,9 @@ def list_threads(
             base = base.filter(thread_key.in_(tagged_thread_ids))
         if account:
             base = base.filter(EmailEntity.account == account)
+        base = _apply_structured_filters(
+            base, from_addr=from_addr, to_addr=to_addr, subject=subject, words=words,
+        )
         if query:
             from storage.crypto.query import active
             if active(session, user_id):
