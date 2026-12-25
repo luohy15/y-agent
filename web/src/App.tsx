@@ -133,14 +133,11 @@ import {
   artifactSlugFromTab,
   artifactTabKey,
   isDetailOnlyArtifact,
-  isModuleTabKey,
   isPersistableTab,
   moduleLabel as resolveModuleLabel,
   modulesFromPayload,
   mountableUiArtifacts,
-  readUiModuleLabelCache,
   rememberUiModuleLabels,
-  resolveArtifactTabLabel,
   resolveShellSlot,
   shellClaimant,
   type Module,
@@ -442,16 +439,6 @@ export default function App() {
     }
     return window.confirm("Discard unsaved changes?");
   }, [fileTabRegistryFor]);
-  // Module tabs (YAgent, FireViewer, ...) hold in-module state and are easy to
-  // hit by accident, so closing one confirms first. Ordinary file, link and
-  // todo tabs still close immediately (todo 4966).
-  const confirmCloseTab = useCallback((path: string | null | undefined): boolean => {
-    if (path && isModuleTabKey(path)) {
-      const label = resolveArtifactTabLabel(path, mountedUiArtifacts, readUiModuleLabelCache(), language, t);
-      if (!window.confirm(t("tab.confirmCloseModule", { label }))) return false;
-    }
-    return confirmDiscardTab(path);
-  }, [mountedUiArtifacts, language, t, confirmDiscardTab]);
   const [fileFocus, setFileFocus] = useState<Record<string, FocusRequest>>({});
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [fileSearchContext, setFileSearchContext] = useState<{ vmName: string | null; workDir: string | null }>({
@@ -863,14 +850,13 @@ export default function App() {
       fileTabWorkDir(path, workDir, effectiveWorkDir ?? null, defaultWorkDir ?? null),
     );
     // Replacing the italic preview slot discards the tab it evicts; confirm
-    // first when that tab is a module tab or carries unsaved edits (todo 4816
-    // review, todo 4966).
+    // first when that tab carries unsaved edits (todo 4816 review).
     const currentPreview = previewFileRef.current;
     const replacingPreview = preview
       && !openFilesRef.current.includes(tab.id)
       && !!currentPreview
       && openFilesRef.current.includes(currentPreview);
-    if (replacingPreview && !confirmCloseTab(currentPreview)) return;
+    if (replacingPreview && !confirmDiscardTab(currentPreview)) return;
     const { snapshot: next, history: nextHistory } = openOrdinaryWorkspaceTabWithHistory(
       {
         openTabs: openFilesRef.current,
@@ -892,7 +878,7 @@ export default function App() {
     }
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("ordinary-file"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir, confirmCloseTab]);
+  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir, confirmDiscardTab]);
 
   const openOrdinaryFile = useCallback((
     path: string,
@@ -1093,9 +1079,8 @@ export default function App() {
     }
 
     if (currentPreview && files.includes(currentPreview)) {
-      // Replacing the preview tab evicts it; confirm when it is a module tab
-      // or has unsaved edits (todo 4966).
-      if (!confirmCloseTab(currentPreview)) return;
+      // Replacing the preview tab evicts it; confirm when it has unsaved edits.
+      if (!confirmDiscardTab(currentPreview)) return;
       // Replace existing preview tab in-place (may drop an ordinary descriptor).
       const idx = files.indexOf(currentPreview);
       const newFiles = [...files];
@@ -1132,7 +1117,7 @@ export default function App() {
     setActiveFile(p);
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("file-preview"));
-  }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface, confirmCloseTab]);
+  }, [openOrdinaryFile, effectiveWorkDir, touchWorkspace, applySurface, confirmDiscardTab]);
 
   useEffect(() => {
     // Todo 4816: todo.open / todo.openTrace / chat.openTrace share one
@@ -1214,7 +1199,7 @@ export default function App() {
   }, [applySurface]);
 
   const handleCloseFile = useCallback((path: string) => {
-    if (!confirmCloseTab(path)) return;
+    if (!confirmDiscardTab(path)) return;
     touchWorkspace();
     if (fileTabsRef.current[path]) {
       const next = closeWorkspaceTabKey(
@@ -1280,12 +1265,9 @@ export default function App() {
         return next;
       });
     }
-  }, [touchWorkspace, confirmCloseTab]);
+  }, [touchWorkspace, confirmDiscardTab]);
 
   const handleCloseAllFiles = useCallback(() => {
-    if (openFilesRef.current.some((key) => isModuleTabKey(key))) {
-      if (!window.confirm(t("tab.confirmCloseAllModules"))) return;
-    }
     const anyDirty = Object.values(fileDirtyRef.current).some(Boolean)
       || openFilesRef.current.some((key) => fileTabRegistryFor(key).isDirty());
     if (anyDirty) {
@@ -1302,7 +1284,7 @@ export default function App() {
     setSharedItemTabs({});
     setLinkTabMeta({});
     setDiffWorkDirs({});
-  }, [touchWorkspace, fileTabRegistryFor, t]);
+  }, [touchWorkspace, fileTabRegistryFor]);
 
   const handleSelectFile = useCallback((path: string) => {
     touchWorkspace();

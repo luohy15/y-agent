@@ -818,8 +818,6 @@
   "tab.closeWithKey": "关闭（{key}）",
   "tab.refresh": "刷新",
   "tab.refreshFile": "刷新文件",
-  "tab.confirmCloseModule": "关闭模块标签“{label}”？",
-  "tab.confirmCloseAllModules": "关闭所有标签（包括模块标签）？",
   "tags.remove": "移除标签",
   "tags.addPlaceholder": "添加标签…",
   "terminal.running": "运行中…",

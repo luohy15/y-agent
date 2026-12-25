@@ -53,11 +53,6 @@ export function artifactSlugFromTab(path: string): string | null {
   return path.startsWith("ui:") ? path.slice("ui:".length) : null;
 }
 
-/** Module detail tabs (`ui:<slug>`) confirm before closing (todo 4966). */
-export function isModuleTabKey(path: string | null | undefined): boolean {
-  return !!path && artifactSlugFromTab(path) !== null;
-}
-
 // `ui:` tabs are fully reconstructible from their slug, so they are safe to
 // persist; a shared-item tab holds only an in-memory label, so a restored one
 // would be dead.
