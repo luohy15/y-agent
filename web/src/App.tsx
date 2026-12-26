@@ -2574,9 +2574,9 @@ export default function App() {
       </div>
       {auth.isLoggedIn && mobileFullscreenActive && (
         // Fullscreen floats the top row's existing buttons (menu, search, chat
-        // list, exit fullscreen) so every action stays one tap away with the
-        // same behavior while the header rows stay hidden.
-        <div data-testid="mobile-fullscreen-controls" className="fixed right-3 bottom-3 z-40 flex items-center gap-1">
+        // list, exit fullscreen) top-center so every action stays one tap away
+        // with the same behavior while the header rows stay hidden.
+        <div data-testid="mobile-fullscreen-controls" className="fixed left-1/2 top-3 -translate-x-1/2 z-40 flex items-center gap-1">
           <button
             type="button"
             data-testid="mobile-fullscreen-menu"
