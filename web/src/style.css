@@ -617,12 +617,12 @@ body.y-panel-resizing iframe {
 
 /* Shared TOC trigger and panel (todo 5091): host file preview and module chat
  * share one trigger/panel/heading/row recipe and two geometries. Mobile
- * (<48rem) is the circular FAB anchored to the content container's bottom-right
- * (16px inset) with the panel 8px above; tablet (48-64rem) is the 32px rounded
- * button at the top-right (8px inset) with the panel 8px below. Desktop TOC
- * surfaces stay unchanged. Positions are relative to the nearest positioned
- * ancestor (the host preview root or the chat message area), not the viewport.
- * Append-only host->module CSS contract: do not rename. */
+ * (<48rem) is the 40px rounded-square button anchored to the content
+ * container's top-right (8px inset) with the panel 8px below; tablet
+ * (48-64rem) is the 32px rounded button at the top-right (8px inset) with the
+ * panel 8px below. Desktop TOC surfaces stay unchanged. Positions are relative
+ * to the nearest positioned ancestor (the host preview root or the chat message
+ * area), not the viewport. Append-only host->module CSS contract: do not rename. */
 @layer components {
   .y-toc-trigger {
     box-sizing: border-box;
@@ -647,11 +647,11 @@ body.y-panel-resizing iframe {
   }
   .y-toc-trigger--mobile {
     position: absolute;
-    right: 1rem;
-    bottom: 1rem;
+    top: 0.5rem;
+    right: 0.5rem;
     width: 2.5rem;
     height: 2.5rem;
-    border-radius: 9999px;
+    border-radius: var(--radius);
     z-index: 10;
   }
   .y-toc-trigger--tablet {
@@ -677,8 +677,8 @@ body.y-panel-resizing iframe {
     box-shadow: var(--shadow-float);
   }
   .y-toc-panel--mobile {
-    right: 1rem;
-    bottom: calc(1rem + 2.5rem + 0.5rem);
+    top: calc(0.5rem + 2.5rem + 0.5rem);
+    right: 0.5rem;
   }
   .y-toc-panel--tablet {
     top: calc(0.5rem + 2rem + 0.5rem);
