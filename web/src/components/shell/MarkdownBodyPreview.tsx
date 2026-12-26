@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { useReaderLayout } from "../../host/readerLayout";
 
 export interface MarkdownBodyHeading {
@@ -48,6 +48,7 @@ function MarkdownToc({
   onSelect,
   activeId = null,
   expanded = false,
+  compact = false,
 }: {
   headings: MarkdownBodyHeading[];
   articleRef: RefObject<HTMLDivElement | null>;
@@ -55,23 +56,39 @@ function MarkdownToc({
   onSelect?: () => void;
   activeId?: string | null;
   expanded?: boolean;
+  compact?: boolean;
 }) {
   return (
-    <ul className="space-y-1">
+    <ul className={compact ? undefined : "space-y-1"}>
       {headings.map((heading) => {
         const active = expanded && activeId === heading.id;
+        const common = {
+          href: `#${heading.id}`,
+          "aria-current": active ? ("location" as const) : undefined,
+          onClick: (event: MouseEvent<HTMLAnchorElement>) => {
+            event.preventDefault();
+            const root = articleRef.current ?? document;
+            const target = findHeadingNode(root, heading.id);
+            target?.scrollIntoView({ block: "start" });
+            onSelect?.();
+          },
+        };
+        if (compact) {
+          return (
+            <li key={heading.id}>
+              <a
+                {...common}
+                className={`y-toc-row ${itemClassName(heading.level)}${active ? " text-sol-blue font-medium" : ""}`}
+              >
+                {heading.text}
+              </a>
+            </li>
+          );
+        }
         return (
           <li key={heading.id} className={itemClassName(heading.level)}>
             <a
-              href={`#${heading.id}`}
-              aria-current={active ? "location" : undefined}
-              onClick={(event) => {
-                event.preventDefault();
-                const root = articleRef.current ?? document;
-                const target = findHeadingNode(root, heading.id);
-                target?.scrollIntoView({ block: "start" });
-                onSelect?.();
-              }}
+              {...common}
               className={`text-xs no-underline block cursor-pointer ${expanded ? "break-words" : "truncate"} ${active ? "text-sol-blue font-medium" : "text-sol-base0 hover:text-sol-blue"}`}
             >
               {heading.text}
@@ -83,19 +100,21 @@ function MarkdownToc({
   );
 }
 
-const TOC_ICON = (
-  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" />
-    <line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" />
-  </svg>
-);
+function TocIcon({ size }: { size: number }) {
+  return (
+    <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" />
+      <line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" />
+    </svg>
+  );
+}
 
 export default function MarkdownBodyPreview({
   children,
   metadata,
   headings,
   articleClassName,
-  rootClassName = "flex h-full",
+  rootClassName = "flex h-full relative",
   articleRef: articleRefProp,
   tocItemClassName = defaultTocItemClassName,
 }: MarkdownBodyPreviewProps) {
@@ -105,6 +124,16 @@ export default function MarkdownBodyPreview({
   const [tocCollapsed, setTocCollapsed] = useState(() => localStorage.getItem("markdownTocCollapsed") === "true");
   const { expanded } = useReaderLayout();
   const [activeHeadingId, setActiveHeadingId] = useState<string | null>(null);
+
+  // Escape closes the shared tablet/mobile TOC popover (todo 5091).
+  useEffect(() => {
+    if (!tocOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setTocOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tocOpen]);
 
   // Expanded TOC follows the article's own scroll position (the article is the
   // scroll container in both callers). Passive listener + rAF coalescing; the
@@ -213,14 +242,16 @@ export default function MarkdownBodyPreview({
         </nav>
       )}
       {headings.length > 0 && (
-        <div className="y-markdown-toc-tablet absolute top-2 right-2 z-10" data-testid="toc-tablet">
-          <button type="button" onClick={() => setTocOpen((value) => !value)} className="w-8 h-8 rounded bg-sol-base02 border border-sol-base01 text-sol-base1 flex items-center justify-center cursor-pointer hover:bg-sol-base01/30" title="Table of contents">{TOC_ICON}</button>
+        <div className="y-markdown-toc-tablet" data-testid="toc-tablet">
+          <button type="button" onClick={() => setTocOpen((value) => !value)} className="y-toc-trigger y-toc-trigger--tablet" title="Table of contents" aria-label="Table of contents" aria-expanded={tocOpen}>
+            <TocIcon size={16} />
+          </button>
           {tocOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setTocOpen(false)} />
-              <nav className="absolute right-0 top-10 z-50 w-56 max-h-64 overflow-y-auto bg-sol-base03 border border-sol-base01 rounded shadow-float p-3">
-                <div className="text-xs text-sol-base01 mb-2">Contents</div>
-                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} />
+              <nav className="y-toc-panel y-toc-panel--tablet" aria-label="Table of contents">
+                <div className="y-toc-heading">Contents</div>
+                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} compact />
               </nav>
             </>
           )}
@@ -228,18 +259,15 @@ export default function MarkdownBodyPreview({
       )}
       {headings.length > 0 && (
         <div className="y-markdown-toc-mobile" data-testid="toc-mobile">
-          <button type="button" onClick={() => setTocOpen((value) => !value)} className="fixed right-4 bottom-14 z-40 w-10 h-10 rounded-full bg-sol-base02 border border-sol-base01 text-sol-base1 flex items-center justify-center shadow-float cursor-pointer" title="Table of contents">
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="8" y1="6" x2="21" y2="6" /><line x1="8" y1="12" x2="21" y2="12" /><line x1="8" y1="18" x2="21" y2="18" />
-              <line x1="3" y1="6" x2="3.01" y2="6" /><line x1="3" y1="12" x2="3.01" y2="12" /><line x1="3" y1="18" x2="3.01" y2="18" />
-            </svg>
+          <button type="button" onClick={() => setTocOpen((value) => !value)} className="y-toc-trigger y-toc-trigger--mobile" title="Table of contents" aria-label="Table of contents" aria-expanded={tocOpen}>
+            <TocIcon size={18} />
           </button>
           {tocOpen && (
             <>
               <div className="fixed inset-0 z-40" onClick={() => setTocOpen(false)} />
-              <nav className="fixed right-4 bottom-26 z-50 w-56 max-h-64 overflow-y-auto bg-sol-base03 border border-sol-base01 rounded shadow-float p-3">
-                <div className="text-xs text-sol-base01 mb-2">Contents</div>
-                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} />
+              <nav className="y-toc-panel y-toc-panel--mobile" aria-label="Table of contents">
+                <div className="y-toc-heading">Contents</div>
+                <MarkdownToc headings={headings} articleRef={articleRef} itemClassName={tocItemClassName} onSelect={() => setTocOpen(false)} activeId={activeHeadingId} expanded={expanded} compact />
               </nav>
             </>
           )}
