@@ -16,6 +16,7 @@ from api.controller.todo_share import router as todo_share_router
 from api.controller.overview import router as overview_router
 from api.controller.calendar_event import router as calendar_router
 from api.controller.vm_config import router as vm_config_router
+from api.controller.vm_wake import router as vm_wake_router
 from api.controller.link import router as link_router
 from api.controller.email import router as email_router
 from api.controller.terminal import router as terminal_router
@@ -97,6 +98,7 @@ api_router.include_router(todo_share_router)
 api_router.include_router(overview_router)
 api_router.include_router(calendar_router)
 api_router.include_router(vm_config_router)
+api_router.include_router(vm_wake_router)
 api_router.include_router(link_router)
 api_router.include_router(email_router)
 api_router.include_router(terminal_router)

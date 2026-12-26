@@ -45,6 +45,16 @@ const API_QUEUE_EXEMPT_PREFIXES = [
   "/api/module/file/upload",
 ];
 
+// Hibernating EC2 nodes answer CloudFront with 502/503/504. File-service
+// requests call POST /api/vm/wake and retry with bounded backoff (todo 5087).
+const FILE_SERVICE_PREFIX = "/api/module/file/";
+const VM_WAKE_PATH = "/api/vm/wake";
+const WAKE_RETRY_CAP_MS = 120_000;
+const WAKE_RETRY_INITIAL_MS = 1_000;
+const WAKE_RETRY_MAX_DELAY_MS = 5_000;
+const WAKE_STATUSES = new Set([502, 503, 504]);
+const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+
 type QueueEntry = {
   signal?: AbortSignal;
   onAbort?: () => void;
@@ -109,6 +119,51 @@ function acquireSlot(signal?: AbortSignal): Promise<() => void> {
   });
 }
 
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError(signal ?? undefined));
+  return new Promise((resolve, reject) => {
+    let timer: number | undefined;
+    const onAbort = () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      reject(abortError(signal ?? undefined));
+    };
+    timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+let vmWakeInFlight: Promise<number | null> | null = null;
+
+// Coalesce concurrent wake calls and return the server's retry_after seconds
+// (null when absent/failed). The shared request is not tied to one caller's
+// AbortSignal so an aborted tab cannot cancel the wake for other callers.
+function requestVmWake(token: string): Promise<number | null> {
+  if (!vmWakeInFlight) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 10_000);
+    vmWakeInFlight = fetch(`${API}${VM_WAKE_PATH}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const body = await res.json().catch(() => null) as { retry_after?: unknown } | null;
+        const retryAfter = body?.retry_after;
+        return typeof retryAfter === "number" && Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : null;
+      })
+      .catch(() => null)
+      .finally(() => {
+        window.clearTimeout(timer);
+        vmWakeInFlight = null;
+      });
+  }
+  return vmWakeInFlight;
+}
+
 export async function authFetch(url: string, opts: RequestInit = {}): Promise<Response> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -121,12 +176,38 @@ export async function authFetch(url: string, opts: RequestInit = {}): Promise<Re
     observeAccess(res);
     return res;
   });
-  if (!shouldQueue(url)) return run();
-  const release = await acquireSlot(opts.signal ?? undefined);
-  try {
-    return await run();
-  } finally {
-    release();
+  const runAttempt = async (): Promise<Response> => {
+    if (!shouldQueue(url)) return run();
+    const release = await acquireSlot(opts.signal ?? undefined);
+    try {
+      return await run();
+    } finally {
+      release();
+    }
+  };
+  if (!token || !requestPath(url).startsWith(FILE_SERVICE_PREFIX)) return runAttempt();
+  const method = (opts.method || "GET").toUpperCase();
+  const startedAt = Date.now();
+  let delayMs = WAKE_RETRY_INITIAL_MS;
+  for (;;) {
+    const res = await runAttempt();
+    if (!WAKE_STATUSES.has(res.status)) return res;
+    // Non-idempotent requests never retry a 504: the origin may have applied
+    // the write before the timeout response.
+    if (res.status === 504 && !IDEMPOTENT_METHODS.has(method)) return res;
+    const elapsed = Date.now() - startedAt;
+    if (elapsed >= WAKE_RETRY_CAP_MS) return res;
+    const retryAfter = await requestVmWake(token);
+    if (opts.signal?.aborted) throw abortError(opts.signal);
+    const remaining = WAKE_RETRY_CAP_MS - (Date.now() - startedAt);
+    if (remaining <= 0) return res;
+    if (res.body && typeof res.body.cancel === "function") {
+      void res.body.cancel().catch(() => undefined);
+    }
+    const wakeDelay = retryAfter !== null ? retryAfter * 1000 : delayMs;
+    const waitMs = Math.min(Math.max(wakeDelay, WAKE_RETRY_INITIAL_MS), WAKE_RETRY_MAX_DELAY_MS, remaining);
+    await sleep(waitMs, opts.signal);
+    delayMs = Math.min(delayMs * 2, WAKE_RETRY_MAX_DELAY_MS);
   }
 }
 

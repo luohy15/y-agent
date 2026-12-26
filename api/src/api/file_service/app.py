@@ -1,0 +1,70 @@
+"""FastAPI app for the EC2-local file service (todo 5087).
+
+Mounted behind the CloudFront VPC origin on port 8080. Reuses the host
+``AuthMiddleware`` (HS256 JWT + per-request DB admission) for every
+``/api/module/file/*`` route and exposes unauthenticated ``/health`` for the
+install/readiness check.
+"""
+
+from api import env_bootstrap as env_bootstrap  # noqa: F401
+
+import time
+
+from fastapi import FastAPI
+
+from api.file_service.routes import router as file_router
+from api.middleware.auth import AuthMiddleware
+from api.responses import UnicodeJSONResponse
+
+
+class FileServiceMiddleware(AuthMiddleware):
+    """Host auth middleware plus ``X-File-Service-Timing`` stage timings."""
+
+    async def dispatch(self, request, call_next):
+        started = time.perf_counter()
+        marks: dict[str, float] = {}
+
+        async def timed_call_next(req):
+            marks["handler_start"] = time.perf_counter()
+            response = await call_next(req)
+            marks["handler_end"] = time.perf_counter()
+            return response
+
+        response = await super().dispatch(request, timed_call_next)
+        finished = time.perf_counter()
+        segments = getattr(request.state, "timing_segments", None)
+        if not isinstance(segments, dict):
+            segments = {}
+        handler_start = marks.get("handler_start")
+        handler_end = marks.get("handler_end", finished)
+        parts: list[str] = []
+        if handler_start is not None:
+            parts.append(f"auth={(handler_start - started) * 1000.0:.1f}")
+            parts.append(f"handler={(handler_end - handler_start) * 1000.0:.1f}")
+        for name in ("fs", "note"):
+            if name in segments:
+                parts.append(f"{name}={segments[name]:.1f}")
+        parts.append(f"total={(finished - started) * 1000.0:.1f}")
+        response.headers["X-File-Service-Timing"] = ";".join(parts)
+        return response
+
+
+_inner_app = FastAPI(
+    title="y-agent EC2 file service",
+    default_response_class=UnicodeJSONResponse,
+)
+_inner_app.include_router(file_router)
+_authed_app = FileServiceMiddleware(_inner_app)
+
+app = FastAPI(
+    title="y-agent EC2 file service",
+    default_response_class=UnicodeJSONResponse,
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+app.mount("/", _authed_app)
