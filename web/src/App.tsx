@@ -208,6 +208,46 @@ function chatNavTargetLabel(target: ChatTarget): string {
   return target.kind === "todo" ? `#${target.id}` : `chat ${target.id.slice(0, 8)}`;
 }
 
+// Fullscreen floating controls (todo 5074): drag position is remembered across
+// fullscreen sessions and stays inside the viewport.
+const MOBILE_FULLSCREEN_CONTROLS_POS_KEY = "mobileFullscreenControlsPos";
+const MOBILE_FULLSCREEN_CONTROLS_MARGIN = 8;
+const MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE = { width: 156, height: 36 };
+
+interface MobileControlsPosition {
+  x: number;
+  y: number;
+}
+
+function clampMobileControlsPos(pos: MobileControlsPosition, width: number, height: number): MobileControlsPosition {
+  const maxX = Math.max(MOBILE_FULLSCREEN_CONTROLS_MARGIN, window.innerWidth - width - MOBILE_FULLSCREEN_CONTROLS_MARGIN);
+  const maxY = Math.max(MOBILE_FULLSCREEN_CONTROLS_MARGIN, window.innerHeight - height - MOBILE_FULLSCREEN_CONTROLS_MARGIN);
+  return {
+    x: Math.min(Math.max(pos.x, MOBILE_FULLSCREEN_CONTROLS_MARGIN), maxX),
+    y: Math.min(Math.max(pos.y, MOBILE_FULLSCREEN_CONTROLS_MARGIN), maxY),
+  };
+}
+
+function defaultMobileControlsPos(width: number, height: number): MobileControlsPosition {
+  return clampMobileControlsPos(
+    { x: (window.innerWidth - width) / 2, y: (window.innerHeight - height) / 2 },
+    width,
+    height,
+  );
+}
+
+function readStoredMobileControlsPos(): MobileControlsPosition | null {
+  try {
+    const raw = localStorage.getItem(MOBILE_FULLSCREEN_CONTROLS_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof parsed.x !== "number" || typeof parsed.y !== "number" || !Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
+    return { x: parsed.x, y: parsed.y };
+  } catch {
+    return null;
+  }
+}
+
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
   const auth = useAuth();
@@ -453,6 +493,22 @@ export default function App() {
   const [uiArtifactHasDetail, setUiArtifactHasDetail] = useState<Record<string, boolean>>({});
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
   const [mobileFullscreen, setMobileFullscreen] = useState(false);
+  const [mobileControlsPos, setMobileControlsPos] = useState<MobileControlsPosition | null>(null);
+  const mobileControlsRef = useRef<HTMLDivElement | null>(null);
+  const mobileControlsPosRef = useRef<MobileControlsPosition | null>(null);
+  mobileControlsPosRef.current = mobileControlsPos;
+  const mobileControlsDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    currentX: number;
+    currentY: number;
+    moved: boolean;
+  } | null>(null);
+  const mobileControlsSuppressClickRef = useRef(false);
+  const mobileControlsStopDragRef = useRef<(() => void) | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => initialViewSelection.chatId);
   // Selected-chat target gate (todo 4996): pending while a todo/chat target is
@@ -2189,6 +2245,93 @@ export default function App() {
   }, [isMobileViewport, auth.isLoggedIn]);
   const mobileFullscreenAvailable = isMobileViewport && auth.isLoggedIn;
   const mobileFullscreenActive = mobileFullscreen && mobileFullscreenAvailable;
+  // Restore the remembered floating controls position (or start centred) each
+  // time fullscreen opens; keep it inside the viewport on window resize.
+  useEffect(() => {
+    if (!mobileFullscreenActive) {
+      mobileControlsStopDragRef.current?.();
+      setMobileControlsPos(null);
+      mobileControlsDragRef.current = null;
+      mobileControlsSuppressClickRef.current = false;
+      return;
+    }
+    const el = mobileControlsRef.current;
+    const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
+    const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
+    const stored = readStoredMobileControlsPos();
+    setMobileControlsPos(stored ? clampMobileControlsPos(stored, width, height) : defaultMobileControlsPos(width, height));
+  }, [mobileFullscreenActive]);
+  useEffect(() => () => {
+    mobileControlsStopDragRef.current?.();
+  }, []);
+  useEffect(() => {
+    if (!mobileFullscreenActive) return;
+    const onResize = () => {
+      const el = mobileControlsRef.current;
+      const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
+      const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
+      setMobileControlsPos((prev) => (prev ? clampMobileControlsPos(prev, width, height) : prev));
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [mobileFullscreenActive]);
+  const startMobileControlsDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const pos = mobileControlsPosRef.current;
+    if (!pos) return;
+    mobileControlsSuppressClickRef.current = false;
+    const drag = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: pos.x,
+      originY: pos.y,
+      currentX: pos.x,
+      currentY: pos.y,
+      moved: false,
+    };
+    mobileControlsDragRef.current = drag;
+    document.body.style.userSelect = "none";
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== drag.pointerId) return;
+      const dx = ev.clientX - drag.startX;
+      const dy = ev.clientY - drag.startY;
+      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
+      drag.moved = true;
+      const el = mobileControlsRef.current;
+      const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
+      const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
+      const next = clampMobileControlsPos({ x: drag.originX + dx, y: drag.originY + dy }, width, height);
+      drag.currentX = next.x;
+      drag.currentY = next.y;
+      setMobileControlsPos(next);
+    };
+    const cleanup = () => {
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", finish);
+      document.removeEventListener("pointercancel", finish);
+      window.removeEventListener("blur", finish);
+      document.body.style.userSelect = "";
+      mobileControlsStopDragRef.current = null;
+      if (mobileControlsDragRef.current === drag) mobileControlsDragRef.current = null;
+      if (!drag.moved) return;
+      // A drag must not activate the button it started on.
+      mobileControlsSuppressClickRef.current = true;
+      localStorage.setItem(MOBILE_FULLSCREEN_CONTROLS_POS_KEY, JSON.stringify({ x: drag.currentX, y: drag.currentY }));
+    };
+    const finish = () => cleanup();
+    mobileControlsStopDragRef.current = cleanup;
+    document.addEventListener("pointermove", onMove);
+    document.addEventListener("pointerup", finish);
+    document.addEventListener("pointercancel", finish);
+    window.addEventListener("blur", finish);
+  };
+  const suppressMobileControlsClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!mobileControlsSuppressClickRef.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    mobileControlsSuppressClickRef.current = false;
+  };
   // Expanded markdown reader (todo 4635): this toggle already hides both side
   // panes, so it also switches the file/entity markdown detail to the centred
   // reading column + active TOC (see host/readerLayout.ts).
@@ -2587,10 +2730,23 @@ export default function App() {
       </div>
       {auth.isLoggedIn && mobileFullscreenActive && (
         // Fullscreen floats the top row's existing buttons (menu, search, chat
-        // list, exit fullscreen) top-center, below the content's own top row,
-        // so every action stays one tap away with the same behavior while the
-        // header rows stay hidden.
-        <div data-testid="mobile-fullscreen-controls" className="fixed left-1/2 top-14 -translate-x-1/2 z-40 flex items-center gap-1">
+        // list, exit fullscreen) as a draggable bar, so every action stays one
+        // tap away with the same behavior while the header rows stay hidden.
+        // Dragging clamps inside the viewport, remembers its position, and
+        // never activates the button it started on.
+        <div
+          ref={mobileControlsRef}
+          data-testid="mobile-fullscreen-controls"
+          onPointerDown={startMobileControlsDrag}
+          onClickCapture={suppressMobileControlsClick}
+          style={{
+            left: mobileControlsPos?.x ?? 0,
+            top: mobileControlsPos?.y ?? 0,
+            visibility: mobileControlsPos ? undefined : "hidden",
+            touchAction: "none",
+          }}
+          className="fixed z-40 flex items-center gap-1 select-none touch-none"
+        >
           <button
             type="button"
             data-testid="mobile-fullscreen-menu"
