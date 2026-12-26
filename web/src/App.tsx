@@ -2573,17 +2573,31 @@ export default function App() {
         </div>
       </div>
       {auth.isLoggedIn && mobileFullscreenActive && (
-        <button
-          type="button"
-          data-testid="mobile-fullscreen-toggle"
-          onClick={() => setMobileFullscreen(false)}
-          aria-pressed={true}
-          title={t("shell.exitFullscreen")}
-          aria-label={t("shell.exitFullscreen")}
-          className="fixed right-3 bottom-3 z-40 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
-        >
-          <MaximizeIcon maximized />
-        </button>
+        <>
+          <button
+            type="button"
+            data-testid="mobile-fullscreen-search"
+            onClick={openFileSearch}
+            title={t("shell.searchFiles")}
+            aria-label={t("shell.searchFiles")}
+            className="fixed right-14 bottom-3 z-40 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-fullscreen-toggle"
+            onClick={() => setMobileFullscreen(false)}
+            aria-pressed={true}
+            title={t("shell.exitFullscreen")}
+            aria-label={t("shell.exitFullscreen")}
+            className="fixed right-3 bottom-3 z-40 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+          >
+            <MaximizeIcon maximized />
+          </button>
+        </>
       )}
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} actions={commandActions} />
       {/* Host search is always available (zero-tab shell). Use the caller's
