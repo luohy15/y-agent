@@ -38,7 +38,6 @@
   "menu.signOut": "Sign out",
   "tabs.notes": "Notes (Ctrl+`)",
   "tabs.chat": "Chat",
-  "tabs.newChat": "New chat",
   "list.loading": "Loading...",
   "list.error": "Error",
   "list.errorWithMessage": "Error: {message}",

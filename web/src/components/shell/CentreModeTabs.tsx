@@ -5,10 +5,6 @@ export type CentreMode = "files" | "chat";
 export interface CentreModeTabsProps {
   mode: CentreMode;
   onModeChange: (mode: CentreMode) => void;
-  /** Optional "new chat" / create action after the mode tabs. */
-  onNew?: () => void;
-  newDisabled?: boolean;
-  newTitle?: string;
   className?: string;
 }
 
@@ -16,15 +12,12 @@ const btnClass = (active: boolean) =>
   `p-1.5 sm:p-1 rounded cursor-pointer ${active ? "text-sol-base1 bg-sol-base02" : "text-sol-base01 hover:text-sol-base1"}`;
 
 /**
- * Centre column mode switcher: files | chat | optional new + trailing slot.
+ * Centre column mode switcher: files | chat.
  * Presentational only.
  */
 export default function CentreModeTabs({
   mode,
   onModeChange,
-  onNew,
-  newDisabled = false,
-  newTitle,
   className = "",
 }: CentreModeTabsProps) {
   const { t } = useI18n();
@@ -48,20 +41,6 @@ export default function CentreModeTabs({
           <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z"/>
         </svg>
       </button>
-      {onNew && <div className="w-px h-4 bg-sol-base02 mx-0.5" />}
-      {onNew && (
-        <button
-          onClick={onNew}
-          disabled={newDisabled}
-          className={`p-1.5 sm:p-1 rounded ${newDisabled ? "text-sol-base01/40 cursor-not-allowed" : "text-sol-base01 hover:text-sol-base1 bg-sol-base02 cursor-pointer"}`}
-          title={newTitle ?? t("tabs.newChat")}
-        >
-          <svg className="w-4 h-4 sm:w-3.5 sm:h-3.5" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <line x1="7" y1="2" x2="7" y2="12" />
-            <line x1="2" y1="7" x2="12" y2="7" />
-          </svg>
-        </button>
-      )}
     </div>
   );
 }

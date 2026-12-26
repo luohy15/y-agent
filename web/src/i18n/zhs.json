@@ -38,7 +38,6 @@
   "menu.signOut": "退出登录",
   "tabs.notes": "笔记（Ctrl+`）",
   "tabs.chat": "聊天",
-  "tabs.newChat": "新会话",
   "list.loading": "加载中...",
   "list.error": "错误",
   "list.errorWithMessage": "错误：{message}",
