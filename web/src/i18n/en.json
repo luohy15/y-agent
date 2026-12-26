@@ -10,8 +10,6 @@
   "shell.openFullView": "Open {label} full view",
   "shell.backToModules": "Back to modules",
   "shell.diff": "Diff",
-  "shell.enterFullscreen": "Enter fullscreen",
-  "shell.exitFullscreen": "Exit fullscreen",
   "shell.switchToChat": "Switch to chat mode",
   "shell.switchToFiles": "Switch to files mode",
   "header.hideLeftSidebar": "Hide left sidebar",

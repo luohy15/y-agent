@@ -13,7 +13,6 @@ import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
-import MaximizeIcon from "./components/shell/MaximizeIcon";
 import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
 import SidebarModuleHeader from "./components/SidebarModuleHeader";
 import CommandPalette, { CommandAction } from "./components/CommandPalette";
@@ -208,34 +207,16 @@ function chatNavTargetLabel(target: ChatTarget): string {
   return target.kind === "todo" ? `#${target.id}` : `chat ${target.id.slice(0, 8)}`;
 }
 
-// Fullscreen state is remembered across reloads (todo 5074): restored only on
-// a mobile viewport while signed in, and cleared once either stops applying.
-const MOBILE_FULLSCREEN_KEY = "mobileFullscreen";
-// Mobile drawers stop above the fullscreen bottom bar (todo 5074), so the bar
-// stays visible and interactive while a drawer is open. The offset matches the
-// bar height: 1px top border + pt-1.5 + h-9 button + bottom safe-area padding.
+// Mobile layout is always fullscreen while signed in (todo 5074): drawers stop
+// above the bottom bar so the bar stays visible and interactive while a drawer
+// is open. The offset matches the bar height: 1px top border + pt-1.5 + h-9
+// button + bottom safe-area padding.
 const MOBILE_FULLSCREEN_BAR_OFFSET = "calc(1px + 2.625rem + max(0.375rem, env(safe-area-inset-bottom)))";
 // Quiet bottom bar controls per design-language.md: base03 surface, base02
 // hairline border, base01 icon color, restrained blue active state.
 const MOBILE_FULLSCREEN_BUTTON_CLASS = "w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-blue focus-visible:outline-offset-2 transition-colors";
 const MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS = "text-sol-base01 border-sol-base02 bg-sol-base03 hover:text-sol-base0 hover:bg-sol-base02";
 const MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS = "text-sol-blue border-sol-blue/40 bg-sol-blue/10 hover:bg-sol-blue/15";
-
-function readStoredMobileFullscreen(): boolean {
-  try {
-    return localStorage.getItem(MOBILE_FULLSCREEN_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-function writeStoredMobileFullscreen(active: boolean) {
-  try {
-    localStorage.setItem(MOBILE_FULLSCREEN_KEY, active ? "true" : "false");
-  } catch {
-    // Storage unavailable: keep the in-memory state for this session.
-  }
-}
 
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
@@ -481,7 +462,6 @@ export default function App() {
   // panel rather than being promised up front for a panel-only artifact.
   const [uiArtifactHasDetail, setUiArtifactHasDetail] = useState<Record<string, boolean>>({});
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
-  const [mobileFullscreen, setMobileFullscreen] = useState(() => readStoredMobileFullscreen());
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => initialViewSelection.chatId);
   // Selected-chat target gate (todo 4996): pending while a todo/chat target is
@@ -2216,17 +2196,10 @@ export default function App() {
 
   const viewportWidth = useViewportWidth();
   const isMobileViewport = viewportWidth < 768;
-  // Mobile fullscreen hides the header rows while keeping the file path bar
-  // and content (in files mode) or the chat content. It is not limited to the
-  // file view; resizing to desktop or logging out exits it.
-  useEffect(() => {
-    if (!isMobileViewport || !auth.isLoggedIn) setMobileFullscreen(false);
-  }, [isMobileViewport, auth.isLoggedIn]);
-  const mobileFullscreenAvailable = isMobileViewport && auth.isLoggedIn;
-  const mobileFullscreenActive = mobileFullscreen && mobileFullscreenAvailable;
-  useEffect(() => {
-    writeStoredMobileFullscreen(mobileFullscreen && mobileFullscreenAvailable);
-  }, [mobileFullscreen, mobileFullscreenAvailable]);
+  // Mobile has no non-fullscreen mode (todo 5074): the three top header rows
+  // stay hidden and the bottom bar carries the mobile actions. Desktop keeps
+  // its own header and center mode tabs unchanged.
+  const mobileCompactLayout = isMobileViewport && auth.isLoggedIn;
   // Expanded markdown reader (todo 4635): this toggle already hides both side
   // panes, so it also switches the file/entity markdown detail to the centred
   // reading column + active TOC (see host/readerLayout.ts).
@@ -2241,51 +2214,8 @@ export default function App() {
     <ErrorBoundary className="h-dvh">
     <div
       className="h-dvh flex flex-col overflow-hidden"
-      style={mobileFullscreenActive ? ({ "--y-mobile-fullscreen-bar-offset": MOBILE_FULLSCREEN_BAR_OFFSET } as CSSProperties) : undefined}
+      style={mobileCompactLayout ? ({ "--y-mobile-fullscreen-bar-offset": MOBILE_FULLSCREEN_BAR_OFFSET } as CSSProperties) : undefined}
     >
-      {/* Mobile-only nav bar */}
-      {auth.isLoggedIn && !mobileFullscreenActive && (
-        <div data-drawer-background="" className="md:hidden flex items-center gap-1 px-2 py-1.5 border-b border-sol-base02 bg-sol-base03 shrink-0">
-          <button
-            onClick={toggleMobileSidebar}
-            className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${activityBarOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={t("shell.menu")}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
-            </svg>
-          </button>
-          <button
-            onClick={openFileSearch}
-            className="h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 text-sol-base01 hover:text-sol-base1"
-            title={t("shell.searchFiles")}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-            </svg>
-          </button>
-          <button
-            onClick={() => applySurface({ type: "toggle", surface: "right" })}
-            className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${chatListOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
-            title={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
-          >
-            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-fullscreen-toggle"
-            onClick={() => setMobileFullscreen(true)}
-            aria-pressed={false}
-            title={t("shell.enterFullscreen")}
-            aria-label={t("shell.enterFullscreen")}
-            className="ml-auto h-8 w-8 flex items-center justify-center cursor-pointer rounded text-sol-base01 hover:text-sol-base1 hover:bg-sol-base02"
-          >
-            <MaximizeIcon maximized={false} />
-          </button>
-        </div>
-      )}
       {/* Desktop-only header bar */}
       {auth.isLoggedIn && (
         <div data-drawer-background="">
@@ -2438,8 +2368,8 @@ export default function App() {
           {/* Center column */}
           <ReaderLayoutProvider expanded={centerMaximized}>
           <div data-drawer-background="" className="flex-1 flex flex-col min-w-0 min-h-0">
-            {/* Center mode switcher header */}
-            {!mobileFullscreenActive && (
+            {/* Center mode switcher header (desktop only; mobile uses the bottom bar) */}
+            {!mobileCompactLayout && (
               <CentreModeTabs
                 mode={chatHide ? "files" : "chat"}
                 onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
@@ -2517,12 +2447,12 @@ export default function App() {
               {/* FileViewer (shown when chat hidden and no target gate paints) */}
               <div className={`absolute inset-0 ${!chatHide || chatNavGateActive ? "hidden" : ""}`}>
                 <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileFullscreenActive} />
+                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
                 </ErrorBoundary>
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
-              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-mobile-fullscreen={mobileFullscreenActive ? "true" : undefined}>
+              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
                     {t("shell.loadingChatSurface")}
@@ -2626,11 +2556,11 @@ export default function App() {
           </RightContentDrawer>
         </div>
       </div>
-      {auth.isLoggedIn && mobileFullscreenActive && (
-        // Fullscreen keeps the top's existing actions (menu, search, chat list,
-        // chat/files mode switch, exit fullscreen) in a fixed bottom bar. It is
-        // a flex child of the root column so the content area reserves its
-        // height instead of being covered.
+      {mobileCompactLayout && (
+        // Mobile always carries its actions (menu, chat/files mode switch,
+        // search, chat list) in a bottom bar. It is a flex child of the root
+        // column so the content area reserves its height instead of being
+        // covered.
         <div
           data-testid="mobile-fullscreen-controls"
           style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
@@ -2693,17 +2623,6 @@ export default function App() {
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
-          </button>
-          <button
-            type="button"
-            data-testid="mobile-fullscreen-toggle"
-            onClick={() => setMobileFullscreen(false)}
-            aria-pressed={true}
-            title={t("shell.exitFullscreen")}
-            aria-label={t("shell.exitFullscreen")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
-          >
-            <MaximizeIcon maximized />
           </button>
         </div>
       )}

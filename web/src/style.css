@@ -52,11 +52,11 @@ body.y-panel-resizing iframe {
   }
 }
 
-/* Mobile fullscreen (todo 5074): the chat shell module renders its own header
- * row inside the shell slot, and the host cannot toggle module internals.
- * Hide that top row while the host marks the chat slot as fullscreen. The
- * shell module keeps its header as its root's first child in every state
- * (loading, empty, and conversation). */
+/* Mobile fullscreen layout (todo 5074): the chat shell module renders its own
+ * header row inside the shell slot, and the host cannot toggle module
+ * internals. Hide that top row on the mobile layout, which always marks the
+ * chat slot as fullscreen. The shell module keeps its header as its root's
+ * first child in every state (loading, empty, and conversation). */
 [data-mobile-fullscreen="true"] [data-y-artifact-surface="shell"] > div > :first-child {
   display: none;
 }

@@ -1,4 +1,4 @@
-/** Shared maximize / restore icon for desktop header and mobile fullscreen toggle. */
+/** Shared maximize / restore icon for the desktop header. */
 export default function MaximizeIcon({ maximized, className = "w-4 h-4" }: { maximized: boolean; className?: string }) {
   return maximized ? (
     <svg className={className} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1" aria-hidden="true">
