@@ -97,6 +97,21 @@ def vocabulary_has_tag(user_id: int, tag: str) -> bool:
         ).first() is not None
 
 
+def vocabulary_parent_tag(user_id: int, tag: str) -> Optional[str]:
+    """The single parent tag spelling of an exact vocabulary row, or None.
+
+    Unknown tags and root tags both return None.
+    """
+    with get_db() as session:
+        row = vocabulary_repo.find_row(session, user_id, tag)
+        if row is None or row.parent_id is None:
+            return None
+        parent = session.query(TagVocabularyEntity).filter_by(
+            user_id=user_id, id=row.parent_id,
+        ).first()
+        return parent.tag if parent is not None else None
+
+
 # Module tag carriers (todo 3838). Writes and carrier deletion serialize on
 # the owner tag lock (advisory namespace 3397, shared with rename/merge and
 # vocabulary retirement), taken with a bounded wait before any carrier read.

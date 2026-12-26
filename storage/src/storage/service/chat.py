@@ -817,12 +817,14 @@ def dispatch_handoff_source(
 async def handoff_manager_conversation(
     user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
 ) -> dict:
-    """One-way handoff from the general Manager to a tag Manager.
+    """One-way handoff from the general Manager or a parent tag Manager to a tag Manager.
 
+    The general Manager may hand off to any non-general tag; a tag Manager may
+    only hand off to its direct child tag in the vocabulary parent hierarchy.
     Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
     Creates or reuses the target identity's active session and delivers the
     summary as a user message there; the user's page does not switch.
-    No todo/trace is created and nothing is sent back (todo 4959, 4967).
+    No todo/trace is created and nothing is sent back (todo 4959, 4967, 5079).
     """
     if not isinstance(message, str) or not message.strip():
         raise ManagerHandoffError("handoff message must not be empty")
@@ -831,13 +833,21 @@ async def handoff_manager_conversation(
     source = await chat_repo.get_chat(user_id, source_chat_id)
     if source is None:
         raise LookupError(f"source chat {source_chat_id!r} not found")
-    if effective_manager_identity(source) != GENERAL_MANAGER_IDENTITY:
-        raise ManagerHandoffError("handoff source must be the general Manager")
+    source_identity = effective_manager_identity(source)
+    if not source_identity:
+        raise ManagerHandoffError("handoff source must be a Manager")
     if source.routine_id:
         raise ManagerHandoffError("handoff is not available from routine sessions")
     if target_identity == GENERAL_MANAGER_IDENTITY:
         raise ManagerHandoffError("handoff target must be a tag identity")
     target_identity = validate_manager_identity(user_id, target_identity)
+    if source_identity != GENERAL_MANAGER_IDENTITY:
+        from storage.service import tag as tag_service
+
+        if tag_service.vocabulary_parent_tag(user_id, target_identity) != source_identity:
+            raise ManagerHandoffError(
+                f"tag Manager {source_identity!r} may only hand off to its direct child tag Manager"
+            )
     target = await ensure_manager_session(user_id, target_identity)
     message = attach_handoff_source(message, source.id)
     delivered = await deliver_user_message(user_id, target, message, source="handoff")
