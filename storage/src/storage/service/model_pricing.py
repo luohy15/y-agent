@@ -11,7 +11,6 @@ import re
 import time
 from datetime import date, datetime, timezone
 
-import httpx
 from loguru import logger
 
 from storage.util import _time_filter_tz
@@ -35,6 +34,8 @@ _catalog_cached_at = 0.0
 
 
 def _fetch_uncached() -> dict | None:
+    import httpx
+
     try:
         resp = httpx.get(OPENROUTER_MODELS_URL, timeout=15)
         resp.raise_for_status()

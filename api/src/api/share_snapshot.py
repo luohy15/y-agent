@@ -8,8 +8,6 @@ the tenant envelope when encryption is active for the owner.
 import os
 from typing import Optional
 
-import boto3
-from botocore.exceptions import ClientError
 from fastapi import HTTPException
 
 from storage.crypto.blob import open_body, seal_body
@@ -24,6 +22,8 @@ def _bucket() -> str:
 
 
 def put_snapshot(key: str, body: bytes) -> None:
+    import boto3
+
     boto3.client("s3").put_object(
         Bucket=_bucket(),
         Key=key,
@@ -36,6 +36,9 @@ def read_snapshot(key: Optional[str]) -> Optional[str]:
     """Return snapshot text. A missing object is None; other S3 errors are 503."""
     if not key:
         return None
+    import boto3
+    from botocore.exceptions import ClientError
+
     try:
         obj = boto3.client("s3").get_object(Bucket=_bucket(), Key=key)
         return open_body(key, obj["Body"].read()).decode("utf-8")
@@ -49,6 +52,9 @@ def read_snapshot(key: Optional[str]) -> Optional[str]:
 def delete_snapshot(key: Optional[str]) -> None:
     if not key or not S3_BUCKET:
         return
+    import boto3
+    from botocore.exceptions import ClientError
+
     try:
         boto3.client("s3").delete_object(Bucket=S3_BUCKET, Key=key)
     except ClientError:

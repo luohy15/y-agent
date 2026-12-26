@@ -4,7 +4,6 @@ import secrets
 import time
 from dataclasses import dataclass
 
-import httpx
 from loguru import logger
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -292,6 +291,8 @@ def _local_tokens(account):
 
 
 def _fetch_qr(local_tokens=()):
+    import httpx
+
     try:
         return provider.qr_start(local_tokens=local_tokens)
     except (provider.ProviderError, httpx.HTTPError, ValueError):

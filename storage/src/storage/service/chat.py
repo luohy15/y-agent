@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-import boto3
 from loguru import logger
 
 from storage.entity.dto import Chat, Message, trailing_user_messages
@@ -1324,6 +1323,8 @@ def _get_sqs_client():
     kwargs = {"region_name": region}
     if endpoint_url:
         kwargs["endpoint_url"] = endpoint_url
+    import boto3
+
     return boto3.client("sqs", **kwargs)
 
 

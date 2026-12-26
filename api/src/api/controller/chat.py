@@ -6,8 +6,6 @@ import time
 from pathlib import Path
 from typing import Annotated, List, Optional
 
-import boto3
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -1617,6 +1615,8 @@ class ImportCodexChatRequest(BaseModel):
 def _codex_import_s3_client():
     global _CODEX_IMPORT_S3_CLIENT
     if _CODEX_IMPORT_S3_CLIENT is None:
+        import boto3
+
         _CODEX_IMPORT_S3_CLIENT = boto3.client("s3")
     return _CODEX_IMPORT_S3_CLIENT
 
@@ -1647,6 +1647,8 @@ def _import_codex_chat_sync(user_id: int, req: ImportCodexChatRequest) -> dict:
     bucket = os.environ.get("Y_AGENT_S3_BUCKET", "")
     if not bucket:
         raise HTTPException(status_code=503, detail="Y_AGENT_S3_BUCKET is not configured")
+
+    from botocore.exceptions import ClientError
 
     try:
         obj = _codex_import_s3_client().get_object(Bucket=bucket, Key=req.s3_key)

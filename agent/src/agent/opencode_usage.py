@@ -14,7 +14,6 @@ transport failure becomes an unavailable provider row with a closed error
 code and no fabricated zero window.
 """
 
-import httpx
 from datetime import datetime
 from loguru import logger
 
@@ -174,6 +173,8 @@ def _headers(api_key: str) -> dict:
 
 def probe_key(api_key: str, *, client=None, fingerprint: str | None = None) -> tuple[dict, dict | None]:
     """Read one key's usage endpoint and normalize the result."""
+    import httpx
+
     fingerprint = fingerprint or key_fingerprint(api_key)
     observed_at = get_utc_iso8601_timestamp()
     status_code = 0
@@ -203,6 +204,8 @@ def probe_user_usage(user_id: int, *, client=None) -> dict:
     key becomes an unavailable `opencode` provider row; the key never appears
     in the envelope or logs.
     """
+    import httpx
+
     keys = discover_keys(user_id)
     if not keys:
         return {"providers": [], "errors": []}

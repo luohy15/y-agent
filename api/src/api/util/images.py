@@ -11,12 +11,8 @@ from typing import Protocol
 from urllib.parse import urlparse
 from uuid import uuid4
 
-import pillow_heif
 from fastapi import HTTPException
 from loguru import logger
-from PIL import Image
-
-pillow_heif.register_heif_opener()
 
 IMAGE_ASSETS_DIR = Path(os.environ.get("Y_AGENT_IMAGE_DIR", "/Users/roy/luohy15/assets/images"))
 _ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
@@ -34,6 +30,22 @@ class ImageRejected(ValueError):
     def __init__(self, code):
         super().__init__(code)
         self.code = code
+
+
+# Keep Pillow/HEIF off the API import path (todo 5080); register the opener once.
+_PIL_READY = False
+
+
+def _load_pil():
+    global _PIL_READY
+    from PIL import Image
+
+    if not _PIL_READY:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        _PIL_READY = True
+    return Image
 
 
 # Lazily build the SSH pool so the agent layer (paramiko/cryptography/boto3)
@@ -183,6 +195,7 @@ def normalize_image_bytes(content: bytes, *, max_bytes: int = _MAX_IMAGE_UPLOAD_
         raise ImageRejected("unsupported_type")
     if len(content) > max_bytes:
         raise ImageRejected("too_large")
+    Image = _load_pil()
     try:
         with Image.open(io.BytesIO(content)) as image:
             image_format = (image.format or "").upper()

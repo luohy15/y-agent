@@ -1,7 +1,6 @@
 from api import env_bootstrap as env_bootstrap
 
 import os
-import uvicorn
 from contextlib import asynccontextmanager
 from fastapi import APIRouter, FastAPI
 from fastapi.responses import JSONResponse
@@ -143,6 +142,8 @@ app.add_middleware(ApiLatencyMiddleware, routes=lambda: app.routes)
 
 
 def main():
+    import uvicorn
+
     port = int(os.environ.get("API_PORT", 8001))
     uvicorn.run("api.app:app", host="0.0.0.0", port=port, reload=True)
 

@@ -6,10 +6,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from loguru import logger
 from pydantic import BaseModel
 
-from agent.config import resolve_vm_config
-from agent.ec2_wake import is_vm_asleep
-from agent.tools.errors import CommandError
-from agent.vm_command import run_vm_command as _exec
 from storage.service import email as email_service
 from storage.service import email_account as email_account_service
 from storage.service import pipeline_lock as pipeline_lock_service
@@ -122,6 +118,11 @@ async def sync_email_account(address: str, request: Request):
     address = address.strip()
     if not address or email_account_service.get_account(user_id, address) is None:
         raise HTTPException(status_code=404, detail="Account not found")
+
+    from agent.config import resolve_vm_config
+    from agent.ec2_wake import is_vm_asleep
+    from agent.tools.errors import CommandError
+    from agent.vm_command import run_vm_command as _exec
 
     vm_config = resolve_vm_config(user_id)
     if await asyncio.to_thread(is_vm_asleep, vm_config):

@@ -2,8 +2,6 @@ import base64
 import secrets
 from urllib.parse import urlsplit
 
-import httpx
-
 BASE = "https://ilinkai.weixin.qq.com"
 INFO = {"channel_version": "3.0.1/y-agent-1.0.0", "bot_agent": "y-agent"}
 APP = {"iLink-App-Id": "bot", "iLink-App-ClientVersion": str(0x030001)}
@@ -61,6 +59,8 @@ def _headers():
 
 def qr_start(base=BASE, local_tokens=()):
     """One provider QR request, bounded by QR_TIMEOUT."""
+    import httpx
+
     with httpx.Client(follow_redirects=False, timeout=QR_TIMEOUT) as http:
         response = http.post(provider_base(base) + "/ilink/bot/get_bot_qrcode?bot_type=3",
                              json={"local_token_list": list(local_tokens)}, headers=_headers())
@@ -76,6 +76,8 @@ def qr_start(base=BASE, local_tokens=()):
 
 def qr_status(qrcode, base, pin=None):
     """One QR status read, bounded by QR_TIMEOUT. Timeout stays on wait."""
+    import httpx
+
     normalized = provider_base(base)
     params = {"qrcode": qrcode}
     if pin:

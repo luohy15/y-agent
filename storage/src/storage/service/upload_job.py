@@ -6,10 +6,6 @@ import json
 import os
 import uuid
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import ClientError
-
 from storage.repository import upload_job as repo
 from storage.service import vm_config
 from storage.upload_timing import POST_TTL_MS, POST_TTL_SECONDS
@@ -37,10 +33,15 @@ def bucket():
 
 
 def s3_client():
+    import boto3
+    from botocore.config import Config
+
     return boto3.client("s3", config=Config(signature_version="s3v4"))
 
 
 def enqueue(row):
+    import boto3
+
     boto3.client("sqs").send_message(
         QueueUrl=os.environ["Y_AGENT_UPLOAD_QUEUE_URL"],
         MessageBody=json.dumps({"upload_id": row["upload_id"], "staging_key": row["staging_key"]}),
@@ -49,6 +50,8 @@ def enqueue(row):
 
 
 def is_absent(exc):
+    from botocore.exceptions import ClientError
+
     return isinstance(exc, ClientError) and exc.response.get("Error", {}).get("Code") in {
         "404", "NoSuchKey", "NoSuchVersion", "NotFound"}
 

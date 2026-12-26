@@ -2,9 +2,6 @@
 
 import os
 
-from google.auth.transport import requests as google_requests
-from google.oauth2 import id_token
-
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
 
 
@@ -15,6 +12,9 @@ class GoogleIdentityError(ValueError):
 def verify_google_id_token(raw: str) -> dict:
     if not raw or not GOOGLE_CLIENT_ID:
         raise GoogleIdentityError("invalid")
+    from google.auth.transport import requests as google_requests
+    from google.oauth2 import id_token
+
     try:
         idinfo = id_token.verify_oauth2_token(
             raw,

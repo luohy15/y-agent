@@ -26,8 +26,6 @@ import re
 from pathlib import Path
 from typing import Annotated, Optional
 
-import boto3
-from botocore.exceptions import ClientError
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -51,6 +49,8 @@ def _s3_client():
     """Reuse one boto3 S3 client per process (todo 3579)."""
     global _S3_CLIENT
     if _S3_CLIENT is None:
+        import boto3
+
         _S3_CLIENT = boto3.client("s3")
     return _S3_CLIENT
 
@@ -179,6 +179,8 @@ def _write_bundle(storage_key: str, content: bytes, *, content_type: str = "text
 
 def _read_bundle(storage_key: str) -> bytes:
     if S3_BUCKET:
+        from botocore.exceptions import ClientError
+
         try:
             obj = _s3_client().get_object(Bucket=S3_BUCKET, Key=storage_key)
             return obj["Body"].read()

@@ -913,6 +913,13 @@ Resources:
           Properties:
             Schedule: rate(1 minute)
             Input: '{"action": "tick_checkins"}'
+        WarmApiSchedule:
+          # Keeps two API containers warm for cold-start-prone opens (todo 5080);
+          # the ping count matches the frontend authFetch concurrency cap of 2.
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Input: '{"action": "warm_api"}'
         RetryAccessNotificationsSchedule:
           # Retries pending homepage-admission notices (todo 4396). Apply
           # migration/4396_user_access.sql before this deploys. An empty

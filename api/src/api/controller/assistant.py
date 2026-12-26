@@ -18,10 +18,8 @@ import time
 import uuid
 from contextlib import suppress
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
-from PIL import Image
 from pydantic import BaseModel, StrictFloat, StrictInt, StrictStr, ValidationError
 
 from storage.service import bot_config as bot_service
@@ -524,6 +522,8 @@ def _validate_image(image: AssistantImage) -> tuple[str, str, int, int, int]:
         raise HTTPException(status_code=400, detail="image data_base64 is invalid")
     if len(raw) > ASSISTANT_MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="image exceeds 1.5 MB decoded limit")
+    from PIL import Image
+
     try:
         with Image.open(io.BytesIO(raw)) as picture:
             if picture.format != expected_format or picture.size != (image.width, image.height):
@@ -1235,6 +1235,8 @@ async def _call_model_and_map(request: Request, user_id: int, bot_config, messag
                               byte_size: int | None = None, width: int | None = None,
                               height: int | None = None,
                               log_fields: dict[str, object] | None = None) -> tuple[str, int, dict]:
+    import httpx
+
     try:
         result, response_data = await _await_with_cancel(
             request,

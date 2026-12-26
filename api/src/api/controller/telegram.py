@@ -3,7 +3,6 @@ import re
 from typing import List, Optional
 
 import jwt
-import httpx
 from loguru import logger
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
@@ -482,6 +481,8 @@ async def _download_telegram_document(document: dict, *, vm_config=None):
     filename = document.get("file_name") or "file"
     if not file_id or not TELEGRAM_BOT_TOKEN:
         return None, "download_failed"
+    import httpx
+
     try:
         async with httpx.AsyncClient() as client:
             resp = await client.get(_bot_api_url("getFile"), params={"file_id": file_id})
@@ -525,6 +526,8 @@ def _voice_fetcher(voice: dict):
         declared = voice.get("file_size")
         if type(declared) is int and declared > max_bytes:
             raise VoiceRejected("too_large")
+        import httpx
+
         try:
             async with httpx.AsyncClient(
                 follow_redirects=False, timeout=httpx.Timeout(20, connect=15),
@@ -567,6 +570,7 @@ async def _download_telegram_photos(photo_sizes: list, *, vm_config=None) -> Lis
 
     # Telegram sends multiple sizes; last is largest
     file_id = photo_sizes[-1]["file_id"]
+    import httpx
 
     try:
         async with httpx.AsyncClient() as client:

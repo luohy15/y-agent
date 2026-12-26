@@ -7,7 +7,7 @@ import { LanguageProvider } from "./i18n";
 import { abortMiddleware } from "./utils/swrAbort";
 import { localStorageProvider } from "./utils/swrPersistedCache";
 import { applyPrefs, loadPrefs } from "./utils/theme";
-import { API, getToken } from "./api";
+import { API, authFetch, getToken } from "./api";
 import { preloadStartupPreferences } from "./hooks/userPreferenceBatch";
 // Global highlight.js theme for every `.hljs` block (module code views and
 // markdown export). Loaded here so it no longer depends on which host
@@ -40,10 +40,31 @@ function ThemeRouteSync() {
 
 const rootEl = document.getElementById("root")!;
 
+const WAKE_MIN_HIDDEN_MS = 60_000;
+
+// Fire-and-forget wake of the owner's default execution node (todo 5080).
+function wakeDefaultVm(): void {
+  if (!getToken()) return;
+  authFetch(`${API}/api/vm-config/wake`, { method: "POST" }).catch(() => {});
+}
+
+let hiddenAt: number | null = null;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") {
+    hiddenAt = Date.now();
+    return;
+  }
+  if (hiddenAt !== null && Date.now() - hiddenAt >= WAKE_MIN_HIDDEN_MS) {
+    wakeDefaultVm();
+  }
+  hiddenAt = null;
+});
+
 // Logged-in startup preloads all host preference keys in one batch call in
 // parallel with the lazy App chunk; logged-out visitors keep the unauthed
 // Lambda warm-up ping.
 if (getToken()) {
+  wakeDefaultVm();
   preloadStartupPreferences();
 } else {
   fetch(`${API}/api/health`).catch(() => {});

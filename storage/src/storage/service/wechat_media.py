@@ -16,7 +16,6 @@ import re
 import socket
 from urllib.parse import quote, urlsplit
 
-import httpx
 from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -142,6 +141,8 @@ def enforce_cap(size, max_bytes):
 
 async def fetch_media(item, *, max_bytes, read_timeout=_READ_TIMEOUT):
     """Fetch one descriptor and return its decrypted plaintext bytes."""
+    import httpx
+
     url = media_url(item)
     host = validate_media_url(url)
     key = decode_aes_key(item)

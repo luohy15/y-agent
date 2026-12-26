@@ -39,7 +39,6 @@ from concurrent.futures import ThreadPoolExecutor
 from loguru import logger
 
 from agent import opencode_usage, vercel_usage
-from agent.ec2_wake import is_vm_asleep
 from agent.vm_command import execute_vm_command
 from storage.database.base import statement_timeout
 from storage.service import bot_config as bot_service
@@ -327,6 +326,7 @@ async def refresh_and_persist_snapshot(user_id: int, force: bool = False) -> dic
                     user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_NO_USAGE_VM,
                     _envelope_or_none(server_fragment),
                 )
+            from agent.ec2_wake import is_vm_asleep
             if await offload(is_vm_asleep, vm_config):
                 return await _persist_attempt(
                     user_id, attempt_id, attempt_at, trigger, "failed", _ERROR_VM_UNREACHABLE,

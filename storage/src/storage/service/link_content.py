@@ -8,9 +8,6 @@ tenant sealing, the overwrite guard and title/status updates stay in one place.
 import os
 from typing import Optional
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
-
 from storage.service import link as link_service
 
 
@@ -77,8 +74,12 @@ def read_s3_text(key: str) -> str:
     bucket = _s3_bucket()
     if not bucket:
         raise LinkObjectUnavailable()
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
     try:
         from storage.crypto.blob import open_body
+
         obj = boto3.client("s3").get_object(Bucket=bucket, Key=key)
         return open_body(key, obj["Body"].read()).decode("utf-8")
     except ClientError as exc:
@@ -94,6 +95,9 @@ def put_s3_bytes(key: str, body: bytes, content_type: str = "text/markdown; char
     bucket = _s3_bucket()
     if not bucket:
         raise LinkObjectUnavailable()
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
     try:
         from storage.crypto.blob import seal_body
         boto3.client("s3").put_object(
@@ -120,6 +124,9 @@ def list_s3_keys(prefix: str) -> list[str]:
     bucket = _s3_bucket()
     if not bucket:
         raise LinkObjectUnavailable()
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+
     try:
         client = boto3.client("s3")
         paginator = client.get_paginator("list_objects_v2")

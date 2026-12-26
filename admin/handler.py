@@ -4,6 +4,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from loguru import logger
 
@@ -18,6 +19,7 @@ def lambda_handler(event, context):
         tick_checkins: Trigger the checkin module tick with the maintainer JWT
         retry_access_notifications: Retry pending homepage-admission notices
         seed_access_rollout: Idempotently approve the maintainer and named account
+        warm_api: Keep two API containers warm with unauthenticated health pings
     """
     action = event.get("action", "")
     logger.info("[admin] action={} event={}", action, json.dumps(event))
@@ -59,6 +61,9 @@ def lambda_handler(event, context):
         from storage.service.user_access import seed_rollout
 
         return seed_rollout()
+
+    if action == "warm_api":
+        return _warm_api()
 
     return {"status": "error", "message": f"Unknown action: {action}"}
 
@@ -242,6 +247,30 @@ def _tick_checkins():
     except Exception as exc:
         logger.warning("[tick_checkins] failed: {}", type(exc).__name__)
     return {"status": "ok", "action": "tick_checkins", "triggered": False}
+
+
+def _warm_api():
+    """Send two concurrent health pings so API containers stay warm (todo 5080).
+
+    Failures are logged only: a warm-up failure must not surface as a scheduler
+    error, and /api/health needs no database or JWT.
+    """
+    api_url = (os.getenv("Y_AGENT_API_URL") or "").strip().rstrip("/")
+    if not api_url:
+        logger.warning("[warm_api] skipped: missing Y_AGENT_API_URL")
+        return {"status": "ok", "action": "warm_api", "warmed": 0}
+
+    def ping(_index: int) -> bool:
+        try:
+            with urllib.request.urlopen(f"{api_url}/api/health", timeout=10) as response:
+                return response.status == 200
+        except Exception as exc:
+            logger.warning("[warm_api] request failed: {}", type(exc).__name__)
+            return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        warmed = sum(1 for ok in pool.map(ping, range(2)) if ok)
+    return {"status": "ok", "action": "warm_api", "warmed": warmed}
 
 
 if __name__ == "__main__":
