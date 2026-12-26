@@ -11,7 +11,7 @@ WorkingDirectory=/opt/y-agent/app
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=/etc/y-agent/control-plane.env
 ExecStart=/usr/bin/env /opt/y-agent/app/.venv/bin/python -m uvicorn api.app:app --host 0.0.0.0 --port 8080 --workers 4
-ExecStartPost=/usr/bin/curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8080/api/health
+ExecStartPost=/usr/bin/timeout 30 /usr/bin/bash -c 'until /usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8080/api/health >/dev/null 2>&1; do sleep 0.1; done'
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
