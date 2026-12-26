@@ -541,11 +541,17 @@ export default function App() {
     const saved = (raw ? migrateActivityPanelKey(raw) : raw) as SidebarPanel;
     return BUILT_IN_PANEL_ITEMS.some((panel) => panel.key === saved) || saved?.startsWith("artifact:") ? saved : "artifact:todo";
   });
-  // Mobile menu opens the remembered module panel directly (todo 5077); a
-  // remembered panel that cannot mount falls back to the module list, while a
-  // still-loading catalog opens the left drawer and reuses the existing
-  // invalid-panel fallback once the catalog settles.
-  const openMobileSidebar = useCallback(() => {
+  // Mobile menu toggles the left drawer: when the launcher's drawer is already
+  // open it closes, otherwise it opens the remembered module panel directly
+  // (todo 5077). A remembered panel that cannot mount falls back to the module
+  // list, while a still-loading catalog opens the left drawer and reuses the
+  // existing invalid-panel fallback once the catalog settles.
+  const toggleMobileSidebar = useCallback(() => {
+    const surfaces = surfacesRef.current;
+    if (surfaces.activity || surfaces.left) {
+      applySurface({ type: "close", surface: surfaces.activity ? "activity" : "left" });
+      return;
+    }
     if (uiArtifactsLoading) {
       applySurface({ type: "open", surface: "left" });
       return;
@@ -2349,7 +2355,7 @@ export default function App() {
       {auth.isLoggedIn && !mobileFullscreenActive && (
         <div data-drawer-background="" className="md:hidden flex items-center gap-1 px-2 py-1.5 border-b border-sol-base02 bg-sol-base03 shrink-0">
           <button
-            onClick={openMobileSidebar}
+            onClick={toggleMobileSidebar}
             className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${activityBarOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
             title={t("shell.menu")}
           >
@@ -2750,7 +2756,7 @@ export default function App() {
           <button
             type="button"
             data-testid="mobile-fullscreen-menu"
-            onClick={openMobileSidebar}
+            onClick={toggleMobileSidebar}
             title={t("shell.menu")}
             aria-label={t("shell.menu")}
             className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${sidebarOpen || activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
