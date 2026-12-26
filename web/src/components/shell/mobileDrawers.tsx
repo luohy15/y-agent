@@ -147,7 +147,7 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
       ref={ref}
       data-content-drawer="left"
       className={[
-        "fixed inset-y-0 left-0 z-30 flex flex-col h-full transform transition-transform duration-200 md:relative md:z-auto shrink-0 border-r border-sol-base02 bg-sol-base03 overflow-hidden",
+        "fixed top-0 bottom-[var(--y-mobile-fullscreen-bar-offset,0px)] left-0 z-30 flex flex-col transform transition-transform duration-200 md:relative md:z-auto md:h-full shrink-0 border-r border-sol-base02 bg-sol-base03 overflow-hidden",
         CONTENT_DRAWER_CLASS,
         open ? "translate-x-0" : "-translate-x-full hidden",
         desktopOpen ? "md:translate-x-0 md:flex" : "md:-translate-x-full md:hidden",
@@ -200,7 +200,7 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
       ref={ref}
       data-content-drawer="right"
       className={[
-        "fixed inset-y-0 right-0 z-30 transform transition-transform duration-200 md:hidden shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden flex flex-col h-full",
+        "fixed top-0 bottom-[var(--y-mobile-fullscreen-bar-offset,0px)] right-0 z-30 transform transition-transform duration-200 md:hidden shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden flex flex-col",
         CONTENT_DRAWER_CLASS,
         props.open ? "translate-x-0" : "translate-x-full hidden",
       ].join(" ")}

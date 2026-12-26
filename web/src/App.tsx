@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { useParams } from "react-router";
 import useSWR, { useSWRConfig } from "swr";
@@ -211,6 +211,15 @@ function chatNavTargetLabel(target: ChatTarget): string {
 // Fullscreen state is remembered across reloads (todo 5074): restored only on
 // a mobile viewport while signed in, and cleared once either stops applying.
 const MOBILE_FULLSCREEN_KEY = "mobileFullscreen";
+// Mobile drawers stop above the fullscreen bottom bar (todo 5074), so the bar
+// stays visible and interactive while a drawer is open. The offset matches the
+// bar height: 1px top border + pt-1.5 + h-9 button + bottom safe-area padding.
+const MOBILE_FULLSCREEN_BAR_OFFSET = "calc(1px + 2.625rem + max(0.375rem, env(safe-area-inset-bottom)))";
+// Quiet bottom bar controls per design-language.md: base03 surface, base02
+// hairline border, base01 icon color, restrained blue active state.
+const MOBILE_FULLSCREEN_BUTTON_CLASS = "w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-blue focus-visible:outline-offset-2 transition-colors";
+const MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS = "text-sol-base01 border-sol-base02 bg-sol-base03 hover:text-sol-base0 hover:bg-sol-base02";
+const MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS = "text-sol-blue border-sol-blue/40 bg-sol-blue/10 hover:bg-sol-blue/15";
 
 function readStoredMobileFullscreen(): boolean {
   try {
@@ -2230,7 +2239,10 @@ export default function App() {
 
   return (
     <ErrorBoundary className="h-dvh">
-    <div className="h-dvh flex flex-col overflow-hidden">
+    <div
+      className="h-dvh flex flex-col overflow-hidden"
+      style={mobileFullscreenActive ? ({ "--y-mobile-fullscreen-bar-offset": MOBILE_FULLSCREEN_BAR_OFFSET } as CSSProperties) : undefined}
+    >
       {/* Mobile-only nav bar */}
       {auth.isLoggedIn && !mobileFullscreenActive && (
         <div data-drawer-background="" className="md:hidden flex items-center gap-1 px-2 py-1.5 border-b border-sol-base02 bg-sol-base03 shrink-0">
@@ -2332,7 +2344,7 @@ export default function App() {
         {/* Mobile: Activity Bar drawer */}
         <div
           className={`
-            fixed inset-y-0 left-0 z-30 transform transition-transform duration-200
+            fixed top-0 bottom-[var(--y-mobile-fullscreen-bar-offset,0px)] left-0 z-30 transform transition-transform duration-200
             md:hidden
             shrink-0 border-r border-sol-base02 bg-sol-base03 overflow-y-auto
             ${activityBarOpen ? "translate-x-0" : "-translate-x-full hidden"}
@@ -2621,9 +2633,8 @@ export default function App() {
         // height instead of being covered.
         <div
           data-testid="mobile-fullscreen-controls"
-          data-drawer-background=""
           style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
-          className="md:hidden shrink-0 flex items-center justify-center gap-1 border-t border-sol-base02 bg-sol-base03 px-2 pt-1.5"
+          className="md:hidden relative z-40 shrink-0 flex items-center justify-center gap-1 border-t border-sol-base02 bg-sol-base03 px-2 pt-1.5"
         >
           <button
             type="button"
@@ -2631,7 +2642,7 @@ export default function App() {
             onClick={toggleMobileSidebar}
             title={t("shell.menu")}
             aria-label={t("shell.menu")}
-            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${sidebarOpen || activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${sidebarOpen || activityBarOpen ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
@@ -2647,7 +2658,7 @@ export default function App() {
             }}
             title={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
             aria-label={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
-            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             {chatHide ? (
               <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
@@ -2665,7 +2676,7 @@ export default function App() {
             onClick={openFileSearch}
             title={t("shell.searchFiles")}
             aria-label={t("shell.searchFiles")}
-            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -2677,7 +2688,7 @@ export default function App() {
             onClick={() => applySurface({ type: "toggle", surface: "right" })}
             title={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
             aria-label={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
-            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${chatListOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatListOpen ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
@@ -2690,7 +2701,7 @@ export default function App() {
             aria-pressed={true}
             title={t("shell.exitFullscreen")}
             aria-label={t("shell.exitFullscreen")}
-            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <MaximizeIcon maximized />
           </button>
