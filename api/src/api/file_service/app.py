@@ -4,9 +4,11 @@ Mounted behind the CloudFront VPC origin on port 8080. Reuses the host
 ``AuthMiddleware`` (HS256 JWT + per-request DB admission) for every
 ``/api/module/file/*`` route and exposes unauthenticated ``/health`` for the
 install/readiness check.
-"""
 
-from api import env_bootstrap as env_bootstrap  # noqa: F401
+Runtime environment comes from the systemd EnvironmentFile; like the rest of
+the API, importing storage loads the repository ``.env`` via ``load_dotenv()``
+(override=False), so explicit EnvironmentFile values always win.
+"""
 
 import time
 
@@ -37,15 +39,22 @@ class FileServiceMiddleware(AuthMiddleware):
             segments = {}
         handler_start = marks.get("handler_start")
         handler_end = marks.get("handler_end", finished)
-        parts: list[str] = []
         if handler_start is not None:
-            parts.append(f"auth={(handler_start - started) * 1000.0:.1f}")
-            parts.append(f"handler={(handler_end - handler_start) * 1000.0:.1f}")
-        for name in ("fs", "note"):
-            if name in segments:
-                parts.append(f"{name}={segments[name]:.1f}")
-        parts.append(f"total={(finished - started) * 1000.0:.1f}")
-        response.headers["X-File-Service-Timing"] = ";".join(parts)
+            auth_ms = (handler_start - started) * 1000.0
+            handler_ms = (handler_end - handler_start) * 1000.0
+        else:
+            auth_ms = (finished - started) * 1000.0
+            handler_ms = 0.0
+        header = ";".join(
+            [
+                f"auth={auth_ms:.1f}",
+                f"handler={handler_ms:.1f}",
+                f"fs={segments.get('fs', 0.0):.1f}",
+                f"note={segments.get('note', 0.0):.1f}",
+                f"total={(finished - started) * 1000.0:.1f}",
+            ]
+        )
+        response.headers["X-File-Service-Timing"] = header
         return response
 
 

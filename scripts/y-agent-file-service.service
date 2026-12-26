@@ -9,6 +9,9 @@ User=roy
 Group=roy
 WorkingDirectory=/
 Environment=PYTHONUNBUFFERED=1
+# Required runtime env (DATABASE_URL, JWT_SECRET_KEY, maintainer id, instance
+# id, Y_AGENT_HOME, Y_AGENT_TIMEZONE). storage still calls load_dotenv() on
+# import with override=False, so these explicit values always win.
 EnvironmentFile=/etc/y-agent/file-service.env
 ExecStart=@REPO_DIR@/.venv/bin/python -m uvicorn api.file_service.app:app --host 0.0.0.0 --port 8080
 Restart=on-failure

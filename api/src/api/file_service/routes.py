@@ -221,6 +221,14 @@ async def stat_paths_batch(
     return {"results": {path: results.get(path, {"status": "missing"}) for path in paths}}
 
 
+def _read_limited_sync(target: str) -> tuple[bytes, int]:
+    size = os.path.getsize(target)
+    if size > _MAX_READ_BYTES:
+        raise HTTPException(status_code=413, detail={"reason": "too_large", "size": size})
+    with open(target, "rb") as fh:
+        return fh.read(), size
+
+
 @router.get("/read")
 async def read_file(
     request: Request,
@@ -233,11 +241,7 @@ async def read_file(
     home = home_dir()
     with _segment(request, "fs"):
         try:
-            size = os.path.getsize(target)
-            if size > _MAX_READ_BYTES:
-                raise HTTPException(status_code=413, detail={"reason": "too_large", "size": size})
-            with open(target, "rb") as fh:
-                data = fh.read()
+            data, size = await asyncio.to_thread(_read_limited_sync, target)
         except HTTPException:
             raise
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
@@ -328,6 +332,64 @@ async def list_skills(
     return {"skills": skills}
 
 
+_SEARCH_TIMEOUT_SECONDS = 10.0
+
+
+def _search_sync(q: str, path: str, target: str, excludes: list[str]) -> list[str]:
+    """Bounded find-equivalent walk (maxdepth 8, 50 matches, 10s wall clock)."""
+    deadline = time.monotonic() + _SEARCH_TIMEOUT_SECONDS
+    files: list[str] = []
+    if not os.path.isdir(target):
+        return files
+    pattern = f"*{q.lower()}*"
+
+    def excluded(display: str, name: str) -> bool:
+        rel = display.removeprefix("./")
+        for pat in excludes:
+            if pat.startswith("*"):
+                if fnmatch.fnmatch(display, pat):
+                    return True
+            elif fnmatch.fnmatch(display, f"*/{pat}/*"):
+                return True
+            if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+                return True
+        return False
+
+    def walk(dir_path: str, depth: int) -> None:
+        if len(files) >= 50 or depth > 8:
+            return
+        if time.monotonic() >= deadline:
+            raise HTTPException(status_code=500, detail="Search timed out")
+        try:
+            entries = list(os.scandir(dir_path))
+        except OSError:
+            return
+        for entry in entries:
+            if len(files) >= 50:
+                return
+            if time.monotonic() >= deadline:
+                raise HTTPException(status_code=500, detail="Search timed out")
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            rel_posix = os.path.relpath(entry.path, target).replace(os.sep, "/")
+            display = f"./{rel_posix}" if path == "." else f"{path.rstrip('/')}/{rel_posix}"
+            if stat.S_ISDIR(info.st_mode):
+                walk(entry.path, depth + 1)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if not fnmatch.fnmatchcase(entry.name.lower(), pattern):
+                continue
+            if excluded(display, entry.name):
+                continue
+            files.append(display.removeprefix("./"))
+
+    walk(target, 1)
+    return files
+
+
 @router.get("/search")
 async def search_files(
     request: Request,
@@ -341,52 +403,8 @@ async def search_files(
     target = resolve_read_path(path, work_dir)
     excludes = _get_vscode_excludes(base, "search.exclude")
     logger.info("search_files q={} path={} excludes={}", q, path, excludes)
-    files: list[str] = []
     with _segment(request, "fs"):
-        if not os.path.isdir(target):
-            return {"query": q, "files": files}
-        pattern = f"*{q.lower()}*"
-
-        def excluded(display: str, name: str) -> bool:
-            rel = display.removeprefix("./")
-            for pat in excludes:
-                if pat.startswith("*"):
-                    if fnmatch.fnmatch(display, pat):
-                        return True
-                elif fnmatch.fnmatch(display, f"*/{pat}/*"):
-                    return True
-                if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
-                    return True
-            return False
-
-        def walk(dir_path: str, depth: int) -> None:
-            if len(files) >= 50 or depth > 8:
-                return
-            try:
-                entries = list(os.scandir(dir_path))
-            except OSError:
-                return
-            for entry in entries:
-                if len(files) >= 50:
-                    return
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                rel_posix = os.path.relpath(entry.path, target).replace(os.sep, "/")
-                display = f"./{rel_posix}" if path == "." else f"{path.rstrip('/')}/{rel_posix}"
-                if stat.S_ISDIR(info.st_mode):
-                    walk(entry.path, depth + 1)
-                    continue
-                if not stat.S_ISREG(info.st_mode):
-                    continue
-                if not fnmatch.fnmatchcase(entry.name.lower(), pattern):
-                    continue
-                if excluded(display, entry.name):
-                    continue
-                files.append(display.removeprefix("./"))
-
-        walk(target, 1)
+        files = await asyncio.to_thread(_search_sync, q, path, target, excludes)
     return {"query": q, "files": files}
 
 
@@ -417,12 +435,12 @@ async def touch_file(
                 if not is_within(os.path.realpath(target), home):
                     raise denied_error()
                 info = os.stat(target)
-                os.utime(target, (time.time(), info.st_atime))
+                os.utime(target, (time.time(), info.st_mtime))
             elif not body.no_create:
                 with open(target, "a", encoding="utf-8"):
                     pass
                 info = os.stat(target)
-                os.utime(target, (time.time(), info.st_atime))
+                os.utime(target, (time.time(), info.st_mtime))
         except HTTPException:
             raise
         except PermissionError:
@@ -656,6 +674,8 @@ async def move_files(
     work_dir: str = Query(None),
     user_id: int = Depends(_require_default_node),
 ):
+    if not body.sources:
+        raise HTTPException(status_code=400, detail="sources must not be empty")
     home = home_dir()
 
     def entry_for(path: str) -> str:
@@ -748,6 +768,11 @@ async def write_file(
     return {"path": body.path, "success": True}
 
 
+def _read_bytes_sync(target: str) -> bytes:
+    with open(target, "rb") as fh:
+        return fh.read()
+
+
 @router.get("/raw")
 async def raw_file(
     request: Request,
@@ -759,8 +784,7 @@ async def raw_file(
     target = resolve_read_path(path, work_dir)
     with _segment(request, "fs"):
         try:
-            with open(target, "rb") as fh:
-                data = fh.read()
+            data = await asyncio.to_thread(_read_bytes_sync, target)
         except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
             raise HTTPException(status_code=404, detail={"reason": "missing"}) from None
         except PermissionError:

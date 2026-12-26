@@ -28,8 +28,9 @@ def _run_git(args: list[str], cwd: Optional[str] = None) -> Optional[str]:
             text=True,
             capture_output=True,
             check=False,
+            timeout=15,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
