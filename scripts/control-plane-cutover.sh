@@ -3,13 +3,25 @@
 # Generates /etc/y-agent/control-plane.env from the three Lambda environments
 # and disables/re-enables Lambda SQS ESM + EventBridge schedules for rollback.
 #
+# Cutover order:
+#   control-plane-bootstrap.sh -> control-plane-cutover.sh write-env ->
+#   control-plane-cutover.sh disable-triggers ->
+#   deploy-control-plane.sh --initial-install ->
+#   manual infra deploy of the template (switches CloudFront /api/* to ControlPlaneOrigin)
+#
+# Rollback order:
+#   control-plane-cutover.sh enable-triggers (stops control-plane worker/scheduler first) ->
+#   restore CloudFront APIOrigin (redeploy prior template revision or equivalent manual origin update)
+#
 # Usage:
 #   scripts/control-plane-cutover.sh [target options] write-env
 #   scripts/control-plane-cutover.sh [target options] disable-triggers
 #   scripts/control-plane-cutover.sh [target options] enable-triggers
-#   scripts/control-plane-cutover.sh [target options] cutover
+#   scripts/control-plane-cutover.sh [target options] cutover   # write-env + disable-triggers
 #
 # Target options: --ssh ALIAS | (--host HOST [--user USER] [--key PATH] [--port PORT])
+# Defaults come from the repo .env CONTROL_PLANE_* values written by
+# scripts/control-plane-bootstrap.sh; explicit target flags override them.
 
 set -euo pipefail
 
@@ -17,11 +29,13 @@ STACK="${STACK_NAME:-y-agent}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
 ENV_DIR="/etc/y-agent"
 ENV_PATH="${ENV_DIR}/control-plane.env"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ENV_FILE="${CONTROL_PLANE_ENV_FILE:-${ROOT}/.env}"
 SSH_ALIAS=""
 TARGET_HOST=""
-TARGET_USER="roy"
+TARGET_USER=""
 SSH_KEY=""
-SSH_PORT="22"
+SSH_PORT=""
 PORT_SET=0
 SSH_OPTS=()
 SSH_TARGET=""
@@ -29,7 +43,7 @@ SSH_TARGET=""
 usage() {
   cat >&2 <<'EOF'
 Usage: scripts/control-plane-cutover.sh [target options] <write-env|disable-triggers|enable-triggers|cutover>
-Target options:
+Target options (defaults read from repo .env CONTROL_PLANE_* when omitted):
   --ssh ALIAS       use an ssh config alias
   --host HOST       control-plane host or user@host
   --user USER       ssh user for --host (default: roy)
@@ -37,8 +51,22 @@ Target options:
   --port PORT       ssh port for --host (default: 22)
   --stack NAME      CloudFormation stack name (default: y-agent)
   --region REGION   AWS region (default: us-east-1)
+Cutover order:
+  control-plane-bootstrap.sh -> write-env -> disable-triggers ->
+  deploy-control-plane.sh --initial-install -> manual infra deploy (CloudFront switch)
 EOF
   exit 1
+}
+
+env_get() {
+  local key="$1" value=""
+  [ -f "$ENV_FILE" ] || return 0
+  value="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
+  value="${value%$'\r'}"
+  if { [[ "$value" == \"*\" ]] && [[ "$value" == *\" ]]; } || { [[ "$value" == \'*\' ]] && [[ "$value" == *\' ]]; }; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
 }
 
 while [ $# -gt 0 ]; do
@@ -66,6 +94,25 @@ if [ -n "$SSH_ALIAS" ] && [ -n "$TARGET_HOST" ]; then
   echo "ERROR: use either --ssh or --host, not both" >&2
   exit 1
 fi
+if [ -z "$SSH_ALIAS" ]; then
+  if [ -z "$TARGET_HOST" ]; then
+    TARGET_HOST="$(env_get CONTROL_PLANE_HOST)"
+  fi
+  if [ -z "$TARGET_HOST" ]; then
+    TARGET_HOST="$(env_get CONTROL_PLANE_ORIGIN_DOMAIN)"
+  fi
+  if [ -z "$TARGET_USER" ]; then
+    TARGET_USER="$(env_get CONTROL_PLANE_USER)"
+  fi
+  if [ -z "$SSH_KEY" ]; then
+    SSH_KEY="$(env_get CONTROL_PLANE_SSH_KEY)"
+  fi
+  if [ -z "$SSH_PORT" ]; then
+    SSH_PORT="$(env_get CONTROL_PLANE_PORT)"
+  fi
+fi
+TARGET_USER="${TARGET_USER:-roy}"
+SSH_PORT="${SSH_PORT:-22}"
 
 configure_ssh() {
   [ -n "$SSH_TARGET" ] && return 0
@@ -78,7 +125,7 @@ configure_ssh() {
       SSH_TARGET="${TARGET_USER}@${TARGET_HOST}"
     fi
   else
-    echo "ERROR: --ssh or --host is required for ${COMMAND}" >&2
+    echo "ERROR: --ssh/--host or CONTROL_PLANE_HOST/CONTROL_PLANE_ORIGIN_DOMAIN in ${ENV_FILE} is required for ${COMMAND}" >&2
     exit 1
   fi
   SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)

@@ -183,20 +183,9 @@ Parameters:
     Type: String
     Description: Private DNS name of the persistent control plane EC2 origin in the CloudFront origin config
 
-  ControlPlaneSecurityGroupId:
-    Type: String
-    Description: Security group ID on the persistent control plane EC2 node that receives 8080 from CloudFront's origin-facing prefix list and 22 from the default node
-
-  ControlPlaneSshSourceSecurityGroupId:
-    Type: String
-    Description: Security group ID of the default execution node allowed to reach the control plane SSH port 22 for fast deploys
-    Default: sg-03d4742d244d92efb
-
 Conditions:
   HasCustomDomain: !Not [!Equals [!Ref DomainName, ""]]
   HasVpc: !Not [!Equals [!Ref LambdaSecurityGroupId, ""]]
-  HasYAgentS3Bucket: !Not [!Equals [!Ref YAgentS3Bucket, ""]]
-  HasTenantMasterKeyParameter: !Not [!Equals [!Ref TenantMasterKeyParameter, ""]]
 
 Globals:
   Function:
@@ -506,7 +495,8 @@ Resources:
       Description: CloudFront origin-facing to EC2 file service (todo 5087)
 
   # -----------------------------------------------------------------------
-  # Persistent control plane EC2 — private CloudFront VPC origin + dedicated role (todo 5093)
+  # Persistent control plane EC2 — private CloudFront VPC origin (instance/IAM/SG created by
+  # scripts/control-plane-bootstrap.sh; todo 5093)
   # -----------------------------------------------------------------------
   ControlPlaneVpcOrigin:
     Type: AWS::CloudFront::VpcOrigin
@@ -517,131 +507,6 @@ Resources:
         HTTPPort: 8080
         HTTPSPort: 443
         OriginProtocolPolicy: http-only
-
-  ControlPlaneSecurityGroupIngress:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      GroupId: !Ref ControlPlaneSecurityGroupId
-      IpProtocol: tcp
-      FromPort: 8080
-      ToPort: 8080
-      SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
-      Description: CloudFront origin-facing to control plane API (todo 5093)
-
-  ControlPlaneSecurityGroupIngressSsh:
-    Type: AWS::EC2::SecurityGroupIngress
-    Properties:
-      GroupId: !Ref ControlPlaneSecurityGroupId
-      IpProtocol: tcp
-      FromPort: 22
-      ToPort: 22
-      SourceSecurityGroupId: !Ref ControlPlaneSshSourceSecurityGroupId
-      Description: Default execution node SSH to control plane for fast deploys (todo 5093)
-
-  ControlPlaneInstanceRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: !Sub ${AWS::StackName}-control-plane-role
-      AssumeRolePolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ec2.amazonaws.com
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
-      Policies:
-        - PolicyName: control-plane-runtime
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Sid: Ec2NodeLifecycle
-                Effect: Allow
-                Action:
-                  - ec2:StartInstances
-                  - ec2:StopInstances
-                  - ec2:DescribeInstances
-                  - ec2:DescribeInstanceStatus
-                Resource: '*'
-              - Sid: SqsQueues
-                Effect: Allow
-                Action:
-                  - sqs:SendMessage
-                  - sqs:ReceiveMessage
-                  - sqs:DeleteMessage
-                  - sqs:ChangeMessageVisibility
-                  - sqs:GetQueueAttributes
-                Resource:
-                  - !GetAtt JobQueue.Arn
-                  - !GetAtt UploadQueue.Arn
-              - Sid: JobStateTable
-                Effect: Allow
-                Action:
-                  - dynamodb:GetItem
-                  - dynamodb:PutItem
-                  - dynamodb:UpdateItem
-                  - dynamodb:DeleteItem
-                  - dynamodb:Query
-                  - dynamodb:Scan
-                Resource: !GetAtt CacheTable.Arn
-              - Sid: StackBuckets
-                Effect: Allow
-                Action:
-                  - s3:ListBucket
-                  - s3:ListBucketVersions
-                  - s3:GetObject
-                  - s3:GetObjectVersion
-                  - s3:PutObject
-                  - s3:DeleteObject
-                  - s3:DeleteObjectVersion
-                Resource:
-                  - !GetAtt UploadStagingBucket.Arn
-                  - !Sub ${UploadStagingBucket.Arn}/*
-                  - !GetAtt PhotoBucket.Arn
-                  - !Sub ${PhotoBucket.Arn}/*
-              - !If
-                - HasYAgentS3Bucket
-                - Sid: LinkContentBucket
-                  Effect: Allow
-                  Action:
-                    - s3:ListBucket
-                    - s3:ListBucketVersions
-                    - s3:GetObject
-                    - s3:GetObjectVersion
-                    - s3:PutObject
-                    - s3:DeleteObject
-                    - s3:DeleteObjectVersion
-                  Resource:
-                    - !Sub arn:${AWS::Partition}:s3:::${YAgentS3Bucket}
-                    - !Sub arn:${AWS::Partition}:s3:::${YAgentS3Bucket}/*
-                - !Ref AWS::NoValue
-              - !If
-                - HasTenantMasterKeyParameter
-                - Sid: TenantMasterKeyRead
-                  Effect: Allow
-                  Action:
-                    - ssm:GetParameter
-                    - ssm:GetParameters
-                  Resource: !Sub arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter${TenantMasterKeyParameter}
-                - !Ref AWS::NoValue
-              - !If
-                - HasTenantMasterKeyParameter
-                - Sid: KmsDecryptForSsm
-                  Effect: Allow
-                  Action: kms:Decrypt
-                  Resource: '*'
-                  Condition:
-                    StringEquals:
-                      kms:ViaService: !Sub ssm.${AWS::Region}.amazonaws.com
-                - !Ref AWS::NoValue
-
-  ControlPlaneInstanceProfile:
-    Type: AWS::IAM::InstanceProfile
-    Properties:
-      InstanceProfileName: !Sub ${AWS::StackName}-control-plane-profile
-      Roles:
-        - !Ref ControlPlaneInstanceRole
 
   # -----------------------------------------------------------------------
   # Layers — shared code packaged as Lambda layers
@@ -1038,15 +903,3 @@ Outputs:
     Value: !GetAtt JobQueue.Arn
     Export:
       Name: !Sub ${AWS::StackName}-job-queue-arn
-
-  ControlPlaneInstanceRoleArn:
-    Description: IAM role ARN for the persistent control plane EC2 instance
-    Value: !GetAtt ControlPlaneInstanceRole.Arn
-    Export:
-      Name: !Sub ${AWS::StackName}-control-plane-role-arn
-
-  ControlPlaneInstanceProfileName:
-    Description: IAM instance profile name to attach to the persistent control plane EC2 instance
-    Value: !Ref ControlPlaneInstanceProfile
-    Export:
-      Name: !Sub ${AWS::StackName}-control-plane-instance-profile

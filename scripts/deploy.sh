@@ -87,8 +87,6 @@ add_param "WechatBridgeKey" "Y_AGENT_WECHAT_BRIDGE_KEY"
 add_param "AgentWorkspace" "Y_AGENT_WORKSPACE"
 add_param "ControlPlaneInstanceId" "CONTROL_PLANE_INSTANCE_ID"
 add_param "ControlPlaneOriginDomain" "CONTROL_PLANE_ORIGIN_DOMAIN"
-add_param "ControlPlaneSecurityGroupId" "CONTROL_PLANE_SECURITY_GROUP_ID"
-add_param "ControlPlaneSshSourceSecurityGroupId" "CONTROL_PLANE_SSH_SOURCE_SECURITY_GROUP_ID"
 
 # Run only from a DB-reachable deploy host. With no parameter name set, the
 # guard does not read SSM, so this deploy stays available before the separate
