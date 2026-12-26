@@ -18,6 +18,10 @@ CHAT_ATTACHMENTS_SUBDIR = "chat"
 _SSH_POOL = None
 
 
+def chat_attachments_root() -> Path:
+    return ATTACHMENTS_DIR.expanduser().resolve() / CHAT_ATTACHMENTS_SUBDIR
+
+
 def chat_attachment_dest(batch_id: str) -> str:
     """Node-side directory holding one composer attachment batch.
 
@@ -28,7 +32,25 @@ def chat_attachment_dest(batch_id: str) -> str:
     from storage.service.upload_job import validate_batch_id
 
     validate_batch_id(batch_id)
-    return str(ATTACHMENTS_DIR.expanduser().resolve() / CHAT_ATTACHMENTS_SUBDIR / batch_id)
+    return str(chat_attachments_root() / batch_id)
+
+
+def chat_attachment_path_from_upload(dest_dir: str, filename: str) -> str:
+    """Resolve a saved upload row to a composer attachment path.
+
+    The path must stay directly under the chat attachments root and use a bare
+    filename, so a generic `/api/upload` row cannot point anywhere else.
+    """
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="invalid attachment upload filename")
+    root = chat_attachments_root()
+    directory = Path(dest_dir).expanduser().resolve()
+    if directory == root or root not in directory.parents:
+        raise HTTPException(status_code=400, detail="attachment upload path is outside the chat attachments directory")
+    path = (directory / filename).resolve()
+    if root not in path.parents:
+        raise HTTPException(status_code=400, detail="attachment upload path is outside the chat attachments directory")
+    return str(path)
 
 
 def _get_ssh_pool():

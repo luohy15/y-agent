@@ -18,6 +18,52 @@ IMAGE_ASSETS_DIR = Path(os.environ.get("Y_AGENT_IMAGE_DIR", "/Users/roy/luohy15/
 _ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 _ALLOWED_IMAGE_FORMATS = {"JPEG": ".jpg", "MPO": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp"}
 _MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+CHAT_IMAGES_SUBDIR = "chat"
+MAX_CHAT_IMAGE_BYTES = _MAX_IMAGE_UPLOAD_BYTES
+
+
+def chat_images_root() -> Path:
+    return IMAGE_ASSETS_DIR.expanduser().resolve() / CHAT_IMAGES_SUBDIR
+
+
+def chat_image_dest(batch_id: str) -> str:
+    """Node-side directory holding one composer image batch (todo 5086)."""
+    from storage.service.upload_job import validate_batch_id
+
+    validate_batch_id(batch_id)
+    return str(chat_images_root() / batch_id)
+
+
+def validate_chat_image_upload(filename: str, size_bytes: int) -> None:
+    """Reject composer images outside the supported suffix/size contract."""
+    suffix = Path(Path(filename or "").name).suffix.lower()
+    if suffix not in _ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(
+            status_code=400,
+            detail="image uploads support .jpg, .jpeg, .png, .gif and .webp files",
+        )
+    if size_bytes > MAX_CHAT_IMAGE_BYTES:
+        raise HTTPException(status_code=400, detail="image upload exceeds 10 MB")
+
+
+def chat_image_path_from_upload(dest_dir: str, filename: str) -> str:
+    """Resolve a saved upload row to a composer image path.
+
+    The path must stay under the chat images root with a bare filename and a
+    supported image suffix, so another upload row cannot masquerade as an image.
+    """
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="invalid image upload filename")
+    if Path(filename).suffix.lower() not in _ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="unsupported image extension")
+    root = chat_images_root()
+    directory = Path(dest_dir).expanduser().resolve()
+    if directory == root or root not in directory.parents:
+        raise HTTPException(status_code=400, detail="image upload path is outside the chat image directory")
+    path = (directory / filename).resolve()
+    if root not in path.parents or path.suffix.lower() not in _ALLOWED_IMAGE_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="image upload path is outside the chat image directory")
+    return str(path)
 _REMOTE_IMAGE_SCHEMES = {"http", "https"}
 
 
