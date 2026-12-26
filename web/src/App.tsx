@@ -2397,12 +2397,14 @@ export default function App() {
           {/* Center column */}
           <ReaderLayoutProvider expanded={centerMaximized}>
           <div data-drawer-background="" className="flex-1 flex flex-col min-w-0 min-h-0">
-            {/* Center mode switcher header */}
+            {/* Center mode switcher header. Mobile hides the top "new chat"
+                button: the composer already has its own add button, and this
+                spot is easy to misread (todo 5078). */}
             {!mobileFullscreenActive && (
               <CentreModeTabs
                 mode={chatHide ? "files" : "chat"}
                 onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
-                onNew={() => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
+                onNew={isMobileViewport ? undefined : () => { cancelOpenTodo(); updateChatNav(EMPTY_CHAT_NAV); markViewSelectionLocal("selection"); recordChatSelection(null); setSelectedChatId(null); setChatListTraceId(null); setChatListRoutineName(null); setChatListRoutineOnly(false); }}
               />
             )}
             {/* Center top: FileViewer / ChatView */}
