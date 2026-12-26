@@ -208,46 +208,6 @@ function chatNavTargetLabel(target: ChatTarget): string {
   return target.kind === "todo" ? `#${target.id}` : `chat ${target.id.slice(0, 8)}`;
 }
 
-// Fullscreen floating controls (todo 5074): drag position is remembered across
-// fullscreen sessions and stays inside the viewport.
-const MOBILE_FULLSCREEN_CONTROLS_POS_KEY = "mobileFullscreenControlsPos";
-const MOBILE_FULLSCREEN_CONTROLS_MARGIN = 8;
-const MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE = { width: 156, height: 36 };
-
-interface MobileControlsPosition {
-  x: number;
-  y: number;
-}
-
-function clampMobileControlsPos(pos: MobileControlsPosition, width: number, height: number): MobileControlsPosition {
-  const maxX = Math.max(MOBILE_FULLSCREEN_CONTROLS_MARGIN, window.innerWidth - width - MOBILE_FULLSCREEN_CONTROLS_MARGIN);
-  const maxY = Math.max(MOBILE_FULLSCREEN_CONTROLS_MARGIN, window.innerHeight - height - MOBILE_FULLSCREEN_CONTROLS_MARGIN);
-  return {
-    x: Math.min(Math.max(pos.x, MOBILE_FULLSCREEN_CONTROLS_MARGIN), maxX),
-    y: Math.min(Math.max(pos.y, MOBILE_FULLSCREEN_CONTROLS_MARGIN), maxY),
-  };
-}
-
-function defaultMobileControlsPos(width: number, height: number): MobileControlsPosition {
-  return clampMobileControlsPos(
-    { x: (window.innerWidth - width) / 2, y: (window.innerHeight - height) / 2 },
-    width,
-    height,
-  );
-}
-
-function readStoredMobileControlsPos(): MobileControlsPosition | null {
-  try {
-    const raw = localStorage.getItem(MOBILE_FULLSCREEN_CONTROLS_POS_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
-    if (typeof parsed.x !== "number" || typeof parsed.y !== "number" || !Number.isFinite(parsed.x) || !Number.isFinite(parsed.y)) return null;
-    return { x: parsed.x, y: parsed.y };
-  } catch {
-    return null;
-  }
-}
-
 // Fullscreen state is remembered across reloads (todo 5074): restored only on
 // a mobile viewport while signed in, and cleared once either stops applying.
 const MOBILE_FULLSCREEN_KEY = "mobileFullscreen";
@@ -513,22 +473,6 @@ export default function App() {
   const [uiArtifactHasDetail, setUiArtifactHasDetail] = useState<Record<string, boolean>>({});
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
   const [mobileFullscreen, setMobileFullscreen] = useState(() => readStoredMobileFullscreen());
-  const [mobileControlsPos, setMobileControlsPos] = useState<MobileControlsPosition | null>(null);
-  const mobileControlsRef = useRef<HTMLDivElement | null>(null);
-  const mobileControlsPosRef = useRef<MobileControlsPosition | null>(null);
-  mobileControlsPosRef.current = mobileControlsPos;
-  const mobileControlsDragRef = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    originX: number;
-    originY: number;
-    currentX: number;
-    currentY: number;
-    moved: boolean;
-  } | null>(null);
-  const mobileControlsSuppressClickRef = useRef(false);
-  const mobileControlsStopDragRef = useRef<(() => void) | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(() => initialViewSelection.chatId);
   // Selected-chat target gate (todo 4996): pending while a todo/chat target is
@@ -2274,93 +2218,6 @@ export default function App() {
   useEffect(() => {
     writeStoredMobileFullscreen(mobileFullscreen && mobileFullscreenAvailable);
   }, [mobileFullscreen, mobileFullscreenAvailable]);
-  // Restore the remembered floating controls position (or start centred) each
-  // time fullscreen opens; keep it inside the viewport on window resize.
-  useEffect(() => {
-    if (!mobileFullscreenActive) {
-      mobileControlsStopDragRef.current?.();
-      setMobileControlsPos(null);
-      mobileControlsDragRef.current = null;
-      mobileControlsSuppressClickRef.current = false;
-      return;
-    }
-    const el = mobileControlsRef.current;
-    const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
-    const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
-    const stored = readStoredMobileControlsPos();
-    setMobileControlsPos(stored ? clampMobileControlsPos(stored, width, height) : defaultMobileControlsPos(width, height));
-  }, [mobileFullscreenActive]);
-  useEffect(() => () => {
-    mobileControlsStopDragRef.current?.();
-  }, []);
-  useEffect(() => {
-    if (!mobileFullscreenActive) return;
-    const onResize = () => {
-      const el = mobileControlsRef.current;
-      const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
-      const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
-      setMobileControlsPos((prev) => (prev ? clampMobileControlsPos(prev, width, height) : prev));
-    };
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [mobileFullscreenActive]);
-  const startMobileControlsDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    const pos = mobileControlsPosRef.current;
-    if (!pos) return;
-    mobileControlsSuppressClickRef.current = false;
-    const drag = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: pos.x,
-      originY: pos.y,
-      currentX: pos.x,
-      currentY: pos.y,
-      moved: false,
-    };
-    mobileControlsDragRef.current = drag;
-    document.body.style.userSelect = "none";
-    const onMove = (ev: PointerEvent) => {
-      if (ev.pointerId !== drag.pointerId) return;
-      const dx = ev.clientX - drag.startX;
-      const dy = ev.clientY - drag.startY;
-      if (!drag.moved && Math.hypot(dx, dy) < 6) return;
-      drag.moved = true;
-      const el = mobileControlsRef.current;
-      const width = el?.offsetWidth || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.width;
-      const height = el?.offsetHeight || MOBILE_FULLSCREEN_CONTROLS_FALLBACK_SIZE.height;
-      const next = clampMobileControlsPos({ x: drag.originX + dx, y: drag.originY + dy }, width, height);
-      drag.currentX = next.x;
-      drag.currentY = next.y;
-      setMobileControlsPos(next);
-    };
-    const cleanup = () => {
-      document.removeEventListener("pointermove", onMove);
-      document.removeEventListener("pointerup", finish);
-      document.removeEventListener("pointercancel", finish);
-      window.removeEventListener("blur", finish);
-      document.body.style.userSelect = "";
-      mobileControlsStopDragRef.current = null;
-      if (mobileControlsDragRef.current === drag) mobileControlsDragRef.current = null;
-      if (!drag.moved) return;
-      // A drag must not activate the button it started on.
-      mobileControlsSuppressClickRef.current = true;
-      localStorage.setItem(MOBILE_FULLSCREEN_CONTROLS_POS_KEY, JSON.stringify({ x: drag.currentX, y: drag.currentY }));
-    };
-    const finish = () => cleanup();
-    mobileControlsStopDragRef.current = cleanup;
-    document.addEventListener("pointermove", onMove);
-    document.addEventListener("pointerup", finish);
-    document.addEventListener("pointercancel", finish);
-    window.addEventListener("blur", finish);
-  };
-  const suppressMobileControlsClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (!mobileControlsSuppressClickRef.current) return;
-    event.preventDefault();
-    event.stopPropagation();
-    mobileControlsSuppressClickRef.current = false;
-  };
   // Expanded markdown reader (todo 4635): this toggle already hides both side
   // panes, so it also switches the file/entity markdown detail to the centred
   // reading column + active TOC (see host/readerLayout.ts).
@@ -2758,23 +2615,15 @@ export default function App() {
         </div>
       </div>
       {auth.isLoggedIn && mobileFullscreenActive && (
-        // Fullscreen floats the top row's existing buttons (menu, search, chat
-        // list, exit fullscreen) as a draggable bar, so every action stays one
-        // tap away with the same behavior while the header rows stay hidden.
-        // Dragging clamps inside the viewport, remembers its position, and
-        // never activates the button it started on.
+        // Fullscreen keeps the top's existing actions (menu, search, chat list,
+        // chat/files mode switch, exit fullscreen) in a fixed bottom bar. It is
+        // a flex child of the root column so the content area reserves its
+        // height instead of being covered.
         <div
-          ref={mobileControlsRef}
           data-testid="mobile-fullscreen-controls"
-          onPointerDown={startMobileControlsDrag}
-          onClickCapture={suppressMobileControlsClick}
-          style={{
-            left: mobileControlsPos?.x ?? 0,
-            top: mobileControlsPos?.y ?? 0,
-            visibility: mobileControlsPos ? undefined : "hidden",
-            touchAction: "none",
-          }}
-          className="fixed z-40 flex items-center gap-1 select-none touch-none"
+          data-drawer-background=""
+          style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
+          className="md:hidden shrink-0 flex items-center justify-center gap-1 border-t border-sol-base02 bg-sol-base03 px-2 pt-1.5"
         >
           <button
             type="button"
@@ -2782,7 +2631,7 @@ export default function App() {
             onClick={toggleMobileSidebar}
             title={t("shell.menu")}
             aria-label={t("shell.menu")}
-            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${sidebarOpen || activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
+            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${sidebarOpen || activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
@@ -2794,7 +2643,7 @@ export default function App() {
             onClick={openFileSearch}
             title={t("shell.searchFiles")}
             aria-label={t("shell.searchFiles")}
-            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -2806,11 +2655,33 @@ export default function App() {
             onClick={() => applySurface({ type: "toggle", surface: "right" })}
             title={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
             aria-label={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
-            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${chatListOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
+            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${chatListOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-fullscreen-mode-toggle"
+            data-mode={chatHide ? "files" : "chat"}
+            onClick={() => {
+              markViewSelectionLocal("centre");
+              setChatHide(!chatHide);
+            }}
+            title={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
+            aria-label={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
+            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+          >
+            {chatHide ? (
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
+                <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z"/>
+              </svg>
+            ) : (
+              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" />
+              </svg>
+            )}
           </button>
           <button
             type="button"
@@ -2819,7 +2690,7 @@ export default function App() {
             aria-pressed={true}
             title={t("shell.exitFullscreen")}
             aria-label={t("shell.exitFullscreen")}
-            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
+            className="w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
           >
             <MaximizeIcon maximized />
           </button>

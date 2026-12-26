@@ -12,6 +12,8 @@
   "shell.diff": "差异",
   "shell.enterFullscreen": "进入全屏",
   "shell.exitFullscreen": "退出全屏",
+  "shell.switchToChat": "切换到聊天模式",
+  "shell.switchToFiles": "切换到文件模式",
   "header.hideLeftSidebar": "隐藏左侧栏",
   "header.showLeftSidebar": "显示左侧栏",
   "header.hideBottomPanel": "隐藏底部面板",
