@@ -18,9 +18,10 @@ interface FileSearchDialogProps {
   onPrefetchModuleChat?: (slug: string) => void;
   openingModuleChat?: boolean;
   onCloseAll?: () => void;
+  onCloseFile?: (path: string) => void;
 }
 
-export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll }: FileSearchDialogProps) {
+export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll, onCloseFile }: FileSearchDialogProps) {
   const { t } = useI18n();
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
@@ -104,6 +105,24 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
     : buildPaletteEntries(openFiles, modules, query, tabMeta);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
+
+  // Open-tab rows (not search results or unopened modules) get a dim close
+  // control. Its click is stopped so it never selects or opens the row.
+  const renderCloseButton = (entry: PaletteEntry) => {
+    if (searched || entry.kind !== "tab" || !onCloseFile) return null;
+    const label = t("tab.close", { label: entry.label });
+    return (
+      <button
+        type="button"
+        onClick={(e) => { e.stopPropagation(); onCloseFile(entry.path); }}
+        aria-label={label}
+        title={label}
+        className="shrink-0 text-sol-base01 hover:text-sol-base1 leading-none ml-1 cursor-pointer"
+      >
+        &times;
+      </button>
+    );
+  };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
@@ -231,15 +250,17 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                         </button>
                       )}
                     </div>
+                    {renderCloseButton(entry)}
                   </div>
                 ) : (
                   <div
                     onClick={() => handleSelect(entry)}
-                    className={`px-3 py-1 text-xs cursor-pointer truncate ${
+                    className={`px-3 py-1 text-xs cursor-pointer flex items-center gap-2 ${
                       i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
                     }`}
                   >
-                    {entry.label}
+                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
+                    {renderCloseButton(entry)}
                   </div>
                 )}
               </Fragment>

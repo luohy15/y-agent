@@ -1317,6 +1317,15 @@ export default function App() {
     }
   }, [touchWorkspace, confirmDiscardTab]);
 
+  // The search dialog lists open tabs by display path; resolve that path back
+  // to its open tab key so closing reuses handleCloseFile's tab-bar behavior.
+  const handleCloseFileByPath = useCallback((path: string) => {
+    const key = openFilesRef.current.find(
+      (tabKey) => (fileTabsRef.current[tabKey]?.path ?? tabKey) === path,
+    ) ?? path;
+    handleCloseFile(key);
+  }, [handleCloseFile]);
+
   const handleCloseAllFiles = useCallback(() => {
     const anyDirty = Object.values(fileDirtyRef.current).some(Boolean)
       || openFilesRef.current.some((key) => fileTabRegistryFor(key).isDirty());
@@ -2671,6 +2680,7 @@ export default function App() {
         onPrefetchModuleChat={prefetchModuleManagerChat}
         openingModuleChat={openingModuleManager}
         onCloseAll={handleCloseAllFiles}
+        onCloseFile={handleCloseFileByPath}
       />
     </div>
     </ErrorBoundary>
