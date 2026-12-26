@@ -32,6 +32,8 @@ VPC_ID="vpc-04b58946c3617aa84"
 SUBNET_ID="subnet-0e04602e80146c73a"
 DEFAULT_NODE_SG="sg-03d4742d244d92efb"
 CLOUDFRONT_PREFIX_LIST="pl-3b927c52"
+RDS_PROXY_SG="sg-0ec58d39ec624d860"
+RDS_PROXY_PORT="5432"
 SERVICE_USER=roy
 ROOT_VOLUME_GB=30
 MODE="apply"
@@ -357,7 +359,7 @@ ensure_sg_ingress() {
 }
 
 ensure_security_group() {
-  local perm_8080 perm_22
+  local perm_8080 perm_22 perm_rds
   perm_8080="$(jq -nc --arg prefix "$CLOUDFRONT_PREFIX_LIST" \
     '[{IpProtocol:"tcp",FromPort:8080,ToPort:8080,PrefixListIds:[{PrefixListId:$prefix}]}]')"
   perm_22="$(jq -nc --arg sg "$DEFAULT_NODE_SG" \
@@ -366,6 +368,7 @@ ensure_security_group() {
   if [ -z "$SECURITY_GROUP_ID" ] || [ "$SECURITY_GROUP_ID" = "None" ]; then
     if [ "$MODE" = "dry-run" ]; then
       echo "would create security group ${SG_NAME} in ${VPC_ID} with 8080 only from ${CLOUDFRONT_PREFIX_LIST} and 22 only from ${DEFAULT_NODE_SG}"
+      echo "would add security group rule: ${RDS_PROXY_PORT} on RDS proxy SG ${RDS_PROXY_SG} from the new control plane SG"
       return 0
     fi
     SECURITY_GROUP_ID="$(aws_cli ec2 create-security-group \
@@ -380,6 +383,9 @@ ensure_security_group() {
   fi
   ensure_sg_ingress "$SECURITY_GROUP_ID" "$perm_8080" "8080 from prefix list ${CLOUDFRONT_PREFIX_LIST}"
   ensure_sg_ingress "$SECURITY_GROUP_ID" "$perm_22" "22 from default node SG ${DEFAULT_NODE_SG}"
+  perm_rds="$(jq -nc --arg sg "$SECURITY_GROUP_ID" --argjson port "$RDS_PROXY_PORT" \
+    '[{IpProtocol:"tcp",FromPort:$port,ToPort:$port,UserIdGroupPairs:[{GroupId:$sg}]}]')"
+  ensure_sg_ingress "$RDS_PROXY_SG" "$perm_rds" "${RDS_PROXY_PORT} on RDS proxy SG ${RDS_PROXY_SG} from control plane SG ${SECURITY_GROUP_ID}"
 }
 
 ensure_instance() {
@@ -497,7 +503,10 @@ printf '%s\n' "$pubkey" > /home/roy/.ssh/authorized_keys
 chown roy:roy /home/roy/.ssh/authorized_keys
 chmod 0600 /home/roy/.ssh/authorized_keys
 
-dnf install -y git curl rsync >/dev/null
+dnf install -y git rsync >/dev/null
+if ! command -v curl >/dev/null 2>&1; then
+  dnf install -y curl-minimal >/dev/null
+fi
 
 if [ ! -x /home/roy/.local/bin/uv ]; then
   runuser -u roy -- env HOME=/home/roy \

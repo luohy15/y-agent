@@ -149,8 +149,15 @@ fetch_lambda_env() {
   local function_name="$1"
   aws_cli lambda get-function-configuration \
     --function-name "$function_name" \
-    --query 'Configuration.Environment.Variables // {}' \
-    --output json
+    --output json | jq -c '.Environment.Variables // {}'
+}
+
+stack_parameter() {
+  local key="$1" stack_json
+  stack_json="$(aws_cli cloudformation describe-stacks --stack-name "$STACK" --output json 2>/dev/null || true)"
+  [ -n "$stack_json" ] || return 0
+  printf '%s' "$stack_json" | jq -r --arg key "$key" \
+    '(.Stacks[0].Parameters // []) | map(select(.ParameterKey == $key)) | .[0].ParameterValue // ""'
 }
 
 write_env() {
@@ -163,10 +170,7 @@ write_env() {
   api_json="$(fetch_lambda_env "${STACK}-api")"
   worker_json="$(fetch_lambda_env "${STACK}-worker")"
   admin_json="$(fetch_lambda_env "${STACK}-admin")"
-  idle_value="$(aws_cli cloudformation describe-stacks \
-    --stack-name "$STACK" \
-    --query "Stacks[0].Parameters[?ParameterKey=='IdleStopNodesEnabled'].ParameterValue | [0]" \
-    --output text 2>/dev/null || true)"
+  idle_value="$(stack_parameter IdleStopNodesEnabled)"
   case "$idle_value" in
     ENABLED|DISABLED) ;;
     *) idle_value="ENABLED" ;;
@@ -210,16 +214,13 @@ write_env() {
 }
 
 toggle_triggers() {
-  local desired="$1" worker_function uuid row logical rule enabled idle_enabled
+  local desired="$1" worker_function uuid row logical rule idle_enabled
   worker_function="${STACK}-worker"
   command -v jq >/dev/null 2>&1 || {
     echo "ERROR: jq is required to toggle Lambda triggers" >&2
     exit 1
   }
-  idle_enabled="$(aws_cli cloudformation describe-stacks \
-    --stack-name "$STACK" \
-    --query "Stacks[0].Parameters[?ParameterKey=='IdleStopNodesEnabled'].ParameterValue | [0]" \
-    --output text 2>/dev/null || true)"
+  idle_enabled="$(stack_parameter IdleStopNodesEnabled)"
   case "$idle_enabled" in
     DISABLED) ;;
     *) idle_enabled="ENABLED" ;;
@@ -232,11 +233,11 @@ toggle_triggers() {
       --output text | tr '\t' '\n' | sed '/^$/d'
   )
   for uuid in "${mappings[@]}"; do
-    if [ "$desired" = "disable" ]; then enabled="false"; else enabled="true"; fi
-    aws_cli lambda update-event-source-mapping \
-      --uuid "$uuid" \
-      --function-name "$worker_function" \
-      --enabled "$enabled" >/dev/null
+    if [ "$desired" = "disable" ]; then
+      aws_cli lambda update-event-source-mapping --uuid "$uuid" --no-enabled >/dev/null
+    else
+      aws_cli lambda update-event-source-mapping --uuid "$uuid" --enabled >/dev/null
+    fi
     echo "${desired} esm ${uuid}"
   done
 
