@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
+import { useI18n } from "../../i18n";
 import { drawerMode } from "./mobileSurface";
 
 export const CONTENT_DRAWER_CLASS = "y-content-drawer";
@@ -133,12 +134,14 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
     desktopOpen: boolean;
     width: number;
     onClose: () => void;
+    onBackToModules: () => void;
     onResizePointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
     children: ReactNode;
   },
   ref: Ref<HTMLDivElement>,
 ) {
-  const { open, desktopOpen, width, onClose, onResizePointerDown, children } = props;
+  const { open, desktopOpen, width, onClose, onBackToModules, onResizePointerDown, children } = props;
+  const { t } = useI18n();
   return (
     <div
       ref={ref}
@@ -151,13 +154,21 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
       ].join(" ")}
       style={{ width }}
     >
-      <div className="md:hidden shrink-0 flex items-center border-b border-sol-base02 px-2 py-1">
+      <div className="md:hidden shrink-0 flex items-center gap-1 border-b border-sol-base02 px-2 py-1">
+        <button
+          type="button"
+          data-testid="mobile-back-to-modules"
+          onClick={onBackToModules}
+          className="h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
+        >
+          {t("shell.backToModules")}
+        </button>
         <button
           type="button"
           data-drawer-close=""
           aria-label="Close"
           onClick={onClose}
-          className="h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
+          className="ml-auto h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
         >
           Close
         </button>

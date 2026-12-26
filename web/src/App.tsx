@@ -485,6 +485,19 @@ export default function App() {
     const saved = (raw ? migrateActivityPanelKey(raw) : raw) as SidebarPanel;
     return BUILT_IN_PANEL_ITEMS.some((panel) => panel.key === saved) || saved?.startsWith("artifact:") ? saved : "artifact:todo";
   });
+  // Mobile menu opens the remembered module panel directly (todo 5077); a
+  // remembered panel that cannot mount falls back to the module list, while a
+  // still-loading catalog opens the left drawer and reuses the existing
+  // invalid-panel fallback once the catalog settles.
+  const openMobileSidebar = useCallback(() => {
+    if (uiArtifactsLoading) {
+      applySurface({ type: "open", surface: "left" });
+      return;
+    }
+    const slug = artifactSlugFromPanel(sidebarPanel);
+    const artifact = slug ? uiArtifactBySlug.get(slug) : undefined;
+    applySurface({ type: "open", surface: artifact && !isDetailOnlyArtifact(artifact) ? "left" : "activity" });
+  }, [applySurface, sidebarPanel, uiArtifactBySlug, uiArtifactsLoading]);
   // Left-sidebar panel refresh (todo 3680, scope A: selected panel, not the
   // rail). Keyed by panel identity plus account so switching panels or
   // signing in as someone else starts a clean registry/nonce, never a click.
@@ -2193,7 +2206,7 @@ export default function App() {
       {auth.isLoggedIn && !mobileFullscreenActive && (
         <div data-drawer-background="" className="md:hidden flex items-center gap-1 px-2 py-1.5 border-b border-sol-base02 bg-sol-base03 shrink-0">
           <button
-            onClick={() => applySurface({ type: "toggle", surface: "activity" })}
+            onClick={openMobileSidebar}
             className={`h-8 flex items-center gap-1.5 px-2 text-sm cursor-pointer rounded hover:bg-sol-base02 ${activityBarOpen ? "text-sol-blue" : "text-sol-base01 hover:text-sol-base1"}`}
             title={t("shell.menu")}
           >
@@ -2321,6 +2334,7 @@ export default function App() {
           desktopOpen={desktopSidebarOpen}
           width={sidebarWidth}
           onClose={() => applySurface({ type: "close", surface: "left" })}
+          onBackToModules={() => applySurface({ type: "open", surface: "activity" })}
           onResizePointerDown={handleResizeStart}
         >
           {(() => {
@@ -2580,10 +2594,10 @@ export default function App() {
           <button
             type="button"
             data-testid="mobile-fullscreen-menu"
-            onClick={() => applySurface({ type: "toggle", surface: "activity" })}
+            onClick={openMobileSidebar}
             title={t("shell.menu")}
             aria-label={t("shell.menu")}
-            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
+            className={`w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 bg-sol-base02 ${sidebarOpen || activityBarOpen ? "text-sol-blue border-sol-blue" : "text-sol-cyan border-sol-cyan"}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />

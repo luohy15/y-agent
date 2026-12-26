@@ -8,6 +8,7 @@
   "shell.loading": "加载中...",
   "shell.loadingChatSurface": "正在加载聊天界面…",
   "shell.openFullView": "打开{label}完整视图",
+  "shell.backToModules": "返回模块列表",
   "shell.diff": "差异",
   "shell.enterFullscreen": "进入全屏",
   "shell.exitFullscreen": "退出全屏",

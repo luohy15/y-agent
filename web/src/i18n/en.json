@@ -8,6 +8,7 @@
   "shell.loading": "Loading...",
   "shell.loadingChatSurface": "Loading chat surface…",
   "shell.openFullView": "Open {label} full view",
+  "shell.backToModules": "Back to modules",
   "shell.diff": "Diff",
   "shell.enterFullscreen": "Enter fullscreen",
   "shell.exitFullscreen": "Exit fullscreen",
