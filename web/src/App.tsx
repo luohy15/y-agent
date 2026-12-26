@@ -248,6 +248,26 @@ function readStoredMobileControlsPos(): MobileControlsPosition | null {
   }
 }
 
+// Fullscreen state is remembered across reloads (todo 5074): restored only on
+// a mobile viewport while signed in, and cleared once either stops applying.
+const MOBILE_FULLSCREEN_KEY = "mobileFullscreen";
+
+function readStoredMobileFullscreen(): boolean {
+  try {
+    return localStorage.getItem(MOBILE_FULLSCREEN_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredMobileFullscreen(active: boolean) {
+  try {
+    localStorage.setItem(MOBILE_FULLSCREEN_KEY, active ? "true" : "false");
+  } catch {
+    // Storage unavailable: keep the in-memory state for this session.
+  }
+}
+
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
   const auth = useAuth();
@@ -492,7 +512,7 @@ export default function App() {
   // panel rather than being promised up front for a panel-only artifact.
   const [uiArtifactHasDetail, setUiArtifactHasDetail] = useState<Record<string, boolean>>({});
   const [chatHide, setChatHide] = useState(() => initialViewSelection.centreMode === "files");
-  const [mobileFullscreen, setMobileFullscreen] = useState(false);
+  const [mobileFullscreen, setMobileFullscreen] = useState(() => readStoredMobileFullscreen());
   const [mobileControlsPos, setMobileControlsPos] = useState<MobileControlsPosition | null>(null);
   const mobileControlsRef = useRef<HTMLDivElement | null>(null);
   const mobileControlsPosRef = useRef<MobileControlsPosition | null>(null);
@@ -2251,6 +2271,9 @@ export default function App() {
   }, [isMobileViewport, auth.isLoggedIn]);
   const mobileFullscreenAvailable = isMobileViewport && auth.isLoggedIn;
   const mobileFullscreenActive = mobileFullscreen && mobileFullscreenAvailable;
+  useEffect(() => {
+    writeStoredMobileFullscreen(mobileFullscreen && mobileFullscreenAvailable);
+  }, [mobileFullscreen, mobileFullscreenAvailable]);
   // Restore the remembered floating controls position (or start centred) each
   // time fullscreen opens; keep it inside the viewport on window resize.
   useEffect(() => {
