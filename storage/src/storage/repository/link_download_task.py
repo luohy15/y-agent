@@ -189,10 +189,13 @@ def _enrich_tasks(session, rows: List[LinkDownloadTaskEntity]) -> List[dict]:
             link.link_id: link
             for link in session.query(LinkEntity).filter(LinkEntity.link_id.in_(link_ids)).all()
         }
-    activity_ids = {row.activity_id for row in rows if row.activity_id}
+    activity_rows = [row for row in rows if row.activity_id]
+    activity_ids = {row.activity_id for row in activity_rows}
+    user_ids = {row.user_id for row in activity_rows}
     activities = {}
-    if activity_ids:
+    if activity_ids and user_ids:
         for activity in session.query(LinkActivityEntity).filter(
+            LinkActivityEntity.user_id.in_(user_ids),
             LinkActivityEntity.activity_id.in_(activity_ids),
         ).all():
             activities[(activity.user_id, activity.activity_id)] = activity
