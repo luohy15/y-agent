@@ -2168,13 +2168,13 @@ export default function App() {
 
   const viewportWidth = useViewportWidth();
   const isMobileViewport = viewportWidth < 768;
-  // Mobile reading fullscreen hides the three header rows while keeping the
-  // file path bar and content. It only applies to the mobile file view; a
-  // resize to desktop, leaving file mode, or closing all tabs exits it.
+  // Mobile fullscreen hides the header rows while keeping the file path bar
+  // and content (in files mode) or the chat content. It is not limited to the
+  // file view; resizing to desktop or logging out exits it.
   useEffect(() => {
-    if (!isMobileViewport || !chatHide || !workspaceVisible || !activeFile) setMobileFullscreen(false);
-  }, [isMobileViewport, chatHide, workspaceVisible, activeFile]);
-  const mobileFullscreenAvailable = isMobileViewport && chatHide && workspaceVisible && !!activeFile;
+    if (!isMobileViewport || !auth.isLoggedIn) setMobileFullscreen(false);
+  }, [isMobileViewport, auth.isLoggedIn]);
+  const mobileFullscreenAvailable = isMobileViewport && auth.isLoggedIn;
   const mobileFullscreenActive = mobileFullscreen && mobileFullscreenAvailable;
   // Expanded markdown reader (todo 4635): this toggle already hides both side
   // panes, so it also switches the file/entity markdown detail to the centred
@@ -2218,6 +2218,17 @@ export default function App() {
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
             </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-fullscreen-toggle"
+            onClick={() => setMobileFullscreen(true)}
+            aria-pressed={false}
+            title={t("shell.enterFullscreen")}
+            aria-label={t("shell.enterFullscreen")}
+            className="ml-auto h-8 w-8 flex items-center justify-center cursor-pointer rounded text-sol-base01 hover:text-sol-base1 hover:bg-sol-base02"
+          >
+            <MaximizeIcon maximized={false} />
           </button>
         </div>
       )}
@@ -2457,7 +2468,7 @@ export default function App() {
               </div>
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
-              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`}>
+              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-mobile-fullscreen={mobileFullscreenActive ? "true" : undefined}>
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
                     {t("shell.loadingChatSurface")}
@@ -2561,21 +2572,17 @@ export default function App() {
           </RightContentDrawer>
         </div>
       </div>
-      {auth.isLoggedIn && mobileFullscreenAvailable && (
+      {auth.isLoggedIn && mobileFullscreenActive && (
         <button
           type="button"
           data-testid="mobile-fullscreen-toggle"
-          onClick={() => setMobileFullscreen((v) => !v)}
-          aria-pressed={mobileFullscreenActive}
-          title={t(mobileFullscreenActive ? "shell.exitFullscreen" : "shell.enterFullscreen")}
-          aria-label={t(mobileFullscreenActive ? "shell.exitFullscreen" : "shell.enterFullscreen")}
-          className={`fixed right-3 bottom-3 z-30 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 ${
-            mobileFullscreenActive
-              ? "text-sol-cyan border-sol-cyan bg-sol-base02"
-              : "text-sol-base1 border-sol-base01 bg-sol-base02 hover:bg-sol-base01/30"
-          }`}
+          onClick={() => setMobileFullscreen(false)}
+          aria-pressed={true}
+          title={t("shell.exitFullscreen")}
+          aria-label={t("shell.exitFullscreen")}
+          className="fixed right-3 bottom-3 z-40 w-9 h-9 rounded border flex items-center justify-center cursor-pointer shadow-float focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-cyan focus-visible:outline-offset-2 text-sol-cyan border-sol-cyan bg-sol-base02"
         >
-          <MaximizeIcon maximized={mobileFullscreenActive} />
+          <MaximizeIcon maximized />
         </button>
       )}
       <CommandPalette open={commandPaletteOpen} onClose={() => setCommandPaletteOpen(false)} actions={commandActions} />
