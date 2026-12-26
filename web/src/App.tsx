@@ -13,7 +13,8 @@ import RightActivityBar from "./components/RightActivityBar";
 import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePanelItem, panelItemLabel, resolveRightPanel, restoreRightPanel, type PanelItem } from "./components/panelCatalog";
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
-import { useTabRefreshChrome } from "./components/shell/useTabRefreshChrome";
+import { useTabRefreshChrome, useTabDirtySnapshot } from "./components/shell/useTabRefreshChrome";
+import { LazyActivity } from "./components/shell/LazyActivity";
 import SidebarModuleHeader from "./components/SidebarModuleHeader";
 import CommandPalette, { CommandAction } from "./components/CommandPalette";
 import TerminalView from "./components/TerminalView";
@@ -151,7 +152,7 @@ import { useActivityBarVisibility } from "./hooks/useActivityBarVisibility";
 import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
 import { applyHostWorkspaceOpen, applyModuleOpenView, mergeModuleOpenViewIntent, resolveModuleOpenView } from "./utils/moduleOpenView";
 import { CONTENT_DRAWER_BODY_CLASS, LeftContentDrawer, mobileContentSurface, RightContentDrawer, useContentDrawerLifecycle, useViewportWidth } from "./components/shell/mobileDrawers";
-import { desktopRightBlocked, reconcileMobileSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
+import { desktopRightBlocked, reconcileMobileSurfaces, rightPanelSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
 import { startPanelResize } from "./components/shell/panelResize";
 
 if (!globalThis.__Y_HOST__) {
@@ -474,6 +475,11 @@ export default function App() {
     chatNavRef.current = next;
     setChatNavState(next);
   }, []);
+  const chatNavGateActive = Boolean(chatNav.pending || chatNav.error);
+  const workspaceActive = !chatHide && !chatNavGateActive;
+  // Freeze the outgoing active tab's draft readers before it hides (todo 5083):
+  // React `<Activity>` unmounts hidden effects, including `useTabDirty`.
+  useTabDirtySnapshot(fileTabRefreshChrome, activeFile, workspaceActive);
   const [chatListOpen, setChatListOpen] = useState(() => { const v = localStorage.getItem("chatListOpen"); return v === null ? false : v !== "false"; });
   const surfacesRef = useRef<MobileSurfaces>({ activity: false, left: false, right: false });
   surfacesRef.current = { activity: activityBarOpen, left: sidebarOpen, right: chatListOpen };
@@ -2213,7 +2219,7 @@ export default function App() {
     surface: mobileContentSurface(viewportWidth, sidebarOpen, chatListOpen),
     onClose: closeMobileContent,
   });
-  const chatNavGateActive = Boolean(chatNav.pending || chatNav.error);
+  const rightSurfaces = rightPanelSurfaces(viewportWidth, rightPanelCollapsed, chatListOpen);
 
   return (
     <ErrorBoundary className="h-dvh">
@@ -2450,11 +2456,13 @@ export default function App() {
                 );
               })() : null}
               {/* FileViewer (shown when chat hidden and no target gate paints) */}
-              <div className={`absolute inset-0 ${!chatHide || chatNavGateActive ? "hidden" : ""}`}>
-                <ErrorBoundary label={t("shell.panel")}>
-                  <FileViewer openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
-                </ErrorBoundary>
-              </div>
+              <LazyActivity active={workspaceActive}>
+                <div className="absolute inset-0">
+                  <ErrorBoundary label={t("shell.panel")}>
+                    <FileViewer visible={workspaceActive} openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
+                  </ErrorBoundary>
+                </div>
+              </LazyActivity>
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
               <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
@@ -2520,32 +2528,34 @@ export default function App() {
               so it disappears with the drawer on collapse. Category clicks
               only switch panels; Close (here or the header toggle below) is
               the only thing that collapses. */}
-          {!rightPanelCollapsed && (
-            <div
-              data-drawer-background=""
-              data-desktop-right-pane=""
-              className="hidden sm:flex shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden relative flex-col"
-              style={{ width: rightPanelWidth }}
-            >
-              <div
-                className="absolute top-0 -left-2 w-4 lg:w-1 lg:left-0 h-full cursor-col-resize z-10 group"
-                onPointerDown={handleRightPanelResizeStart}
-              >
-                <div className="absolute top-0 left-2 lg:left-0 w-1 h-full hover:bg-sol-blue/40 active:bg-sol-blue/60" />
-              </div>
-              <RightActivityBar
-                items={rightPanelItems}
-                activePanel={rightPanel}
-                onSelectPanel={setRightPanel}
-                onRefresh={refreshRightPanel}
-                onClose={() => setRightPanelCollapsed(true)}
-                refreshing={rightPanelSpinning}
-              />
-              <div className="flex-1 min-h-0 overflow-hidden">
-                <ErrorBoundary label={t("shell.panel")}>{renderRightPanel()}</ErrorBoundary>
-              </div>
-            </div>
-          )}
+          <div
+            data-drawer-background=""
+            data-desktop-right-pane=""
+            className={`${rightSurfaces.desktopPaneActive ? "hidden md:flex" : "hidden"} shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden relative flex-col`}
+            style={{ width: rightPanelWidth }}
+          >
+            {rightSurfaces.desktopPaneMounted && (
+              <LazyActivity active={rightSurfaces.desktopPaneActive}>
+                <div
+                  className="absolute top-0 -left-2 w-4 lg:w-1 lg:left-0 h-full cursor-col-resize z-10 group"
+                  onPointerDown={handleRightPanelResizeStart}
+                >
+                  <div className="absolute top-0 left-2 lg:left-0 w-1 h-full hover:bg-sol-blue/40 active:bg-sol-blue/60" />
+                </div>
+                <RightActivityBar
+                  items={rightPanelItems}
+                  activePanel={rightPanel}
+                  onSelectPanel={setRightPanel}
+                  onRefresh={refreshRightPanel}
+                  onClose={() => setRightPanelCollapsed(true)}
+                  refreshing={rightPanelSpinning}
+                />
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <ErrorBoundary label={t("shell.panel")}>{renderRightPanel()}</ErrorBoundary>
+                </div>
+              </LazyActivity>
+            )}
+          </div>
           <RightContentDrawer open={chatListOpen} width={rightPanelWidth}>
             <RightActivityBar
               items={rightPanelItems}

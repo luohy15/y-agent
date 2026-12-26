@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { Activity, useEffect, useState, useCallback, useMemo } from "react";
 import { API } from "../api";
 import { useI18n } from "../i18n";
 import type { TraceChatsResponse, TraceNote } from "./TraceView";
@@ -16,7 +16,7 @@ import {
 } from "../host/artifacts";
 import TabRefreshButton from "./shell/TabRefreshButton";
 import { tabRefreshVisible } from "./shell/tabRefreshState";
-import { useTabRefreshChrome, type TabRefreshChrome } from "./shell/useTabRefreshChrome";
+import { useTabRefreshChrome, useTabDirtySnapshot, type TabRefreshChrome } from "./shell/useTabRefreshChrome";
 import { fileDetailContext, type FocusRequest, type OrdinaryFileTab, type TabHistoryMap } from "../utils/fileWorkspace";
 import { closeTabShortcutLabel, isApplePlatform } from "../utils/platform";
 import FileTabStrip, { FileBreadcrumb } from "./shell/FileTabStrip";
@@ -67,6 +67,9 @@ interface FileViewerProps {
   tabRefreshChrome?: TabRefreshChrome;
   /** Mobile fullscreen hides the tab row while keeping breadcrumb/content. */
   hideTabStrip?: boolean;
+  /** Whether the workspace surface is visible (files mode, no target gate).
+   * Hidden tabs keep their state/DOM but pause effects (todo 5083). */
+  visible?: boolean;
   // Public trace projection: render note tabs keyed by `share_id ?? note_id`, with content
   // fetched from the public `/api/trace/share/note` endpoint (same password gate as the
   // payload; legacy notes fall back to their note_share snapshot server-side).
@@ -200,7 +203,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, visible = true, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
@@ -210,6 +213,24 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
   // close/preview-replace can also read a tab's dirty state (todo 4816).
   const fallbackTabRefreshChrome = useTabRefreshChrome(openFiles);
   const tabRefreshChrome = tabRefreshChromeProp ?? fallbackTabRefreshChrome;
+  // Tabs mount on first activation; afterwards they stay mounted inside
+  // `<Activity>` hidden so state/DOM survive while effects pause (todo 5083).
+  const [activatedTabs, setActivatedTabs] = useState<Set<string>>(
+    () => new Set(visible && activeFile ? [activeFile] : []),
+  );
+  useEffect(() => {
+    if (!activeFile || !visible) return;
+    setActivatedTabs((prev) => (prev.has(activeFile) ? prev : new Set(prev).add(activeFile)));
+  }, [activeFile, visible]);
+  useEffect(() => {
+    setActivatedTabs((prev) => {
+      const next = new Set(Array.from(prev).filter((key) => openFiles.includes(key)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [openFiles]);
+  // Snapshot the active tab's draft readers before hiding it; Activity drops
+  // hidden effect registrations but the draft state remains (todo 5083).
+  useTabDirtySnapshot(tabRefreshChrome, activeFile, visible);
   const isDiff = isDiffTab(activeFile);
   const isUiArtifact = !!activeFile?.startsWith("ui:");
   const isSharedItem = !!(activeFile && parseSharedItemTab(activeFile));
@@ -241,7 +262,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       const linkId = parseLinkTab(filePath);
       const linkMeta = linkId ? linkTabMeta[filePath] : undefined;
       const todoId = parseTodoTab(filePath);
-      const isActive = filePath === activeFile;
+      const isActive = visible && filePath === activeFile;
       if (ordinaryTab) {
         contexts[filePath] = fileDetailContext(ordinaryTab, isActive, fileFocus[ordinaryTab.id]);
       } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && linkId) {
@@ -265,7 +286,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       }
     }
     return contexts;
-  }, [openFiles, fileTabs, activeFile, fileFocus, linkTabMeta, vmName, workDir, defaultWorkDir]);
+  }, [openFiles, fileTabs, activeFile, visible, fileFocus, linkTabMeta, vmName, workDir, defaultWorkDir]);
 
   if (mode === "public") {
     return (
@@ -448,13 +469,16 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
           const linkModule = linkId ? uiArtifacts.find((artifact) => artifact.slug === "link") : undefined;
           const todoId = parseTodoTab(filePath);
           const todoModule = todoId ? uiArtifacts.find((artifact) => artifact.slug === "todo") : undefined;
-          const isActive = filePath === activeFile;
+          const isActive = visible && filePath === activeFile;
+          const isActivated = isActive || activatedTabs.has(filePath);
           return (
             <div
               key={filePath}
               className={`absolute inset-0 ${ordinaryTab || fileUiArtifactSlug || fileDiff || sharedItem || linkId || todoId ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}
             >
-              {ordinaryTab && fileModule ? (
+              {isActivated ? (
+                <Activity mode={isActive ? "visible" : "hidden"}>
+                  {ordinaryTab && fileModule ? (
                 <div className="h-full overflow-hidden" data-ui-artifact-route="file" data-file-tab={ordinaryTab.id}>
                   <ArtifactMount
                     slug={fileModule.slug}
@@ -543,6 +567,8 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
               ) : (
                 <p className="text-sol-base01 italic text-sm p-3">{t("file.unknownTab")}</p>
               )}
+                </Activity>
+              ) : null}
             </div>
           );
         })}

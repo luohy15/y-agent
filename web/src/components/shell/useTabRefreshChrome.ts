@@ -20,6 +20,8 @@ export interface TabRefreshChrome {
    * the same dirty-draft confirm as the centre-tab mechanism. Appropriate for
    * a module mount, which may opt into the guard via `useTabDirty`. */
   triggerScoped(key: string, confirm?: (message: string) => boolean): void;
+  /** Snapshot `key`'s live draft readers before hiding it (todo 5083). */
+  snapshotDirty(key: string): void;
 }
 
 function pruneStale<T>(prev: Record<string, T>, open: ReadonlySet<string>): Record<string, T> {
@@ -89,9 +91,28 @@ export function useTabRefreshChrome(activeKeys: readonly string[]): TabRefreshCh
 
   const nonceFor = useCallback((key: string) => nonces[key] ?? 0, [nonces]);
   const isRefreshing = useCallback((key: string) => !!refreshing[key], [refreshing]);
+  const snapshotDirty = useCallback((key: string) => {
+    registries.current.get(key)?.snapshotDirty();
+  }, []);
 
   return useMemo(
-    () => ({ registryFor, nonceFor, isRefreshing, trigger, triggerScoped }),
-    [registryFor, nonceFor, isRefreshing, trigger, triggerScoped],
+    () => ({ registryFor, nonceFor, isRefreshing, trigger, triggerScoped, snapshotDirty }),
+    [registryFor, nonceFor, isRefreshing, trigger, triggerScoped, snapshotDirty],
   );
+}
+
+/** Snapshot a tab's dirty readers whenever it stops being the visible active
+ * tab (todo 5083). Call once per host surface before rendering `<Activity>`,
+ * which unmounts hidden `useTabDirty` effects. */
+export function useTabDirtySnapshot(
+  chrome: TabRefreshChrome,
+  activeKey: string | null,
+  visible: boolean,
+): void {
+  const previousRef = useRef<string | null>(null);
+  const current = visible ? activeKey : null;
+  if (previousRef.current && previousRef.current !== current) {
+    chrome.snapshotDirty(previousRef.current);
+  }
+  previousRef.current = current;
 }

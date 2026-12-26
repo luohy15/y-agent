@@ -1,6 +1,7 @@
 import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode, type Ref } from "react";
 import { useI18n } from "../../i18n";
-import { drawerMode } from "./mobileSurface";
+import { drawerMode, rightPanelSurfaces } from "./mobileSurface";
+import { LazyActivity } from "./LazyActivity";
 
 export const CONTENT_DRAWER_CLASS = "y-content-drawer";
 export const CONTENT_DRAWER_BODY_CLASS = "y-content-drawer-body";
@@ -142,6 +143,8 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
 ) {
   const { open, desktopOpen, width, onClose, onBackToModules, onResizePointerDown, children } = props;
   const { t } = useI18n();
+  const viewportWidth = useViewportWidth();
+  const visible = viewportWidth < 768 ? open : desktopOpen;
   return (
     <div
       ref={ref}
@@ -154,35 +157,37 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
       ].join(" ")}
       style={{ width }}
     >
-      <div className="md:hidden shrink-0 flex items-center gap-1 border-b border-sol-base02 px-2 py-1">
-        <button
-          type="button"
-          data-testid="mobile-back-to-modules"
-          onClick={onBackToModules}
-          className="h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
+      <LazyActivity active={visible}>
+        <div className="md:hidden shrink-0 flex items-center gap-1 border-b border-sol-base02 px-2 py-1">
+          <button
+            type="button"
+            data-testid="mobile-back-to-modules"
+            onClick={onBackToModules}
+            className="h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
+          >
+            {t("shell.backToModules")}
+          </button>
+          <button
+            type="button"
+            data-drawer-close=""
+            aria-label="Close"
+            onClick={onClose}
+            className="ml-auto h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
+          >
+            Close
+          </button>
+        </div>
+        <div className={`flex-1 min-h-0 overflow-auto flex flex-col ${CONTENT_DRAWER_BODY_CLASS}`}>
+          {children}
+        </div>
+        <div
+          data-sidebar-resize=""
+          className="hidden md:block absolute top-0 -right-2 w-4 lg:w-1 lg:right-0 h-full cursor-col-resize z-10 group"
+          onPointerDown={onResizePointerDown}
         >
-          {t("shell.backToModules")}
-        </button>
-        <button
-          type="button"
-          data-drawer-close=""
-          aria-label="Close"
-          onClick={onClose}
-          className="ml-auto h-8 px-2 text-sm text-sol-base01 hover:text-sol-base1 cursor-pointer rounded"
-        >
-          Close
-        </button>
-      </div>
-      <div className={`flex-1 min-h-0 overflow-auto flex flex-col ${CONTENT_DRAWER_BODY_CLASS}`}>
-        {children}
-      </div>
-      <div
-        data-sidebar-resize=""
-        className="hidden md:block absolute top-0 -right-2 w-4 lg:w-1 lg:right-0 h-full cursor-col-resize z-10 group"
-        onPointerDown={onResizePointerDown}
-      >
-        <div className="absolute top-0 right-2 lg:right-0 w-1 h-full hover:bg-sol-blue/40 active:bg-sol-blue/60" />
-      </div>
+          <div className="absolute top-0 right-2 lg:right-0 w-1 h-full hover:bg-sol-blue/40 active:bg-sol-blue/60" />
+        </div>
+      </LazyActivity>
     </div>
   );
 });
@@ -195,6 +200,8 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
   },
   ref: Ref<HTMLDivElement>,
 ) {
+  const viewportWidth = useViewportWidth();
+  const surfaces = rightPanelSurfaces(viewportWidth, false, props.open);
   return (
     <div
       ref={ref}
@@ -206,7 +213,9 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
       ].join(" ")}
       style={{ width: props.width }}
     >
-      {props.children}
+      {surfaces.mobileDrawerMounted ? (
+        <LazyActivity active={surfaces.mobileDrawerActive}>{props.children}</LazyActivity>
+      ) : null}
     </div>
   );
 });

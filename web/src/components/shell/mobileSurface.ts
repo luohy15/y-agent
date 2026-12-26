@@ -37,6 +37,28 @@ export function desktopRightBlocked(width: number, mobileRightOpen: boolean): bo
   return mobileRightOpen && width >= 640 && width < 768;
 }
 
+/** Which right-panel surface owns the panel mount at this viewport (todo 5083).
+ * Only the desktop pane on desktop, and only the mobile drawer below 768px;
+ * the mobile layout never keeps the desktop pane mounted as a hidden duplicate. */
+export function rightPanelSurfaces(
+  width: number,
+  desktopCollapsed: boolean,
+  mobileOpen: boolean,
+): {
+  desktopPaneMounted: boolean;
+  desktopPaneActive: boolean;
+  mobileDrawerMounted: boolean;
+  mobileDrawerActive: boolean;
+} {
+  const mobile = drawerMode(width) === "mobile";
+  return {
+    desktopPaneMounted: !mobile,
+    desktopPaneActive: !mobile && !desktopCollapsed,
+    mobileDrawerMounted: mobile,
+    mobileDrawerActive: mobile && mobileOpen,
+  };
+}
+
 export type HostNavigationKind =
   | "todo-open"
   | "tag-navigate"

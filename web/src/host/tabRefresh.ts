@@ -40,9 +40,14 @@ export interface TabRefreshRegistry {
   registerMutate: (mutate: () => unknown, key?: string) => () => void;
   /** Record a draft reader for the life of one mounted `useTabDirty` call. */
   registerDirty: (read: () => boolean) => () => void;
+  /** Freeze the current draft result before the tab is hidden (todo 5083).
+   * React `<Activity>` unmounts hidden effects, so the readers registered by
+   * `useTabDirty` disappear while the tab's state and draft survive. */
+  snapshotDirty: () => void;
   /** Stage 1: refetch every key this tab currently subscribes to. */
   revalidateAll: () => Promise<void>;
-  /** Whether any mounted surface in this tab reports an unsaved draft. */
+  /** Whether any mounted surface in this tab, or its deactivation snapshot,
+   * reports an unsaved draft. */
   isDirty: () => boolean;
 }
 
@@ -50,6 +55,7 @@ export function createTabRefreshRegistry(): TabRefreshRegistry {
   const mutatesByKey = new Map<string, Set<() => unknown>>();
   const unkeyedMutates = new Set<() => unknown>();
   const dirtyReaders = new Set<() => boolean>();
+  let dirtySnapshot = false;
   return {
     registerMutate(mutate, key) {
       if (key === undefined) {
@@ -72,10 +78,22 @@ export function createTabRefreshRegistry(): TabRefreshRegistry {
       };
     },
     registerDirty(read) {
+      // A reactivated tab's live reader is authoritative again (todo 5083).
+      dirtySnapshot = false;
       dirtyReaders.add(read);
       return () => {
         dirtyReaders.delete(read);
       };
+    },
+    snapshotDirty() {
+      let dirty = false;
+      for (const read of dirtyReaders) {
+        if (read()) {
+          dirty = true;
+          break;
+        }
+      }
+      dirtySnapshot = dirty;
     },
     async revalidateAll() {
       // Snapshot first: a revalidation can render, mount, or unmount hooks
@@ -92,6 +110,7 @@ export function createTabRefreshRegistry(): TabRefreshRegistry {
       await Promise.allSettled(targets.map((mutate) => mutate()));
     },
     isDirty() {
+      if (dirtySnapshot) return true;
       for (const read of dirtyReaders) {
         if (read()) return true;
       }
