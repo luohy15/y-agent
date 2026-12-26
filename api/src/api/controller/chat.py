@@ -25,7 +25,6 @@ from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_uni
 from storage.entity.dto import Chat, Message
 from storage.repository.chat import ChatIdCollision, is_general_manager
 from api.util.attachments import chat_attachment_dest, chat_attachment_path_from_upload
-from api.util.chat_images import resolve_image_urls
 from api.util.images import (
     chat_image_dest,
     chat_image_path_from_upload,
@@ -126,10 +125,6 @@ class CreateChatRequest(BaseModel):
 
 class CreateChatResponse(BaseModel):
     chat_id: str
-
-
-class ChatImageUrlsRequest(BaseModel):
-    paths: Annotated[List[str], Field(max_length=50)]
 
 
 class SendMessageRequest(BaseModel):
@@ -1253,14 +1248,6 @@ async def post_attach_image(req: AttachImageRequest, request: Request):
     from storage.repository import chat as chat_repo
     await chat_repo.save_chat_by_id(chat)
     return {"ok": True, "chat_id": req.chat_id, "count": len(added), "images": existing, "telegram_delivered_images": delivered}
-
-
-@router.post("/image-urls")
-async def post_chat_image_urls(req: ChatImageUrlsRequest, request: Request):
-    """Resolve owner-scoped presigned GET URLs for local chat images (todo 5057)."""
-    user_id = _get_user_id(request)
-    results = await asyncio.to_thread(resolve_image_urls, user_id, req.paths)
-    return {"results": results}
 
 
 @router.post("/stop")

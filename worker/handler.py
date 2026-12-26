@@ -35,9 +35,6 @@ def _handle_scheduled_action(action: str, event: dict) -> dict:
     if action == "recover_upload_jobs":
         from worker.steps.recover_upload_jobs import handle_recover_upload_jobs
         return handle_recover_upload_jobs()
-    if action == "file_mirror_backfill":
-        from worker.steps.file_mirror_backfill import handle_file_mirror_backfill
-        return handle_file_mirror_backfill(event)
     if action == "recover_release_grants":
         from worker.steps.recover_release_grants import handle_recover_release_grants
         return asyncio.run(handle_recover_release_grants())

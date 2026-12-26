@@ -1,14 +1,11 @@
 """Hibernate idle Linux nodes. An incomplete view of activity never permits a stop."""
 
-from contextlib import contextmanager
-import os
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
 from loguru import logger
 
-from agent import file_mirror
 from agent.chat_target import _parse_address, _connect
 from agent.ec2_wake import (
     ROUTINE_LOCK_TTL_SECONDS,
@@ -139,88 +136,6 @@ def _run_guard(client, argv):
             channel.close()
 
 
-@contextmanager
-def _file_mirror_transport(node):
-    user, host, port = _parse_address(node.vm_name)
-    client = _connect(host, port, user, node.api_token)
-    try:
-        deadline = time.monotonic() + file_mirror.PRE_STOP_TIMEOUT_SECONDS
-        yield file_mirror.ParamikoRunner(client, deadline)
-    finally:
-        client.close()
-
-
-def _file_mirror_catch_up(owner, node):
-    """Bounded pre-stop mirror catch-up for the default node (todo 5069).
-
-    Returns (allowed, mirrored). Failure or timeout returns (False, False) so
-    the sweep refuses hibernation with guard_busy instead of stopping with
-    stale S3 pointers. Non-default nodes and a missing S3 bucket skip catch-up
-    and are not allowed to write a file-delivery stop marker.
-    """
-    if node.name != "default":
-        return True, False
-    bucket = os.environ.get("Y_AGENT_S3_BUCKET", "").strip()
-    if not bucket:
-        return True, False
-    workspace_home = file_mirror.default_workspace_home()
-    state_dir = file_mirror.default_state_dir()
-    started = time.monotonic()
-    try:
-        with _file_mirror_transport(node) as runner:
-            result = file_mirror.catch_up_mirror(
-                runner,
-                file_mirror.s3_client(),
-                bucket,
-                owner_id=owner,
-                vm_name="default",
-                workspace_home=workspace_home,
-                state_dir=state_dir,
-            )
-    except Exception as exc:
-        logger.warning(
-            "idle-stop file mirror catch-up failed owner={} instance={}: {}",
-            owner,
-            node.ec2_instance_id,
-            exc,
-        )
-        return False, False
-    logger.info(
-        "idle-stop file mirror catch-up owner={} elapsed_ms={} result={}",
-        owner,
-        round((time.monotonic() - started) * 1000.0, 1),
-        result,
-    )
-    return bool(result.get("ok")), True
-
-
-def _record_file_stop_transition(node, ec2):
-    try:
-        response = ec2.describe_instances(InstanceIds=[node.ec2_instance_id])
-        reservations = response.get("Reservations") or []
-        instances = reservations[0].get("Instances") if reservations else []
-        instance = instances[0] if instances else {}
-        transition = file_mirror.parse_state_transition_time(instance.get("StateTransitionReason"))
-        if transition is None:
-            logger.warning(
-                "idle-stop could not parse stop transition; clearing file stop marker instance={}",
-                node.ec2_instance_id,
-            )
-            file_mirror.clear_file_stop_marker(node.ec2_region, node.ec2_instance_id)
-            return
-        file_mirror.record_file_stop_stopped(node.ec2_region, node.ec2_instance_id, transition)
-    except Exception as exc:
-        logger.warning(
-            "idle-stop record file stop transition failed instance={}: {}",
-            node.ec2_instance_id,
-            exc,
-        )
-        try:
-            file_mirror.clear_file_stop_marker(node.ec2_region, node.ec2_instance_id)
-        except Exception:
-            pass
-
-
 def _consider(rows, owner, node, endpoint, dry_run):
     action = idle_stop_action(node)
     if not pipeline_lock.try_acquire_exclusive_lock(action, STOP_LOCK_SECONDS):
@@ -249,26 +164,9 @@ def _consider(rows, owner, node, endpoint, dry_run):
             return "changed"
         if dry_run:
             return "would_hibernate"
-        allowed, mirrored = _file_mirror_catch_up(owner, node)
-        if not allowed:
-            return "guard_busy"
-        marker_written = False
-        try:
-            if mirrored:
-                file_mirror.write_file_stop_marker(node.ec2_region, node.ec2_instance_id)
-                marker_written = True
-            pipeline_lock.set_marker(action, "stop_requested", datetime.now(timezone.utc))
-            ec2.stop_instances(InstanceIds=ids, Hibernate=True)
-            ec2.get_waiter("instance_stopped").wait(InstanceIds=ids, WaiterConfig={"Delay": 3, "MaxAttempts": 100})
-        except Exception:
-            if marker_written:
-                try:
-                    file_mirror.clear_file_stop_marker(node.ec2_region, node.ec2_instance_id)
-                except Exception as exc:
-                    logger.warning("idle-stop clear file stop marker failed: {}", exc)
-            raise
-        if marker_written:
-            _record_file_stop_transition(node, ec2)
+        pipeline_lock.set_marker(action, "stop_requested", datetime.now(timezone.utc))
+        ec2.stop_instances(InstanceIds=ids, Hibernate=True)
+        ec2.get_waiter("instance_stopped").wait(InstanceIds=ids, WaiterConfig={"Delay": 3, "MaxAttempts": 100})
         return "hibernated"
     finally:
         pipeline_lock.release_lock(action)

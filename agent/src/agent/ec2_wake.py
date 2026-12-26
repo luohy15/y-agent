@@ -97,16 +97,6 @@ def is_vm_asleep(vm_config: VmConfig) -> bool:
     return get_instance_state(vm_config.ec2_instance_id, vm_config.ec2_region) != "running"
 
 
-def _invalidate_file_stop_marker(region: str, instance_id: str) -> None:
-    """Wake invalidates the file-delivery stop marker (todo 5069)."""
-    try:
-        from agent.file_mirror import invalidate_file_stop_marker
-
-        invalidate_file_stop_marker(region, instance_id)
-    except Exception as exc:
-        logger.warning("ec2_wake: clear file stop marker failed: {}", exc)
-
-
 def _start_and_wait(instance_id: str, region: str) -> None:
     """Start an EC2 instance and wait until it's running."""
     ec2 = _ec2_client(region)
@@ -122,7 +112,6 @@ def _start_and_wait(instance_id: str, region: str) -> None:
             if state == "running":
                 return
             if state == "stopped" and not started:
-                _invalidate_file_stop_marker(region, instance_id)
                 ec2.start_instances(InstanceIds=[instance_id])
                 started = True
             if state in ("terminated", "shutting-down"):
@@ -265,7 +254,6 @@ def request_wake_or_probe(
         return False
     if state != "running":
         logger.info("ec2_wake: {} is {}, starting (nowait)", vm_config.ec2_instance_id, state)
-        _invalidate_file_stop_marker(vm_config.ec2_region, vm_config.ec2_instance_id)
         try:
             ec2.start_instances(InstanceIds=[vm_config.ec2_instance_id])
         except (ClientError, BotoCoreError) as exc:

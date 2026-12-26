@@ -69,7 +69,7 @@ def _marker_action(action: str, name: str) -> str:
 # refresh_usage_limits:<user>, node-idle-stop:<region>:<instance>), so the
 # exclusion matches these suffixes, never every colon. Add a name here when a
 # new marker is introduced.
-MARKER_NAMES = ("last_success", "stop_requested", "collection_start", "file_mirror_stop")
+MARKER_NAMES = ("last_success", "stop_requested", "collection_start")
 MARKER_SUFFIXES = tuple(f":{name}" for name in MARKER_NAMES)
 
 

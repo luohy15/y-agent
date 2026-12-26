@@ -30,7 +30,6 @@ export interface ChatImageProps {
 
 type Source =
   | { kind: "remote"; url: string }
-  | { kind: "cdn"; path: string; url: string }
   | { kind: "local"; path: string }
   | { kind: "unsupported"; path: string };
 
@@ -43,10 +42,6 @@ interface Entry {
   displayUrl?: string;
   ownedBlob?: string;
   abort?: AbortController;
-  signed?: boolean;
-  expiresAt?: number;
-  expiresIn?: number;
-  signRetried?: boolean;
   rawQueued?: boolean;
   rawStarted?: boolean;
 }
@@ -61,63 +56,25 @@ interface Controller {
   onImageError: (key: string) => void;
 }
 
-const RAW_FALLBACK_CONCURRENCY = 4;
-const SIGNED_BATCH_MAX = 50;
-const SIGNED_BATCH_DELAY_MS = 50;
-const SIGNED_URL_REUSE_MARGIN_MS = 300_000;
-
-interface CachedSignedUrl {
-  url: string;
-  expiresAt: number;
-  expiresIn: number;
-}
-
-// Module-level cache for owner-authenticated local image URLs (todo 5057).
-// Survives chat switches, page reloads within the session and scope teardown.
-const signedUrlCache = new Map<string, CachedSignedUrl>();
-
-function getCachedSignedUrl(path: string): CachedSignedUrl | null {
-  const cached = signedUrlCache.get(path);
-  if (!cached) return null;
-  if (cached.expiresAt - Date.now() <= SIGNED_URL_REUSE_MARGIN_MS) {
-    signedUrlCache.delete(path);
-    return null;
-  }
-  return cached;
-}
-
-function recordSignedUrl(
-  path: string,
-  result: { url?: unknown; expires_in?: unknown } | null | undefined,
-): { url: string; expiresAt?: number; expiresIn?: number } | null {
-  const url = result && typeof result.url === "string" && result.url ? result.url : null;
-  if (!url) return null;
-  const rawExpiresIn = result?.expires_in;
-  const expiresIn =
-    typeof rawExpiresIn === "number" && Number.isFinite(rawExpiresIn) && rawExpiresIn > 0 ? rawExpiresIn : 0;
-  if (expiresIn <= 0) return { url };
-  const expiresAt = Date.now() + expiresIn * 1000;
-  signedUrlCache.set(path, { url, expiresAt, expiresIn });
-  return { url, expiresAt, expiresIn };
-}
+const RAW_CONCURRENCY = 4;
 
 const ChatImageContext = createContext<Controller | null>(null);
 const ChatImageVersionContext = createContext(0);
 
 export function parseChatImageSource(path: string, kind: "attachment" | "markdown"): Source | null {
   if (!path) return null;
-  if (kind === "markdown") return { kind: "remote", url: path };
-  if (/^https?:\/\//i.test(path)) return { kind: "remote", url: path };
-  if (path.startsWith("s3://luohy15/")) {
-    return { kind: "cdn", path, url: `https://cdn.luohy15.com/${path.slice(13)}` };
+  if (kind === "markdown") {
+    const loadPath = chatImageLoadPath(path);
+    if (loadPath) return { kind: "local", path: loadPath };
+    return { kind: "remote", url: path };
   }
+  if (/^https?:\/\//i.test(path)) return { kind: "remote", url: path };
   if (path.startsWith("s3://")) return { kind: "unsupported", path };
   return { kind: "local", path };
 }
 
 export function chatImageSourceKey(source: Source): string {
   if (source.kind === "remote") return `remote:${source.url}`;
-  if (source.kind === "cdn") return `cdn:${source.path}`;
   if (source.kind === "local") return `local:${source.path}`;
   return `unsupported:${source.path}`;
 }
@@ -194,14 +151,9 @@ export function ChatImageScope({
   const [resolvedRoot, setResolvedRoot] = useState<HTMLElement | null>(root);
   const [version, setVersion] = useState(0);
   const bump = useCallback(() => setVersion((value) => value + 1), []);
-  const signedQueueRef = useRef<Entry[]>([]);
-  const signedQueuedRef = useRef(new Set<string>());
-  const signedTimerRef = useRef<number | null>(null);
-  const signedControllersRef = useRef(new Set<AbortController>());
   const rawQueueRef = useRef<Entry[]>([]);
   const rawActiveRef = useRef(0);
   const pumpRawRef = useRef<() => void>(() => {});
-  const flushSignedRef = useRef<() => void>(() => {});
 
   useEffect(() => {
     const node = root ?? rootRef?.current ?? null;
@@ -209,14 +161,6 @@ export function ChatImageScope({
   }, [root, rootRef, scopeId]);
 
   const clearQueues = useCallback(() => {
-    if (signedTimerRef.current !== null) {
-      window.clearTimeout(signedTimerRef.current);
-      signedTimerRef.current = null;
-    }
-    signedQueueRef.current = [];
-    signedQueuedRef.current = new Set();
-    for (const controller of signedControllersRef.current) controller.abort();
-    signedControllersRef.current = new Set();
     for (const entry of rawQueueRef.current) entry.rawQueued = false;
     rawQueueRef.current = [];
   }, []);
@@ -242,19 +186,15 @@ export function ChatImageScope({
     allowLocalRef.current = next;
     clearQueues();
     for (const entry of storeRef.current.values()) {
-      if (entry.source.kind !== "local") continue;
+      if (entry.source.kind === "remote") continue;
       entry.abort?.abort();
       entry.abort = undefined;
       if (entry.ownedBlob) URL.revokeObjectURL(entry.ownedBlob);
       entry.ownedBlob = undefined;
       entry.displayUrl = undefined;
-      entry.signed = false;
-      entry.expiresAt = undefined;
-      entry.expiresIn = undefined;
-      entry.signRetried = false;
       entry.rawQueued = false;
       entry.rawStarted = false;
-      entry.status = next ? "idle" : "unavailable";
+      entry.status = next && entry.source.kind === "local" ? "idle" : "unavailable";
     }
     bump();
   }, [allowLocalAttachments, bump, clearQueues]);
@@ -262,13 +202,14 @@ export function ChatImageScope({
   const queueRaw = useCallback((entry: Entry) => {
     if (entry.rawQueued || entry.rawStarted) return;
     if (storeRef.current.get(entry.key) !== entry || entry.status !== "loading" || !allowLocalRef.current) return;
+    if (entry.source.kind !== "local") return;
     entry.rawQueued = true;
     rawQueueRef.current.push(entry);
     pumpRawRef.current();
   }, []);
 
   const pumpRaw = useCallback(() => {
-    while (rawActiveRef.current < RAW_FALLBACK_CONCURRENCY && rawQueueRef.current.length > 0) {
+    while (rawActiveRef.current < RAW_CONCURRENCY && rawQueueRef.current.length > 0) {
       const entry = rawQueueRef.current.shift();
       if (!entry) break;
       entry.rawQueued = false;
@@ -297,9 +238,6 @@ export function ChatImageScope({
           if (entry.ownedBlob) URL.revokeObjectURL(entry.ownedBlob);
           entry.displayUrl = url;
           entry.ownedBlob = url;
-          entry.signed = false;
-          entry.expiresAt = undefined;
-          entry.expiresIn = undefined;
           entry.status = "ready";
           entry.abort = undefined;
           bump();
@@ -318,105 +256,6 @@ export function ChatImageScope({
   }, [bump]);
   pumpRawRef.current = pumpRaw;
 
-  const flushSigned = useCallback(() => {
-    if (signedTimerRef.current !== null) {
-      window.clearTimeout(signedTimerRef.current);
-      signedTimerRef.current = null;
-    }
-    const queued = signedQueueRef.current;
-    signedQueueRef.current = [];
-    const taken: Entry[] = [];
-    const remaining: Entry[] = [];
-    for (const entry of queued) {
-      const valid = storeRef.current.get(entry.key) === entry && entry.status === "loading" && allowLocalRef.current;
-      if (!valid) {
-        signedQueuedRef.current.delete(entry.key);
-        continue;
-      }
-      if (taken.length < SIGNED_BATCH_MAX) {
-        taken.push(entry);
-        signedQueuedRef.current.delete(entry.key);
-      } else {
-        remaining.push(entry);
-      }
-    }
-    if (remaining.length > 0) {
-      signedQueueRef.current = [...remaining, ...signedQueueRef.current];
-      signedTimerRef.current = window.setTimeout(() => {
-        signedTimerRef.current = null;
-        flushSignedRef.current();
-      }, 0);
-    }
-    if (taken.length === 0) return;
-    const controller = new AbortController();
-    signedControllersRef.current.add(controller);
-    const paths = taken.map((entry) => (entry.source.kind === "local" ? entry.source.path : ""));
-    void (async () => {
-      try {
-        const response = await authFetch(`${API}/api/chat/image-urls`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ paths }),
-          signal: controller.signal,
-        });
-        if (!response.ok) throw new Error("failed to sign chat images");
-        const data = await response.json().catch(() => null);
-        if (controller.signal.aborted) return;
-        const results = Array.isArray(data?.results) ? data.results : [];
-        let changed = false;
-        taken.forEach((entry, index) => {
-          if (storeRef.current.get(entry.key) !== entry) return;
-          if (entry.status !== "loading" || !allowLocalRef.current) return;
-          const result = results[index];
-          const path = entry.source.kind === "local" ? entry.source.path : "";
-          const signed = path ? recordSignedUrl(path, result) : null;
-          if (signed) {
-            if (entry.ownedBlob) URL.revokeObjectURL(entry.ownedBlob);
-            entry.ownedBlob = undefined;
-            entry.displayUrl = signed.url;
-            entry.signed = true;
-            entry.expiresAt = signed.expiresAt;
-            entry.expiresIn = signed.expiresIn;
-            entry.status = "ready";
-            entry.abort = undefined;
-            changed = true;
-          } else {
-            queueRaw(entry);
-          }
-        });
-        if (changed) bump();
-      } catch {
-        if (controller.signal.aborted) return;
-        for (const entry of taken) {
-          if (storeRef.current.get(entry.key) === entry && entry.status === "loading") queueRaw(entry);
-        }
-      } finally {
-        signedControllersRef.current.delete(controller);
-      }
-    })();
-  }, [bump, queueRaw]);
-  flushSignedRef.current = flushSigned;
-
-  const enqueueSigned = useCallback((entry: Entry) => {
-    if (signedQueuedRef.current.has(entry.key)) return;
-    signedQueuedRef.current.add(entry.key);
-    signedQueueRef.current.push(entry);
-    if (signedQueueRef.current.length >= SIGNED_BATCH_MAX) {
-      if (signedTimerRef.current !== null) {
-        window.clearTimeout(signedTimerRef.current);
-        signedTimerRef.current = null;
-      }
-      flushSignedRef.current();
-      return;
-    }
-    if (signedTimerRef.current === null) {
-      signedTimerRef.current = window.setTimeout(() => {
-        signedTimerRef.current = null;
-        flushSignedRef.current();
-      }, SIGNED_BATCH_DELAY_MS);
-    }
-  }, []);
-
   const admit = useCallback((key: string) => {
     const entry = storeRef.current.get(key);
     if (!entry || entry.status !== "idle") return;
@@ -425,10 +264,9 @@ export function ChatImageScope({
       bump();
       return;
     }
-    if (entry.source.kind === "remote" || entry.source.kind === "cdn") {
+    if (entry.source.kind === "remote") {
       entry.status = "ready";
       entry.displayUrl = entry.source.url;
-      entry.signed = false;
       bump();
       return;
     }
@@ -437,84 +275,21 @@ export function ChatImageScope({
       bump();
       return;
     }
-    const cached = getCachedSignedUrl(entry.source.path);
-    if (cached) {
-      entry.status = "ready";
-      entry.displayUrl = cached.url;
-      entry.signed = true;
-      entry.expiresAt = cached.expiresAt;
-      entry.expiresIn = cached.expiresIn;
-      entry.signRetried = false;
-      bump();
-      return;
-    }
     entry.status = "loading";
     entry.abort = undefined;
-    entry.signed = false;
-    entry.expiresAt = undefined;
-    entry.expiresIn = undefined;
-    entry.signRetried = false;
     entry.rawQueued = false;
     entry.rawStarted = false;
-    enqueueSigned(entry);
+    queueRaw(entry);
     bump();
-  }, [bump, enqueueSigned]);
+  }, [bump, queueRaw]);
 
   const onImageError = useCallback((key: string) => {
     const entry = storeRef.current.get(key);
-    if (!entry || entry.status !== "ready") return;
-    if (entry.source.kind !== "local") return;
-    const path = entry.source.path;
-    const expired = !entry.expiresAt || Date.now() >= entry.expiresAt;
-    if (entry.signed && expired) {
-      // The URL expired (or expiry is unknown): bypass the module cache for a
-      // fresh sign and reset the retry state so a later expiry never sticks on raw.
-      signedUrlCache.delete(path);
-      entry.signRetried = false;
-      entry.expiresAt = undefined;
-      entry.expiresIn = undefined;
-      entry.displayUrl = undefined;
-      entry.signed = false;
-      entry.status = "loading";
-      entry.rawQueued = false;
-      entry.rawStarted = false;
-      enqueueSigned(entry);
-      bump();
-      return;
-    }
-    if (entry.signed && !entry.signRetried) {
-      signedUrlCache.delete(path);
-      entry.signRetried = true;
-      entry.expiresAt = undefined;
-      entry.expiresIn = undefined;
-      entry.displayUrl = undefined;
-      entry.signed = false;
-      entry.status = "loading";
-      entry.rawQueued = false;
-      entry.rawStarted = false;
-      enqueueSigned(entry);
-      bump();
-      return;
-    }
-    if (entry.signed) {
-      signedUrlCache.delete(path);
-      entry.displayUrl = undefined;
-      entry.signed = false;
-      entry.expiresAt = undefined;
-      entry.expiresIn = undefined;
-      entry.status = "loading";
-      entry.rawQueued = false;
-      entry.rawStarted = false;
-      queueRaw(entry);
-      bump();
-      return;
-    }
+    if (!entry || entry.status !== "ready" || entry.source.kind !== "local") return;
     entry.status = "failed";
     entry.displayUrl = undefined;
-    entry.expiresAt = undefined;
-    entry.expiresIn = undefined;
     bump();
-  }, [bump, enqueueSigned, queueRaw]);
+  }, [bump]);
 
   const observeIdle = useCallback(() => {
     const observer = observerRef.current;
@@ -591,7 +366,7 @@ export function ChatImageScope({
     if (!entry || !entry.rawQueued) return;
     rawQueueRef.current = rawQueueRef.current.filter((item) => item !== entry);
     entry.rawQueued = false;
-    if (entry.status === "loading" && !signedQueuedRef.current.has(oldKey)) {
+    if (entry.status === "loading" && !entry.rawStarted) {
       entry.status = "idle";
       entry.abort = undefined;
       bump();
@@ -659,7 +434,6 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
         width={width}
         height={height}
         className={className || "max-w-full"}
-        crossOrigin={current.signed ? "anonymous" : undefined}
         onError={() => controller?.onImageError(entry.key)}
       />
     );
@@ -750,11 +524,11 @@ export interface ChatImageReferenceProps {
   title?: string;
 }
 
-/** Inline chat image reference (todo 5057). Renders a visibility-gated
- * thumbnail for a supported local image path, sharing the chat image scope's
- * visibility gate, authenticated blob cache and lightbox. Missing capability,
- * disabled local access, an unsupported path or a failed load falls back to
- * the caller's original chip / link / image. */
+/** Inline chat image reference. Renders a visibility-gated thumbnail for a
+ * supported local image path, sharing the chat image scope's visibility gate,
+ * authenticated blob cache and lightbox. Missing capability, disabled local
+ * access, an unsupported path or a failed load falls back to the caller's
+ * original chip / link / image. */
 export function ChatImageReference({ raw, noteId, fallback = null, title }: ChatImageReferenceProps) {
   const controller = useChatImageController();
   const [lightbox, setLightbox] = useState(false);
@@ -789,7 +563,6 @@ export function ChatImageReference({ raw, noteId, fallback = null, title }: Chat
           src={displayUrl}
           alt={loadPath.split("/").pop() || "attached image"}
           className="max-h-64 max-w-full rounded border border-sol-base02 object-contain"
-          crossOrigin={current?.signed ? "anonymous" : undefined}
           onError={() => entry && controller.onImageError(entry.key)}
         />
       </button>
@@ -818,7 +591,6 @@ function ChatMessageImageSlot({ path, onOpen }: { path: string; onOpen: () => vo
           src={current.displayUrl}
           alt={path.split("/").pop() || "attached image"}
           className="max-h-64 max-w-full rounded border border-sol-base02 object-contain"
-          crossOrigin={current.signed ? "anonymous" : undefined}
           onError={() => entry && controller?.onImageError(entry.key)}
         />
       </button>

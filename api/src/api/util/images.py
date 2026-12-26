@@ -222,9 +222,6 @@ def save_image_bytes(content: bytes, *, prefix: str, suffix: str, vm_config=None
 
     if mirror_path is None:
         mirror_path = ssh_put_image_bytes(content, prefix=prefix, suffix=suffix, vm_config=vm_config)
-    from api.util.chat_images import upload_workspace_image
-
-    upload_workspace_image(mirror_path, content)
     return mirror_path
 
 
