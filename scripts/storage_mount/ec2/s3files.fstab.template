@@ -1,0 +1,2 @@
+# y-agent 5069 S3 Files mount (managed by scripts/storage_mount/ec2_cutover.py)
+{{mount_source}} {{workspace}} {{mount_type}} {{mount_options}} 0 0

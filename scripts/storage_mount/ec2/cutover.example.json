@@ -1,0 +1,15 @@
+{
+  "workspace": "/Users/roy/luohy15",
+  "ebs_copy": "/Users/roy/luohy15.ebs-5069",
+  "mount_type": "s3files",
+  "mount_source": "fs-REPLACE_WITH_FILESYSTEM_ID",
+  "mount_options": "_netdev,tls,iam,accesspoint=fsap-REPLACE_WITH_ACCESS_POINT_ID",
+  "bind_manifest": "/Users/roy/luohy15/assets/5069-file-cdn-fallback/ec2-bind-manifest.json",
+  "fstab_path": "/etc/fstab",
+  "systemd_dir": "/etc/systemd/system",
+  "config_dir": "/etc/y-agent",
+  "systemctl": "systemctl",
+  "service_name": "s3files-bind.service",
+  "python": "/Users/roy/luohy15/code/y-agent/.venv/bin/python",
+  "repo_root": "/Users/roy/luohy15/code/y-agent"
+}
