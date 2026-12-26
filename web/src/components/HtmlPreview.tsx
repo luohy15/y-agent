@@ -200,8 +200,14 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
     const intersectionObserver = typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(syncVisibility, { threshold: 0 }) : null;
     resizeObserver?.observe(el);
     intersectionObserver?.observe(el);
+    // React 19.2 <Activity> destroys effects while hidden and re-creates them
+    // on reveal without clearing refs (todo 5083). Treat every effect mount as
+    // a fresh visibility transition so the saved offset is re-applied.
+    visibleRef.current = false;
     syncVisibility();
     return () => {
+      visibleRef.current = false;
+      restoringRef.current = false;
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       cancelFrames();
@@ -212,8 +218,18 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
     const onMessage = (event: MessageEvent) => {
       const el = iframeRef.current;
       if (!el || event.source !== el.contentWindow) return;
-      const data = event.data as { __yPreviewScroll?: { y?: unknown } } | null;
-      if (!data || typeof data !== "object" || !data.__yPreviewScroll) return;
+      const data = event.data as {
+        __yPreviewScroll?: { y?: unknown };
+        __yPreviewScrollRestored?: { y?: unknown };
+      } | null;
+      if (!data || typeof data !== "object") return;
+      if (data.__yPreviewScrollRestored) {
+        // The bridge finished applying the requested offset; late collapse
+        // reports no longer need to be suppressed.
+        restoringRef.current = false;
+        return;
+      }
+      if (!data.__yPreviewScroll) return;
       const y = data.__yPreviewScroll.y;
       if (typeof y !== "number" || !Number.isFinite(y)) return;
       // Hidden iframes report 0 after display:none collapses their viewport;
