@@ -396,6 +396,16 @@ adds `enabled`, `last_run_status`, `last_run_at`; link adds `link_id`, `url`,
 at most 200 characters; subject stays in `title`). Deploy this host v65 before
 publishing the tag module that declares `min_backend_version: 65`; roll the
 tag module back before lowering the host below v65.
+Todo 5084 bumps 65 to 66: `GET /api/chat/messages/snapshot` adds a
+`references` map (`"<entity_type>:<id>"` -> bool) for host-DB-decidable
+references extracted from user/assistant message text (note path candidates
+that miss the DB are omitted for the client's batched check), and
+`POST /api/reference/exists/batch` resolves up to 200 unique
+`{entity_type, id}` references in one call, batching host SQL per type, one
+node stat for note file candidates and one resolve per module carrier type
+(ids chunked at 200). Deploy this host v66 before publishing the chat and
+file modules that declare `min_backend_version: 66`; roll those modules back
+before lowering the host below v66.
 """
 
 from __future__ import annotations
@@ -415,7 +425,7 @@ from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_pr
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 65
+BACKEND_CONTRACT_VERSION = 66
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0

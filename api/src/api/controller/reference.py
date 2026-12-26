@@ -8,12 +8,23 @@ an unregistered file under a filesystem-backed note root or the assets root.
 """
 
 import asyncio
+from typing import List
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel
 
 from storage.service import reference as reference_service
 
 router = APIRouter(prefix="/reference")
+
+
+class ReferenceItem(BaseModel):
+    entity_type: str = ""
+    id: str = ""
+
+
+class BatchExistsRequest(BaseModel):
+    references: List[ReferenceItem]
 
 
 def _note_path_file_exists(user_id: int, value: str) -> bool:
@@ -62,6 +73,22 @@ def note_reference_path(
     return {"content_key": content_key or ""}
 
 
+def _batch_pairs(references: List[ReferenceItem]):
+    pairs = []
+    seen = set()
+    for item in references:
+        entity_type = item.entity_type.strip()
+        ident = item.id.strip()
+        key = f"{entity_type}:{ident}"
+        if key in seen:
+            continue
+        seen.add(key)
+        pairs.append((entity_type, ident))
+    if len(pairs) > reference_service.MAX_REFERENCE_CANDIDATES:
+        raise HTTPException(status_code=422, detail="too many references")
+    return pairs
+
+
 @router.get("/exists")
 def reference_exists(
     request: Request,
@@ -70,7 +97,17 @@ def reference_exists(
 ):
     """Owner-scoped existence check for one referenced object."""
     user_id = request.state.user_id
-    found = reference_service.exists(user_id, entity_type, id)
-    if not found and entity_type == "note":
-        found = _note_path_file_exists(user_id, id)
-    return {"exists": found}
+    pairs = _batch_pairs([ReferenceItem(entity_type=entity_type, id=id)])
+    resolved = reference_service.resolve_references(user_id, pairs)
+    return {"exists": bool(resolved.get(pairs[0][0] + ":" + pairs[0][1], False))}
+
+
+@router.post("/exists/batch")
+def reference_exists_batch(
+    request: Request,
+    req: BatchExistsRequest,
+):
+    """Owner-scoped batch existence check for up to 200 unique references."""
+    user_id = request.state.user_id
+    pairs = _batch_pairs(req.references)
+    return {"references": reference_service.resolve_references(user_id, pairs)}

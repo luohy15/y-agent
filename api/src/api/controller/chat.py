@@ -17,6 +17,7 @@ from sse_starlette.sse import EventSourceResponse
 from storage.service import bot_config as bot_service
 from storage.service import chat as chat_service
 from storage.service import chat_wakeup as wakeup_service
+from storage.service import reference as reference_service
 from storage.service import upload_job as uploads
 from storage.service import user as users
 from storage.service.chat import send_chat_message
@@ -1425,9 +1426,68 @@ async def get_chat_messages_snapshot(
     payload = apply_tool_content_limit(payload, limit)
     messages = [{"index": idx, "type": "message", "data": data} for idx, data in enumerate(payload)]
 
+    reference_keys = []
+    seen_reference_keys = set()
+    for data in payload:
+        if data.get("role") not in ("user", "assistant"):
+            continue
+        content = data.get("content")
+        if isinstance(content, str):
+            texts = [content]
+        elif isinstance(content, list):
+            texts = [
+                part.get("text")
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+        else:
+            texts = []
+        for text in texts:
+            for key in reference_service.extract_message_references(text):
+                if key not in seen_reference_keys:
+                    seen_reference_keys.add(key)
+                    reference_keys.append(key)
+                if len(reference_keys) >= reference_service.MAX_REFERENCE_CANDIDATES:
+                    break
+            if len(reference_keys) >= reference_service.MAX_REFERENCE_CANDIDATES:
+                break
+        if len(reference_keys) >= reference_service.MAX_REFERENCE_CANDIDATES:
+            break
+
+    db_pairs = []
+    for key in reference_keys:
+        entity_type, _, ident = key.partition(":")
+        if entity_type in reference_service.HOST_REFERENCE_TYPES:
+            db_pairs.append((entity_type, ident))
+    resolved = (
+        await asyncio.to_thread(
+            reference_service.resolve_references,
+            user_id,
+            db_pairs,
+            include_files=False,
+            include_modules=False,
+        )
+        if db_pairs
+        else {}
+    )
+    references = {}
+    for entity_type, ident in db_pairs:
+        key = f"{entity_type}:{ident}"
+        found = bool(resolved.get(key, False))
+        if (
+            not found
+            and entity_type == "note"
+            and reference_service.is_note_path_candidate(ident)
+        ):
+            # Note path candidates may exist on the owner's node; leave them
+            # for the client's batched existence check.
+            continue
+        references[key] = found
+
     # JSONResponse directly: same bytes as FastAPI's default, minus jsonable_encoder.
     response = JSONResponse({
         "messages": messages,
+        "references": references,
         "running": chat.running,
         "interrupted": chat.interrupted,
     })
