@@ -629,6 +629,18 @@ export default function App() {
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => localStorage.getItem("chatListCollapsed") === "true");
   const [rightPanel, setRightPanel] = useState<RightPanel>(() => restoreRightPanel(localStorage.getItem("rightPanel")) as RightPanel);
   const rightPanelResizingRef = useRef(false);
+  // Switching the centre between files and chat closes both sidebars (desktop
+  // panes and mobile drawers) so the switched centre opens unobstructed
+  // (todo 5090). Clicking the already-active mode keeps the current layout.
+  const switchCentreMode = useCallback((hideChat: boolean) => {
+    markViewSelectionLocal("centre");
+    if (chatHide === hideChat) return;
+    setChatHide(hideChat);
+    setDesktopSidebarOpen(false);
+    setRightPanelCollapsed(true);
+    applySurface({ type: "close-all" });
+  }, [chatHide, markViewSelectionLocal, applySurface]);
+  const toggleCentreMode = useCallback(() => switchCentreMode(!chatHide), [switchCentreMode, chatHide]);
 
   useEffect(() => {
     const persistable = openFiles.filter((key) => isPersistableTab(key) || !!fileTabs[key]);
@@ -1820,7 +1832,7 @@ export default function App() {
     const handler = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key === "`") {
         e.preventDefault();
-        setChatHide((v) => !v);
+        toggleCentreMode();
       }
       // In-page find for a visible HTML preview (todo 4832): Cmd+F on macOS,
       // Ctrl+F on other platforms. On macOS Ctrl+F falls through to the
@@ -1927,7 +1939,7 @@ export default function App() {
       window.removeEventListener("keydown", handler);
       window.removeEventListener("message", onPreviewKeydown);
     };
-  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized]);
+  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode]);
 
   // Mouse back/forward buttons (button 3/4) step history instead of navigating
   // the browser out of the SPA (todo 3288 S5), routed by the visible centre
@@ -2384,7 +2396,7 @@ export default function App() {
             {!mobileCompactLayout && (
               <CentreModeTabs
                 mode={chatHide ? "files" : "chat"}
-                onModeChange={(mode) => { markViewSelectionLocal("centre"); setChatHide(mode === "files"); }}
+                onModeChange={(mode) => switchCentreMode(mode === "files")}
               />
             )}
             {/* Center top: FileViewer / ChatView */}
@@ -2598,10 +2610,7 @@ export default function App() {
             type="button"
             data-testid="mobile-fullscreen-mode-toggle"
             data-mode={chatHide ? "files" : "chat"}
-            onClick={() => {
-              markViewSelectionLocal("centre");
-              setChatHide(!chatHide);
-            }}
+            onClick={toggleCentreMode}
             title={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
             aria-label={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
             className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
