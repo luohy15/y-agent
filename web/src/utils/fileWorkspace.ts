@@ -502,6 +502,12 @@ export function removeOrdinaryTabs(
   return next;
 }
 
+/** Whether the centre FileViewer workspace is the visible pane (todo 5083).
+ * `chatHide` is true in files mode; the target-loading gate masks both panes. */
+export function fileWorkspaceActive(chatHide: boolean, chatNavGateActive: boolean): boolean {
+  return chatHide && !chatNavGateActive;
+}
+
 export function fileDetailContext(
   tab: OrdinaryFileTab,
   active: boolean,

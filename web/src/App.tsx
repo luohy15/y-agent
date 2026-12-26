@@ -87,6 +87,7 @@ import {
   fileRemapPayload,
   fileRemovePayload,
   FILE_AGGREGATE_TAB,
+  fileWorkspaceActive,
   makeFileTab,
   openOrdinaryWorkspaceTabWithHistory,
   persistHostWorkspace,
@@ -476,7 +477,7 @@ export default function App() {
     setChatNavState(next);
   }, []);
   const chatNavGateActive = Boolean(chatNav.pending || chatNav.error);
-  const workspaceActive = !chatHide && !chatNavGateActive;
+  const workspaceActive = fileWorkspaceActive(chatHide, chatNavGateActive);
   // Freeze the outgoing active tab's draft readers before it hides (todo 5083):
   // React `<Activity>` unmounts hidden effects, including `useTabDirty`.
   useTabDirtySnapshot(fileTabRefreshChrome, activeFile, workspaceActive);

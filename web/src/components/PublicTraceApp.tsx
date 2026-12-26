@@ -11,6 +11,9 @@ import { type TraceChat } from "./WaterfallChart";
 import { type TodoInfo, type TodoNoteInfo } from "./TraceTodoDetail";
 import { topicBadgeClass, statusBadgeClass, statusLabel } from "./badges";
 import { useI18n } from "../i18n";
+import { LazyActivity } from "./shell/LazyActivity";
+import { useViewportWidth } from "./shell/mobileDrawers";
+import { rightPanelSurfaces } from "./shell/mobileSurface";
 
 // Reserved special-view tab for the public trace page (todo detail + waterfall +
 // related links/notes). Authenticated host FileViewer no longer has this tab
@@ -61,6 +64,8 @@ export default function PublicTraceApp() {
   const [activeFile, setActiveFile] = useState<string>(TRACE_TAB);
   const [rightPanel, setRightPanel] = useState<RightPanel>("chats");
   const [rightPanelOpen, setRightPanelOpen] = useState(false); // mobile drawer
+  const viewportWidth = useViewportWidth();
+  const rightSurfaces = rightPanelSurfaces(viewportWidth, false, rightPanelOpen);
   const [linkCopied, setLinkCopied] = useState(false);
   const [idCopied, setIdCopied] = useState(false); // left-rail trace-id chip feedback
   // Tracks which shareId the current view state was hydrated for. Gates the
@@ -361,50 +366,59 @@ export default function PublicTraceApp() {
               <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor"><path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2z"/></svg>
             </button>
           </div>
-          {/* Center two-mode pane */}
+          {/* Center two-mode pane: each mode mounts on first activation and
+              pauses effects while hidden (todo 5083). */}
           <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden relative">
             {/* FileViewer (trace.md + note tabs), shown when chatHide */}
             <div className={`absolute inset-0 ${chatHide ? "" : "hidden"}`}>
-              <FileViewer
-                mode="public"
-                openFiles={openFiles}
-                activeFile={activeFile}
-                onSelectFile={(s) => setActiveFile(s)}
-                onCloseFile={closeFile}
-                onReorderFiles={setOpenFiles}
-                noteMeta={noteMeta}
-                traceData={data}
-                shareId={shareId}
-                sharePassword={activePassword}
-                onSelectChat={selectChat}
-                onOpenNote={openNote}
-              />
+              <LazyActivity active={chatHide}>
+                <FileViewer
+                  mode="public"
+                  openFiles={openFiles}
+                  activeFile={activeFile}
+                  onSelectFile={(s) => setActiveFile(s)}
+                  onCloseFile={closeFile}
+                  onReorderFiles={setOpenFiles}
+                  noteMeta={noteMeta}
+                  traceData={data}
+                  shareId={shareId}
+                  sharePassword={activePassword}
+                  onSelectChat={selectChat}
+                  onOpenNote={openNote}
+                />
+              </LazyActivity>
             </div>
             {/* Snapshot chat, shown when !chatHide */}
             <div className={`absolute inset-0 flex flex-col ${chatHide ? "hidden" : ""}`}>
-              {selectedChat ? (
-                <ChatSnapshotView
-                  key={selectedChat.chat_id}
-                  chatId={selectedChat.chat_id}
-                  messages={(selectedChat.messages as unknown[]) || []}
-                  onRefresh={handleRefresh}
-                />
-              ) : (
-                <div className="flex-1 flex items-center justify-center text-sol-base01 text-sm italic">{t("public.noChatSelected")}</div>
-              )}
+              <LazyActivity active={!chatHide}>
+                {selectedChat ? (
+                  <ChatSnapshotView
+                    key={selectedChat.chat_id}
+                    chatId={selectedChat.chat_id}
+                    messages={(selectedChat.messages as unknown[]) || []}
+                    onRefresh={handleRefresh}
+                  />
+                ) : (
+                  <div className="flex-1 flex items-center justify-center text-sol-base01 text-sm italic">{t("public.noChatSelected")}</div>
+                )}
+              </LazyActivity>
             </div>
           </div>
         </div>
         {/* Right panel (desktop) */}
         <div className="hidden md:flex shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden flex-col w-[260px]">
-          {rightPanelBody}
+          {rightSurfaces.desktopPaneMounted && (
+            <LazyActivity active={rightSurfaces.desktopPaneActive}>{rightPanelBody}</LazyActivity>
+          )}
         </div>
         {/* Right panel (mobile drawer) */}
-        {rightPanelOpen && (
+        {rightSurfaces.mobileDrawerActive && (
           <div className="fixed inset-0 bg-black/40 z-20 md:hidden" onClick={() => setRightPanelOpen(false)} />
         )}
         <div className={`fixed inset-y-0 right-0 z-30 transform transition-transform duration-200 md:hidden shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden flex flex-col w-[280px] max-w-[85vw] ${rightPanelOpen ? "translate-x-0" : "translate-x-full"}`}>
-          {rightPanelBody}
+          {rightSurfaces.mobileDrawerMounted && (
+            <LazyActivity active={rightSurfaces.mobileDrawerActive}>{rightPanelBody}</LazyActivity>
+          )}
         </div>
       </div>
       {/* Footer */}

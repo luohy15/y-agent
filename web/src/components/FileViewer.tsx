@@ -116,6 +116,21 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
 }) {
   const { t } = useI18n();
   const [cache, setCache] = useState<Record<string, PublicNoteCache>>({});
+  // Public tabs mount on first activation; afterwards they stay mounted inside
+  // `<Activity>` hidden so state/DOM survive while effects pause (todo 5083).
+  const [activatedTabs, setActivatedTabs] = useState<Set<string>>(
+    () => new Set(activeFile ? [activeFile] : []),
+  );
+  useEffect(() => {
+    if (!activeFile) return;
+    setActivatedTabs((prev) => (prev.has(activeFile) ? prev : new Set(prev).add(activeFile)));
+  }, [activeFile]);
+  useEffect(() => {
+    setActivatedTabs((prev) => {
+      const next = new Set(Array.from(prev).filter((key) => openFiles.includes(key)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [openFiles]);
 
   useEffect(() => {
     if (!activeFile || activeFile === PUBLIC_TRACE_TAB) return;
@@ -166,34 +181,35 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
           <FileBreadcrumb path={noteMeta[activeFile]?.content_key || activeFile} />
         ) : undefined}
       />
-      {/* Content - render all open tabs, show/hide to preserve scroll */}
+      {/* Content - mount tabs on first activation, hide with Activity to pause effects */}
       <div className="flex-1 min-h-0 bg-sol-base03 relative">
         {openFiles.map((shareId) => {
           const isActive = shareId === activeFile;
-          if (shareId === PUBLIC_TRACE_TAB) {
-            // trace.md special-view: same todo detail + waterfall + related links/notes
-            // as the authed app, rendered read-only from the injected payload.
-            return (
-              <div key={shareId} className={`absolute inset-0 overflow-hidden ${isActive ? "" : "hidden"}`}>
-                <TraceView
-                  isLoggedIn={false}
-                  selectedTraceId={traceData?.todo?.todo_id || ""}
-                  injectedData={traceData}
-                  onSelectChat={onSelectChat}
-                  onOpenNote={onOpenNote}
-                />
-              </div>
-            );
-          }
+          const isActivated = isActive || activatedTabs.has(shareId);
+          const isTrace = shareId === PUBLIC_TRACE_TAB;
           const fileData = cache[shareId];
           return (
-            <div key={shareId} className={`absolute inset-0 overflow-auto ${isActive ? "" : "hidden"}`}>
-              {!fileData || fileData.loading ? (
-                <p className="text-sol-base01 italic text-sm p-3">{t("list.loading")}</p>
-              ) : fileData.error ? (
-                <p className="text-sol-red text-sm p-3">{fileData.error}</p>
-              ) : fileData.content !== undefined ? (
-                <MarkdownPreview content={fileData.content} />
+            <div key={shareId} className={`absolute inset-0 ${isTrace ? "overflow-hidden" : "overflow-auto"} ${isActive ? "" : "hidden"}`}>
+              {isActivated ? (
+                <Activity mode={isActive ? "visible" : "hidden"}>
+                  {isTrace ? (
+                    // trace.md special-view: same todo detail + waterfall + related links/notes
+                    // as the authed app, rendered read-only from the injected payload.
+                    <TraceView
+                      isLoggedIn={false}
+                      selectedTraceId={traceData?.todo?.todo_id || ""}
+                      injectedData={traceData}
+                      onSelectChat={onSelectChat}
+                      onOpenNote={onOpenNote}
+                    />
+                  ) : !fileData || fileData.loading ? (
+                    <p className="text-sol-base01 italic text-sm p-3">{t("list.loading")}</p>
+                  ) : fileData.error ? (
+                    <p className="text-sol-red text-sm p-3">{fileData.error}</p>
+                  ) : fileData.content !== undefined ? (
+                    <MarkdownPreview content={fileData.content} />
+                  ) : null}
+                </Activity>
               ) : null}
             </div>
           );
