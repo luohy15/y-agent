@@ -1,0 +1,20 @@
+[Unit]
+Description=y-agent control plane scheduler (UTC worker/admin scheduled actions)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roy
+Group=roy
+WorkingDirectory=/opt/y-agent/app
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/y-agent/control-plane.env
+ExecStart=/usr/bin/env /opt/y-agent/app/.venv/bin/python -m scripts.control_plane.scheduler
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

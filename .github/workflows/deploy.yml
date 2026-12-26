@@ -18,6 +18,11 @@ on:
         type: choice
         options:
           - default
+      deploy_infra:
+        description: 'Deploy SAM/CloudFormation infrastructure (template/IAM/S3/SQS changes only)'
+        required: false
+        default: false
+        type: boolean
 
 env:
   AWS_REGION: us-east-1
@@ -49,6 +54,7 @@ jobs:
 
   deploy:
     needs: lint
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_infra == true
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || (github.ref == 'refs/heads/main' && 'prod') || 'default' }}
 
@@ -149,5 +155,9 @@ jobs:
           [ -n "$Y_AGENT_WECHAT_BRIDGE_KEY" ] && PARAM_OVERRIDES+=("WechatBridgeKey=$Y_AGENT_WECHAT_BRIDGE_KEY")
           [ -n "$Y_AGENT_MCP_GATEWAY_URL" ] && PARAM_OVERRIDES+=("McpGatewayUrl=$Y_AGENT_MCP_GATEWAY_URL")
           [ -n "$Y_AGENT_WORKSPACE" ] && PARAM_OVERRIDES+=("AgentWorkspace=$Y_AGENT_WORKSPACE")
+          [ -n "$CONTROL_PLANE_INSTANCE_ID" ] && PARAM_OVERRIDES+=("ControlPlaneInstanceId=$CONTROL_PLANE_INSTANCE_ID")
+          [ -n "$CONTROL_PLANE_ORIGIN_DOMAIN" ] && PARAM_OVERRIDES+=("ControlPlaneOriginDomain=$CONTROL_PLANE_ORIGIN_DOMAIN")
+          [ -n "$CONTROL_PLANE_SECURITY_GROUP_ID" ] && PARAM_OVERRIDES+=("ControlPlaneSecurityGroupId=$CONTROL_PLANE_SECURITY_GROUP_ID")
+          [ -n "$CONTROL_PLANE_SSH_SOURCE_SECURITY_GROUP_ID" ] && PARAM_OVERRIDES+=("ControlPlaneSshSourceSecurityGroupId=$CONTROL_PLANE_SSH_SOURCE_SECURITY_GROUP_ID")
 
           uv run python scripts/tenant_deploy.py deploy --no-confirm-changeset --no-fail-on-empty-changeset --parameter-overrides "${PARAM_OVERRIDES[@]}"

@@ -34,10 +34,13 @@ class TailRetryableError(Exception):
     pass
 
 
-async def _monitor_loop(deadline_at: float, lambda_req_id: str):
+async def _monitor_loop(deadline_at: float, lambda_req_id: str = None, owner_id: str = None):
     """Event loop: monitor detached processes, poll for new ones, handle deadlines."""
     from agent.ssh_pool import SSHPool
 
+    lease_owner = owner_id or lambda_req_id
+    if not lease_owner:
+        raise ValueError("_monitor_loop requires lambda_req_id or owner_id")
     ssh_pool = SSHPool()
     tail_tasks = {}  # chat_id -> asyncio.Task
     proc_meta = {}   # chat_id -> proc dict (from DynamoDB)
@@ -57,7 +60,7 @@ async def _monitor_loop(deadline_at: float, lambda_req_id: str):
                         continue
                     if len(tail_tasks) >= MAX_PROCESSES_PER_LAMBDA:
                         break
-                    if try_acquire_lease(cid, lambda_req_id, started_at=proc.get("started_at")):
+                    if try_acquire_lease(cid, lease_owner, started_at=proc.get("started_at")):
                         # Scan is eventually consistent; tail from a consistent re-read.
                         # started_at must still be the generation the lease was
                         # acquired for, otherwise a new run's put_item could be
@@ -81,7 +84,7 @@ async def _monitor_loop(deadline_at: float, lambda_req_id: str):
                             continue
 
                         proc_meta[cid] = fresh
-                        task = asyncio.create_task(_tail_and_process(cid, fresh, lambda_req_id, deadline_at, ssh_pool))
+                        task = asyncio.create_task(_tail_and_process(cid, fresh, lease_owner, deadline_at, ssh_pool))
                         tail_tasks[cid] = task
                         idle_since = None
 
@@ -162,7 +165,7 @@ async def _monitor_loop(deadline_at: float, lambda_req_id: str):
             # 2e. Renew leases
             for cid in list(tail_tasks.keys()):
                 try:
-                    renew_lease(cid, lambda_req_id)
+                    renew_lease(cid, lease_owner)
                 except Exception:
                     pass
 

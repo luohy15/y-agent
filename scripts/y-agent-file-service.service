@@ -13,7 +13,7 @@ Environment=PYTHONUNBUFFERED=1
 # id, Y_AGENT_HOME, Y_AGENT_TIMEZONE). storage still calls load_dotenv() on
 # import with override=False, so these explicit values always win.
 EnvironmentFile=/etc/y-agent/file-service.env
-ExecStart=@REPO_DIR@/.venv/bin/python -m uvicorn api.file_service.app:app --host 0.0.0.0 --port 8080
+ExecStart=/usr/bin/env @REPO_DIR@/.venv/bin/python -m uvicorn api.file_service.app:app --host 0.0.0.0 --port 8080
 Restart=on-failure
 RestartSec=3
 # EC2 hibernation freezes and resumes the same guest memory, so this process
