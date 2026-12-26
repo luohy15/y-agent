@@ -2585,10 +2585,9 @@ export default function App() {
         </div>
       </div>
       {mobileCompactLayout && (
-        // Mobile always carries its actions (menu, chat/files mode switch,
-        // search, chat list) in a bottom bar. It is a flex child of the root
-        // column so the content area reserves its height instead of being
-        // covered.
+        // Mobile always carries its actions (menu, files, chat, search, chat
+        // list) in a bottom bar. It is a flex child of the root column so the
+        // content area reserves its height instead of being covered.
         <div
           data-testid="mobile-fullscreen-controls"
           style={{ paddingBottom: "max(0.375rem, env(safe-area-inset-bottom))" }}
@@ -2608,22 +2607,27 @@ export default function App() {
           </button>
           <button
             type="button"
-            data-testid="mobile-fullscreen-mode-toggle"
-            data-mode={chatHide ? "files" : "chat"}
-            onClick={toggleCentreMode}
-            title={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
-            aria-label={t(chatHide ? "shell.switchToChat" : "shell.switchToFiles")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
+            data-testid="mobile-fullscreen-files"
+            onClick={() => switchCentreMode(true)}
+            title={t("shell.filesMode")}
+            aria-label={t("shell.filesMode")}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatHide ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
-            {chatHide ? (
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
-                <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z"/>
-              </svg>
-            ) : (
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" />
-              </svg>
-            )}
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-fullscreen-chat"
+            onClick={() => switchCentreMode(false)}
+            title={t("shell.chatMode")}
+            aria-label={t("shell.chatMode")}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatHide ? MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS : MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS}`}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
+              <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z"/>
+            </svg>
           </button>
           <button
             type="button"
