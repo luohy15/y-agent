@@ -215,10 +215,10 @@ function chatNavTargetLabel(target: ChatTarget): string {
 // button + bottom safe-area padding.
 const MOBILE_FULLSCREEN_BAR_OFFSET = "calc(1px + 2.625rem + max(0.375rem, env(safe-area-inset-bottom)))";
 // Quiet bottom bar controls per design-language.md: base03 surface, base02
-// hairline border, base01 icon color, restrained blue active state.
+// hairline border, base01 icon color; every button shares this dim look with
+// no active or highlighted state.
 const MOBILE_FULLSCREEN_BUTTON_CLASS = "w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-blue focus-visible:outline-offset-2 transition-colors";
 const MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS = "text-sol-base01 border-sol-base02 bg-sol-base03 hover:text-sol-base0 hover:bg-sol-base02";
-const MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS = "text-sol-blue border-sol-blue/40 bg-sol-blue/10 hover:bg-sol-blue/15";
 
 export default function App() {
   const { traceId: urlTraceId } = useParams<{ traceId?: string }>();
@@ -2599,7 +2599,7 @@ export default function App() {
             onClick={toggleMobileSidebar}
             title={t("shell.menu")}
             aria-label={t("shell.menu")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${sidebarOpen || activityBarOpen ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
@@ -2611,7 +2611,7 @@ export default function App() {
             onClick={() => switchCentreMode(true)}
             title={t("shell.filesMode")}
             aria-label={t("shell.filesMode")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatHide ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /><line x1="16" y1="13" x2="8" y2="13" /><line x1="16" y1="17" x2="8" y2="17" /><polyline points="10 9 9 9 8 9" />
@@ -2623,7 +2623,7 @@ export default function App() {
             onClick={() => switchCentreMode(false)}
             title={t("shell.chatMode")}
             aria-label={t("shell.chatMode")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatHide ? MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS : MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 16 16" fill="currentColor">
               <path d="M2 2a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2.586l1.707 1.707a1 1 0 0 0 1.414 0L9.414 14H14a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H2zm2 3h8v1H4V5zm0 3h6v1H4V8z"/>
@@ -2647,7 +2647,7 @@ export default function App() {
             onClick={() => applySurface({ type: "toggle", surface: "right" })}
             title={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
             aria-label={t(chatListOpen ? "shell.hideChatList" : "shell.showChatList")}
-            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${chatListOpen ? MOBILE_FULLSCREEN_BUTTON_ACTIVE_CLASS : MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
           >
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
