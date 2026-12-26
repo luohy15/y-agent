@@ -222,6 +222,28 @@ class SSHPool:
         logger.info("ssh_pool: new jump to {}:{} (pool size={})", target.host, target.port, len(self._clients))
         return jump
 
+    def close_idle(self, vm_config) -> None:
+        """Close idle connections for one VM so no pooled SSH session lingers.
+
+        Idle-stop requires exactly one established sshd connection (its own
+        probe); a cached file-delivery connection would otherwise block
+        hibernation as ssh_busy.
+        """
+        keys = []
+        try:
+            keys.append(self._borrow_key(vm_config))
+        except Exception:
+            pass
+        try:
+            keys.append(self._make_key(vm_config))
+        except Exception:
+            pass
+        for key in keys:
+            with self._lock:
+                client = self._clients.pop(key, None)
+            if client is not None:
+                _close_quietly(client)
+
     def close_all(self):
         """Close jump clients first, then the anchor sessions they depend on."""
         self._drop_jumps()

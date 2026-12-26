@@ -47,6 +47,7 @@ from api.controller.tenant_encryption import router as tenant_encryption_router
 from api.controller.mcp import router as mcp_router
 from api.controller.module import router as module_router
 from api.controller.upload import router as upload_router
+from api.controller.file_delivery import router as file_delivery_router
 from api.middleware.auth import AuthMiddleware
 from api.middleware.api_latency import ApiLatencyMiddleware
 from api.middleware.mcp_access_log import install_mcp_access_log_filter
@@ -127,6 +128,7 @@ api_router.include_router(tenant_encryption_router)
 api_router.include_router(mcp_router)
 api_router.include_router(module_router)
 api_router.include_router(upload_router)
+api_router.include_router(file_delivery_router)
 app.include_router(api_router)
 
 # Module request-path dispatcher (phase 3 / D13). Mounted AFTER the management

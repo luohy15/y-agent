@@ -581,6 +581,15 @@ Resources:
             Condition:
               StringEquals:
                 AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${ChatImageCdnDistribution}
+          - Sid: AllowCloudFrontFileDeliveryGetObject
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub arn:aws:s3:::${YAgentS3Bucket}/files-v/*
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub arn:aws:cloudfront::${AWS::AccountId}:distribution/${ChatImageCdnDistribution}
 
   # -----------------------------------------------------------------------
   # Layers — shared code packaged as Lambda layers

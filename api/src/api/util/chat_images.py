@@ -8,17 +8,21 @@ Callers fall back to the existing raw file proxy when a key cannot be signed.
 
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import threading
 import time
 from typing import Any, Optional
-from urllib.parse import quote
 
 from loguru import logger
 
+from api.util import media_cdn
+
 WORKSPACE_HOME = Path(os.environ.get("Y_AGENT_HOME") or "/Users/roy/luohy15").expanduser()
+PRESIGN_EXPIRES_IN = media_cdn.PRESIGN_EXPIRES_IN
+CDN_DOMAIN_ENV = media_cdn.CDN_DOMAIN_ENV
+CDN_KEY_PAIR_ID_ENV = media_cdn.CDN_KEY_PAIR_ID_ENV
+CDN_PRIVATE_KEY_PARAMETER_ENV = media_cdn.CDN_PRIVATE_KEY_PARAMETER_ENV
 ALLOWED_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp"})
 IMAGE_CONTENT_TYPES = {
     ".jpg": "image/jpeg",
@@ -27,7 +31,6 @@ IMAGE_CONTENT_TYPES = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
-PRESIGN_EXPIRES_IN = 3600
 PRESIGN_CACHE_CONTROL = "private, max-age=3600"
 URL_CACHE_MAX_SIZE = 2048
 URL_CACHE_REUSE_MAX_AGE_SECONDS = 1800
@@ -35,20 +38,13 @@ URL_CACHE_REUSE_MIN_REMAINING_SECONDS = 300
 MAX_REFILL_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_URL_PATHS = 50
 SFTP_TIMEOUT_SECONDS = 8
-CDN_DOMAIN_ENV = "Y_AGENT_CHAT_IMAGE_CDN_DOMAIN"
-CDN_KEY_PAIR_ID_ENV = "Y_AGENT_CHAT_IMAGE_CDN_KEY_PAIR_ID"
-CDN_PRIVATE_KEY_PARAMETER_ENV = "Y_AGENT_CHAT_IMAGE_CDN_PRIVATE_KEY_PARAMETER"
 
 _S3_CLIENT = None
 _S3_CLIENT_LOCK = threading.Lock()
-_SSM_CLIENT = None
-_SSM_CLIENT_LOCK = threading.Lock()
 _INFLIGHT = {}
 _INFLIGHT_LOCK = threading.Lock()
 _URL_CACHE: "OrderedDict[tuple[str, str], dict[str, Any]]" = OrderedDict()
 _URL_CACHE_LOCK = threading.Lock()
-_CDN_PRIVATE_KEY_CACHE: dict[str, Any] = {}
-_CDN_PRIVATE_KEY_LOCK = threading.Lock()
 _SSH_POOL = None
 _SSH_POOL_LOCK = threading.Lock()
 
@@ -118,70 +114,8 @@ def _s3_error_code(exc) -> str:
     return ""
 
 
-def _ssm_client():
-    global _SSM_CLIENT
-    if _SSM_CLIENT is None:
-        with _SSM_CLIENT_LOCK:
-            if _SSM_CLIENT is None:
-                import boto3
-
-                _SSM_CLIENT = boto3.client("ssm")
-    return _SSM_CLIENT
-
-
-def _cdn_domain() -> str:
-    raw = os.environ.get(CDN_DOMAIN_ENV, "").strip()
-    if raw.startswith("https://"):
-        raw = raw[len("https://"):]
-    return raw.rstrip("/")
-
-
-def _cdn_private_key(parameter: str):
-    with _CDN_PRIVATE_KEY_LOCK:
-        cached = _CDN_PRIVATE_KEY_CACHE.get(parameter)
-        if cached is not None:
-            return cached
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    response = _ssm_client().get_parameter(Name=parameter, WithDecryption=True)
-    key = serialization.load_pem_private_key(
-        response["Parameter"]["Value"].encode("ascii"),
-        password=None,
-    )
-    if not isinstance(key, rsa.RSAPrivateKey):
-        raise ValueError("chat image CloudFront private key is not RSA")
-    with _CDN_PRIVATE_KEY_LOCK:
-        _CDN_PRIVATE_KEY_CACHE[parameter] = key
-    return key
-
-
 def _cloudfront_signed_url(key: str) -> Optional[str]:
-    domain = _cdn_domain()
-    key_pair_id = os.environ.get(CDN_KEY_PAIR_ID_ENV, "").strip()
-    parameter = os.environ.get(CDN_PRIVATE_KEY_PARAMETER_ENV, "").strip()
-    if not domain or not key_pair_id or not parameter:
-        logger.warning("chat image CloudFront sign skipped (unconfigured) key={}", key)
-        return None
-    try:
-        from botocore.signers import CloudFrontSigner
-        from cryptography.hazmat.primitives import hashes
-        from cryptography.hazmat.primitives.asymmetric import padding
-
-        private_key = _cdn_private_key(parameter)
-
-        def rsa_signer(message: bytes) -> bytes:
-            return private_key.sign(message, padding.PKCS1v15(), hashes.SHA1())
-
-        resource = f"https://{domain}/{quote(key, safe='/')}"
-        signer = CloudFrontSigner(key_pair_id, rsa_signer)
-        return signer.generate_presigned_url(
-            resource,
-            date_less_than=datetime.now(timezone.utc) + timedelta(seconds=PRESIGN_EXPIRES_IN),
-        )
-    except Exception as exc:
-        logger.warning("chat image CloudFront sign failed key={}: {}", key, exc)
-        return None
+    return media_cdn.signed_cloudfront_url(key, log_context="chat image")
 
 
 def _url_cache_get(bucket: str, key: str) -> Optional[dict[str, Any]]:
