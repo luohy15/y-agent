@@ -1,5 +1,3 @@
-import asyncio
-
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 from typing import List, Optional
@@ -62,33 +60,6 @@ def _node_dict(config: VmConfig) -> dict:
 async def list_vm_configs(request: Request):
     user_id = _get_user_id(request)
     return [_node_dict(config) for config in vm_service.list_configs(user_id)]
-
-
-_WAKE_BUDGET_SECONDS = 1.0
-
-
-@router.post("/wake")
-async def wake_default_vm(request: Request):
-    """Fire-and-forget wake for the owner's default node (todo 5080).
-
-    Keeps a page boot or tab resume from blocking on the EC2 wake: the nowait
-    wake/probe runs in a worker thread with a short budget and reports whether
-    the node is already SSH-ready. A wake counts as user activity.
-    """
-    user_id = _get_user_id(request)
-    vm_config = vm_service.get_config(user_id, vm_service.DEFAULT_NODE)
-    if vm_config is None:
-        return {"ready": False}
-    from agent.ec2_wake import request_wake_or_probe
-
-    try:
-        ready = await asyncio.wait_for(
-            asyncio.to_thread(request_wake_or_probe, vm_config, activity=True),
-            _WAKE_BUDGET_SECONDS,
-        )
-    except asyncio.TimeoutError:
-        ready = False
-    return {"ready": bool(ready)}
 
 
 @router.post("")
