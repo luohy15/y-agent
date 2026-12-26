@@ -29,13 +29,15 @@
 //
 // Scope is the tab subtree: only keys this tab subscribed to are revalidated.
 import { createContext, createElement, useContext, useEffect, useRef, type ReactNode } from "react";
-import type { Middleware, SWRConfiguration } from "swr";
+import { unstable_serialize, type Middleware, type SWRConfiguration } from "swr";
 
 /** Per-tab collection of what a refresh has to touch. One instance per open
  * detail tab, owned by the host tab chrome (FileViewer / DemoShell). */
 export interface TabRefreshRegistry {
-  /** Record a bound `mutate` for the life of one mounted SWR hook. */
-  registerMutate: (mutate: () => unknown) => () => void;
+  /** Record a bound `mutate` for the life of one mounted SWR hook. When `key`
+   * identifies the hook's SWR cache key, stage 1 calls only one registered
+   * mutate per key even if several mounted hooks subscribe to it. */
+  registerMutate: (mutate: () => unknown, key?: string) => () => void;
   /** Record a draft reader for the life of one mounted `useTabDirty` call. */
   registerDirty: (read: () => boolean) => () => void;
   /** Stage 1: refetch every key this tab currently subscribes to. */
@@ -45,13 +47,28 @@ export interface TabRefreshRegistry {
 }
 
 export function createTabRefreshRegistry(): TabRefreshRegistry {
-  const mutates = new Set<() => unknown>();
+  const mutatesByKey = new Map<string, Set<() => unknown>>();
+  const unkeyedMutates = new Set<() => unknown>();
   const dirtyReaders = new Set<() => boolean>();
   return {
-    registerMutate(mutate) {
+    registerMutate(mutate, key) {
+      if (key === undefined) {
+        unkeyedMutates.add(mutate);
+        return () => {
+          unkeyedMutates.delete(mutate);
+        };
+      }
+      let mutates = mutatesByKey.get(key);
+      if (!mutates) {
+        mutates = new Set();
+        mutatesByKey.set(key, mutates);
+      }
       mutates.add(mutate);
       return () => {
-        mutates.delete(mutate);
+        const current = mutatesByKey.get(key);
+        if (!current) return;
+        current.delete(mutate);
+        if (current.size === 0) mutatesByKey.delete(key);
       };
     },
     registerDirty(read) {
@@ -62,9 +79,17 @@ export function createTabRefreshRegistry(): TabRefreshRegistry {
     },
     async revalidateAll() {
       // Snapshot first: a revalidation can render, mount, or unmount hooks
-      // while the set is being iterated. allSettled so one failing key does
-      // not abandon the rest, nor the remount that follows.
-      await Promise.allSettled(Array.from(mutates, (mutate) => mutate()));
+      // while the registry is being iterated. One bound mutate per SWR key:
+      // duplicate mounts of the same key would each clear FETCH[key] and send
+      // a second request. allSettled so one failing key does not abandon the
+      // rest, nor the remount that follows.
+      const targets: Array<() => unknown> = [];
+      for (const mutates of mutatesByKey.values()) {
+        const first = mutates.values().next().value;
+        if (first) targets.push(first);
+      }
+      for (const mutate of unkeyedMutates) targets.push(mutate);
+      await Promise.allSettled(targets.map((mutate) => mutate()));
     },
     isDirty() {
       for (const read of dirtyReaders) {
@@ -87,6 +112,25 @@ export function TabRefreshRegistryProvider({
   return createElement(TabRefreshRegistryContext.Provider, { value: registry }, children);
 }
 
+function refreshKeyId(key: unknown): string | undefined {
+  if (key === null || key === undefined || key === false) return undefined;
+  let resolved: unknown = key;
+  if (typeof key === "function") {
+    try {
+      // Plain SWR function keys ignore arguments; useSWRInfinite getKey takes
+      // (pageIndex, previousPageData), so (0, null) resolves its first page.
+      resolved = (key as (pageIndex: number, previousPageData: unknown) => unknown)(0, null);
+    } catch {
+      return undefined;
+    }
+  }
+  try {
+    return unstable_serialize(resolved as Parameters<typeof unstable_serialize>[0]);
+  } catch {
+    return undefined;
+  }
+}
+
 /** SWR middleware that records this hook's bound `mutate` with the enclosing
  * tab registry. Installed by the host, never by a module. Outside a registry
  * (panel surfaces, the app shell, tests) it is a pass-through. */
@@ -98,10 +142,11 @@ export const trackTabRefreshTargets: Middleware = (useSWRNext) => (key, fetcher,
   // untouched rather than spread.
   const mutateRef = useRef(swr.mutate);
   mutateRef.current = swr.mutate;
+  const keyId = refreshKeyId(key);
   useEffect(() => {
     if (!registry) return;
-    return registry.registerMutate(() => mutateRef.current());
-  }, [registry]);
+    return registry.registerMutate(() => mutateRef.current(), keyId);
+  }, [registry, keyId]);
   return swr;
 };
 

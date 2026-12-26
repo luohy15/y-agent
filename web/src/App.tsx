@@ -151,7 +151,7 @@ import { useActivityBarVisibility } from "./hooks/useActivityBarVisibility";
 import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
 import { applyHostWorkspaceOpen, applyModuleOpenView, mergeModuleOpenViewIntent, resolveModuleOpenView } from "./utils/moduleOpenView";
 import { CONTENT_DRAWER_BODY_CLASS, LeftContentDrawer, mobileContentSurface, RightContentDrawer, useContentDrawerLifecycle, useViewportWidth } from "./components/shell/mobileDrawers";
-import { reconcileMobileSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
+import { desktopRightBlocked, reconcileMobileSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
 import { startPanelResize } from "./components/shell/panelResize";
 
 if (!globalThis.__Y_HOST__) {
@@ -2171,10 +2171,18 @@ export default function App() {
     ));
   }, [sidebarArtifact?.slug]);
 
+  const viewportWidth = useViewportWidth();
+  const isMobileViewport = viewportWidth < 768;
+  // Only the right panel mount the user can actually see owns the shared
+  // refresh chrome (todo 5082): the hidden desktop pane and the hidden mobile
+  // drawer must not both register bound SWR mutates for "right-panel".
+  const desktopRightPanelActive = viewportWidth >= 640 && !rightPanelCollapsed && !desktopRightBlocked(viewportWidth, chatListOpen);
+  const mobileRightPanelActive = isMobileViewport && chatListOpen;
   const renderRightPanel = (mobile = false) => {
     const artifactSlug = artifactSlugFromPanel(rightPanel);
     const artifact = artifactSlug ? uiArtifactBySlug.get(artifactSlug) : undefined;
     const closeMobile = () => { if (mobile) applySurface(surfaceActionForHostNavigation("chat-select")); };
+    const refreshActive = mobile ? mobileRightPanelActive : desktopRightPanelActive;
 
     if (artifact) {
       return (
@@ -2186,16 +2194,13 @@ export default function App() {
           surface="panel"
           panelLocation="right"
           onRolledBack={handleUiArtifactRolledBack}
-          refreshRegistry={rightPanelRefreshChrome.registryFor("right-panel")}
-          refreshNonce={rightPanelRefreshChrome.nonceFor("right-panel")}
+          refreshRegistry={refreshActive ? rightPanelRefreshChrome.registryFor("right-panel") : null}
+          refreshNonce={refreshActive ? rightPanelRefreshChrome.nonceFor("right-panel") : undefined}
         />
       );
     }
     return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path, effectiveWorkDir ?? null); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
   };
-
-  const viewportWidth = useViewportWidth();
-  const isMobileViewport = viewportWidth < 768;
   // Mobile has no non-fullscreen mode (todo 5074): the three top header rows
   // stay hidden and the bottom bar carries the mobile actions. Desktop keeps
   // its own header and center mode tabs unchanged.
