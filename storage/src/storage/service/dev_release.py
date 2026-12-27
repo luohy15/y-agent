@@ -13,6 +13,7 @@ against persisted rows, so they cannot be invented, but they are not per-session
 cryptographic identities.
 """
 
+import hashlib
 import re
 from typing import List, Optional, Tuple
 
@@ -30,6 +31,8 @@ from storage.repository.dev_release import (  # noqa: F401 - re-exported for cal
 MAX_ID_LENGTH = 64
 MAX_TARGET_LENGTH = 200
 MAX_EVIDENCE_LENGTH = 500
+MAX_DISPATCH_PROMPT_LENGTH = 8000
+MAX_WORK_DIR_LENGTH = 500
 MAX_LIST_LIMIT = 200
 MAX_TODO_IDS = 20
 
@@ -166,6 +169,7 @@ def set_publisher(user_id: int, *, project: str, trace_id: str, chat_id: str,
                   expected_generation: int, claim_id: str, request_id: str,
                   publisher_chat_id: Optional[str],
                   quiescence_evidence: Optional[str] = None,
+                  dispatch_params: Optional[dict] = None,
                   actor: Optional[str] = None) -> Tuple[DevRelease, bool]:
     project_key = resolve_project_key(project)
     trace_id = _text(trace_id, "trace_id", MAX_ID_LENGTH)
@@ -182,8 +186,118 @@ def set_publisher(user_id: int, *, project: str, trace_id: str, chat_id: str,
         request_id=_request_id(request_id), expected_generation=_generation(expected_generation),
         claim_id=_text(claim_id, "claim_id", MAX_ID_LENGTH),
         trace_id=trace_id, chat_id=chat_id, publisher_chat_id=publisher_chat_id,
-        quiescence_evidence=quiescence_evidence,
+        quiescence_evidence=quiescence_evidence, dispatch_params=dispatch_params,
     )
+
+
+def _dispatch_replay_chat_id(slot: DevRelease, actor: str, request_id: str,
+                             trace_id: str, chat_id: str, generation: int,
+                             claim_id: str, quiescence_evidence: Optional[str],
+                             dispatch_params: dict) -> Optional[str]:
+    """Publisher chat this exact dispatch request already bound, if any.
+
+    Mirrors the repository's request-id replay rule: only the latest transition
+    can be an accepted retry, and a changed operation, actor, parameters or
+    preconditions is a conflict rather than a new dispatch. Runs before the
+    current generation check because binding already advanced the generation.
+    """
+    for index, entry in enumerate(slot.history):
+        if entry.request_id != request_id:
+            continue
+        if index != len(slot.history) - 1:
+            raise DevReleaseConflict(
+                "request_id replay was superseded by a later transition", slot)
+        params = entry.params or {}
+        same = (
+            entry.operation == "publisher"
+            and entry.actor_user_id == actor
+            and (entry.preconditions or {}) == {
+                "expected_generation": generation, "claim_id": claim_id,
+            }
+            and params.get("trace_id") == trace_id
+            and params.get("chat_id") == chat_id
+            and params.get("quiescence_evidence") == quiescence_evidence
+            and params.get("dispatch") == dispatch_params
+        )
+        if not same:
+            raise DevReleaseConflict(
+                "request_id was already used for a different operation, actor or parameters",
+                slot,
+            )
+        bound_chat_id = params.get("publisher_chat_id")
+        if not bound_chat_id:
+            raise DevReleaseConflict("dispatch replay has no bound publisher chat", slot)
+        return bound_chat_id
+    return None
+
+
+def prepare_dispatch(user_id: int, *, project: str, trace_id: str, chat_id: str,
+                     expected_generation: int, claim_id: str, request_id: str,
+                     message: str, work_dir: Optional[str] = None,
+                     skill: Optional[str] = None, bot_name: Optional[str] = None,
+                     bot_tier: Optional[str] = None, from_role: Optional[str] = None,
+                     quiescence_evidence: Optional[str] = None,
+                     actor: Optional[str] = None) -> Tuple[dict, DevRelease, Optional[str]]:
+    """Validate an atomic dispatch request against the current owner slot.
+
+    Read-only preflight: the caller creates the empty chat only after this
+    passes, then binds it through the normal publisher transition. Returns the
+    normalized dispatch fields, the observed slot, and the already-bound chat id
+    when this request id is an exact retry.
+    """
+    project_key = resolve_project_key(project)
+    trace_id = _text(trace_id, "trace_id", MAX_ID_LENGTH)
+    chat_id = _text(chat_id, "chat_id", MAX_ID_LENGTH)
+    claim_id = _text(claim_id, "claim_id", MAX_ID_LENGTH)
+    generation = _generation(expected_generation)
+    request_id = _request_id(request_id)
+    message = _text(message, "message", MAX_DISPATCH_PROMPT_LENGTH)
+    work_dir = _text(work_dir, "work_dir", MAX_WORK_DIR_LENGTH, required=False)
+    skill = _text(skill, "skill", MAX_ID_LENGTH, required=False) or "dev"
+    bot_name = _text(bot_name, "bot_name", MAX_ID_LENGTH, required=False)
+    bot_tier = _text(bot_tier, "bot_tier", MAX_ID_LENGTH, required=False)
+    from_role = _text(from_role, "from_role", MAX_ID_LENGTH, required=False) or "leader"
+    quiescence_evidence = _text(
+        quiescence_evidence, "quiescence_evidence", MAX_EVIDENCE_LENGTH, required=False
+    )
+    actor_id = actor_user_id(user_id, actor)
+    slot = release_repo.get_slot(project_key)
+    dispatch_params = {
+        "message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
+        "work_dir": work_dir, "skill": skill, "bot_name": bot_name,
+        "bot_tier": bot_tier, "from_role": from_role,
+    }
+    replay_chat_id = _dispatch_replay_chat_id(
+        slot, actor_id, request_id, trace_id, chat_id, generation, claim_id,
+        quiescence_evidence, dispatch_params,
+    )
+    if replay_chat_id is None:
+        if not slot.active:
+            raise DevReleaseConflict("project has no active claim", slot)
+        if slot.owner_user_id != actor_id:
+            raise DevReleaseDenied("the active claim belongs to another account", slot)
+        if slot.claim_id != claim_id:
+            raise DevReleaseConflict("claim_id does not match the current claim", slot)
+        if slot.generation != generation:
+            raise DevReleaseConflict(
+                f"expected generation {generation}, slot is at {slot.generation}", slot
+            )
+        if slot.owner_trace_id != trace_id or slot.owner_chat_id != chat_id:
+            raise DevReleaseDenied("actor is not the current owner session", slot)
+        _validate_session(user_id, trace_id, chat_id)
+        if slot.publisher_chat_id is not None and not quiescence_evidence:
+            raise DevReleaseInvalid(
+                "quiescence_evidence is required to replace or clear the current publisher"
+            )
+    fields = {
+        "project": project, "project_key": project_key, "trace_id": trace_id,
+        "chat_id": chat_id, "claim_id": claim_id,
+        "expected_generation": generation, "request_id": request_id,
+        "message": message, "work_dir": work_dir, "skill": skill,
+        "bot_name": bot_name, "bot_tier": bot_tier, "from_role": from_role,
+        "quiescence_evidence": quiescence_evidence, "dispatch": dispatch_params,
+    }
+    return fields, slot, replay_chat_id
 
 
 def takeover(user_id: int, *, project: str, new_owner_trace_id: str, new_owner_chat_id: str,
@@ -279,27 +393,44 @@ def _todo_ids(values) -> List[str]:
 def enqueue(user_id: int, *, project: str, trace_id: str, chat_id: str, waiter_id: str,
             request_id: str, authorization_reference: str, baseline_sha: str,
             candidate_sha: str, todo_ids: List[str], target: Optional[str] = None,
+            delegate_chat_id: Optional[str] = None,
+            delegate_message: Optional[str] = None,
             actor: Optional[str] = None) -> Tuple[DevRelease, DevReleaseWaiter, str]:
     """Atomic acquire-or-enqueue for an already-authorized coordinator.
 
     The authorization reference and frozen candidate identity are recorded as
     the caller's attestation. The server stores and replays them; it never
     verifies that Roy authorized this delta, and a grant is not authorization
-    renewal.
+    renewal. An optional warm-up delegate names this account's pre-created deploy
+    chat and the execution message delivered only if the grant binds it.
     """
     project_key = resolve_project_key(project)
+    trace_id = _text(trace_id, "trace_id", MAX_ID_LENGTH)
+    chat_id = _text(chat_id, "chat_id", MAX_ID_LENGTH)
+    delegate_chat_id = _text(
+        delegate_chat_id, "delegate_chat_id", MAX_ID_LENGTH, required=False
+    )
+    delegate_message = _text(
+        delegate_message, "delegate_message", MAX_DISPATCH_PROMPT_LENGTH, required=False
+    )
+    if delegate_chat_id and not delegate_message:
+        raise DevReleaseInvalid("delegate_message is required with delegate_chat_id")
+    if delegate_message and not delegate_chat_id:
+        raise DevReleaseInvalid("delegate_chat_id is required with delegate_message")
     slot, waiter, outcome = release_repo.enqueue(
         project_key=project_key, user_id=user_id, actor_user_id=actor_user_id(user_id, actor),
         waiter_id=_text(waiter_id, "waiter_id", MAX_ID_LENGTH),
         request_id=_request_id(request_id),
-        trace_id=_text(trace_id, "trace_id", MAX_ID_LENGTH),
-        chat_id=_text(chat_id, "chat_id", MAX_ID_LENGTH),
+        trace_id=trace_id,
+        chat_id=chat_id,
         target=_text(target, "target", MAX_TARGET_LENGTH, required=False),
         authorization_reference=_text(
             authorization_reference, "authorization_reference", MAX_EVIDENCE_LENGTH),
         baseline_sha=_sha(baseline_sha, "baseline_sha"),
         candidate_sha=_sha(candidate_sha, "candidate_sha"),
         todo_ids=_todo_ids(todo_ids),
+        delegate_chat_id=delegate_chat_id,
+        delegate_message=delegate_message,
     )
     return slot, waiter, outcome
 
@@ -346,14 +477,52 @@ def _stale_grant(slot: DevRelease, waiter: DevReleaseWaiter) -> bool:
     )
 
 
+def _clear_failed_delegate(waiter: DevReleaseWaiter, user_id: int) -> bool:
+    """Clear a bound delegate whose execution delivery cannot proceed.
+
+    Returns True once the slot no longer points at the failed delegate; the
+    ordinary owner wakeup can then act as publisher. A transition conflict is
+    retried by the outbox instead of overriding newer ownership.
+    """
+    slot = release_repo.get_slot(waiter.project_key)
+    if slot.publisher_chat_id != waiter.delegate_chat_id:
+        return True
+    if not slot.active or slot.owner_user_id != waiter.user_id:
+        return False
+    try:
+        slot, _ = release_repo.set_publisher(
+            project_key=waiter.project_key, user_id=user_id,
+            actor_user_id=waiter.user_id,
+            request_id=f"delegate-fallback-{waiter.event_id}",
+            expected_generation=slot.generation, claim_id=slot.claim_id,
+            trace_id=slot.owner_trace_id, chat_id=slot.owner_chat_id,
+            publisher_chat_id=None,
+            quiescence_evidence="delegate publisher unavailable before execution delivery",
+        )
+        logger.warning(
+            "[dev-release] cleared failed delegate binding waiter={} chat={}",
+            waiter.waiter_id, waiter.delegate_chat_id,
+        )
+    except DevReleaseError as exc:
+        logger.warning(
+            "[dev-release] could not clear failed delegate binding waiter={} error={}",
+            waiter.waiter_id, exc,
+        )
+        slot = release_repo.get_slot(waiter.project_key)
+    return slot.publisher_chat_id != waiter.delegate_chat_id
+
+
 async def deliver_grant(waiter: DevReleaseWaiter, user_id: int) -> str:
     """Deliver one durable grant wakeup; return the resulting delivery state.
 
     Safe to call from the API right after the granting commit and from the
     worker recovery pass, and safe to call again after a crash at any point:
     the append is deduplicated by event id and the broker send is repeated only
-    when this event is the one that owes it. Never raises: a failed wakeup is
-    recorded for retry and never expires or reassigns the claim.
+    when this event is the one that owes it. A waiter whose warm-up delegate was
+    bound in the grant transaction sends the execution message to that chat
+    instead of waking the owner; an unbound or failed delegate falls back to the
+    ordinary owner wakeup and never receives an unbound message. Never raises: a
+    failed wakeup is recorded for retry and never expires or reassigns the claim.
     """
     from storage.service import chat as chat_service
     from storage.service import vm_config as vm_service
@@ -377,26 +546,62 @@ async def deliver_grant(waiter: DevReleaseWaiter, user_id: int) -> str:
 
         release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
                                    state="pending", attempt=True)
+
+        async def _accept_and_send(target_chat, content, *, from_chat_id=None,
+                                   from_role=None) -> str:
+            # A grant wakeup is a machine event, not a human reply: it never
+            # auto-resumes an awaiting todo (only human-message provenance or an
+            # explicit `y todo status <id> active` does).
+            acceptance = await chat_service.accept_dispatch(
+                user_id, target_chat, content, trace_id=waiter.trace_id,
+                from_chat_id=from_chat_id, from_role=from_role,
+                event_id=waiter.event_id,
+            )
+            needs_send = force_send or not acceptance.already_running
+            release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
+                                       state="accepted", enqueue_needed=needs_send)
+            if needs_send:
+                chat_service.enqueue_chat_run(acceptance.chat, user_id=user_id,
+                                              trace_id=waiter.trace_id)
+            release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
+                                       state="sent", enqueue_needed=False)
+            return "sent"
+
+        if (waiter.delegate_chat_id and waiter.delegate_message
+                and slot.publisher_chat_id == waiter.delegate_chat_id):
+            delegate_chat = await chat_service.get_chat(user_id, waiter.delegate_chat_id)
+            delegate_error = None
+            if delegate_chat is None:
+                delegate_error = "delegate chat missing"
+            else:
+                try:
+                    return await _accept_and_send(
+                        delegate_chat, waiter.delegate_message,
+                        from_chat_id=waiter.chat_id, from_role="leader",
+                    )
+                except chat_service.resume_gate.ChatReadOnly as exc:
+                    chat_service.resume_gate.append_refusal_notice(
+                        user_id, waiter.delegate_chat_id, waiter.event_id, exc)
+                    delegate_error = f"chat_read_only:{exc.reason}"
+                except vm_service.ChatDispatchDisabled as exc:
+                    delegate_error = f"chat_dispatch_disabled:{exc}"
+                except ValueError as exc:
+                    delegate_error = f"invalid_delegate_target:{exc}"
+            if delegate_error is not None:
+                logger.warning(
+                    "[dev-release] delegate unavailable waiter={} chat={} error={}; "
+                    "clearing binding and falling back to owner wakeup",
+                    waiter.waiter_id, waiter.delegate_chat_id, delegate_error,
+                )
+                if not _clear_failed_delegate(waiter, user_id):
+                    raise RuntimeError(
+                        f"failed delegate {waiter.delegate_chat_id!r} is still the bound publisher"
+                    )
+
         chat = await chat_service.get_chat(user_id, waiter.chat_id)
         if chat is None:
             raise ValueError(f"chat {waiter.chat_id!r} not found")
-
-        # A grant wakeup is a machine event, not a human reply: it never
-        # auto-resumes an awaiting todo (only human-message provenance or an
-        # explicit `y todo status <id> active` does).
-        acceptance = await chat_service.accept_dispatch(
-            user_id, chat, grant_message(waiter),
-            trace_id=waiter.trace_id, event_id=waiter.event_id,
-        )
-        needs_send = force_send or not acceptance.already_running
-        release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
-                                   state="accepted", enqueue_needed=needs_send)
-        if needs_send:
-            chat_service.enqueue_chat_run(acceptance.chat, user_id=user_id,
-                                          trace_id=waiter.trace_id)
-        release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
-                                   state="sent", enqueue_needed=False)
-        return "sent"
+        return await _accept_and_send(chat, grant_message(waiter))
     except chat_service.resume_gate.ChatReadOnly as exc:
         release_repo.mark_delivery(
             waiter.project_key, waiter.waiter_id, state="failed", enqueue_needed=False,

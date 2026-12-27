@@ -8,7 +8,9 @@ crash or a broker error leaves a receipt behind, and this retries it.
 Server-side recovery, not session polling: a waiting coordinator never checks
 anything. Delivery is at-least-once -- a crash after the broker send can repeat
 it -- which is safe because the append is deduplicated by event id and the
-worker already excludes a second run of one chat.
+worker already excludes a second run of one chat. A warm-up delegate that is
+missing or refuses delivery falls back to the owner wakeup inside
+`release_service.deliver_grant`.
 """
 
 from loguru import logger

@@ -1036,6 +1036,12 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
             raise ValueError("Chat identity changed during acceptance")
         chat = _entity_to_chat(row)
         already_running = chat.running
+        if message is not None and event_id is not None and any(
+                existing.id == message.id for existing in chat.messages):
+            # A durable event retry whose message is already persisted is a
+            # no-op: it must not reserve a fresh run or flip an idle chat back
+            # to running after the original run finished (todo 5117 review).
+            return chat, already_running
         if message is not None and not already_running and (
             current_limit is not None or pending_limit is not None
         ):
@@ -1057,11 +1063,8 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
         if message is not None and message.reasoning_effort and already_running:
             raise EffortOnRunningChat("effort applies per launch; resend after the run ends")
         if message is not None:
-            duplicate = event_id is not None and any(
-                existing.id == message.id for existing in chat.messages)
-            if not duplicate:
-                chat.messages.append(message)
-                _index_voice_message(session, user_id, chat_id, message)
+            chat.messages.append(message)
+            _index_voice_message(session, user_id, chat_id, message)
         chat.trace_id = effective_trace
         chat.role = resolved_role
         chat.skill = chat.skill or skill or (resolved_role if resolved_role != ROOT_ROLE else None)
@@ -1080,7 +1083,7 @@ def accept_or_start_chat(user_id: int, chat_id: str, *, message=None,
         row.json_content = json.dumps(chat.to_dict())
         row.title = _extract_title(chat)
         row.search_text = _extract_search_text(chat)
-        if (message is not None and not duplicate and todo is not None
+        if (message is not None and todo is not None
                 and todo.machine_wait and todo.machine_wait.get("chat_id") == chat_id):
             clear_machine_wait_locked(session, todo)
         if human_reply and todo is not None and todo.status == "awaiting":

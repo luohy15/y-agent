@@ -704,6 +704,35 @@ async def insert_generated_chat(user_id: int, build_chat) -> Chat:
     return await asyncio.to_thread(_insert_generated_chat_sync, user_id, build_chat)
 
 
+async def create_unstarted_chat(
+    user_id: int, *, skill: Optional[str] = None, trace_id: Optional[str] = None,
+    work_dir: Optional[str] = None, backend: Optional[str] = None,
+) -> Chat:
+    """Create an idle, message-less chat for a caller that must bind it first.
+
+    Nothing is appended and no worker is enqueued here: the row is only a
+    persisted target until another transaction binds it as the delegated
+    publisher (todo 5117).
+    """
+    timestamp = get_utc_iso8601_timestamp()
+
+    def build(chat_id: str) -> Chat:
+        return Chat(
+            id=chat_id,
+            create_time=timestamp,
+            update_time=timestamp,
+            messages=[],
+            role=None,
+            skill=skill,
+            trace_id=trace_id,
+            work_dir=work_dir,
+            backend=backend,
+            running=False,
+        )
+
+    return await insert_generated_chat(user_id, build)
+
+
 async def create_chat(user_id: int, messages: List[Message], external_id: Optional[str] = None, chat_id: Optional[str] = None) -> Chat:
     """Create a chat row.
 
@@ -1233,6 +1262,50 @@ def enqueue_chat_run(
         role=role,
         skill=skill,
     )
+
+
+async def deliver_bound_dispatch(
+    user_id: int,
+    chat: Chat,
+    content: str,
+    *,
+    trace_id: Optional[str],
+    from_chat_id: Optional[str],
+    from_role: Optional[str],
+    event_id: Optional[str] = None,
+    bot_name: Optional[str] = None,
+    bot_tier: Optional[str] = None,
+    work_dir: Optional[str] = None,
+    skill: Optional[str] = None,
+) -> DispatchAcceptance:
+    """Accept the dispatch body into an already-bound chat and enqueue its run.
+
+    The accept half happens after the caller's binding committed. `event_id`
+    keeps a lost-response retry from appending or reserving a second run, and
+    the unclaimed `run_seq` reservation is what makes a failed broker send
+    recoverable: a retry enqueues only while that reservation is still owed.
+    """
+    message_id = f"msg_evt_{event_id}" if event_id else None
+    current = await get_chat(user_id, chat.id)
+    if current is None:
+        raise ValueError(f"Chat with id {chat.id} not found")
+    already_accepted = message_id is not None and any(
+        existing.id == message_id for existing in current.messages
+    )
+    if not already_accepted:
+        acceptance = await accept_dispatch(
+            user_id, current, content, from_chat_id=from_chat_id, from_role=from_role,
+            trace_id=trace_id, event_id=event_id,
+        )
+        current = acceptance.chat
+    # An unclaimed reservation (`run_seq` ahead of `run_claimed_seq`) still
+    # owes a broker send even when a previous attempt accepted the message.
+    if (current.run_seq or 0) > (current.run_claimed_seq or 0):
+        enqueue_chat_run(
+            current, user_id=user_id, bot_name=bot_name, bot_tier=bot_tier,
+            work_dir=work_dir, trace_id=trace_id, skill=skill,
+        )
+    return DispatchAcceptance(chat=current, already_running=current.running)
 
 
 async def deliver_user_message(

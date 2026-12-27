@@ -10,14 +10,18 @@ than a lease.
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
+from loguru import logger
 from pydantic import BaseModel
 
+from storage.service import chat as chat_service
 from storage.service import dev_release as release_service
 from storage.service.dev_release import (
     DevReleaseDenied, DevReleaseError, DevReleaseInvalid,
 )
 
 router = APIRouter(prefix="/dev-release")
+
+MAX_FAILURE_REASON_LENGTH = 500
 
 
 def _get_user_id(request: Request) -> int:
@@ -55,6 +59,7 @@ async def _transition(request: Request, call, *, after=None):
         raise _http_error(exc) from exc
     if after is not None:
         await after(slot)
+        slot = release_service.get_slot(slot.project_key)
     return {"status": "applied" if applied else "unchanged",
             "slot": slot.to_dict(actor_user_id=actor)}
 
@@ -122,6 +127,24 @@ class EnqueueRequest(BaseModel):
     candidate_sha: str
     todo_ids: list
     target: Optional[str] = None
+    delegate_chat_id: Optional[str] = None
+    delegate_message: Optional[str] = None
+
+
+class DispatchRequest(BaseModel):
+    project: str
+    trace_id: str
+    chat_id: str
+    expected_generation: int
+    claim_id: str
+    request_id: str
+    message: str
+    work_dir: Optional[str] = None
+    skill: Optional[str] = None
+    bot_name: Optional[str] = None
+    bot_tier: Optional[str] = None
+    from_role: Optional[str] = None
+    quiescence_evidence: Optional[str] = None
 
 
 class CancelWaiterRequest(BaseModel):
@@ -205,6 +228,107 @@ async def publisher(req: PublisherRequest, request: Request):
     ))
 
 
+@router.post("/dispatch")
+async def dispatch(req: DispatchRequest, request: Request):
+    """Bind a fresh deploy chat as publisher, then deliver its execution turn.
+
+    An empty idle chat is created first and bound in the locked publisher
+    transition; the message is accepted and the worker enqueued only after that
+    binding commits. A failed binding deletes the empty chat and delivers
+    nothing. An exact retry reuses the bound chat and re-accepts idempotently.
+    """
+    user_id = _get_user_id(request)
+    try:
+        actor = _actor(request)
+        fields, slot, replay_chat_id = release_service.prepare_dispatch(
+            user_id, project=req.project, trace_id=req.trace_id, chat_id=req.chat_id,
+            expected_generation=req.expected_generation, claim_id=req.claim_id,
+            request_id=req.request_id, message=req.message, work_dir=req.work_dir,
+            skill=req.skill, bot_name=req.bot_name, bot_tier=req.bot_tier,
+            from_role=req.from_role, quiescence_evidence=req.quiescence_evidence,
+            actor=actor,
+        )
+    except DevReleaseError as exc:
+        raise _http_error(exc) from exc
+
+    async def deliver(chat):
+        try:
+            await chat_service.deliver_bound_dispatch(
+                user_id, chat, fields["message"], trace_id=fields["trace_id"],
+                from_chat_id=fields["chat_id"], from_role=fields["from_role"],
+                event_id=fields["request_id"], bot_name=fields["bot_name"],
+                bot_tier=fields["bot_tier"], work_dir=fields["work_dir"],
+                skill=fields["skill"],
+            )
+        except chat_service.resume_gate.ChatReadOnly as exc:
+            logger.warning("[dev-release] dispatch delivery refused chat={} reason={}",
+                           chat.id, exc.reason)
+            raise HTTPException(status_code=503, detail={
+                "error": "delivery_failed",
+                "reason": f"chat_read_only:{exc.reason}",
+                "binding_committed": True,
+                "chat_id": chat.id,
+            }) from exc
+        except Exception as exc:  # noqa: BLE001 - binding already committed; retry same request
+            logger.exception("[dev-release] dispatch delivery failed chat={}", chat.id)
+            raise HTTPException(status_code=503, detail={
+                "error": "delivery_failed",
+                "reason": (str(exc) or type(exc).__name__)[:MAX_FAILURE_REASON_LENGTH],
+                "binding_committed": True,
+                "chat_id": chat.id,
+            }) from exc
+
+    if replay_chat_id is not None:
+        existing = await chat_service.get_chat(user_id, replay_chat_id)
+        if existing is None:
+            raise HTTPException(status_code=503, detail={
+                "error": "delivery_failed",
+                "reason": f"bound publisher chat {replay_chat_id!r} no longer exists",
+                "binding_committed": True,
+                "chat_id": replay_chat_id,
+            })
+        await deliver(existing)
+        return {"status": "unchanged", "slot": slot.to_dict(actor_user_id=actor),
+                "chat_id": existing.id}
+
+    from api.controller.chat import _admit_bot_pin, _new_chat_backend
+    _admit_bot_pin(user_id, fields["bot_name"], fields["bot_tier"])
+    pinned_backend = _new_chat_backend(
+        user_id, bot_name=fields["bot_name"], bot_tier=fields["bot_tier"],
+        requested=None, execution_target=None,
+    )
+
+    chat = await chat_service.create_unstarted_chat(
+        user_id, skill=fields["skill"], trace_id=fields["trace_id"],
+        work_dir=fields["work_dir"], backend=pinned_backend,
+    )
+    try:
+        slot, applied = release_service.set_publisher(
+            user_id, project=fields["project"], trace_id=fields["trace_id"],
+            chat_id=fields["chat_id"], expected_generation=fields["expected_generation"],
+            claim_id=fields["claim_id"], request_id=fields["request_id"],
+            publisher_chat_id=chat.id,
+            quiescence_evidence=fields["quiescence_evidence"],
+            dispatch_params=fields["dispatch"], actor=actor,
+        )
+    except DevReleaseError as exc:
+        try:
+            await chat_service.delete_chat(user_id, chat.id)
+        except Exception:
+            logger.exception("[dev-release] could not discard unbound dispatch chat={}", chat.id)
+        raise _http_error(exc) from exc
+    if not applied and slot.publisher_chat_id != chat.id:
+        await chat_service.delete_chat(user_id, chat.id)
+        raise HTTPException(status_code=409, detail={
+            "error": "conflict",
+            "reason": "dispatch request did not bind the new chat as publisher",
+            "current": slot.to_dict(actor_user_id=actor),
+        })
+    await deliver(chat)
+    return {"status": "applied" if applied else "unchanged",
+            "slot": slot.to_dict(actor_user_id=actor), "chat_id": chat.id}
+
+
 @router.post("/takeover")
 async def takeover(req: TakeoverRequest, request: Request):
     user_id = _get_user_id(request)
@@ -253,13 +377,16 @@ async def enqueue(req: EnqueueRequest, request: Request):
             waiter_id=req.waiter_id, request_id=req.request_id,
             authorization_reference=req.authorization_reference,
             baseline_sha=req.baseline_sha, candidate_sha=req.candidate_sha,
-            todo_ids=req.todo_ids, target=req.target, actor=actor,
+            todo_ids=req.todo_ids, target=req.target,
+            delegate_chat_id=req.delegate_chat_id,
+            delegate_message=req.delegate_message, actor=actor,
         )
     except DevReleaseError as exc:
         raise _http_error(exc) from exc
     # Granting here is an ownership transition like any other, so the waiter it
     # granted is owed the same durable wakeup.
     await release_service.deliver_granted_waiter(slot)
+    slot = release_service.get_slot(slot.project_key)
     return {"status": outcome, "slot": slot.to_dict(actor_user_id=actor),
             "waiter": waiter.to_dict()}
 

@@ -38,6 +38,12 @@ class DevReleaseWaiterEntity(Base, BaseEntity):
     candidate_sha = Column(String, nullable=False)
     todo_ids = Column(JSON, nullable=False, default=list)
 
+    # Optional warm-up delegate (todo 5117): a pre-created deploy chat and the
+    # execution message delivered to it only when the grant binds it as
+    # publisher. Both stay NULL for an ordinary owner wakeup.
+    delegate_chat_id = Column(String, nullable=True)
+    delegate_message = Column(String, nullable=True)
+
     status = Column(String, nullable=False, default="pending")
     rejected_reason = Column(String, nullable=True)
     cancel_request_id = Column(String, nullable=True)

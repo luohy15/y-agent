@@ -140,6 +140,8 @@ class DevReleaseWaiter:
     candidate_sha: str
     todo_ids: List[str] = field(default_factory=list)
     target: Optional[str] = None
+    delegate_chat_id: Optional[str] = None
+    delegate_message: Optional[str] = None
     position: Optional[int] = None
     rejected_reason: Optional[str] = None
     granted_claim_id: Optional[str] = None
@@ -167,6 +169,8 @@ class DevReleaseWaiter:
             'status': self.status,
             'position': self.position,
             'target': self.target,
+            'delegate_chat_id': self.delegate_chat_id,
+            'delegate_message': self.delegate_message,
             'authorization_reference': self.authorization_reference,
             'baseline_sha': self.baseline_sha,
             'candidate_sha': self.candidate_sha,

@@ -25,6 +25,7 @@ from storage.entity.dev_release import DevReleaseEntity
 from storage.entity.dev_release_waiter import DevReleaseWaiterEntity
 from storage.entity.todo import TodoEntity
 from storage.entity.user import UserEntity
+from storage.role import ROOT_ROLE, effective_role
 from storage.util import get_unix_timestamp, get_utc_iso8601_timestamp
 
 # Transition history is low-volume coordination metadata, not a log stream. The
@@ -338,7 +339,8 @@ def handoff(*, project_key: str, user_id: int, actor_user_id: str, request_id: s
 def set_publisher(*, project_key: str, user_id: int, actor_user_id: str, request_id: str,
                   expected_generation: int, claim_id: str, trace_id: str, chat_id: str,
                   publisher_chat_id: Optional[str],
-                  quiescence_evidence: Optional[str]) -> Tuple[DevRelease, bool]:
+                  quiescence_evidence: Optional[str],
+                  dispatch_params: Optional[dict] = None) -> Tuple[DevRelease, bool]:
     def mutate(session, row: DevReleaseEntity):
         _require_owner_session(row, trace_id, chat_id)
         if row.publisher_chat_id is not None and row.publisher_chat_id != publisher_chat_id:
@@ -353,13 +355,16 @@ def set_publisher(*, project_key: str, user_id: int, actor_user_id: str, request
         row.publisher_chat_id = publisher_chat_id
         return {"previous": previous}
 
+    params = {"trace_id": trace_id, "chat_id": chat_id,
+              "publisher_chat_id": publisher_chat_id,
+              "quiescence_evidence": quiescence_evidence}
+    if dispatch_params is not None:
+        params["dispatch"] = dispatch_params
     return apply_transition(
         project_key=project_key, operation="publisher", user_id=user_id,
         actor_user_id=actor_user_id, request_id=request_id,
         expected_generation=expected_generation, claim_id=claim_id,
-        params={"trace_id": trace_id, "chat_id": chat_id,
-                "publisher_chat_id": publisher_chat_id,
-                "quiescence_evidence": quiescence_evidence},
+        params=params,
         mutate=mutate,
     )
 
@@ -429,6 +434,8 @@ def _waiter_to_dto(session, row: DevReleaseWaiterEntity,
         candidate_sha=row.candidate_sha,
         todo_ids=list(row.todo_ids or []),
         target=row.target,
+        delegate_chat_id=row.delegate_chat_id,
+        delegate_message=row.delegate_message,
         position=position,
         rejected_reason=row.rejected_reason,
         granted_claim_id=row.granted_claim_id,
@@ -472,6 +479,34 @@ def _validate_coordinator(session, user_id: int, trace_id: str, chat_id: str) ->
     return None
 
 
+def _delegate_chat_problem(session, user_id: int, trace_id: str,
+                           chat_id: str) -> Optional[str]:
+    """Why this chat cannot be a warm-up delegate publisher, or None.
+
+    A delegate runs a dispatch turn on the owning trace, so it must be this
+    account's non-root, non-running chat on that same trace.
+    """
+    row = (session.query(ChatEntity.trace_id, ChatEntity.role, ChatEntity.topic,
+                         ChatEntity.status)
+           .filter_by(user_id=user_id, chat_id=chat_id).first())
+    if row is None:
+        return f"chat {chat_id!r} does not belong to this account"
+    if row.trace_id != trace_id:
+        return f"chat {chat_id!r} is not on todo {trace_id!r}"
+    if effective_role(row.role, row.topic) == ROOT_ROLE:
+        return "a root-role chat cannot be a delegated publisher"
+    if row.status == "running":
+        return f"chat {chat_id!r} is still running; wait until it is ready"
+    return None
+
+
+def _require_delegate_chat(session, user_id: int, trace_id: str, chat_id: str,
+                           current) -> None:
+    problem = _delegate_chat_problem(session, user_id, trace_id, chat_id)
+    if problem:
+        raise DevReleaseInvalid(problem, current())
+
+
 def _grant_head(session, row: DevReleaseEntity) -> Tuple[Optional[DevReleaseWaiterEntity], List[dict]]:
     """Install the first still-valid pending waiter as owner; return its receipt.
 
@@ -501,7 +536,17 @@ def _grant_head(session, row: DevReleaseEntity) -> Tuple[Optional[DevReleaseWait
         row.active = True
         row.owner_trace_id = receipt.trace_id
         row.owner_chat_id = receipt.chat_id
-        row.publisher_chat_id = None
+        # A warm-up delegate is bound as publisher in this same transaction
+        # only when its chat is still a ready, non-root chat on this trace;
+        # otherwise the grant falls back to an ordinary owner wakeup and
+        # nothing is delegated.
+        delegate_chat_id = receipt.delegate_chat_id
+        delegate_ready = bool(
+            delegate_chat_id and receipt.delegate_message
+            and _delegate_chat_problem(
+                session, receipt.user_id, receipt.trace_id, delegate_chat_id) is None
+        )
+        row.publisher_chat_id = delegate_chat_id if delegate_ready else None
         row.target = receipt.target
         receipt.status = "granted"
         receipt.granted_claim_id = row.claim_id
@@ -542,18 +587,22 @@ def _registration_matches(receipt: DevReleaseWaiterEntity, **fields) -> bool:
 def enqueue(*, project_key: str, user_id: int, actor_user_id: str, waiter_id: str,
             request_id: str, trace_id: str, chat_id: str, target: Optional[str],
             authorization_reference: str, baseline_sha: str, candidate_sha: str,
-            todo_ids: List[str]) -> Tuple[DevRelease, DevReleaseWaiter, str]:
+            todo_ids: List[str],
+            delegate_chat_id: Optional[str] = None,
+            delegate_message: Optional[str] = None) -> Tuple[DevRelease, DevReleaseWaiter, str]:
     """Atomic acquire-or-enqueue: register in FIFO order, grant if free.
 
     Returns (slot, waiter, outcome) where outcome is ``granted`` (this call took
     ownership), ``queued`` (registered, wait for the wakeup) or ``unchanged``
     (an exact retry of a registration that already exists).
     """
-    registration = dict(
-        request_id=request_id, user_id=user_id, trace_id=trace_id, chat_id=chat_id,
-        target=target, authorization_reference=authorization_reference,
+    base = dict(
+        user_id=user_id, trace_id=trace_id, chat_id=chat_id, target=target,
+        authorization_reference=authorization_reference,
         baseline_sha=baseline_sha, candidate_sha=candidate_sha,
     )
+    delegate = dict(delegate_chat_id=delegate_chat_id, delegate_message=delegate_message)
+    registration = dict(request_id=request_id, **base, **delegate)
     with get_db() as session:
         row = _ensure_and_lock(session, project_key)
 
@@ -563,14 +612,36 @@ def enqueue(*, project_key: str, user_id: int, actor_user_id: str, waiter_id: st
         existing = (session.query(DevReleaseWaiterEntity)
                     .filter_by(project_key=project_key, waiter_id=waiter_id).first())
         if existing is not None:
-            if not _registration_matches(existing, **registration) or \
-                    list(existing.todo_ids or []) != list(todo_ids):
-                raise DevReleaseConflict(
-                    "waiter_id was already registered with different parameters", current())
-            # An exact retry -- including one arriving long after the id left
-            # the FIFO -- reports the receipt's current state and registers
-            # nothing new.
-            return current(), _waiter_to_dto(session, existing, _position(row, waiter_id)), "unchanged"
+            same_todos = list(existing.todo_ids or []) == list(todo_ids)
+            if (_registration_matches(existing, **registration) and same_todos):
+                # An exact retry -- including one arriving long after the id
+                # left the FIFO -- reports the receipt's current state and
+                # registers nothing new.
+                return current(), _waiter_to_dto(
+                    session, existing, _position(row, waiter_id)), "unchanged"
+            if (existing.status == "pending"
+                    and _registration_matches(existing, **base) and same_todos):
+                # A rerun before the grant may attach the delegate to the
+                # pending waiter without registering a second receipt.
+                if delegate_chat_id and delegate_message and (
+                        existing.delegate_chat_id != delegate_chat_id
+                        or existing.delegate_message != delegate_message):
+                    _require_delegate_chat(
+                        session, user_id, trace_id, delegate_chat_id, current)
+                    existing.delegate_chat_id = delegate_chat_id
+                    existing.delegate_message = delegate_message
+                    session.flush()
+                    return current(), _waiter_to_dto(
+                        session, existing, _position(row, waiter_id)), "queued"
+                if not delegate_chat_id and not delegate_message:
+                    return current(), _waiter_to_dto(
+                        session, existing, _position(row, waiter_id)), "unchanged"
+                if (existing.delegate_chat_id == delegate_chat_id
+                        and existing.delegate_message == delegate_message):
+                    return current(), _waiter_to_dto(
+                        session, existing, _position(row, waiter_id)), "unchanged"
+            raise DevReleaseConflict(
+                "waiter_id was already registered with different parameters", current())
 
         reused = (session.query(DevReleaseWaiterEntity)
                   .filter_by(project_key=project_key, request_id=request_id).first())
@@ -585,6 +656,25 @@ def enqueue(*, project_key: str, user_id: int, actor_user_id: str, waiter_id: st
                    .filter_by(project_key=project_key, user_id=user_id, trace_id=trace_id,
                               status="pending").first())
         if pending is not None:
+            same_todos = list(pending.todo_ids or []) == list(todo_ids)
+            if _registration_matches(pending, **base) and same_todos:
+                if delegate_chat_id and delegate_message and (
+                        pending.delegate_chat_id != delegate_chat_id
+                        or pending.delegate_message != delegate_message):
+                    # The pre-grant wrap-up attaches the delegate to the
+                    # existing queue position instead of registering twice.
+                    _require_delegate_chat(
+                        session, user_id, trace_id, delegate_chat_id, current)
+                    pending.delegate_chat_id = delegate_chat_id
+                    pending.delegate_message = delegate_message
+                    session.flush()
+                    return current(), _waiter_to_dto(
+                        session, pending, _position(row, pending.waiter_id)), "queued"
+                if (not delegate_chat_id and not delegate_message) or (
+                        pending.delegate_chat_id == delegate_chat_id
+                        and pending.delegate_message == delegate_message):
+                    return current(), _waiter_to_dto(
+                        session, pending, _position(row, pending.waiter_id)), "unchanged"
             raise DevReleaseConflict(
                 f"todo {trace_id!r} already has waiter {pending.waiter_id!r} pending", current())
         if row.active and row.user_id == user_id and row.owner_trace_id == trace_id:
@@ -592,6 +682,8 @@ def enqueue(*, project_key: str, user_id: int, actor_user_id: str, waiter_id: st
         if len(row.waiters or []) >= MAX_PENDING_WAITERS:
             raise DevReleaseConflict(
                 f"waiter queue is full ({MAX_PENDING_WAITERS} pending)", current())
+        if delegate_chat_id:
+            _require_delegate_chat(session, user_id, trace_id, delegate_chat_id, current)
 
         session.add(DevReleaseWaiterEntity(
             project_key=project_key, waiter_id=waiter_id, status="pending",
