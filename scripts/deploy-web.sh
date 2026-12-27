@@ -2,8 +2,9 @@
 # Local Web deployment from the default node to the control-plane nginx static site (todo 5103).
 # Builds web/dist in the clean canonical checkout, syncs shared assets and a staged
 # release over multiplexed SSH/rsync, atomically switches /opt/y-agent/web/current,
-# syncs and validates the nginx config, runs local content/API checks, invalidates
-# CloudFront, and restores the previous release/config on failure.
+# syncs and validates the nginx config (waiting for reloaded workers to take over),
+# runs local content/API checks, invalidates CloudFront, and restores the previous
+# release/config on failure.
 #
 # Target defaults come from the repo .env CONTROL_PLANE_* values; explicit target
 # flags override them.
@@ -288,6 +289,65 @@ verify_release() {
   printf 'verified index_sha=%s assets=%d bytes=%d\n' "$actual_index" "$count" "$bytes"
 }
 
+nginx_worker_pids() {
+  pgrep -f '^nginx: worker process' 2>/dev/null | sort -n | tr '\n' ' ' | sed 's/^ *//; s/ *$//' || true
+}
+
+# `systemctl reload nginx` returns before the master has finished replacing its
+# workers, so an immediate request can still hit a worker running the previous
+# config. Wait (bounded) until every old worker has exited or is shutting down
+# and at least one replacement worker is running.
+wait_for_nginx_reload() {
+  local old_pids="$1" timeout_s="${2:-10}" deadline now pid title workers new_workers old_pid old_active
+  deadline=$(( $(date +%s) + timeout_s ))
+  while :; do
+    workers="$(nginx_worker_pids)"
+    new_workers=0
+    for pid in $workers; do
+      case " ${old_pids} " in
+        *" ${pid} "*) ;;
+        *) new_workers=$((new_workers + 1)) ;;
+      esac
+    done
+    old_active=0
+    for old_pid in $old_pids; do
+      if [ ! -r "/proc/${old_pid}/cmdline" ]; then
+        continue
+      fi
+      title="$(tr '\0' ' ' < "/proc/${old_pid}/cmdline" 2>/dev/null || true)"
+      if [ -z "$title" ]; then
+        continue
+      fi
+      case "$title" in
+        *"is shutting down"*) ;;
+        *) old_active=1 ;;
+      esac
+    done
+    if [ "$new_workers" -gt 0 ] && [ "$old_active" -eq 0 ]; then
+      return 0
+    fi
+    now="$(date +%s)"
+    if [ "$now" -ge "$deadline" ]; then
+      echo "ERROR: nginx reload did not stabilize within ${timeout_s}s (old_workers='${old_pids}' current_workers='$(printf '%s' "$workers" | tr '\n' ' ')')" >&2
+      return 1
+    fi
+    sleep 0.1
+  done
+}
+
+reload_nginx() {
+  local old_pids
+  old_pids="$(nginx_worker_pids)"
+  if ! sudo -n systemctl reload nginx; then
+    echo "ERROR: nginx reload failed" >&2
+    return 1
+  fi
+  if ! wait_for_nginx_reload "$old_pids"; then
+    echo "ERROR: nginx reload did not stabilize" >&2
+    return 1
+  fi
+}
+
 self_check() {
   local expected_index_sha="$1" tmp headers body asset_url
   tmp="$(mktemp -d)"
@@ -389,15 +449,32 @@ activate() {
     if [ "$conf_changed" -ne 1 ]; then
       return 0
     fi
-    if [ "$conf_had_old" -eq 1 ] && [ -f "$conf_backup" ]; then
-      sudo -n install -m 0644 -o root -g root "$conf_backup" "$nginx_conf"
-    elif [ "$conf_had_old" -eq 0 ]; then
+    local restore_ok=1
+    if [ "$conf_had_old" -eq 1 ]; then
+      if [ -f "$conf_backup" ]; then
+        sudo -n install -m 0644 -o root -g root "$conf_backup" "$nginx_conf"
+      else
+        echo "ERROR: missing nginx config backup ${conf_backup}" >&2
+        restore_ok=0
+      fi
+    else
       sudo -n rm -f "$nginx_conf"
     fi
-    sudo -n nginx -t -q >/dev/null 2>&1 || true
-    sudo -n systemctl reload nginx >/dev/null 2>&1 || true
+    if [ "$restore_ok" -eq 1 ]; then
+      if ! sudo -n nginx -t -q >/dev/null 2>&1; then
+        echo "ERROR: restored nginx config failed validation" >&2
+        restore_ok=0
+      elif ! reload_nginx; then
+        echo "ERROR: nginx reload after config restore failed" >&2
+        restore_ok=0
+      elif [ "$conf_had_old" -eq 1 ] && ! curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8080/api/health; then
+        echo "ERROR: /api/health did not return 200 after config restore" >&2
+        restore_ok=0
+      fi
+    fi
     rm -f "$conf_backup"
     conf_changed=0
+    [ "$restore_ok" -eq 1 ]
   }
 
   restore_state() {
@@ -424,7 +501,9 @@ activate() {
 
   fail_activate() {
     restore_release
-    restore_config
+    if ! restore_config; then
+      echo "ERROR: previous nginx config restore failed verification" >&2
+    fi
     rm -rf -- "$tmp_dir" "$incoming"
     return 1
   }
@@ -467,7 +546,7 @@ activate() {
         fail_activate
         return 1
       fi
-      if ! sudo -n systemctl reload nginx; then
+      if ! reload_nginx; then
         echo "ERROR: nginx reload failed; restoring previous config" >&2
         fail_activate
         return 1
@@ -482,7 +561,7 @@ activate() {
       fail_activate
       return 1
     fi
-    if ! sudo -n systemctl reload nginx; then
+    if ! reload_nginx; then
       echo "ERROR: nginx reload failed; removing new config" >&2
       fail_activate
       return 1
