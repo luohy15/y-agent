@@ -751,6 +751,7 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
         chat.backend_version = pinned_backend_version
     if pinned_provider:
         chat.provider_route = pinned_provider
+        chat.provider_route_explicit = True
     stored_target = stored_execution_target(admitted)
     if stored_target:
         chat.execution_target = stored_target
@@ -1179,6 +1180,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             backend=pinned_backend,
             backend_version=pinned_backend_version,
             provider_route=pinned_provider,
+            provider_route_explicit=bool(pinned_provider),
             running=True,
         )
         return chat

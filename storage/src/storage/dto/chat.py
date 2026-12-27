@@ -186,6 +186,9 @@ class Chat:
     work_dir: Optional[str] = None
     execution_target: Optional[str] = None  # sticky vm_config node name; None/ec2 = default
     provider_route: Optional[str] = None  # failover-pinned provider route; None = hashed
+    # JSON-only provenance for an explicit creation-time `--provider` pin; legacy
+    # rows without it read as False (automatic pin, eligible for failover).
+    provider_route_explicit: bool = False
     inline_action: Optional[str] = None  # `/api/inline` action manifest id; None = legacy client
     launch_env: Optional[Dict[str, str]] = None  # JSON-only, fixed at chat creation
     interrupted: bool = False
@@ -262,6 +265,7 @@ class Chat:
             work_dir=data.get('work_dir'),
             execution_target=data.get('execution_target'),
             provider_route=data.get('provider_route'),
+            provider_route_explicit=bool(data.get('provider_route_explicit', False)),
             inline_action=data.get('inline_action'),
             launch_env=data.get('launch_env'),
             interrupted=data.get('interrupted', False),
@@ -336,6 +340,8 @@ class Chat:
             result['execution_target'] = self.execution_target
         if self.provider_route is not None:
             result['provider_route'] = self.provider_route
+        if self.provider_route_explicit:
+            result['provider_route_explicit'] = self.provider_route_explicit
         if self.inline_action is not None:
             result['inline_action'] = self.inline_action
         if self.launch_env is not None:

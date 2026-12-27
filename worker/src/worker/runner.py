@@ -119,6 +119,19 @@ def select_run_inputs(messages, continuation_from_id=None, handled_input_ids=Non
             if m.role == "user" and m.id and m.id not in handled]
 
 
+def _provider_tried_with(tried, provider) -> list:
+    """This turn's tried provider names, normalized and deduplicated."""
+    result = []
+    for item in list(tried or ()):
+        name = item.strip().lower() if isinstance(item, str) else ""
+        if name and name not in result:
+            result.append(name)
+    name = provider.strip().lower() if isinstance(provider, str) else ""
+    if name and name not in result:
+        result.append(name)
+    return result
+
+
 def dispatch_from_chat(messages) -> str | None:
     """The `from_chat` of the newest dispatch prefix in these messages (todo 4810)."""
     for message in reversed(messages or []):
@@ -742,7 +755,7 @@ def _resolved_tier(bot_config, bot_tier, auth_mode):
     return agent_config.served_tier(bot_config, bot_tier, auth_mode=auth_mode)
 
 
-async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: str = None, vm_name: str = None, work_dir: str = None, post_hooks: list = None, trace_id: str = None, role: str = None, skill: str = None, resume_5xx_retries: int = 0, run_seq: int = None, continuation_from_id: str = None, handled_input_ids=None, codex_refusal_retries: int = 0) -> str:
+async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: str = None, vm_name: str = None, work_dir: str = None, post_hooks: list = None, trace_id: str = None, role: str = None, skill: str = None, resume_5xx_retries: int = 0, run_seq: int = None, continuation_from_id: str = None, handled_input_ids=None, codex_refusal_retries: int = 0, continuation_prompt: str = None, provider_failover_tried=None) -> str:
     """Execute a chat round. Inline backends run in-process; claude_code, codex, pi, agy and dsh detach to tmux.
 
     bot_name, user_id, vm_name, work_dir, and post_hooks are passed from the queue message.
@@ -755,7 +768,10 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
     recovers a stale pre-launch claim when the previous worker died before
     registering a detached process. `continuation_from_id` /
     `handled_input_ids` scope the prompt when a closeout relaunched this run to
-    answer input the previous one did not.
+    answer input the previous one did not. `continuation_prompt` replaces the
+    stored user prompt for an internal provider-failover continuation with no
+    new visible chat message; `provider_failover_tried` carries the turn's
+    tried provider chain to the next process record.
     """
     logger.info("run_chat start chat_id={} bot_name={} user_id={} vm_name={} work_dir={} post_hooks={}", chat_id, bot_name, user_id, vm_name, work_dir, post_hooks)
 
@@ -1050,7 +1066,9 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
                                current_limit=current_limit, pending_limit=pending_limit,
                                next_backend=next_backend, next_bot=next_bot, next_tier=next_tier,
                                entry=entry,
-                               codex_refusal_retries=codex_refusal_retries)
+                               codex_refusal_retries=codex_refusal_retries,
+                               continuation_prompt=continuation_prompt,
+                               provider_failover_tried=provider_failover_tried)
         return "detached"
     except Exception as e:
         logger.exception("Detached backend launch failed for chat {}: {}", chat_id, e)
@@ -1103,12 +1121,15 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
                               handled_input_ids=None, measurement=None,
                               current_limit=None, pending_limit=None,
                               limits_from_launch: bool = False, entry: dict = None,
-                              from_chat: str = None) -> dict:
+                              from_chat: str = None, continuation_prompt: str = None) -> dict:
     """Extract prompt, build cmd/env/cwd for claude-code. Returns dict with all params needed to run."""
     messages = list(chat.messages)
 
     selected_inputs = select_run_inputs(messages, continuation_from_id, handled_input_ids)
-    user_prompt, user_images = _prompt_from_inputs(selected_inputs)
+    if continuation_prompt is not None:
+        user_prompt, user_images = continuation_prompt, []
+    else:
+        user_prompt, user_images = _prompt_from_inputs(selected_inputs)
     if from_chat is None:
         from_chat = dispatch_from_chat(messages)
     reasoning_effort = resolve_reasoning_effort(selected_inputs, "claude_code")
@@ -1235,7 +1256,7 @@ def _build_claude_code_params(chat, chat_id: str, user_id: int, bot_config, vm_n
     return {
         "prompt": user_prompt,
         "images": user_images,
-        "input_ids": [m.id for m in selected_inputs if m.id],
+        "input_ids": [] if continuation_prompt is not None else [m.id for m in selected_inputs if m.id],
         "cmd": cmd,
         "env": env,
         "unset_env": unset_env,
@@ -1436,11 +1457,14 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
                         work_dir: str = None, trace_id: str = None, role: str = None,
                         continuation_from_id: str = None, handled_input_ids=None,
                         measurement=None, current_limit=None, pending_limit=None,
-                        entry: dict = None) -> dict:
+                        entry: dict = None, continuation_prompt: str = None) -> dict:
     """Extract prompt, build cmd/env/cwd for codex. Resume only when work_dir still matches."""
     messages = list(chat.messages)
     selected_inputs = select_run_inputs(messages, continuation_from_id, handled_input_ids)
-    user_prompt, user_images = _prompt_from_inputs(selected_inputs)
+    if continuation_prompt is not None:
+        user_prompt, user_images = continuation_prompt, []
+    else:
+        user_prompt, user_images = _prompt_from_inputs(selected_inputs)
     reasoning_effort = resolve_reasoning_effort(selected_inputs, "codex")
     from_chat = dispatch_from_chat(messages)
 
@@ -1505,7 +1529,7 @@ def _build_codex_params(chat, chat_id: str, user_id: int, bot_config, vm_name: s
     return {
         "prompt": user_prompt,
         "images": user_images,
-        "input_ids": [m.id for m in selected_inputs if m.id],
+        "input_ids": [] if continuation_prompt is not None else [m.id for m in selected_inputs if m.id],
         "cmd": cmd,
         "env": env,
         "unset_env": [],
@@ -1890,7 +1914,8 @@ def _dsh_dev_context_window(user_id, trace_id, model):
 def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
                       work_dir=None, trace_id=None, role=None,
                       continuation_from_id=None, handled_input_ids=None,
-                      entry=None, overrides=None, dev_context_window=None):
+                      entry=None, overrides=None, dev_context_window=None,
+                      continuation_prompt=None):
     """Extract prompt, build cmd/env/cwd for dsh. Resume only when work_dir matches.
 
     Model and reasoning effort live in the launch patch; the env carries the
@@ -1908,7 +1933,10 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
 
     messages = list(chat.messages)
     selected = select_run_inputs(messages, continuation_from_id, handled_input_ids)
-    prompt, images = _prompt_from_inputs(selected)
+    if continuation_prompt is not None:
+        prompt, images = continuation_prompt, []
+    else:
+        prompt, images = _prompt_from_inputs(selected)
     reasoning_effort = resolve_reasoning_effort(selected, "dsh")
     from_chat = dispatch_from_chat(messages)
     node = layout(user_id, getattr(chat, "execution_target", None))
@@ -1973,7 +2001,8 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         "prompt": with_codex_skill_preamble(
             prompt, chat_service.canonical_skill_name(chat.skill), bool(session_id),
         ),
-        "images": images, "input_ids": [m.id for m in selected if m.id],
+        "images": images,
+        "input_ids": [] if continuation_prompt is not None else [m.id for m in selected if m.id],
         "cmd": cmd, "env": env, "unset_env": [], "cwd": cwd, "node": node,
         "session_id": session_id, "resume": bool(session_id),
         "last_message_id": last_message_id, "model": model,
@@ -2015,7 +2044,9 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                            current_limit=None, pending_limit=None,
                            next_backend=None, next_bot=None, next_tier=None,
                            entry: dict = None,
-                           codex_refusal_retries: int = 0) -> None:
+                           codex_refusal_retries: int = 0,
+                           continuation_prompt: str = None,
+                           provider_failover_tried=None) -> None:
     """Start claude_code, codex, pi, agy or dsh as a detached tmux process on the chat node.
 
     Called from run_chat after chat loading, trace setup, and running flag are done.
@@ -2083,7 +2114,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                                      handled_input_ids=handled_input_ids,
                                      measurement=measurement,
                                      current_limit=current_limit, pending_limit=pending_limit,
-                                     entry=entry)
+                                     entry=entry,
+                                     continuation_prompt=continuation_prompt)
     elif effective_backend == "pi":
         params = _build_pi_params(chat, chat_id, user_id, bot_config,
                                   vm_name=vm_name, work_dir=work_dir, trace_id=trace_id, role=role,
@@ -2118,7 +2150,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                                    continuation_from_id=continuation_from_id,
                                    handled_input_ids=handled_input_ids,
                                    entry=entry, overrides=launch_overrides,
-                                   dev_context_window=dev_context_window)
+                                   dev_context_window=dev_context_window,
+                                   continuation_prompt=continuation_prompt)
     elif effective_backend == "claude_code":
         params = _build_claude_code_params(chat, chat_id, user_id, bot_config,
                                             vm_name=vm_name, work_dir=work_dir,
@@ -2128,7 +2161,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                                             measurement=measurement,
                                             current_limit=current_limit, pending_limit=pending_limit,
                                             limits_from_launch=True,
-                                            entry=entry)
+                                            entry=entry,
+                                            continuation_prompt=continuation_prompt)
     else:
         raise ValueError(f"Unsupported detached backend: {effective_backend!r}")
     chat, _ = _persist_routing(
@@ -2281,7 +2315,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             input_groups={launch_uuid: input_ids},
             delivery_states={**{mid: COMPLETED for mid in (handled_input_ids or ())},
                              **{message_id: SUBMITTED for message_id in input_ids}},
-            scope_first_id=input_ids[0] if input_ids else None,
+            scope_first_id=input_ids[0] if input_ids else continuation_from_id,
             initial_message_ids=[m.id for m in chat.messages if m.id],
             run_seq=chat.run_seq,
             mcp_launch_id=mcp_material.launch_id if mcp_material is not None else None,
@@ -2292,6 +2326,10 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             provider_route=routing.route.provider if routing.route is not None else None,
             provider_route_pinned=bool(
                 routing.route is not None and (routing.pinned or quota_pin_persisted)
+            ),
+            provider_failover_tried=_provider_tried_with(
+                provider_failover_tried,
+                routing.route.provider if routing.route is not None else None,
             ),
         )
     except Exception as e:

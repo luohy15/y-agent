@@ -61,7 +61,8 @@ def register_process(chat_id: str, user_id: int, vm_name: str,
                      codex_harness: str = None,
                      model: str = None,
                      provider_route: str = None,
-                     provider_route_pinned: bool = False) -> None:
+                     provider_route_pinned: bool = False,
+                     provider_failover_tried: list = None) -> None:
     """Register a running tmux process in DynamoDB. status=running, offset=0."""
     now = int(time.time())
     item = {
@@ -98,6 +99,8 @@ def register_process(chat_id: str, user_id: int, vm_name: str,
         item["provider_route"] = {"S": provider_route}
         if provider_route_pinned:
             item["provider_route_pinned"] = {"BOOL": True}
+    if provider_failover_tried:
+        item["provider_failover_tried"] = {"S": json.dumps(list(provider_failover_tried))}
     if initial_msg_count is not None:
         item["initial_msg_count"] = {"N": str(initial_msg_count)}
     if resume_5xx_retries:
@@ -184,6 +187,33 @@ def claim_resume(chat_id: str, proc: dict, owner_id: str) -> bool:
             ExpressionAttributeValues={
                 ":uid": {"N": str(proc["user_id"])}, ":started": {"N": str(proc["started_at"])},
                 ":owner": {"S": owner_id}, ":running": {"S": "running"}, ":one": {"N": "1"},
+            },
+        )
+        return True
+    except Exception as e:
+        if "ConditionalCheckFailedException" in type(e).__name__:
+            return False
+        raise
+
+
+def claim_provider_failover(chat_id: str, proc: dict, owner_id: str) -> bool:
+    """One winner may fail over a provider route for this process record.
+
+    Decoupled from `resume_5xx_retries`; a replayed claim loses while the same
+    process generation holds a failover claim.
+    """
+    try:
+        _get_dynamodb().update_item(
+            TableName=TABLE_NAME, Key={"id": {"S": f"proc-{chat_id}"}},
+            UpdateExpression="SET provider_failover_claimed = :true",
+            ConditionExpression=("user_id = :uid AND started_at = :started AND monitor_owner = :owner "
+                                 "AND #s = :running AND attribute_exists(resume_pending) "
+                                 "AND attribute_not_exists(provider_failover_claimed)"),
+            ExpressionAttributeNames={"#s": "status"},
+            ExpressionAttributeValues={
+                ":uid": {"N": str(proc["user_id"])}, ":started": {"N": str(proc["started_at"])},
+                ":owner": {"S": owner_id}, ":running": {"S": "running"},
+                ":true": {"BOOL": True},
             },
         )
         return True

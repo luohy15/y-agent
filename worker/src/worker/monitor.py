@@ -460,7 +460,8 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
         if not current_run(chat_id, proc):
             return
         if await _maybe_failover_provider_route(
-                chat_id, user_id, proc, result, settled.handled_ids(), lambda_req_id):
+                chat_id, user_id, proc, result, settled.handled_ids(), lambda_req_id,
+                written_input_ids=settled.written_ids()):
             return
         if (backend_type == "claude_code" and _should_resume_5xx(result, proc)
                 and updated_session_id and fresh and not fresh.interrupted):
@@ -1218,11 +1219,19 @@ def _should_resume_5xx(result: dict, proc: dict) -> bool:
     return _is_retryable_api_error_text(result_data.get("result"))
 
 
+# Internal continuation prompt for a failover after a turn already produced
+# usable output (todo 5108). It is not a visible chat message.
+FAILOVER_CONTINUATION_PROMPT = (
+    "The previous attempt ended early because the upstream provider returned a "
+    "retryable rate-limit or server error after partial output. Continue the "
+    "same task from where you stopped; do not repeat work that is already "
+    "complete and do not restart the turn."
+)
+
+
 def _provider_failover_error(result: dict, proc: dict, backend_type: str) -> bool:
-    """A terminal, retryable upstream fault with no usable output (todo 4727)."""
+    """A terminal, retryable upstream fault, with or without usable output."""
     if result.get("status") != "error" or result.get("resume_refused"):
-        return False
-    if proc.get("has_usable_output") or result.get("has_usable_output"):
         return False
     result_data = result.get("result_data")
     text = result_data.get("result") if isinstance(result_data, dict) else None
@@ -1246,18 +1255,73 @@ def _provider_failover_error(result: dict, proc: dict, backend_type: str) -> boo
     return False
 
 
-def _provider_failover_target(user_id: int, chat, proc: dict):
-    """The other eligible route for the turn's backend, or None when no flip is due.
+def _failover_tried_providers(proc: dict) -> list:
+    tried = _load_json_field(proc, "provider_failover_tried")
+    if not isinstance(tried, list):
+        return []
+    result = []
+    for item in tried:
+        name = item.strip().lower() if isinstance(item, str) else ""
+        if name and name not in result:
+            result.append(name)
+    return result
 
-    Only a turn that ran on the hashed assignment may move: once a chat carries
-    the failover pin, the pin lasts for the chat's lifetime (no ping-pong).
+
+def _failover_current_provider(proc: dict, chat) -> str:
+    value = proc.get("provider_route") or getattr(chat, "provider_route", None)
+    return value.strip().lower() if isinstance(value, str) and value.strip() else ""
+
+
+def _failover_session_id(result: dict, proc: dict, chat) -> str:
+    """Recoverable same-backend session id for a continuation relaunch."""
+    for value in (
+        (result.get("session_id") if isinstance(result, dict) else None),
+        (result.get("thread_id") if isinstance(result, dict) else None),
+        (result.get("conversation_id") if isinstance(result, dict) else None),
+        proc.get("session_id"),
+        proc.get("resume_thread_id"),
+        getattr(chat, "external_id", None),
+    ):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _failover_excluded_providers(user_id: int, config) -> set:
+    from storage.service.subscription_quota import (
+        SUBSCRIPTION_PROVIDERS,
+        excluded_providers_for_bot,
+        subscription_providers_of,
+    )
+    try:
+        return excluded_providers_for_bot(user_id, config)
+    except Exception as exc:  # noqa: BLE001 - fail closed like the launch gate
+        logger.warning("provider failover quota check failed: {}", type(exc).__name__)
+        try:
+            return set(subscription_providers_of(config))
+        except Exception:
+            return set(SUBSCRIPTION_PROVIDERS)
+
+
+def _provider_failover_target(user_id: int, chat, proc: dict, result: dict = None):
+    """The next unused eligible route for the turn's backend, or None.
+
+    Only an explicit creation-time `--provider` pin refuses failover; legacy
+    rows and automatic pins may move. Each route is tried at most once per turn
+    (`provider_failover_tried`) and subscription-quota-excluded providers are
+    skipped. A turn with usable output needs a recoverable session for the
+    continuation relaunch; output without one does not fail over.
     """
-    if proc.get("provider_route_pinned") or not proc.get("provider_route"):
+    if chat is None or getattr(chat, "provider_route_explicit", False):
         return None
-    if chat is None or chat.provider_route:
+    current = _failover_current_provider(proc, chat)
+    if not current:
         return None
+    if result is not None and bool(proc.get("has_usable_output") or result.get("has_usable_output")):
+        if not _failover_session_id(result, proc, chat):
+            return None
     from storage.service import bot_config as bot_config_service
-    from storage.service.llm_routing import other_route, routes_of
+    from storage.service.llm_routing import next_failover_route, routes_of
     name = chat.bot_name or proc.get("bot_name")
     if not name:
         return None
@@ -1269,12 +1333,17 @@ def _provider_failover_target(user_id: int, chat, proc: dict):
         return None
     if config is None:
         return None
-    return other_route(routes_of(config), proc["provider_route"], proc.get("backend_type"))
+    excluded = _failover_excluded_providers(user_id, config)
+    return next_failover_route(
+        routes_of(config), current, proc.get("backend_type") or getattr(chat, "backend", None),
+        _failover_tried_providers(proc), excluded,
+    )
 
 
 async def _maybe_failover_provider_route(chat_id: str, user_id: int, proc: dict,
-                                         result: dict, handled_input_ids, lambda_req_id: str) -> bool:
-    """Pin the other provider route and relaunch the same turn once.
+                                         result: dict, handled_input_ids, lambda_req_id: str,
+                                         written_input_ids=None) -> bool:
+    """Pin the next provider route and relaunch the turn once.
 
     Returns True when this function owns the outcome (a relaunch was started,
     or a peer already claimed it), False to let normal closeout continue.
@@ -1282,8 +1351,6 @@ async def _maybe_failover_provider_route(chat_id: str, user_id: int, proc: dict,
     from storage.service import chat as chat_service
     from worker.death_delivery import persist_terminal
 
-    if int(proc.get("resume_5xx_retries") or 0) >= 1:
-        return False
     backend_type = proc.get("backend_type")
     if backend_type not in ("claude_code", "codex", "dsh"):
         return False
@@ -1292,14 +1359,22 @@ async def _maybe_failover_provider_route(chat_id: str, user_id: int, proc: dict,
     fresh = await chat_service.get_chat(user_id, chat_id)
     if not fresh or fresh.interrupted:
         return False
-    target = _provider_failover_target(user_id, fresh, proc)
+    usable_output = bool(proc.get("has_usable_output") or result.get("has_usable_output"))
+    if usable_output and not _failover_session_id(result, proc, fresh):
+        return False
+    target = _provider_failover_target(user_id, fresh, proc, result=result)
     if target is None:
         return False
+    current = _failover_current_provider(proc, fresh)
+    new_tried = _failover_tried_providers(proc)
+    for name in (current, target.provider):
+        if isinstance(name, str) and name.strip() and name.strip().lower() not in new_tried:
+            new_tried.append(name.strip().lower())
     from storage.repository import chat as chat_repo
     try:
         chat_repo.mutate_chat_locked(
             chat_id,
-            lambda current: setattr(current, "provider_route", target.provider),
+            lambda current_chat: setattr(current_chat, "provider_route", target.provider),
             user_id=user_id,
         )
     except Exception as exc:  # noqa: BLE001 - a failed pin must not kill the turn path
@@ -1307,23 +1382,33 @@ async def _maybe_failover_provider_route(chat_id: str, user_id: int, proc: dict,
                        chat_id, type(exc).__name__)
         return False
     logger.warning(
-        "provider failover: chat_id={} backend={} {} -> {}",
-        chat_id, backend_type, proc.get("provider_route"), target.provider,
+        "provider failover: chat_id={} backend={} {} -> {} tried={}",
+        chat_id, backend_type, current, target.provider, new_tried,
     )
-    from worker.process_manager import set_resume_pending, claim_resume
+    from worker.process_manager import set_resume_pending, claim_provider_failover
     proc["resume_retry_at"] = time.time()
+    proc["provider_failover_tried"] = new_tried
     set_resume_pending(chat_id, proc, result, proc["resume_retry_at"])
-    if not claim_resume(chat_id, proc, lambda_req_id):
+    if not claim_provider_failover(chat_id, proc, lambda_req_id):
         return True
     fresh = await persist_terminal(chat_id, proc, {**result, "status": "completed"}, outcome=None)
     if not fresh or fresh.interrupted:
         return True
+    continuation_prompt = FAILOVER_CONTINUATION_PROMPT if usable_output else None
+    relaunch_handled = set(handled_input_ids or ())
+    if continuation_prompt:
+        written = written_input_ids
+        if written is None:
+            written = set(result.get("delivery_states") or {})
+        relaunch_handled |= set(written or ())
     await _relaunch_claude_code_turn(
         chat_id, user_id, proc,
-        resume_5xx_retries=1,
+        resume_5xx_retries=int(proc.get("resume_5xx_retries") or 0),
         run_seq=fresh.run_seq,
         continuation_from_id=proc.get("scope_first_id"),
-        handled_input_ids=handled_input_ids,
+        handled_input_ids=sorted(relaunch_handled),
+        continuation_prompt=continuation_prompt,
+        provider_failover_tried=new_tried,
     )
     return True
 
@@ -1972,7 +2057,9 @@ async def _relaunch_claude_code_turn(chat_id: str, user_id: int, proc: dict,
                                      resume_5xx_retries: int = 0, run_seq: int = None,
                                      continuation_from_id: str = None,
                                      handled_input_ids=None,
-                                     codex_refusal_retries: int = 0) -> None:
+                                     codex_refusal_retries: int = 0,
+                                     continuation_prompt: str = None,
+                                     provider_failover_tried=None) -> None:
     """Re-invoke the normal launch path for input the finished run still owes.
 
     Reuses `run_chat`. The relaunch reads `chat.backend`; it does not take a
@@ -1999,6 +2086,8 @@ async def _relaunch_claude_code_turn(chat_id: str, user_id: int, proc: dict,
         continuation_from_id=continuation_from_id,
         handled_input_ids=handled_input_ids,
         codex_refusal_retries=codex_refusal_retries,
+        continuation_prompt=continuation_prompt,
+        provider_failover_tried=provider_failover_tried,
     )
 
 

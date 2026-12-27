@@ -109,6 +109,35 @@ def other_route(routes: List[ProviderRoute], provider: str,
     return None
 
 
+def _provider_names(values) -> set:
+    if isinstance(values, str):
+        values = [values]
+    return {
+        item.strip().lower() for item in (values or ())
+        if isinstance(item, str) and item.strip()
+    }
+
+
+def next_failover_route(routes: List[ProviderRoute], current_provider: Optional[str],
+                        backend: Optional[str], tried_providers=None,
+                        excluded_providers=None) -> Optional[ProviderRoute]:
+    """The next failover route: first eligible route by provider name.
+
+    Skips providers already tried this turn (including `current_provider`) and
+    providers excluded by the subscription quota gate. Deterministic and pure.
+    """
+    tried = _provider_names(tried_providers)
+    if isinstance(current_provider, str) and current_provider.strip():
+        tried.add(current_provider.strip().lower())
+    excluded = _provider_names(excluded_providers)
+    for route in eligible_routes(routes, backend):
+        name = route.provider.strip().lower() if isinstance(route.provider, str) else route.provider
+        if name in tried or name in excluded:
+            continue
+        return route
+    return None
+
+
 def connection_for(entry: Optional[dict], route: ProviderRoute) -> Optional[dict]:
     """The launch connection `route` contributes to `entry`.
 
