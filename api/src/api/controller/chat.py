@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from storage.role import legacy_topic_to_role, validate_role
-from storage.dto.chat import validate_launch_env
+from storage.dto.chat import append_callback_marker, normalize_callback, validate_launch_env
 from sse_starlette.sse import EventSourceResponse
 
 from storage.service import bot_config as bot_service
@@ -169,12 +169,18 @@ class SendMessageRequest(BaseModel):
     resume_work: Optional[bool] = None
     execution_target: Optional[str] = None
     launch_env: Optional[dict[str, str]] = None
+    callback: Optional[dict[str, str]] = None
 
     @field_validator("launch_env")
     @classmethod
     def check_launch_env(cls, value):
         validate_launch_env(value)
         return value
+
+    @field_validator("callback")
+    @classmethod
+    def check_callback(cls, value):
+        return normalize_callback(value)
 
 
     @field_validator("role", "from_role")
@@ -875,6 +881,11 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     user_id = _get_user_id(request)
     _admit_bot_pin(user_id, req.bot_name, req.bot_tier)
     dispatch_shaped = _is_dispatch_shaped(req)
+    if req.callback is not None and not dispatch_shaped:
+        raise HTTPException(
+            status_code=400,
+            detail="callback is only allowed on dispatch-shaped chat messages",
+        )
     reasoning_effort = _normalize_reasoning_effort(req.reasoning_effort)
 
     if req.resume_work is not None:
@@ -961,6 +972,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 status_code=400,
                 detail="tag Manager sessions always load the tag-manager skill",
             )
+        if req.callback is not None:
+            raise HTTPException(status_code=400, detail="callback is not allowed on tag handoffs")
         _reject_pasted_trace_prefix(req.prompt)
         from storage.service import vm_config as vm_service
         try:
@@ -979,6 +992,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
 
     # Dispatch-shaped: cross-skill `y chat` targeting (formerly /notify).
     _reject_pasted_trace_prefix(req.prompt)
+    dispatch_prompt = append_callback_marker(req.prompt, req.callback)
     role = req.role
     identity = None
     if requested_identity is not None:
@@ -1043,7 +1057,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             from_role=req.from_role, role=role,
         )
         content = chat_service.attach_handoff_source(
-            req.prompt, source_chat_id, after_prefix=True,
+            dispatch_prompt, source_chat_id, after_prefix=True,
         )
         return chat_service.dispatch_content(
             content, to_chat_id, trace_id=req.trace_id, from_role=req.from_role,
@@ -1101,7 +1115,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=400, detail=self_dispatch)
         try:
             delivered = await chat_service.deliver_dispatch(
-                user_id, target, req.prompt,
+                user_id, target, dispatch_prompt,
                 from_chat_id=req.from_chat_id, from_role=req.from_role,
                 images=images, files=files, voice=_message_voice(req.voice_takes),
                 reasoning_effort=reasoning_effort,

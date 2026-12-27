@@ -9,7 +9,12 @@ from typing import Optional, Tuple
 
 from storage.dto.todo import Todo, TodoHistoryEntry
 from storage.repository.todo import mutate_todo
-from storage.service.todo import _transition_locked, get_latest_marker
+from storage.service.todo import (
+    _auto_route_tag_for,
+    _transition_locked,
+    _transition_with_auto_tag,
+    get_latest_marker,
+)
 from storage.util import get_utc_iso8601_timestamp
 
 from storage.role import COORDINATOR_ROLE
@@ -216,3 +221,37 @@ def claim_todo(user_id: int, todo_id: str, chat_id: str, takeover_from: Optional
 
 def release_todo(user_id: int, todo_id: str, chat_id: str, handoff: Optional[str] = None):
     return release(user_id, todo_id, chat_id, handoff=handoff)
+
+
+def open_todo(user_id: int, todo_id: str, chat_id: str) -> Optional[Tuple[Todo, dict]]:
+    """Claim and activate a todo in one row-locked transaction (todo 5118).
+
+    Claim validation and conflict checks are identical to ``claim_todo``; a
+    conflict or invalid chat aborts before the status write. Closed work
+    (``completed`` / ``deleted``) is never reopened automatically.
+    """
+    outcome = {}
+
+    def apply(session, row):
+        claim_outcome = _claim_locked(session, row, chat_id, None)
+        before = row.status
+        activated = False
+        if before not in ("completed", "deleted") and before != "active":
+            auto_tag = _auto_route_tag_for(user_id, row.tags, row.priority)
+            fields = {"status": "active"}
+            if auto_tag:
+                fields["tags"] = [*(row.tags or []), auto_tag]
+            _transition_with_auto_tag(session, row, fields, auto_tag)
+            activated = True
+        outcome.update(
+            claim=claim_outcome,
+            activated=activated,
+            status_before=before,
+            status=row.status,
+        )
+        return True
+
+    todo = mutate_todo(user_id, todo_id, apply, lock_tags=True)
+    if todo is None:
+        return None
+    return todo, outcome

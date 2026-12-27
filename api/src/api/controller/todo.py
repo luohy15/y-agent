@@ -135,16 +135,13 @@ def list_todos(
         )
 
 
-def _load_todo_detail_sync(user_id: int, todo_id: str):
-    todo = todo_service.get_todo(user_id, todo_id)
-    if not todo:
-        return None
+def _detail_payload_sync(user_id: int, todo, *, claim_view: Optional[dict] = None):
     todo_service.attach_next_wakeup(user_id, [todo])
     todo_service.attach_pending_release_waiter(user_id, [todo])
     todo_service.attach_runtime_evidence(user_id, [todo])
     todo_service.attach_language(user_id, [todo])
     result = todo.to_dict()
-    result["leader_claim"] = leader_claim_service.get_view(todo)
+    result["leader_claim"] = claim_view or leader_claim_service.get_view(todo)
 
     # Include associated notes, with read-time file metadata for non-.md rows
     from storage.service import note_todo_relation as relation_service
@@ -155,6 +152,13 @@ def _load_todo_detail_sync(user_id: int, todo_id: str):
     from storage.service import link_todo_relation as link_relation_service
     result["links"] = link_relation_service.list_links_for_todo(user_id, todo.todo_id)
     return result, notes
+
+
+def _load_todo_detail_sync(user_id: int, todo_id: str):
+    todo = todo_service.get_todo(user_id, todo_id)
+    if not todo:
+        return None
+    return _detail_payload_sync(user_id, todo)
 
 
 @router.get("/detail")
@@ -313,6 +317,39 @@ async def release_todo(req: ReleaseTodoRequest, request: Request):
         raise HTTPException(status_code=404, detail="Todo not found")
     view, outcome = result
     return {"status": outcome, "leader_claim": view}
+
+
+class OpenTodoRequest(BaseModel):
+    todo_id: str
+    chat_id: str
+
+
+def _open_todo_sync(user_id: int, todo_id: str, chat_id: str):
+    result = leader_claim_service.open_todo(user_id, todo_id, chat_id)
+    if result is None:
+        return None
+    todo, outcome = result
+    payload, notes = _detail_payload_sync(user_id, todo)
+    payload["open"] = outcome
+    return payload, notes
+
+
+@router.post("/open")
+async def open_todo(req: OpenTodoRequest, request: Request):
+    """Claim and activate a todo in one transaction, returning its full detail."""
+    user_id = _get_user_id(request)
+    try:
+        detail = await asyncio.to_thread(_open_todo_sync, user_id, req.todo_id, req.chat_id)
+    except LeaderClaimError as exc:
+        raise _leader_http(exc) from exc
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Todo not found")
+    result, notes = detail
+    if notes is not None:
+        from api.note_file_meta import attach_note_file_meta
+        await attach_note_file_meta(user_id, notes)
+        result["notes"] = notes
+    return result
 
 
 class UpdateStatusRequest(BaseModel):

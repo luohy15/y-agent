@@ -285,6 +285,7 @@ def _fire_and_forget(
     wait_timeout: int = 300,
     execution_target: Optional[str] = None,
     launch_env: Optional[dict[str, str]] = None,
+    callback: Optional[dict] = None,
 ):
     """POST a message to /api/chat/message and print the resulting chat_id.
 
@@ -312,6 +313,8 @@ def _fire_and_forget(
     }
     if launch_env is not None:
         payload["launch_env"] = launch_env
+    if callback is not None:
+        payload["callback"] = callback
     if from_role:
         payload.update(from_role=from_role, from_topic=from_role)
     if images:
@@ -503,6 +506,11 @@ def _interactive(
 @click.option('--from-chat-id', default=None, help='Caller chat ID. Precedence: explicit flag > $Y_CHAT_ID env var > unset')
 @click.option('--wait', is_flag=True, help='Block until the assistant reply is ready and print it (instead of just the chat_id)')
 @click.option('--wait-timeout', default=300, type=int, help='[--wait] Seconds to wait before falling back to the chat_id (default: 300)')
+@click.option('--callback-phase', default=None, help='Structured dev callback marker: phase field (requires -m)')
+@click.option('--callback-verdict', default=None, help='Structured dev callback marker: verdict field')
+@click.option('--callback-candidate', default=None, help='Structured dev callback marker: candidate SHA field')
+@click.option('--callback-evidence', default=None, help='Structured dev callback marker: evidence path field')
+@click.option('--callback-worktree', default=None, help='Structured dev callback marker: worktree name field')
 @click.option('--at', default=None, help="Schedule a durable wakeup instead of sending now (todo 3655): requires --chat-id and -m, incompatible with --new/--role/--skill/--wait/--image/-i/--work-dir/--on/--bot/--tier/--effort. Accepts a relative offset (+30m, +2h, +1d, +90s) or ISO 8601 (naive values are read in the configured timezone). See also `y chat wakeup list|cancel`.")
 # Interactive REPL (-i mode)
 @click.option('--interactive', '-i', is_flag=True, help='Open the interactive REPL')
@@ -536,6 +544,11 @@ def chat_group(
     from_chat_id: Optional[str],
     wait: bool,
     wait_timeout: int,
+    callback_phase: Optional[str],
+    callback_verdict: Optional[str],
+    callback_candidate: Optional[str],
+    callback_evidence: Optional[str],
+    callback_worktree: Optional[str],
     at: Optional[str],
     interactive: bool,
     latest: bool,
@@ -588,6 +601,16 @@ def chat_group(
         except ChatDispatchDisabled as exc:
             raise click.BadParameter(str(exc), param_hint="'--on'") from exc
 
+    callback = {
+        key: value for key, value in (
+            ("phase", callback_phase),
+            ("verdict", callback_verdict),
+            ("candidate", callback_candidate),
+            ("evidence", callback_evidence),
+            ("worktree", callback_worktree),
+        ) if value is not None
+    } or None
+
     launch_env = None
     if env_values:
         if at is not None or interactive or chat_id:
@@ -624,7 +647,7 @@ def chat_group(
             '--new': force_new, '--role': role, '--tag': tag, '--identity': identity, '--skill': skill, '--wait': wait,
             '--image': images, '-i': interactive, '--work-dir': work_dir, '--on': execution_target,
             '--bot': bot, '--tier': tier, '--effort': reasoning_effort, '--backend': backend,
-            '--backend-version': backend_version, '--provider': provider,
+            '--backend-version': backend_version, '--provider': provider, '--callback': callback,
         }
         conflicts = [flag for flag, value in incompatible.items() if value]
         if conflicts:
@@ -642,6 +665,11 @@ def chat_group(
     if message is not None and interactive:
         click.echo("Error: -m and -i are mutually exclusive.", err=True)
         raise SystemExit(2)
+
+    if callback and interactive:
+        raise click.UsageError("--callback-* options are not allowed with -i")
+    if callback and message is None:
+        raise click.UsageError("--callback-* options require -m")
 
     if backend and (not (force_new or fresh) or chat_id or interactive or at):
         raise click.UsageError("--backend is only allowed with --new, and not with --chat-id, --at, or -i")
@@ -686,6 +714,7 @@ def chat_group(
             wait=wait,
             wait_timeout=wait_timeout,
             launch_env=launch_env,
+            callback=callback,
         )
         return
 

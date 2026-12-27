@@ -1,8 +1,14 @@
+import json
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Union, Iterable
 from datetime import datetime
 from storage.util import get_utc_iso8601_timestamp
+
+CALLBACK_FIELDS = ("phase", "verdict", "candidate", "evidence", "worktree")
+CALLBACK_MARKER = "[dev-callback]"
+MAX_CALLBACK_VALUE = 512
+MAX_CALLBACK_LINE = 1024
 
 _INVISIBLE_RE = re.compile(
     '[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f'
@@ -34,6 +40,63 @@ def validate_launch_env(values: Optional[Dict[str, str]], *, strict: bool = True
             continue
         result[key] = value
     return result
+
+
+def normalize_callback(callback: Optional[Dict[str, str]]) -> Optional[Dict[str, str]]:
+    """Validate an optional structured dev callback object.
+
+    Only the whitelisted fields are accepted, every value must be a non-empty
+    single-line string within the length limit, and phase/verdict are required.
+    The returned dict keeps the canonical field order for a deterministic marker.
+    """
+    if callback is None:
+        return None
+    if not isinstance(callback, dict):
+        raise ValueError("callback must be an object")
+    unknown = sorted(str(key) for key in callback if key not in CALLBACK_FIELDS)
+    if unknown:
+        raise ValueError(f"unknown callback field(s): {', '.join(unknown)}")
+    normalized: Dict[str, str] = {}
+    for key in CALLBACK_FIELDS:
+        if key not in callback:
+            continue
+        value = callback[key]
+        if not isinstance(value, str):
+            raise ValueError(f"callback.{key} must be a string")
+        if "\n" in value or "\r" in value:
+            raise ValueError(f"callback.{key} must be a single line")
+        if len(value) > MAX_CALLBACK_VALUE:
+            raise ValueError(
+                f"callback.{key} is longer than {MAX_CALLBACK_VALUE} characters"
+            )
+        if not value.strip():
+            raise ValueError(f"callback.{key} must not be empty")
+        normalized[key] = value
+    for required in ("phase", "verdict"):
+        if required not in normalized:
+            raise ValueError(f"callback.{required} is required")
+    line = _callback_line(normalized)
+    if len(line) > MAX_CALLBACK_LINE:
+        raise ValueError(f"callback marker is longer than {MAX_CALLBACK_LINE} characters")
+    return normalized
+
+
+def _callback_line(callback: Dict[str, str]) -> str:
+    packed = json.dumps(callback, ensure_ascii=False, separators=(",", ":"))
+    return f"{CALLBACK_MARKER} {packed}"
+
+
+def append_callback_marker(content: str, callback: Optional[Dict[str, str]]) -> str:
+    """Append the single-line dev callback marker at the end of a dispatch message.
+
+    ``None`` leaves the message untouched so legacy dispatch messages stay
+    byte-identical.
+    """
+    normalized = normalize_callback(callback)
+    if normalized is None:
+        return content
+    line = _callback_line(normalized)
+    return f"{content}\n{line}" if content else line
 
 
 @dataclass

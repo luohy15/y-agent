@@ -5,6 +5,7 @@ from .renew import todo_renew
 from .audit import todo_audit
 from .list import todo_list
 from .get import todo_get
+from .open import todo_open
 from .update import todo_update
 from .finish import todo_finish
 from .delete import todo_delete
@@ -27,6 +28,7 @@ def todo_group():
 todo_group.add_command(todo_add)
 todo_group.add_command(todo_list)
 todo_group.add_command(todo_get)
+todo_group.add_command(todo_open)
 todo_group.add_command(todo_update)
 todo_group.add_command(todo_finish)
 todo_group.add_command(todo_delete)
