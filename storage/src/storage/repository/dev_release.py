@@ -830,6 +830,34 @@ def pending_wakeups(limit: int = 50) -> List[DevReleaseWaiter]:
         return [_waiter_to_dto(session, row) for row in rows]
 
 
+def recent_delivered_grant(project_key: str, user_id: int, trace_id: str, chat_id: str,
+                           target: Optional[str], candidate_sha: str,
+                           authorization_reference: str, *,
+                           since_unix: int) -> Optional[DevReleaseWaiter]:
+    """Latest sent grant receipt for the same wakeup coordinates since a cutoff."""
+    with get_db() as session:
+        query = (
+            session.query(DevReleaseWaiterEntity)
+            .filter(
+                DevReleaseWaiterEntity.project_key == project_key,
+                DevReleaseWaiterEntity.user_id == user_id,
+                DevReleaseWaiterEntity.trace_id == trace_id,
+                DevReleaseWaiterEntity.chat_id == chat_id,
+                DevReleaseWaiterEntity.candidate_sha == candidate_sha,
+                DevReleaseWaiterEntity.authorization_reference == authorization_reference,
+                DevReleaseWaiterEntity.delivery_state == "sent",
+                DevReleaseWaiterEntity.updated_at_unix >= since_unix,
+            )
+        )
+        if target is None:
+            query = query.filter(DevReleaseWaiterEntity.target.is_(None))
+        else:
+            query = query.filter(DevReleaseWaiterEntity.target == target)
+        row = query.order_by(DevReleaseWaiterEntity.updated_at_unix.desc(),
+                             DevReleaseWaiterEntity.id.desc()).first()
+        return _waiter_to_dto(session, row) if row is not None else None
+
+
 def mark_delivery(project_key: str, waiter_id: str, *, state: str,
                   enqueue_needed: Optional[bool] = None, error: Optional[str] = None,
                   attempt: bool = False) -> Optional[DevReleaseWaiter]:
@@ -841,6 +869,8 @@ def mark_delivery(project_key: str, waiter_id: str, *, state: str,
         if row is None:
             return None
         row.delivery_state = state
+        row.updated_at = get_utc_iso8601_timestamp()
+        row.updated_at_unix = get_unix_timestamp()
         if enqueue_needed is not None:
             row.enqueue_needed = enqueue_needed
         if attempt:
@@ -849,7 +879,7 @@ def mark_delivery(project_key: str, waiter_id: str, *, state: str,
         # new error or a settled outcome replaces it.
         if error is not None:
             row.last_error = error
-        elif state in ("sent", "superseded"):
+        elif state in ("sent", "superseded", "deduped", "self_acquired"):
             row.last_error = None
         session.flush()
         return _waiter_to_dto(session, row)

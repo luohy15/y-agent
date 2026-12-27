@@ -67,7 +67,8 @@ class DevReleaseWaiterEntity(Base, BaseEntity):
         ),
         CheckConstraint(
             "delivery_state IS NULL OR delivery_state IN "
-            "('pending', 'accepted', 'sent', 'superseded', 'failed')",
+            "('pending', 'accepted', 'sent', 'superseded', 'failed', "
+            "'deduped', 'self_acquired')",
             name="ck_dev_release_waiter_delivery_state",
         ),
         CheckConstraint("delivery_attempts >= 0", name="ck_dev_release_waiter_attempts"),

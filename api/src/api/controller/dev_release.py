@@ -384,8 +384,14 @@ async def enqueue(req: EnqueueRequest, request: Request):
     except DevReleaseError as exc:
         raise _http_error(exc) from exc
     # Granting here is an ownership transition like any other, so the waiter it
-    # granted is owed the same durable wakeup.
-    await release_service.deliver_granted_waiter(slot)
+    # granted is owed the same durable wakeup. The owner chat that just took the
+    # slot for itself already acts on the response: no self-wakeup is appended
+    # unless the grant bound a delegate publisher (todo 5117).
+    if outcome == "granted" and release_service.self_acquired_grant(slot, req.chat_id):
+        waiter = release_service.mark_self_acquired(
+            slot.project_key, waiter.waiter_id) or waiter
+    else:
+        await release_service.deliver_granted_waiter(slot)
     slot = release_service.get_slot(slot.project_key)
     return {"status": outcome, "slot": slot.to_dict(actor_user_id=actor),
             "waiter": waiter.to_dict()}

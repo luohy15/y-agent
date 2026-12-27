@@ -27,6 +27,7 @@ from storage.repository import user as user_repo
 from storage.repository.dev_release import (  # noqa: F401 - re-exported for callers
     DevReleaseConflict, DevReleaseDenied, DevReleaseError, DevReleaseInvalid,
 )
+from storage.util import get_unix_timestamp
 
 MAX_ID_LENGTH = 64
 MAX_TARGET_LENGTH = 200
@@ -35,6 +36,10 @@ MAX_DISPATCH_PROMPT_LENGTH = 8000
 MAX_WORK_DIR_LENGTH = 500
 MAX_LIST_LIMIT = 200
 MAX_TODO_IDS = 20
+
+# Same-coordinate grant wakeups sent within this window are collapsed into one
+# notification; a new candidate, target, authorization or chat still wakes up.
+GRANT_DEDUPE_WINDOW_SECONDS = 180
 
 ROLES = ("owner", "publisher")
 _SHA = re.compile(r"^[0-9a-fA-F]{7,64}$")
@@ -455,16 +460,58 @@ def list_waiters(user_id: int, *, project: Optional[str] = None,
     return release_repo.list_waiters(user_id, project_key=project_key, limit=limit)
 
 
-def grant_message(waiter: DevReleaseWaiter) -> str:
-    """One human line: project, holder, and the next command.
+def grant_message(waiter: DevReleaseWaiter, slot: DevRelease) -> str:
+    """One human notice: project, holder, read-only state and the next command.
 
-    Claim, waiter, event and generation ids stay off this line. The receipt
+    Claim, waiter, event and generation ids stay off this notice. The receipt
     still carries them for ``y dev release waiters --verbose``.
     """
+    target = slot.target or waiter.target or "none"
+    publisher = slot.publisher_chat_id or "none"
     return (
         f"Publication slot for {waiter.project_key} is yours "
-        f"(todo {waiter.trace_id}). Next: y dev release status --next."
+        f"(todo {waiter.trace_id}).\n"
+        f"State: holder=this chat; target={target}; "
+        f"candidate={waiter.candidate_sha[:8]}; publisher={publisher}; status=held.\n"
+        f"Next: y dev release status --next."
     )
+
+
+def self_acquired_grant(slot: DevRelease, chat_id: str) -> bool:
+    """True when the enqueueing owner chat already holds an undelegated grant."""
+    return (
+        bool(slot.active)
+        and slot.owner_chat_id == chat_id
+        and slot.publisher_chat_id is None
+    )
+
+
+def recent_duplicate_grant(waiter: DevReleaseWaiter,
+                           previous: Optional[DevReleaseWaiter],
+                           now_unix: int) -> bool:
+    """True when ``previous`` is a sent grant for the same wakeup coordinates
+    inside the dedupe window."""
+    if previous is None or previous.delivery_state != "sent":
+        return False
+    same_coordinates = (
+        previous.project_key == waiter.project_key
+        and previous.user_id == waiter.user_id
+        and previous.trace_id == waiter.trace_id
+        and previous.chat_id == waiter.chat_id
+        and previous.target == waiter.target
+        and previous.candidate_sha == waiter.candidate_sha
+        and previous.authorization_reference == waiter.authorization_reference
+    )
+    if not same_coordinates or previous.updated_at_unix is None:
+        return False
+    elapsed = now_unix - previous.updated_at_unix
+    return 0 <= elapsed <= GRANT_DEDUPE_WINDOW_SECONDS
+
+
+def mark_self_acquired(project_key: str, waiter_id: str) -> Optional[DevReleaseWaiter]:
+    """Record that the owner chat already holds its grant; no wakeup is owed."""
+    return release_repo.mark_delivery(project_key, waiter_id, state="self_acquired",
+                                      enqueue_needed=False)
 
 
 def _stale_grant(slot: DevRelease, waiter: DevReleaseWaiter) -> bool:
@@ -597,11 +644,24 @@ async def deliver_grant(waiter: DevReleaseWaiter, user_id: int) -> str:
                     raise RuntimeError(
                         f"failed delegate {waiter.delegate_chat_id!r} is still the bound publisher"
                     )
+                # The binding was cleared in its own transaction; refresh the
+                # local slot so the owner wakeup reports the current publisher.
+                slot = release_repo.get_slot(waiter.project_key)
 
         chat = await chat_service.get_chat(user_id, waiter.chat_id)
         if chat is None:
             raise ValueError(f"chat {waiter.chat_id!r} not found")
-        return await _accept_and_send(chat, grant_message(waiter))
+        now_unix = get_unix_timestamp()
+        previous = release_repo.recent_delivered_grant(
+            waiter.project_key, user_id, waiter.trace_id, waiter.chat_id,
+            waiter.target, waiter.candidate_sha, waiter.authorization_reference,
+            since_unix=now_unix - GRANT_DEDUPE_WINDOW_SECONDS,
+        )
+        if recent_duplicate_grant(waiter, previous, now_unix):
+            release_repo.mark_delivery(waiter.project_key, waiter.waiter_id,
+                                       state="deduped", enqueue_needed=False)
+            return "deduped"
+        return await _accept_and_send(chat, grant_message(waiter, slot))
     except chat_service.resume_gate.ChatReadOnly as exc:
         release_repo.mark_delivery(
             waiter.project_key, waiter.waiter_id, state="failed", enqueue_needed=False,
