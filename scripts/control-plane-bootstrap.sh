@@ -187,7 +187,7 @@ build_role_policy() {
         + (if $link_bucket != "" then [{
             Sid: "LinkContentBucket",
             Effect: "Allow",
-            Action: ["s3:ListBucket", "s3:ListBucketVersions", "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
+            Action: ["s3:ListBucket", "s3:ListBucketVersions", "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:GetBucketPublicAccessBlock", "s3:GetBucketVersioning", "s3:GetEncryptionConfiguration"],
             Resource: bucket_resources($link_bucket)
           }] else [] end)
         + (if $tenant_param != "" then [
