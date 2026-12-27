@@ -153,12 +153,14 @@ def rollup_basis(bases: set[str]) -> str:
     """One cost_basis label for a set of contributing rows.
 
     `unknown` wins (an unpriced request is in the window), then `estimated`
-    when every contribution is an estimate, else `real`. An empty set (no
-    priced rows, e.g. a subscription-only day) is `unknown`, never `real`.
+    when any contribution is an estimate (real + estimated mixed is
+    `estimated`, never `real`), and only an all-real set is `real`. An empty
+    set (no priced rows, e.g. a subscription-only day) is `unknown`, never
+    `real`.
     """
     if not bases or "unknown" in bases:
         return "unknown"
-    if bases == {"estimated"}:
+    if "estimated" in bases:
         return "estimated"
     return "real"
 
@@ -179,6 +181,7 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
         usage_date=local_date.isoformat(),
         usage_hour=local_hour if entity.grain == GRAIN_HOUR else None,
         source=entity.source,
+        basis=entity.basis or "ledger_rollup",
         provider=derive_provider(entity.model),
         model=entity.model,
         input_tokens=int(entity.input_tokens or 0),
@@ -218,6 +221,7 @@ def payload_row(row, tz=None, subscription_sources=frozenset()) -> dict:
         "usage_date": local.date().isoformat(),
         "usage_hour": local.hour if row.grain == GRAIN_HOUR else None,
         "source": row.source,
+        "basis": row.basis or "ledger_rollup",
         "provider": derive_provider(row.model),
         "model": row.model,
         "input_tokens": input_tokens,

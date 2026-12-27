@@ -829,13 +829,11 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
     or a launch with no usable output returns None and leaves the stored badge
     alone.
 
-    `duration_ms` is the turn's wall-clock span from launch to closeout, used
-    for turn-level throughput in the request ledger. It includes tool wait and
-    multiple requests, never pure decode time. Only a turn with observed
-    positive `output_tokens` records one; a missing-counter turn (steer /
-    interrupt / error without a SUCCESS result) stays untimed so it never
-    enters the throughput denominator, and a missing or non-positive span
-    stays NULL.
+    `duration_ms` is always NULL (todo 5102): agy's `step_update` stream has no
+    per-request start/end timing, and the turn wall clock from launch to
+    closeout includes tool wait and multiple requests, so it is no longer
+    recorded as throughput. Untimed turns stay out of the Speed denominator
+    instead of polluting it with the old turn wall clock.
 
     A Lambda handoff starts a fresh tail segment with an empty converter, so
     output and the runtime model recorded by an earlier segment live on `proc`.
@@ -855,11 +853,6 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
         if not isinstance(session_id, str) or not session_id or not isinstance(started_at, (int, float)):
             logger.warning("agy usage missing identity: chat_id={}", chat_id)
             return None
-        elapsed_ms = None
-        if isinstance(terminal_at, (int, float)) and not isinstance(terminal_at, bool):
-            candidate_ms = int((terminal_at - started_at) * 1000)
-            if candidate_ms > 0:
-                elapsed_ms = candidate_ms
         runtime_model = result.get("model")
         if not (isinstance(runtime_model, str) and runtime_model.strip()):
             runtime_model = proc.get("model")
@@ -890,16 +883,11 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
         request_usage = result.get("request_usage")
         if not isinstance(request_usage, dict) or request_usage.get("usage_state") != "observed":
             request_usage = None
-        output_tokens = delta.get("output_tokens")
-        timed_output = (
-            isinstance(output_tokens, int) and not isinstance(output_tokens, bool)
-            and output_tokens > 0
-        )
         return {
             "delta": delta,
             "cumulative": counters,
             "request_usage": request_usage,
-            "duration_ms": elapsed_ms if timed_output else None,
+            "duration_ms": None,
             "usage_state": "observed" if any(v is not None for v in delta.values()) else "missing",
             "session_id": session_id,
             "model": model,
@@ -1093,10 +1081,12 @@ def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
     output-less launch or a launch with no observed counter returns None so no
     empty usage row is written.
 
-    `duration_ms` is the launch's wall-clock span from start to closeout, only
-    carried when this turn observed positive `output_tokens` (same throughput
-    rule as agy). A Lambda handoff carries the pre-handoff observations in
-    `pending_result`; they are read back when the finishing result has none.
+    The request ledger gets one row per assistant response (todo 5102): each
+    `message_end` carries its start (`timestamp`), `durationMs` and usage, so
+    the per-response entries ride back on `responses`. A Lambda handoff
+    carries the pre-handoff observations in `pending_result`; they are read
+    back when the finishing result has none. No turn-level ledger row or
+    turn wall-clock duration is written.
     """
     if not (result.get("has_usable_output") or proc.get("has_usable_output")):
         return None
@@ -1124,29 +1114,23 @@ def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
         if not model:
             logger.warning("pi usage missing identity: chat_id={}", chat_id)
             return None
+        responses = result.get("assistant_usages")
+        if not isinstance(responses, list):
+            responses = pending.get("assistant_usages")
+        responses = responses if isinstance(responses, list) else []
         usage = result.get("usage")
         if not isinstance(usage, dict) or usage.get("usage_state") != "observed":
-            usages = pending.get("assistant_usages")
-            usage = sum_pi_usage(usages if isinstance(usages, list) else [])
+            usage = sum_pi_usage(responses)
         if usage.get("usage_state") != "observed":
             return None
         delta = {name: usage.get(name) for name in chat_request_usage.COUNTERS}
         if not any(value is not None for value in delta.values()):
             return None
-        elapsed_ms = None
-        if isinstance(terminal_at, (int, float)) and not isinstance(terminal_at, bool):
-            candidate_ms = int((terminal_at - started_at) * 1000)
-            if candidate_ms > 0:
-                elapsed_ms = candidate_ms
-        output_tokens = delta.get("output_tokens")
-        timed_output = (
-            isinstance(output_tokens, int) and not isinstance(output_tokens, bool)
-            and output_tokens > 0
-        )
         return {
             "delta": delta,
             "usage_state": "observed",
-            "duration_ms": elapsed_ms if timed_output else None,
+            "responses": responses,
+            "started_at": started_at,
             "session_id": session_id,
             "model": model,
             "requested_at": datetime.fromtimestamp(started_at, timezone.utc).isoformat(),
@@ -1158,11 +1142,11 @@ def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
 
 
 def _record_pi_turn_usage(user_id: int, chat, pi_turn):
-    """Write the prepared pi turn row and its request-ledger row."""
+    """Write the prepared pi turn row, then one ledger row per response."""
     if not pi_turn:
         return
     try:
-        from storage.service import chat_request_usage
+        from storage.service import chat_request_usage, model_request_usage
 
         outcome = chat_request_usage.record_backend_turn(
             user_id=user_id,
@@ -1173,11 +1157,14 @@ def _record_pi_turn_usage(user_id: int, chat, pi_turn):
             request_id=pi_turn["request_id"],
             usage={**pi_turn["delta"], "usage_state": pi_turn["usage_state"]},
             backend="pi",
-            ledger=True,
-            duration_ms=pi_turn.get("duration_ms"),
+            ledger=False,
         )
         if any(outcome["conflicts"].values()):
             logger.warning("pi usage identity conflict: chat_id={}", chat.id)
+        model_request_usage.record_pi_responses(
+            user_id, chat.id, pi_turn["model"], pi_turn["requested_at"],
+            pi_turn["started_at"], pi_turn["responses"],
+        )
     except Exception as exc:
         logger.warning("pi usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
 

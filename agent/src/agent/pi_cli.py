@@ -95,11 +95,33 @@ def _pi_observed_at(message) -> Optional[str]:
     return when.isoformat()
 
 
+def _pi_started_at(message) -> Optional[str]:
+    """Aware ISO time of the response start (`timestamp`, epoch milliseconds)."""
+    stamp = message.get("timestamp")
+    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)):
+        return None
+    try:
+        when = datetime.fromtimestamp(stamp / 1000, tz=timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return when.isoformat()
+
+
+def _pi_duration_ms(message) -> Optional[int]:
+    """The response's `durationMs` as whole milliseconds, or None."""
+    duration = message.get("durationMs")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+        return None
+    return int(duration)
+
+
 def _pi_context_usage(message) -> Optional[Dict]:
     """Prompt occupancy of one assistant response, in the shared counter names.
 
     Pi reports `input` (cache-exclusive), `cacheRead`, `cacheWrite` and
-    `output`. Missing or malformed counters stay unknown. Only the latest
+    `output`. Missing or malformed counters stay unknown. The response start
+    (`occurred_at`) and its own `duration_ms` ride along so the ledger can
+    record one timed row per model response (todo 5102). Only the latest
     assistant observation is kept, so the final request of the turn wins.
     """
     usage = message.get("usage")
@@ -118,6 +140,8 @@ def _pi_context_usage(message) -> Optional[Dict]:
     }
     observed = any(value is not None for value in result.values())
     result["usage_state"] = "observed" if observed else "missing"
+    result["occurred_at"] = _pi_started_at(message)
+    result["duration_ms"] = _pi_duration_ms(message)
     result["observed_at"] = _pi_observed_at(message) if observed else None
     return result
 
@@ -491,6 +515,7 @@ async def tail_pi_output(
             "has_usable_output": converter.has_usable_output,
             "context_usage": converter.context_usage,
             "usage": sum_pi_usage(converter.assistant_usages),
+            "assistant_usages": [dict(usage) for usage in converter.assistant_usages],
             "model": converter.model,
             "pending_result": None if is_done else _pi_pending_state(converter, data),
         }

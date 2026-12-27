@@ -89,9 +89,11 @@ RUN_FIELDS = (
 )
 
 # Duration is the gap between the CLI's own request marker (`api-request`) and
-# the last assistant block for that request. It is a local estimate, never a
-# provider measurement. Failed attempts and mutable labels (bot, tier) are
-# deliberately not recorded.
+# the last assistant block for that request; the marker time is also the
+# request's `requested_at` (occurred_at), falling back to the assistant record
+# when the marker is missing. It is a local estimate, never a provider
+# measurement. Failed attempts and mutable labels (bot, tier) are deliberately
+# not recorded.
 MAX_DURATION_MS = 600_000
 
 
@@ -214,7 +216,9 @@ def parse_file(path: Path) -> dict:
 
     Duration is local: each `api-request` record marks when the CLI started
     that request, and the request's last assistant block marks the end. A
-    missing or implausible gap leaves `duration_ms` NULL.
+    missing or implausible gap leaves `duration_ms` NULL. `requested_at` is
+    the marker's start time, falling back to the assistant record when the
+    marker is missing or malformed (todo 5102).
     """
     hints: list[dict | None] = [None]
     requests: dict[str, dict] = {}
@@ -284,8 +288,11 @@ def parse_file(path: Path) -> dict:
     segments = [{"hint": hint, "requests": {}} for hint in hints]
     for request_id, entry in requests.items():
         request = entry["request"]
+        marker_start = starts.get(entry["ref"]) if entry["ref"] else None
+        if _timestamp(marker_start) is not None:
+            request["requested_at"] = marker_start
         request["duration_ms"] = (
-            _duration_ms(starts.get(entry["ref"]), entry["last_ts"]) if entry["ref"] else None
+            _duration_ms(marker_start, entry["last_ts"]) if marker_start else None
         )
         segments[entry["position"]]["requests"][request_id] = request
     segments = [segment for segment in segments if segment["requests"] or segment["hint"] is not None]

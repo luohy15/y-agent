@@ -15,6 +15,7 @@ class ModelUsageWindow:
     usage_date: str
     usage_hour: Optional[int]
     source: str
+    basis: str
     provider: str
     model: str
     input_tokens: int

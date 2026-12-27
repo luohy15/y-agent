@@ -131,7 +131,7 @@ def _fold_hourly(rows) -> dict[str, dict[tuple, dict]]:
         hour_start = windows.hour_start_utc(local_date, row.local_hour.hour)
         if row.has_unknown_basis:
             basis = "unknown"
-        elif row.all_estimated_basis:
+        elif row.has_estimated_basis:
             basis = "estimated"
         else:
             basis = "real"

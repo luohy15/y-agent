@@ -546,12 +546,13 @@ def _inline_model(backend: str, bot_config) -> str:
 
 
 def _record_inline_ledger(user_id: int, chat_id: str, backend: str, bot_config,
-                          result, duration_ms: int) -> None:
+                          result, duration_ms: int, started_at: float | None = None) -> None:
     """Write one request-ledger row for an inline call. Never raises.
 
     The inline runners return their provider `usage` dict; the ledger records
     it as `basis=local_http`. A missing usage dict still leaves a row so the
-    call is visible with NULL counters.
+    call is visible with NULL counters. `started_at` is the call's wall-clock
+    start (epoch seconds), which becomes the row's `occurred_at`.
     """
     try:
         from storage.service import model_request_usage as ledger
@@ -559,6 +560,7 @@ def _record_inline_ledger(user_id: int, chat_id: str, backend: str, bot_config,
         ledger.record_inline(
             user_id, chat_id, backend, _inline_model(backend, bot_config),
             usage if isinstance(usage, dict) else {}, duration_ms,
+            started_at=started_at,
         )
     except Exception as exc:  # noqa: BLE001 - usage must not fail the turn
         logger.warning("inline ledger write failed: chat_id={} error={}", chat_id, type(exc).__name__)
@@ -589,6 +591,7 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
     error_message = None
     try:
         started = time.monotonic()
+        started_at = time.time()
         result = await run_backend(
             messages,
             bot_config,
@@ -598,7 +601,8 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
             role=role,
         )
         _record_inline_ledger(user_id, chat_id, backend, bot_config, result,
-                              int((time.monotonic() - started) * 1000))
+                              int((time.monotonic() - started) * 1000),
+                              started_at=started_at)
     except Exception as e:
         # run_chat's handler only appends its error message while the chat is
         # still running, and the clause below clears that flag first, so an

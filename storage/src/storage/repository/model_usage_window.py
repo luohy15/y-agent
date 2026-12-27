@@ -27,6 +27,7 @@ _PAYLOAD_COLUMNS = (
     ModelUsageWindowEntity.window_start,
     ModelUsageWindowEntity.grain,
     ModelUsageWindowEntity.source,
+    ModelUsageWindowEntity.basis,
     ModelUsageWindowEntity.model,
     ModelUsageWindowEntity.input_tokens,
     ModelUsageWindowEntity.output_tokens,
@@ -194,9 +195,11 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
     The local date comes from PostgreSQL (`timezone(tz_name, window_start)`),
     so the daily rows are folded in one query instead of in Python (todo 4674).
     `cost_basis` follows the same rule as `rollup_basis`: `unknown` wins, then
-    `estimated`, else `real`. Tokens and requests include every source; cost
-    and `cost_basis` aggregate only non-subscription rows (todo 4918), so a
-    subscription-only day is cost 0 with `unknown` basis.
+    `estimated` when any contribution is estimated (a real + estimated mix is
+    `estimated`, never `real`), and only an all-real day is `real`. Tokens and
+    requests include every source; cost and `cost_basis` aggregate only
+    non-subscription rows (todo 4918), so a subscription-only day is cost 0
+    with `unknown` basis.
     """
     local_day = sa_func.cast(
         sa_func.timezone(tz_name, ModelUsageWindowEntity.window_start), Date,
@@ -230,7 +233,7 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
                 "unknown",
             ),
             (
-                sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated")
+                sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "estimated")
                 .filter(non_subscription),
                 "estimated",
             ),
@@ -240,7 +243,7 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
         cost_sum = sa_func.sum(ModelUsageWindowEntity.cost)
         basis = sa_case(
             (sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "unknown"), "unknown"),
-            (sa_func.bool_and(ModelUsageWindowEntity.cost_basis == "estimated"), "estimated"),
+            (sa_func.bool_or(ModelUsageWindowEntity.cost_basis == "estimated"), "estimated"),
             else_="real",
         )
     query = (

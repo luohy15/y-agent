@@ -392,6 +392,52 @@ def record_steps(user_id: int, chat_id: str, backend: str, model: str,
     return record_rows(rows)
 
 
+def record_pi_responses(user_id: int, chat_id: str, model: str,
+                        requested_at, started_at,
+                        responses: list[dict]) -> int:
+    """One ledger row per pi assistant response (todo 5102).
+
+    pi emits one `message_end` per model response carrying its start
+    (`timestamp`), `durationMs` and usage. Each observed response becomes its
+    own Request row: `occurred_at` is the response start (falling back to the
+    turn's `requested_at`) and `duration_ms` is that response's `durationMs`,
+    never the turn wall clock. A response without observed counters is skipped.
+    """
+    public = _public_user_id(user_id)
+    if not public:
+        return 0
+    raw_responses = responses if isinstance(responses, list) else []
+    source = _source_for_chat(user_id, chat_id)
+    catalog = model_pricing.fetch_catalog()
+    aliases = used_aliases(catalog)
+    overrides = model_pricing.load_overrides(user_id)
+    rows = []
+    for index, response in enumerate(raw_responses):
+        if not isinstance(response, dict) or response.get("usage_state") != "observed":
+            continue
+        rows.append(build_row(
+            user_id=public,
+            occurred_at=response.get("occurred_at") or requested_at,
+            source=source,
+            basis=BASIS_RESULT_TURN,
+            backend="pi",
+            model=model or "",
+            request_id=f"pi-{chat_id}-{started_at}-{index}",
+            chat_id=chat_id,
+            input_tokens=response.get("input_tokens"),
+            output_tokens=response.get("output_tokens"),
+            cache_read_tokens=response.get("cache_read_tokens"),
+            cache_write_tokens=response.get("cache_creation_tokens"),
+            duration_ms=response.get("duration_ms"),
+            catalog=catalog,
+            aliases=aliases,
+            provider_aliases=overrides["aliases"],
+            provider_prices=overrides["provider_prices"],
+            flat_subscriptions=overrides["flat_subscriptions"],
+        ))
+    return record_rows(rows)
+
+
 def _inline_counters(usage: dict) -> dict:
     usage = usage if isinstance(usage, dict) else {}
     details = usage.get("prompt_tokens_details")
@@ -400,22 +446,52 @@ def _inline_counters(usage: dict) -> dict:
     if not isinstance(details, dict):
         details = {}
     cache_read = details.get("cached_tokens")
+    input_tokens = usage.get("prompt_tokens", usage.get("input_tokens"))
+    # OpenAI-compatible `prompt_tokens` already includes the cached prompt
+    # tokens; the shared schema keeps cache-exclusive input plus cache_read
+    # (todo 5102). A missing or malformed cached count keeps the original
+    # counter rather than inventing a subtraction.
+    if (
+        isinstance(cache_read, int) and not isinstance(cache_read, bool)
+        and cache_read >= 0
+        and isinstance(input_tokens, int) and not isinstance(input_tokens, bool)
+        and input_tokens >= cache_read
+    ):
+        input_tokens = input_tokens - cache_read
     return {
-        "input_tokens": usage.get("prompt_tokens", usage.get("input_tokens")),
+        "input_tokens": input_tokens,
         "output_tokens": usage.get("completion_tokens", usage.get("output_tokens")),
         "cache_read_tokens": cache_read,
         "cache_write_tokens": None,
     }
 
 
+def _inline_occurred_at(value) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(float(value), tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return datetime.now(timezone.utc)
+    return _parse_occurred(value) or datetime.now(timezone.utc)
+
+
 def record_inline(user_id: int, chat_id: str | None, backend: str, model: str,
-                  usage: dict, duration_ms, *, request_id: str | None = None) -> int:
-    """Ledger row for one inline local HTTP call (perplexity / openai / xai / assistant)."""
+                  usage: dict, duration_ms, *, request_id: str | None = None,
+                  started_at=None) -> int:
+    """Ledger row for one inline local HTTP call (perplexity / openai / xai / assistant).
+
+    `started_at` is when the call started (datetime, ISO string or epoch
+    seconds) and becomes `occurred_at`; omitted falls back to write time.
+    Since todo 5102 callers pass their call start so every ledger source uses
+    the request start as its occurrence time.
+    """
     public = _public_user_id(user_id)
     if not public:
         return 0
     counters = _inline_counters(usage)
-    occurred = datetime.now(timezone.utc)
+    occurred = _inline_occurred_at(started_at)
     catalog = model_pricing.fetch_catalog()
     overrides = model_pricing.load_overrides(user_id)
     row = build_row(

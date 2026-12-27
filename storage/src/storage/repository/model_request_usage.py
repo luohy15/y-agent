@@ -96,7 +96,7 @@ def _hourly_aggregate_query(user_id: str, start: datetime, end: datetime,
             else_=0,
         )).label("timed_output_tokens"),
         sa_func.bool_or(basis == "unknown").label("has_unknown_basis"),
-        sa_func.bool_and(basis == "estimated").label("all_estimated_basis"),
+        sa_func.bool_or(basis == "estimated").label("has_estimated_basis"),
     ).where(
         ModelRequestUsageEntity.user_id == user_id,
         ModelRequestUsageEntity.occurred_at >= start,

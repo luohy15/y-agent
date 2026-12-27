@@ -1158,7 +1158,8 @@ async def _call_model(bot_config, messages: list[dict], *, system_prompt: str,
     )
 
 
-def _record_usage(user_id: int, bot_config, usage, duration_ms: int, *, endpoint: str) -> None:
+def _record_usage(user_id: int, bot_config, usage, duration_ms: int, *, endpoint: str,
+                  started_at: float | None = None) -> None:
     try:
         from agent.openai_chat import resolve_model
         from storage.service import model_request_usage as ledger
@@ -1172,6 +1173,7 @@ def _record_usage(user_id: int, bot_config, usage, duration_ms: int, *, endpoint
             usage if isinstance(usage, dict) else {},
             duration_ms,
             request_id=f"{prefix}-{uuid.uuid4().hex}",
+            started_at=started_at,
         )
     except Exception as exc:  # noqa: BLE001 - usage bookkeeping must never fail the answer
         logger.warning("assistant {} usage ledger failed error_type={}", endpoint, type(exc).__name__)
@@ -1231,6 +1233,7 @@ def _load_bot_config(user_id: int, *, endpoint: str, started: float,
 
 async def _call_model_and_map(request: Request, user_id: int, bot_config, messages: list[dict],
                               *, endpoint: str, system_prompt: str, started: float,
+                              started_at: float | None = None,
                               max_tokens: int,
                               byte_size: int | None = None, width: int | None = None,
                               height: int | None = None,
@@ -1272,7 +1275,8 @@ async def _call_model_and_map(request: Request, user_id: int, bot_config, messag
 
     duration_ms = _elapsed_ms(started)
     usage = response_data.get("usage") if isinstance(response_data, dict) else {}
-    _record_usage(user_id, bot_config, usage, duration_ms, endpoint=endpoint)
+    _record_usage(user_id, bot_config, usage, duration_ms, endpoint=endpoint,
+                  started_at=started_at)
     return result, duration_ms, response_metadata(result, response_data)
 
 
@@ -1292,6 +1296,7 @@ async def _call_model_and_map(request: Request, user_id: int, bot_config, messag
 )
 async def assistant_ask(request: Request) -> AssistantAskResponse:
     started = time.monotonic()
+    started_at = time.time()
     user_id = request.state.user_id
     payload = await _read_json_body(request)
     req = _parse_ask_request(payload)
@@ -1306,6 +1311,7 @@ async def assistant_ask(request: Request) -> AssistantAskResponse:
         request, user_id, bot_config, messages, endpoint="ask",
         system_prompt=ASSISTANT_SYSTEM_PROMPT, max_tokens=INLINE_MAX_TOKENS,
         byte_size=byte_size, width=width, height=height, started=started,
+        started_at=started_at,
     )
     answer = (result or "").strip()
     if not answer:
@@ -1334,6 +1340,7 @@ async def assistant_ask(request: Request) -> AssistantAskResponse:
 )
 async def assistant_step(request: Request) -> AssistantStepResponse:
     started = time.monotonic()
+    started_at = time.time()
     user_id = request.state.user_id
     payload = await _read_json_body(request)
     req = _parse_step_request(payload)
@@ -1356,7 +1363,8 @@ async def assistant_step(request: Request) -> AssistantStepResponse:
     result, duration_ms, metadata = await _call_model_and_map(
         request, user_id, bot_config, messages, endpoint="step",
         system_prompt=ASSISTANT_STEP_SYSTEM_PROMPT, max_tokens=ASSISTANT_STEP_MAX_TOKENS,
-        byte_size=byte_size, width=width, height=height, started=started, log_fields=log_fields,
+        byte_size=byte_size, width=width, height=height, started=started,
+        started_at=started_at, log_fields=log_fields,
     )
     truncated = metadata.get("finish_reason") == "length"
     try:
@@ -1402,6 +1410,7 @@ async def assistant_step(request: Request) -> AssistantStepResponse:
 )
 async def assistant_reply(request: Request) -> AssistantReplyResponse:
     started = time.monotonic()
+    started_at = time.time()
     user_id = request.state.user_id
     payload = await _read_json_body(request)
     req = _parse_reply_request(payload)
@@ -1417,7 +1426,7 @@ async def assistant_reply(request: Request) -> AssistantReplyResponse:
     result, duration_ms, _ = await _call_model_and_map(
         request, user_id, bot_config, messages, endpoint="reply",
         system_prompt=ASSISTANT_REPLY_SYSTEM_PROMPT, max_tokens=ASSISTANT_STEP_MAX_TOKENS,
-        started=started, log_fields=log_fields,
+        started=started, started_at=started_at, log_fields=log_fields,
     )
     try:
         reply_kind = _validate_reply_output(result, validated["pending"]["kind"])

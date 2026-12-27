@@ -255,7 +255,13 @@ class DshStreamConverter:
         # `observed_at` is the `step_end` clock the resume gate ages this
         # evidence by (todo 4618), never the turn start.
         self.request_usage: Optional[Dict] = None
-        self._step_started: Dict[object, float] = {}
+        # Per-step timing (todo 5102): `started_at` is `step_start`, and
+        # `model_ended_at` is the first committed assistant event
+        # (`thinking` / `text` / `tool_call`) of that step. The ledger's
+        # `duration_ms` is the model phase only; the full step wall clock rides
+        # beside it for provider attribution.
+        self._step_timers: Dict[object, Dict[str, Optional[float]]] = {}
+        self._active_step: Optional[object] = None
         self._tool_calls: Dict[str, Dict] = {}
         self._saw_assistant_text = False
         # Thinking blocks arrive as their own events, ahead of the answer or a
@@ -306,21 +312,48 @@ class DshStreamConverter:
             payload["tool_calls"] = tool_calls
         return Message.from_dict(payload)
 
+    def _mark_model_committed(self) -> None:
+        """Stamp the active step's first committed assistant event.
+
+        The step's model phase ends at the first `thinking` / `text` /
+        `tool_call` projection of its committed assistant message; the rest of
+        the step is tool execution and is excluded from Speed (todo 5102).
+        """
+        key = self._active_step
+        if key is None:
+            return
+        timer = self._step_timers.get(key)
+        if timer is not None and timer.get("model_ended_at") is None:
+            timer["model_ended_at"] = time.time()
+
     def _status(self, obj: Dict) -> List[Message]:
         phase = obj.get("phase")
+        key = (obj.get("turn"), obj.get("step"))
         if phase == "step_start":
-            self._step_started[(obj.get("turn"), obj.get("step"))] = time.time()
+            self._step_timers[key] = {"started_at": time.time(), "model_ended_at": None}
+            self._active_step = key
             return []
         if phase != "step_end":
             return []
-        key = (obj.get("turn"), obj.get("step"))
-        started = self._step_started.pop(key, None)
+        timer = self._step_timers.pop(key, None)
+        if self._active_step == key:
+            self._active_step = None
+        ended = time.time()
+        started = timer.get("started_at") if timer else None
+        model_ended = timer.get("model_ended_at") if timer else None
         usage = normalize_usage(obj.get("usage"))
         self.step_usages.append({
             "turn": obj.get("turn"),
             "step": obj.get("step"),
             "occurred_at": _iso_from_epoch(started),
-            "duration_ms": int((time.time() - started) * 1000) if started is not None else None,
+            "duration_ms": (
+                int((model_ended - started) * 1000)
+                if started is not None and model_ended is not None
+                else None
+            ),
+            "wall_duration_ms": (
+                int((ended - started) * 1000) if started is not None else None
+            ),
             "usage": usage,
         })
         if usage.get("usage_state") == "observed":
@@ -426,6 +459,8 @@ class DshStreamConverter:
             return []
         if event == "status":
             return self._status(obj)
+        if event in ("thinking", "text", "tool_call"):
+            self._mark_model_committed()
         if event == "thinking":
             # A new thinking block closes the answer text it follows.
             messages = self._flush_text()
@@ -472,15 +507,26 @@ def _dsh_pending_state(converter: DshStreamConverter) -> dict:
 
     Accumulated step usage, final-request occupancy and any terminal result
     ride along so a later segment neither loses the earlier steps nor reports a
-    completed turn as still running. Held text and its reasoning ride along too:
-    they were not emitted by this segment, so dropping them would lose the
-    answer (or attach it to the wrong block) after the handoff.
+    completed turn as still running. In-flight step timing rides along too, so
+    a handoff between `step_start` and `step_end` keeps the model phase
+    measured from the original start. Held text and its reasoning ride along
+    too: they were not emitted by this segment, so dropping them would lose
+    the answer (or attach it to the wrong block) after the handoff.
     """
     return {
         "type": "dsh_pending",
         "session_id": converter.session_id,
         "model": converter.model,
         "step_usages": list(converter.step_usages),
+        "step_timers": [
+            {
+                "key": list(key),
+                "started_at": timer.get("started_at"),
+                "model_ended_at": timer.get("model_ended_at"),
+            }
+            for key, timer in converter._step_timers.items()
+        ],
+        "active_step": list(converter._active_step) if converter._active_step is not None else None,
         "request_usage": converter.request_usage,
         "pending_text": list(converter._pending_text),
         "pending_reasoning": list(converter._pending_reasoning),
@@ -503,6 +549,27 @@ def _restore_dsh_pending(converter: DshStreamConverter, data) -> Optional[dict]:
     carried_usage = data.get("request_usage")
     if isinstance(carried_usage, dict):
         converter.request_usage = carried_usage
+    carried_timers = data.get("step_timers")
+    if isinstance(carried_timers, list):
+        timers: Dict[object, Dict[str, Optional[float]]] = {}
+        for item in carried_timers:
+            if not isinstance(item, dict):
+                continue
+            key = item.get("key")
+            if isinstance(key, list) and len(key) == 2:
+                key = tuple(key)
+            if not isinstance(key, tuple):
+                continue
+            timers[key] = {
+                "started_at": item.get("started_at"),
+                "model_ended_at": item.get("model_ended_at"),
+            }
+        converter._step_timers = timers
+    carried_active = data.get("active_step")
+    if isinstance(carried_active, list) and len(carried_active) == 2:
+        carried_active = tuple(carried_active)
+    if isinstance(carried_active, tuple) and carried_active in converter._step_timers:
+        converter._active_step = carried_active
     carried_text = data.get("pending_text")
     if isinstance(carried_text, list):
         converter._pending_text = [item for item in carried_text if isinstance(item, str)]

@@ -147,9 +147,17 @@ def _step_start_ms(step: dict) -> Optional[float]:
 
 
 def _step_span_ms(step: dict) -> float:
-    duration = step.get("duration_ms")
-    if isinstance(duration, int) and not isinstance(duration, bool) and duration > 0:
-        return float(duration)
+    """Full step wall clock for provider attribution.
+
+    Since todo 5102 `duration_ms` is the model phase only, so a provider line
+    written late in a long tool step would fall outside it. The tail records
+    the full step span as `wall_duration_ms`; older step dicts fall back to
+    `duration_ms`.
+    """
+    for name in ("wall_duration_ms", "duration_ms"):
+        duration = step.get(name)
+        if isinstance(duration, int) and not isinstance(duration, bool) and duration > 0:
+            return float(duration)
     return 0.0
 
 
