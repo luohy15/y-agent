@@ -36,6 +36,7 @@ SERVICE_NAME = "y-agent-file-service"
 SLEEP_HOOK_PATH = f"/usr/lib/systemd/system-sleep/{SERVICE_NAME}"
 SUDOERS_PATH = f"/etc/sudoers.d/99-{NODE_USER}-nopasswd"
 VPC_CIDR_DEFAULT = "10.2.0.0/16"
+DEFAULT_SUBNET_ID = "subnet-0b8b2aa11d32c00cf"
 SSM_AMI_PARAMETER = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
 REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
 FORBIDDEN_TENANT_ENV_KEYS = (
@@ -386,6 +387,22 @@ class AwsInventory:
         volumes = response.get("Volumes", [])
         return volumes[0] if volumes else None
 
+    def describe_subnet(self) -> Optional[dict]:
+        try:
+            response = self.ec2.describe_subnets(SubnetIds=[self.cfg.subnet_id])
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "InvalidSubnetID.NotFound":
+                return None
+            raise
+        subnets = response.get("Subnets", [])
+        return subnets[0] if subnets else None
+
+    def describe_route_tables(self) -> list[dict]:
+        response = self.ec2.describe_route_tables(
+            Filters=[{"Name": "vpc-id", "Values": [self.cfg.vpc_id]}]
+        )
+        return response.get("RouteTables", [])
+
     def ami_id(self) -> str:
         response = self.ssm.get_parameter(Name=SSM_AMI_PARAMETER)
         value = response.get("Parameter", {}).get("Value", "")
@@ -594,10 +611,57 @@ def _validate_endpoint(instance: dict, existing: Optional[dict]) -> None:
     raise ProvisionError("vm_config default endpoint does not match the registered EC2 instance")
 
 
+def _subnet_nat_gateway(route_tables: list[dict], subnet_id: str) -> Optional[str]:
+    """Return the NAT gateway id for the subnet's 0.0.0.0/0 route, if any."""
+    associated = None
+    main_table = None
+    for table in route_tables or []:
+        for association in table.get("Associations", []) or []:
+            if association.get("SubnetId") == subnet_id:
+                associated = table
+                break
+            if association.get("Main"):
+                main_table = table
+        if associated is not None:
+            break
+    table = associated or main_table
+    if table is None:
+        return None
+    for route in table.get("Routes", []) or []:
+        if route.get("DestinationCidrBlock") != "0.0.0.0/0":
+            continue
+        if route.get("State") not in (None, "active"):
+            continue
+        nat_gateway = route.get("NatGatewayId")
+        if nat_gateway:
+            return nat_gateway
+    return None
+
+
+def _validate_subnet_network(inventory: AwsInventory, cfg: ProvisionConfig) -> str:
+    """Fail closed unless the configured subnet has NAT egress for a no-public-IP node."""
+    subnet = inventory.describe_subnet()
+    if subnet is None:
+        raise ProvisionError(f"subnet {cfg.subnet_id} was not found in {cfg.region}")
+    if subnet.get("VpcId") != cfg.vpc_id:
+        raise ProvisionError(
+            f"subnet {cfg.subnet_id} belongs to {subnet.get('VpcId')}, expected {cfg.vpc_id}"
+        )
+    nat_gateway = _subnet_nat_gateway(inventory.describe_route_tables(), cfg.subnet_id)
+    if nat_gateway is None:
+        raise ProvisionError(
+            f"subnet {cfg.subnet_id} has no active NAT gateway route for 0.0.0.0/0; "
+            "nodes have no public IP and need a private subnet with NAT egress"
+        )
+    return nat_gateway
+
+
 def _validate_instance_template(inventory: AwsInventory, instance: dict, cfg: ProvisionConfig) -> list[str]:
     mismatches = []
     if instance.get("VpcId") != cfg.vpc_id:
         mismatches.append(f"vpc-id={instance.get('VpcId')} expected {cfg.vpc_id}")
+    if instance.get("SubnetId") != cfg.subnet_id:
+        mismatches.append(f"subnet-id={instance.get('SubnetId')} expected {cfg.subnet_id}")
     if instance.get("InstanceType") != cfg.instance_type:
         mismatches.append(f"instance-type={instance.get('InstanceType')} expected {cfg.instance_type}")
     if not (instance.get("HibernationOptions") or {}).get("Configured"):
@@ -641,8 +705,21 @@ def _instance_host(instance: dict) -> str:
 def _wait_instance_running(ec2, instance_id: str, deadline_seconds: float = 600.0) -> dict:
     deadline = time.monotonic() + deadline_seconds
     while time.monotonic() < deadline:
-        response = ec2.describe_instances(InstanceIds=[instance_id])
-        instance = response["Reservations"][0]["Instances"][0]
+        try:
+            response = ec2.describe_instances(InstanceIds=[instance_id])
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "InvalidInstanceID.NotFound":
+                raise
+            time.sleep(5)
+            continue
+        reservations = response.get("Reservations", []) or []
+        instances = [
+            item for reservation in reservations for item in reservation.get("Instances", []) or []
+        ]
+        if not instances:
+            time.sleep(5)
+            continue
+        instance = instances[0]
         state = instance["State"]["Name"]
         if state == "running":
             return instance
@@ -961,10 +1038,9 @@ def _desired_node_env(cfg: ProvisionConfig, control_plane_env: dict[str, str]) -
         "Y_AGENT_TIMEZONE": _env("Y_AGENT_TIMEZONE", "Asia/Shanghai"),
         "Y_AGENT_PHOTO_STORE_DIR": f"{WORKSPACE_LINK}/assets/photo-store",
     }
-    if cfg.mode == "tenant":
-        signing_secret = _file_service_signing_secret(control_plane_env)
-        if signing_secret:
-            desired["Y_AGENT_FILE_SERVICE_SIGNING_SECRET"] = signing_secret
+    signing_secret = _file_service_signing_secret(control_plane_env)
+    if signing_secret:
+        desired["Y_AGENT_FILE_SERVICE_SIGNING_SECRET"] = signing_secret
     if cfg.mode == "developer":
         for key in DEVELOPER_ENV_KEYS:
             value = _env(key) or control_plane_env.get(key, "")
@@ -1008,6 +1084,18 @@ def _assemble_kernel_archive() -> tuple[bytes, str]:
     return archive, agents_publish.sha256(archive)
 
 
+def _sudoers_install_command() -> str:
+    return (
+        f"tmp=$(mktemp /tmp/y-agent-sudoers.XXXXXX) && "
+        f"cat > \"$tmp\" && "
+        f"chmod 0440 \"$tmp\" && sudo -n chown root:root \"$tmp\" && "
+        f"sudo -n visudo -cf \"$tmp\" >/dev/null && "
+        f"sudo -n install -d -m 0750 -o root -g root /etc/sudoers.d && "
+        f"sudo -n install -m 0440 -o root -g root \"$tmp\" {SUDOERS_PATH} && "
+        f"sudo -n rm -f \"$tmp\""
+    )
+
+
 def _initialize_node(cfg: ProvisionConfig, node: paramiko.SSHClient,
                      actions: list[str], control_plane_env: dict[str, str]) -> None:
     status, out, err = _exec(node, "sudo -n true")
@@ -1020,12 +1108,7 @@ def _initialize_node(cfg: ProvisionConfig, node: paramiko.SSHClient,
     sudoers = f"{NODE_USER} ALL=(ALL) NOPASSWD: ALL\n".encode("utf-8")
     status, _, err = _exec(
         node,
-        f"tmp=$(mktemp /tmp/y-agent-sudoers.XXXXXX) && "
-        f"cat > \"$tmp\" && "
-        f"chmod 0440 \"$tmp\" && chown root:root \"$tmp\" && "
-        f"sudo -n visudo -cf \"$tmp\" >/dev/null && "
-        f"sudo -n install -d -m 0750 -o root -g root /etc/sudoers.d && "
-        f"sudo -n install -m 0440 -o root -g root \"$tmp\" {SUDOERS_PATH} && rm -f \"$tmp\"",
+        _sudoers_install_command(),
         input_bytes=sudoers,
     )
     if status != 0:
@@ -1283,7 +1366,7 @@ def provision_node(
         mode=mode,
         region=(region or _env("Y_AGENT_NODE_REGION", "us-east-1")).strip(),
         vpc_id=_env("Y_AGENT_NODE_VPC_ID", "vpc-04b58946c3617aa84"),
-        subnet_id=_env("Y_AGENT_NODE_SUBNET_ID", "subnet-0802a6a68261f9f74"),
+        subnet_id=_env("Y_AGENT_NODE_SUBNET_ID", DEFAULT_SUBNET_ID),
         cp_sg_id=_env("CONTROL_PLANE_SECURITY_GROUP_ID", "sg-05cf17b3bcf19da6b"),
         rds_sg_id=_env("Y_AGENT_NODE_RDS_SG_ID", "sg-0df5e0269f8d7513a"),
         instance_type=(instance_type or _env("Y_AGENT_NODE_INSTANCE_TYPE", "t3.small")).strip(),
@@ -1295,6 +1378,7 @@ def provision_node(
     _validate_existing_default_row(existing)
     inventory = AwsInventory(cfg)
     vpc_cidr = inventory.vpc_cidr()
+    _validate_subnet_network(inventory, cfg)
 
     # Discover everything read-only before making any change.
     keypair = inventory.find_key_pair()
