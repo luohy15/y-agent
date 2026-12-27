@@ -5,6 +5,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useLayoutEffect,
   useState,
   type ReactNode,
   type RefObject,
@@ -44,6 +45,9 @@ interface Entry {
   abort?: AbortController;
   rawQueued?: boolean;
   rawStarted?: boolean;
+  size?: ImageSize | null;
+  sizeKnown?: boolean;
+  sizeRequested?: boolean;
 }
 
 interface Controller {
@@ -57,6 +61,12 @@ interface Controller {
 }
 
 const RAW_CONCURRENCY = 4;
+const IMAGE_SIZE_BATCH_LIMIT = 100;
+const IMAGE_SIZE_TIMEOUT_MS = 3000;
+
+type ImageSize = [number, number];
+
+const imageSizeCache = new Map<string, ImageSize | null>();
 
 const ChatImageContext = createContext<Controller | null>(null);
 const ChatImageVersionContext = createContext(0);
@@ -88,6 +98,61 @@ export function isPositiveIntersection(
 const IMAGE_FRAME_CLASSES = "block w-fit max-h-64 max-w-full";
 const IMAGE_MEDIA_CLASSES = "max-h-64 max-w-full object-contain";
 const CHAT_IMAGE_MEDIA_CLASSES = `block ${IMAGE_MEDIA_CLASSES} rounded border border-sol-base02`;
+
+function chatImageMediaClass(className?: string): string {
+  return className ? `${className} ${IMAGE_MEDIA_CLASSES}` : `block ${IMAGE_MEDIA_CLASSES}`;
+}
+
+function normalizeImageSize(value: unknown): ImageSize | null {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [width, height] = value;
+  if (
+    typeof width !== "number"
+    || typeof height !== "number"
+    || !Number.isFinite(width)
+    || !Number.isFinite(height)
+    || width <= 0
+    || height <= 0
+  ) {
+    return null;
+  }
+  return [width, height];
+}
+
+async function requestImageSizes(paths: string[]): Promise<Map<string, ImageSize | null> | null> {
+  if (!paths.length) return new Map();
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), IMAGE_SIZE_TIMEOUT_MS);
+  try {
+    const response = await authFetch(`${API}/api/module/file/image-sizes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ paths }),
+      signal: controller.signal,
+    });
+    if (!response.ok) return null;
+    const data = await response.json();
+    const sizes = data && typeof data === "object"
+      ? (data as { sizes?: Record<string, unknown> }).sizes
+      : undefined;
+    if (!sizes || typeof sizes !== "object") return null;
+    const result = new Map<string, ImageSize | null>();
+    for (const path of paths) {
+      result.set(path, normalizeImageSize((sizes as Record<string, unknown>)[path]));
+    }
+    return result;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+function imagePlaceholderUrl(size: ImageSize): string {
+  const [width, height] = size;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='${width}' height='${height}' viewBox='0 0 ${width} ${height}'><rect width='100%' height='100%' fill='#334155'/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
 
 function decodeImageUrl(url: string): Promise<void> {
   if (typeof Image !== "function") return Promise.resolve();
@@ -143,6 +208,8 @@ function SlotPlaceholder({
   height,
   pending,
   className,
+  mediaClassName,
+  size,
   inlineImage,
 }: {
   slotRef: (el: Element | null) => void;
@@ -150,14 +217,27 @@ function SlotPlaceholder({
   height?: string | number;
   pending: boolean;
   className?: string;
+  mediaClassName?: string;
+  size?: ImageSize | null;
   inlineImage?: boolean;
 }) {
   return (
     <ImageFrame slotRef={slotRef} pending={pending} inlineImage={inlineImage}>
-      <span
-        className={`block ${className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}`}
-        style={placeholderStyle(width, height)}
-      />
+      {size ? (
+        <img
+          src={imagePlaceholderUrl(size)}
+          alt=""
+          width={width}
+          height={height}
+          className={mediaClassName || `block ${IMAGE_MEDIA_CLASSES}`}
+          draggable={false}
+        />
+      ) : (
+        <span
+          className={`block ${className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}`}
+          style={placeholderStyle(width, height)}
+        />
+      )}
     </ImageFrame>
   );
 }
@@ -177,6 +257,7 @@ export function ChatImageScope({
   rootRef,
   mode = "visible",
   allowLocalAttachments,
+  onSizesSettled,
   children,
 }: {
   scopeId: string;
@@ -186,6 +267,7 @@ export function ChatImageScope({
   // Omitted preserves the legacy token gate. false denies local files even
   // when a token is present (public share / public trace).
   allowLocalAttachments?: boolean;
+  onSizesSettled?: () => void;
   children?: ReactNode;
 }) {
   const storeRef = useRef(new Map<string, Entry>());
@@ -198,6 +280,10 @@ export function ChatImageScope({
   const rawQueueRef = useRef<Entry[]>([]);
   const rawActiveRef = useRef(0);
   const pumpRawRef = useRef<() => void>(() => {});
+  const aliveRef = useRef(true);
+  const sizeSettledRef = useRef(false);
+  const onSizesSettledRef = useRef(onSizesSettled);
+  onSizesSettledRef.current = onSizesSettled;
 
   useEffect(() => {
     const node = root ?? rootRef?.current ?? null;
@@ -222,7 +308,13 @@ export function ChatImageScope({
     slotsRef.current = new Map();
   }, [clearQueues]);
 
-  useEffect(() => () => teardown(), [scopeId, teardown]);
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      teardown();
+    };
+  }, [scopeId, teardown]);
 
   useEffect(() => {
     const next = allowLocalAttachments !== false;
@@ -416,9 +508,73 @@ export function ChatImageScope({
     const existing = storeRef.current.get(key);
     if (existing) return existing;
     const entry: Entry = { key, source, status: "idle" };
+    if (source.kind === "local" && imageSizeCache.has(source.path)) {
+      entry.size = imageSizeCache.get(source.path) ?? null;
+      entry.sizeKnown = true;
+    }
     storeRef.current.set(key, entry);
     return entry;
   }, []);
+
+  const settleIfReady = useCallback(() => {
+    for (const entry of storeRef.current.values()) {
+      if (entry.source.kind === "local" && !entry.sizeKnown) return;
+    }
+    if (sizeSettledRef.current) return;
+    sizeSettledRef.current = true;
+    onSizesSettledRef.current?.();
+  }, []);
+
+  useLayoutEffect(() => {
+    const localEntries = Array.from(storeRef.current.values()).filter(
+      (entry) => entry.source.kind === "local",
+    );
+    if (!localEntries.length) {
+      settleIfReady();
+      return;
+    }
+    if (!allowLocalRef.current || !getToken()) {
+      let changed = false;
+      for (const entry of localEntries) {
+        if (entry.sizeKnown) continue;
+        entry.size = null;
+        entry.sizeKnown = true;
+        changed = true;
+      }
+      if (changed) bump();
+      settleIfReady();
+      return;
+    }
+    const unresolved = localEntries.filter((entry) => !entry.sizeKnown && !entry.sizeRequested);
+    if (unresolved.length > 0) {
+      for (const entry of unresolved) entry.sizeRequested = true;
+      const paths = Array.from(new Set(
+        unresolved.flatMap((entry) => (entry.source.kind === "local" ? [entry.source.path] : [])),
+      ));
+      const chunks: string[][] = [];
+      for (let index = 0; index < paths.length; index += IMAGE_SIZE_BATCH_LIMIT) {
+        chunks.push(paths.slice(index, index + IMAGE_SIZE_BATCH_LIMIT));
+      }
+      void Promise.all(chunks.map((chunk) => requestImageSizes(chunk))).then((results) => {
+        if (!aliveRef.current) return;
+        for (const result of results) {
+          if (!result) continue;
+          for (const [path, size] of result) imageSizeCache.set(path, size);
+        }
+        for (const entry of storeRef.current.values()) {
+          if (entry.source.kind !== "local" || entry.sizeKnown) continue;
+          if (!unresolved.includes(entry)) continue;
+          const path = entry.source.path;
+          entry.size = imageSizeCache.has(path) ? (imageSizeCache.get(path) ?? null) : null;
+          entry.sizeKnown = true;
+          entry.sizeRequested = false;
+        }
+        bump();
+        settleIfReady();
+      });
+    }
+    settleIfReady();
+  });
 
   const releaseSlot = useCallback((oldKey: string) => {
     for (const mappedKey of slotsRef.current.values()) {
@@ -486,6 +642,7 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
   const setSlot = useSlot(controller, entry?.key ?? null);
 
   if (!raw || !entry) return null;
+  const mediaClass = chatImageMediaClass(className);
   if (current?.displayUrl) {
     return (
       <ImageFrame slotRef={setSlot}>
@@ -495,7 +652,7 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
           title={title}
           width={width}
           height={height}
-          className={`${className ?? ""} ${className ? IMAGE_MEDIA_CLASSES : `block ${IMAGE_MEDIA_CLASSES}`}`.trim()}
+          className={mediaClass}
           onError={() => controller?.onImageError(entry.key)}
         />
       </ImageFrame>
@@ -508,6 +665,8 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
       height={height}
       pending={current?.status === "idle" || current?.status === "loading"}
       className={className}
+      mediaClassName={mediaClass}
+      size={current?.size ?? null}
     />
   );
 }
@@ -608,6 +767,8 @@ export function ChatImageReference({ raw, noteId, fallback = null, title }: Chat
       <SlotPlaceholder
         slotRef={setSlot}
         pending={current?.status === "idle" || current?.status === "loading"}
+        mediaClassName={CHAT_IMAGE_MEDIA_CLASSES}
+        size={current?.size ?? null}
         inlineImage
       />
     );
@@ -664,6 +825,8 @@ function ChatMessageImageSlot({ path, onOpen }: { path: string; onOpen: () => vo
     <SlotPlaceholder
       slotRef={setSlot}
       pending={current?.status === "idle" || current?.status === "loading"}
+      mediaClassName={CHAT_IMAGE_MEDIA_CLASSES}
+      size={current?.size ?? null}
     />
   );
 }

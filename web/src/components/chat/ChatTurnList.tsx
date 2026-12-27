@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
 import { useReaderLayout } from "../../host/readerLayout";
 import { ChatImageScope } from "../ChatImage";
@@ -177,8 +177,23 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
   // Only auto-scroll while pinned to the bottom so a manual scroll-up is never yanked back.
   const atBottomRef = useRef(true);
   const lastTopRef = useRef(0);
+  const [sizesSettledScope, setSizesSettledScope] = useState<string | null>(null);
+  const [revealedScope, setRevealedScope] = useState<string | null>(null);
+  const handleSizesSettled = useCallback(() => {
+    setSizesSettledScope((prev) => (prev === scopeId ? prev : scopeId));
+  }, [scopeId]);
+  const sizesSettled = sizesSettledScope === scopeId;
 
-  useEffect(() => { atBottomRef.current = true; }, [scopeId]);
+  useLayoutEffect(() => { atBottomRef.current = true; }, [scopeId]);
+  useLayoutEffect(() => {
+    if (inline || !sizesSettled) return;
+    const el = containerRef.current;
+    if (el) {
+      if (atBottomRef.current) el.scrollTop = el.scrollHeight;
+      lastTopRef.current = el.scrollTop;
+    }
+    setRevealedScope((prev) => (prev === scopeId ? prev : scopeId));
+  }, [messages, sizesSettled, scopeId, containerRef, inline]);
   useEffect(() => {
     if (inline) return;
     const el = containerRef.current;
@@ -258,10 +273,11 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
     return <div className={`text-xs ${innerClass}`}>{content}</div>;
   }
 
+  const imagesVisible = revealedScope === scopeId;
   const imageScope = createElement(
     ChatImageScope,
-    { key: scopeId, scopeId, root: rootEl, allowLocalAttachments },
-    <div className={innerClass}>{content}</div>,
+    { key: scopeId, scopeId, root: rootEl, allowLocalAttachments, onSizesSettled: handleSizesSettled },
+    <div className={`${innerClass}${imagesVisible ? "" : " invisible"}`}>{content}</div>,
   );
 
   return (
