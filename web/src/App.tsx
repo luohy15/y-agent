@@ -629,15 +629,15 @@ export default function App() {
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => localStorage.getItem("chatListCollapsed") === "true");
   const [rightPanel, setRightPanel] = useState<RightPanel>(() => restoreRightPanel(localStorage.getItem("rightPanel")) as RightPanel);
   const rightPanelResizingRef = useRef(false);
-  // Switching the centre between files and chat closes both sidebars (desktop
-  // panes and mobile drawers) so the switched centre opens unobstructed
-  // (todo 5090). Clicking the already-active mode keeps the current layout.
+  // Switching the centre between files and chat closes the mobile drawers so
+  // the switched centre opens unobstructed (todo 5090), but leaves the desktop
+  // panes alone: collapsing both of them is the explicit full-view state, so a
+  // desktop mode switch must never enter fullscreen by itself (todo 5074).
+  // Clicking the already-active mode keeps the current layout.
   const switchCentreMode = useCallback((hideChat: boolean) => {
     markViewSelectionLocal("centre");
     if (chatHide === hideChat) return;
     setChatHide(hideChat);
-    setDesktopSidebarOpen(false);
-    setRightPanelCollapsed(true);
     applySurface({ type: "close-all" });
   }, [chatHide, markViewSelectionLocal, applySurface]);
   const toggleCentreMode = useCallback(() => switchCentreMode(!chatHide), [switchCentreMode, chatHide]);
