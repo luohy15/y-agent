@@ -14,7 +14,7 @@ export default defineConfig({
   build: {
     outDir: "dist-design-fixture",
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: "src/fixtures/design-table-check.tsx",
     },
   },
