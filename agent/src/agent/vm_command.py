@@ -46,6 +46,12 @@ async def execute_vm_command(
             f"generic VM commands run on the default node only; "
             f"node {getattr(vm_config, 'name', None)!r} is chat-only"
         )
+    if getattr(vm_config, "enabled", True) is False:
+        from agent.ec2_wake import NodeDisabledError
+
+        raise NodeDisabledError(
+            f"node is disabled: {getattr(vm_config, 'name', None) or 'default'}"
+        )
     effective_work_dir = work_dir if work_dir is not None else vm_config.work_dir
     if not vm_config.api_token:
         from agent.tools.local_exec import local_exec

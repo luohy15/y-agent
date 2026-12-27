@@ -42,7 +42,7 @@ class ScheduledAction:
 
 
 SCHEDULED_ACTIONS = (
-    # Worker schedules (13)
+    # Worker schedules (14)
     ScheduledAction("recover_upload_jobs", "worker", "rate(5 minutes)"),
     ScheduledAction("recover_release_grants", "worker", "rate(2 minutes)"),
     ScheduledAction("fetch_rss_links", "worker", "rate(15 minutes)"),
@@ -53,6 +53,7 @@ SCHEDULED_ACTIONS = (
     ScheduledAction("rollup_api_latency", "worker", "rate(10 minutes)"),
     ScheduledAction("retention_maintenance", "worker", "cron(0 19 * * ? *)"),
     ScheduledAction("idle_stop_nodes", "worker", "rate(5 minutes)"),
+    ScheduledAction("node_health_check", "worker", "rate(5 minutes)"),
     ScheduledAction("refresh_usage_limits", "worker", "rate(30 minutes)"),
     ScheduledAction("check_trace_liveness", "worker", "rate(5 minutes)"),
     ScheduledAction("deliver_chat_wakeups", "worker", "rate(1 minute)"),
@@ -186,6 +187,9 @@ def _next_cron_after(fields, after: datetime) -> datetime:
 def action_enabled(spec: ScheduledAction) -> bool:
     if spec.action == "idle_stop_nodes":
         value = (os.environ.get("IDLE_STOP_NODES_ENABLED") or "ENABLED").strip().upper()
+        return value not in ("DISABLED", "FALSE", "0", "NO", "OFF")
+    if spec.action == "node_health_check":
+        value = (os.environ.get("NODE_HEALTH_CHECK_ENABLED") or "ENABLED").strip().upper()
         return value not in ("DISABLED", "FALSE", "0", "NO", "OFF")
     return True
 

@@ -25,6 +25,8 @@ PART_PREFIX = ".yupload."
 PART_SUFFIX = ".part"
 PART_STALE_SECONDS = 900
 _READ_BLOCK = 262144
+DID_NOT_FINISH = "The upload did not finish. Select the file again."
+CHECKSUM_MISMATCH = "The uploaded file did not match the declared size and checksum."
 
 
 class ChecksumMismatch(Exception):

@@ -67,6 +67,12 @@ def _handle_scheduled_action(action: str, event: dict) -> dict:
         return asyncio.run(
             handle_retention_maintenance(dry_run=bool(event.get("dry_run", False)))
         )
+    if action == "node_health_check":
+        from worker.steps.node_health import handle_node_health_check
+        return handle_node_health_check(
+            dry_run=bool(event.get("dry_run", False)),
+            notify=event.get("notify", True) is not False,
+        )
     if action == "check_trace_liveness":
         # Orphan maintenance is a separate step ahead of the read-only
         # classifier (todo 3458 S7b): the classifier never modifies chats.

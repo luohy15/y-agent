@@ -132,14 +132,14 @@ def _build_layout(user_id: int, name: str, allow_disabled: bool) -> NodeTarget:
     platform = node.platform or "linux"
 
     if transport == "vm":
+        _validate_key(anchor.api_token, "default node")
         user, host, port = _parse_address(anchor.vm_name) or (None, None, None)
     else:
         parsed = _parse_address(node.vm_name)
         if parsed is None:
             raise ChatTargetUnavailable(f"node {name} has no user@host:port address")
         user, host, port = parsed
-        if not (node.api_token or anchor.api_token):
-            raise ChatTargetUnavailable(f"node {name} has no ssh key")
+        _validate_key(node.api_token or anchor.api_token, f"node {name}")
 
     if platform == "darwin":
         if not user:
@@ -221,12 +221,29 @@ def apply_launch(node: NodeTarget, cmd, env):
     return argv, exported
 
 
+def _validate_key(token: Optional[str], label: str) -> None:
+    """Reject missing or unusable keys during layout, before any wake or SSH."""
+    if not token or not token.strip():
+        raise ChatTargetUnavailable(f"{label} has no ssh key configured")
+    try:
+        _pkey(token)
+    except ChatTargetUnavailable as exc:
+        raise ChatTargetUnavailable(f"{label} SSH key is unusable: {exc}") from exc
+
+
 def _pkey(token: str):
     import io
 
     import paramiko
 
-    return paramiko.Ed25519Key.from_private_key(io.StringIO(token))
+    if not token or not token.strip():
+        raise ChatTargetUnavailable("SSH private key is empty; configure an Ed25519 key")
+    if not token.lstrip().startswith("-----BEGIN OPENSSH PRIVATE KEY-----"):
+        raise ChatTargetUnavailable("SSH private key is not an OpenSSH Ed25519 private key")
+    try:
+        return paramiko.Ed25519Key.from_private_key(io.StringIO(token))
+    except Exception as exc:
+        raise ChatTargetUnavailable(f"SSH private key is not a usable Ed25519 key: {exc}") from exc
 
 
 def _connect(host, port, user, token, sock=None):

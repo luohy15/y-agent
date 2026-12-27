@@ -74,7 +74,7 @@ instance_id() {
 write_env_file() {
   local env_src="${REPO_DIR}/.env"
   local database_url jwt_secret maintainer_id y_agent_home y_agent_timezone local_instance tmp
-  local photo_store_dir photo_signing_secret
+  local photo_store_dir photo_signing_secret signing_secret data_mode
   [ -f "$env_src" ] || {
     echo "ERROR: missing ${env_src}" >&2
     exit 1
@@ -86,10 +86,27 @@ write_env_file() {
   y_agent_timezone="$(read_env_value Y_AGENT_TIMEZONE "$env_src")"
   photo_store_dir="$(read_env_value Y_AGENT_PHOTO_STORE_DIR "$env_src")"
   photo_signing_secret="$(read_env_value Y_AGENT_PHOTO_SIGNING_SECRET "$env_src")"
+  signing_secret="${FILE_SERVICE_SIGNING_SECRET:-$(read_env_value Y_AGENT_FILE_SERVICE_SIGNING_SECRET "$env_src")}"
+  data_mode="${FILE_SERVICE_DATA_MODE:-}"
   local_instance="$(instance_id)"
 
-  if [ -z "$database_url" ] || [ -z "$jwt_secret" ]; then
-    echo "ERROR: ${env_src} must define DATABASE_URL and JWT_SECRET_KEY" >&2
+  if [ -z "$data_mode" ]; then
+    if [ -n "$database_url" ] && [ -n "$jwt_secret" ]; then
+      data_mode="database"
+    else
+      data_mode="signed"
+    fi
+  fi
+  if [ "$data_mode" != "signed" ] && [ "$data_mode" != "database" ]; then
+    echo "ERROR: FILE_SERVICE_DATA_MODE must be signed or database" >&2
+    exit 1
+  fi
+  if [ "$data_mode" = "database" ] && { [ -z "$database_url" ] || [ -z "$jwt_secret" ]; }; then
+    echo "ERROR: database mode requires DATABASE_URL and JWT_SECRET_KEY in ${env_src}" >&2
+    exit 1
+  fi
+  if [ "$data_mode" = "signed" ] && [ -z "$signing_secret" ]; then
+    echo "ERROR: signed mode requires FILE_SERVICE_SIGNING_SECRET or Y_AGENT_FILE_SERVICE_SIGNING_SECRET" >&2
     exit 1
   fi
   if [ -z "$local_instance" ]; then
@@ -108,15 +125,21 @@ write_env_file() {
   install -d -m 0755 -o root -g root "$ENV_DIR"
   tmp="$(mktemp "${ENV_DIR}/.file-service.env.XXXXXX")"
   {
-    echo "DATABASE_URL=$(env_quote "$database_url")"
-    echo "JWT_SECRET_KEY=$(env_quote "$jwt_secret")"
-    echo "Y_AGENT_MODULE_MAINTAINER_USER_ID=$(env_quote "$maintainer_id")"
+    echo "Y_AGENT_FILE_SERVICE_DATA_MODE=$(env_quote "$data_mode")"
     echo "Y_AGENT_FILE_SERVICE_INSTANCE_ID=$(env_quote "$local_instance")"
     echo "Y_AGENT_HOME=$(env_quote "$y_agent_home")"
     echo "Y_AGENT_TIMEZONE=$(env_quote "$y_agent_timezone")"
     echo "Y_AGENT_PHOTO_STORE_DIR=$(env_quote "$photo_store_dir")"
-    if [ -n "$photo_signing_secret" ]; then
-      echo "Y_AGENT_PHOTO_SIGNING_SECRET=$(env_quote "$photo_signing_secret")"
+    if [ -n "$signing_secret" ]; then
+      echo "Y_AGENT_FILE_SERVICE_SIGNING_SECRET=$(env_quote "$signing_secret")"
+    fi
+    if [ "$data_mode" = "database" ]; then
+      echo "DATABASE_URL=$(env_quote "$database_url")"
+      echo "JWT_SECRET_KEY=$(env_quote "$jwt_secret")"
+      echo "Y_AGENT_MODULE_MAINTAINER_USER_ID=$(env_quote "$maintainer_id")"
+      if [ -n "$photo_signing_secret" ]; then
+        echo "Y_AGENT_PHOTO_SIGNING_SECRET=$(env_quote "$photo_signing_secret")"
+      fi
     fi
   } > "$tmp"
   chown root:root "$tmp"

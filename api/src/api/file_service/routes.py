@@ -41,9 +41,16 @@ from api.file_service.paths import (
     resolve_work_dir,
     validate_photo_owner,
 )
-from storage.service import note as note_service
+from api.util.file_note_ops import (
+    cleanup_notes_after_delete,
+    list_notes_at_path,
+    rename_blocked_detail,
+)
+from api.util.upload_transfer import (
+    handle_signed_upload_request,
+    handle_upload_request,
+)
 from storage.service import photo_store
-from api.util.upload_transfer import handle_upload_request
 
 router = APIRouter(prefix="/api/module/file")
 photo_router = APIRouter(prefix="/api/module/file/photo")
@@ -51,18 +58,25 @@ signed_upload_router = APIRouter(prefix="/api/module/file/upload")
 
 _MAX_STAT_BATCH_PATHS = 500
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
-_NOTE_CLEANUP_PAGE_SIZE = 10000
 _SKILLS_SUBDIR = ".agents/skills"
+
+
+def _normalize_node_name(name):
+    if name is None or name == "" or name == "ec2":
+        return "default"
+    return name
+
+
+def _file_context(request: Request):
+    return getattr(request.state, "file_context", None)
 
 
 def _require_default_node(request: Request) -> int:
     """Bind file routes to the caller's own default EC2 node (this instance)."""
-    from storage.service import vm_config as vm_service
-
-    user_id = request.state.user_id
+    user_id = getattr(request.state, "user_id", None)
     vm_name = request.query_params.get("vm_name")
-    canonical = vm_service.normalize_node_name(vm_name)
-    if canonical != vm_service.DEFAULT_NODE:
+    canonical = _normalize_node_name(vm_name)
+    if canonical != "default":
         raise HTTPException(
             status_code=409,
             detail=(
@@ -76,6 +90,15 @@ def _require_default_node(request: Request) -> int:
             status_code=503,
             detail="File service instance id is not configured",
         )
+    context = _file_context(request)
+    if context is not None:
+        if context.get("instance") != local_instance:
+            raise HTTPException(status_code=403, detail={"reason": "instance_mismatch"})
+        if type(context.get("user")) is not int or context["user"] <= 0:
+            raise HTTPException(status_code=403, detail={"reason": "instance_mismatch"})
+        return context["user"]
+    from storage.service import vm_config as vm_service
+
     instance_id = vm_service.get_ec2_instance_id(user_id, canonical)
     if instance_id is None or instance_id != local_instance:
         raise HTTPException(status_code=403, detail={"reason": "instance_mismatch"})
@@ -507,50 +530,6 @@ class DeleteRequest(BaseModel):
     path: str
 
 
-def _exact_live_note_ids(user_id: int, content_key: str) -> list[str]:
-    """Live note ids whose content_key exactly equals the deleted file key."""
-    ids: list[str] = []
-    offset = 0
-    while True:
-        page = note_service.list_notes(
-            user_id,
-            limit=_NOTE_CLEANUP_PAGE_SIZE,
-            offset=offset,
-            include_deleted=False,
-        )
-        for note in page:
-            if note.content_key != content_key or note.deleted_at:
-                continue
-            if isinstance(note.note_id, str) and note.note_id:
-                ids.append(note.note_id)
-        if len(page) < _NOTE_CLEANUP_PAGE_SIZE:
-            return ids
-        offset += _NOTE_CLEANUP_PAGE_SIZE
-
-
-def _cleanup_notes_after_delete(user_id: int, content_key: str) -> None:
-    """Soft-delete exact-match live note rows after the file is gone.
-
-    Host refusal (for example an entity-backed note) and lookup failures are
-    logged without turning the already-completed file deletion into an error.
-    """
-    try:
-        blockers = note_service.list_notes_at_path(user_id, content_key)
-        if not any(note.content_key == content_key for note in blockers):
-            return
-        for note_id in _exact_live_note_ids(user_id, content_key):
-            result = note_service.delete_note(user_id, note_id, force=True)
-            if not result or not result.get("ok"):
-                logger.warning(
-                    "note cleanup after deleting {} was refused for note {}: {}",
-                    content_key,
-                    note_id,
-                    result,
-                )
-    except Exception:
-        logger.exception("note cleanup after deleting {} failed", content_key)
-
-
 @router.post("/delete")
 async def delete_file(
     request: Request,
@@ -585,9 +564,9 @@ async def delete_file(
         except OSError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         content_key = os.path.relpath(entry, home)
-    if content_key:
+    if content_key and _file_context(request) is None:
         with _segment(request, "note"):
-            await asyncio.to_thread(_cleanup_notes_after_delete, user_id, content_key)
+            await asyncio.to_thread(cleanup_notes_after_delete, user_id, content_key)
     return {"path": body.path, "deleted": True}
 
 
@@ -645,18 +624,13 @@ async def rename_file(
         if dst_stat is not None and not is_same_entry:
             raise HTTPException(status_code=409, detail="An entry with that name already exists")
         content_key = os.path.relpath(entry, home)
-    with _segment(request, "note"):
-        blocking = await asyncio.to_thread(
-            note_service.list_notes_at_path, user_id, content_key
-        )
-    if blocking:
-        keys = [note.content_key for note in blocking[:5]]
-        remainder = len(blocking) - len(keys)
-        listed = ", ".join(keys) + (f", and {remainder} more" if remainder > 0 else "")
-        raise HTTPException(
-            status_code=409,
-            detail=f"Cannot rename: notes still point at this path via content_key: {listed}",
-        )
+    if _file_context(request) is None:
+        with _segment(request, "note"):
+            blocking = await asyncio.to_thread(
+                list_notes_at_path, user_id, content_key
+            )
+        if blocking:
+            raise HTTPException(status_code=409, detail=rename_blocked_detail(blocking))
     with _segment(request, "fs"):
         try:
             os.rename(entry, dst)
@@ -941,15 +915,20 @@ def _photo_http_error(exc: photo_store.PhotoStoreError) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
 
 
-async def _require_photo_user_instance(user_id) -> None:
-    """Bind a signed photo token/request to the user's own default node here."""
-    from storage.service import vm_config as vm_service
-
+async def _require_photo_user_instance(request: Request, user_id) -> None:
+    """Bind a signed photo request to the user's own default node here."""
     if type(user_id) is not int or user_id <= 0:
         raise photo_store.PhotoStoreError("The photo signature is invalid.", "forbidden")
     local_instance = os.environ.get("Y_AGENT_FILE_SERVICE_INSTANCE_ID", "").strip()
     if not local_instance:
         raise photo_store.PhotoStoreError("Photo storage is unavailable.", "unavailable")
+    context = _file_context(request)
+    if context is not None:
+        if context.get("instance") != local_instance or context.get("user") != user_id:
+            raise photo_store.PhotoStoreError("This photo belongs to another node.", "forbidden")
+        return
+    from storage.service import vm_config as vm_service
+
     instance_id = await asyncio.to_thread(
         vm_service.get_ec2_instance_id, user_id, vm_service.DEFAULT_NODE
     )
@@ -957,11 +936,21 @@ async def _require_photo_user_instance(user_id) -> None:
         raise photo_store.PhotoStoreError("This photo belongs to another node.", "forbidden")
 
 
+def _photo_token_payload(request: Request, token: str, *, op: str) -> dict:
+    context = _file_context(request)
+    if context is not None:
+        payload = context.get("photo")
+        if not isinstance(payload, dict):
+            raise photo_store.PhotoStoreError("The photo signature is invalid.", "forbidden")
+        return payload
+    return photo_store.verify_photo_token(token, op=op)
+
+
 @photo_router.post("/upload")
 async def photo_upload(request: Request, t: str = Query(...)):
     try:
-        payload = photo_store.verify_photo_token(t, op="upload")
-        await _require_photo_user_instance(payload.get("user"))
+        payload = _photo_token_payload(request, t, op="upload")
+        await _require_photo_user_instance(request, payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         object_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -1014,8 +1003,8 @@ async def photo_upload(request: Request, t: str = Query(...)):
 @photo_router.api_route("/object", methods=["GET", "HEAD"])
 async def photo_object(request: Request, t: str = Query(...)):
     try:
-        payload = photo_store.verify_photo_token(t, op="get")
-        await _require_photo_user_instance(payload.get("user"))
+        payload = _photo_token_payload(request, t, op="get")
+        await _require_photo_user_instance(request, payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         photo_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -1057,10 +1046,11 @@ async def photo_object(request: Request, t: str = Query(...)):
 
 async def _signed_photo_body(request: Request) -> dict:
     body = await request.body()
-    try:
-        photo_store.verify_photo_request(request.method, request.url.path, body, request.headers)
-    except photo_store.PhotoStoreError as exc:
-        raise _photo_http_error(exc) from None
+    if _file_context(request) is None:
+        try:
+            photo_store.verify_photo_request(request.method, request.url.path, body, request.headers)
+        except photo_store.PhotoStoreError as exc:
+            raise _photo_http_error(exc) from None
     try:
         data = json.loads(body.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
@@ -1072,7 +1062,7 @@ async def _signed_photo_body(request: Request) -> dict:
             status_code=400, detail={"code": "invalid", "message": "Invalid photo request."}
         )
     try:
-        await _require_photo_user_instance(data.get("user"))
+        await _require_photo_user_instance(request, data.get("user"))
     except photo_store.PhotoStoreError as exc:
         raise _photo_http_error(exc) from None
     return data
@@ -1136,4 +1126,10 @@ async def photo_delete(request: Request):
 # instance, exact size and checksum.
 @signed_upload_router.post("/content")
 async def signed_upload_content(request: Request):
+    context = _file_context(request)
+    if context is not None:
+        upload_context = context.get("upload")
+        if not isinstance(upload_context, dict):
+            raise HTTPException(status_code=403, detail="The upload authorization is invalid.")
+        return await handle_signed_upload_request(request, upload_context)
     return await handle_upload_request(request, route="file", place_local=True)

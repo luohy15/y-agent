@@ -3,6 +3,7 @@ from pydantic import BaseModel
 from typing import List, Optional
 
 from storage.entity.dto import VmConfig
+from storage.service import node_lifecycle_audit as audit_service
 from storage.service import vm_config as vm_service
 
 router = APIRouter(prefix="/vm-config")
@@ -82,6 +83,13 @@ def set_vm_config(req: VmConfigRequest, request: Request):
     if name == vm_service.DEFAULT_NODE:
         # The default node is the orchestrator and is managed by the existing
         # full-config path, never through the node registry editing rules.
+        # Registration, including its EC2 fields and SSH key, is maintainer-only.
+        from storage.service.user import get_module_maintainer_user_id
+        if user_id != get_module_maintainer_user_id():
+            raise HTTPException(
+                status_code=403,
+                detail="the default node can only be configured by the maintainer",
+            )
         # An omitted auth_mode still preserves the stored value, same as a node.
         existing = vm_service.get_config(user_id, name)
         if req.api_token is None:
@@ -93,9 +101,30 @@ def set_vm_config(req: VmConfigRequest, request: Request):
         try:
             vm_service.preserve_ec2(config, existing, req.model_fields_set)
             vm_service.assign_auth_mode(config, existing, provided=req.auth_mode is not None)
-            vm_service.set_config(user_id, config)
+            vm_service.set_config(user_id, config, provided_fields=req.model_fields_set)
         except vm_service.InvalidNode as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        instance_id = (config.ec2_instance_id or "").strip()
+        previous_instance = (existing.ec2_instance_id or "").strip() if existing else ""
+        previous_region = (existing.ec2_region or "").strip() if existing else ""
+        if instance_id and (
+            existing is None
+            or instance_id != previous_instance
+            or (config.ec2_region or "").strip() != previous_region
+            or req.api_token is not None
+        ):
+            audit_service.record_event(
+                actor=f"user:{user_id}",
+                user_id=user_id,
+                node=name,
+                action="register",
+                result="succeeded",
+                resource_ids={
+                    "ec2_instance_id": instance_id,
+                    "vm_config_id": config.id or (existing.id if existing else None),
+                },
+                detail="default node registered",
+            )
         return {"ok": True, "name": name}
     try:
         if req.model_fields_set.intersection({"ec2_instance_id", "ec2_region"}):
@@ -125,6 +154,17 @@ def _set_enabled(user_id: int, name: str, enabled: bool) -> dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except vm_service.UnknownNode as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    audit_service.record_event(
+        actor=f"user:{user_id}",
+        user_id=user_id,
+        node=config.name,
+        action="enable" if enabled else "disable",
+        result="succeeded",
+        resource_ids={
+            "ec2_instance_id": config.ec2_instance_id or None,
+            "vm_config_id": config.id,
+        },
+    )
     return {"ok": True, "name": config.name, "enabled": config.enabled}
 
 

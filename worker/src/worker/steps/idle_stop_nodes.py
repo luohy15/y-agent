@@ -1,5 +1,6 @@
 """Hibernate idle Linux nodes. An incomplete view of activity never permits a stop."""
 
+import json
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -15,7 +16,11 @@ from agent.ec2_wake import (
 )
 from agent.tools.ssh_exec import _SSH_POOL, _shell_quote
 from storage.repository import pipeline_lock, vm_config
-from storage.service.vm_config import idle_stop_action, normalize_node_name
+from storage.service.vm_config import (
+    endpoint_matches_instance,
+    idle_stop_action,
+    normalize_node_name,
+)
 from worker.process_manager import get_running_processes
 
 # A node-local guard (vm_config.idle_guard) answers "does this host still have
@@ -175,12 +180,7 @@ def _consider(rows, owner, node, endpoint, dry_run):
 
 def _bound_endpoint(instance, endpoint):
     """Tenant-editable config alone is not authority to stop an EC2 instance."""
-    host, _, port = endpoint.rpartition(":")
-    if port == "22" and host in {instance.get(field, "").lower() for field in
-                                 ("PrivateIpAddress", "PrivateDnsName", "PublicIpAddress", "PublicDnsName")}:
-        return True
-    return any(tag["Key"] == "y-agent:ssh-endpoint" and tag["Value"].lower() == endpoint
-               for tag in instance.get("Tags", ()))
+    return endpoint_matches_instance(instance, endpoint)
 
 
 def handle_idle_stop_nodes(*, dry_run=False):
@@ -210,4 +210,19 @@ def handle_idle_stop_nodes(*, dry_run=False):
             except Exception as exc:
                 decisions[endpoint] = f"unknown:{type(exc).__name__}"
     logger.info("idle-stop dry_run={} decisions={}", dry_run, decisions)
+    if not dry_run:
+        pipeline_lock.set_marker_text(
+            "idle_stop_nodes",
+            "last_decisions",
+            json.dumps(
+                {
+                    "at": datetime.now(timezone.utc)
+                    .isoformat()
+                    .replace("+00:00", "Z"),
+                    "decisions": decisions,
+                },
+                sort_keys=True,
+            ),
+        )
+        pipeline_lock.record_success("idle_stop_nodes")
     return {"dry_run": dry_run, "decisions": decisions}

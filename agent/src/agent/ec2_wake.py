@@ -26,6 +26,22 @@ STOP_LOCK_SECONDS = 960
 ROUTINE_LOCK_TTL_SECONDS = 240
 
 
+class NodeDisabledError(RuntimeError):
+    """The node row is disabled for new work; wake and execution refuse it."""
+
+
+def require_node_enabled(vm_config: VmConfig) -> None:
+    """Fail closed for a disabled node before any wake or SSH work.
+
+    Destruction disables the default node before removing resources, so every
+    wake/execution path must refuse a disabled row uniformly instead of only
+    the API and relay entry points.
+    """
+    if getattr(vm_config, "enabled", True) is False:
+        name = getattr(vm_config, "name", None) or "default"
+        raise NodeDisabledError(f"node is disabled: {name}")
+
+
 def routine_lock_action(vm_config: VmConfig, routine_id: str) -> str:
     """Per-instance routine lock. Idle-stop scans the matching prefix."""
     return f"node-routine:{vm_config.ec2_region}:{vm_config.ec2_instance_id}:{routine_id}"
@@ -182,6 +198,7 @@ def ensure_vm_running(vm_config: VmConfig, user_id: int | None = None) -> bool:
     need that gate. Burst cost is cut by single-flighting this prelude, not by
     skipping the probe (todo 3616 C1, review round 1).
     """
+    require_node_enabled(vm_config)
     if not vm_config.ec2_instance_id or not vm_config.ec2_region:
         return False
 
@@ -228,6 +245,7 @@ def request_wake_or_probe(
     response), a running VM that fails one bounded SSH probe is left to boot,
     and an in-flight blocking prelude is never joined. Never sleeps or waits.
     """
+    require_node_enabled(vm_config)
     if not prepare_runtime(vm_config, wait=False, activity=activity):
         return False
     if not (vm_config.vm_name and vm_config.vm_name.startswith("ssh:")):
@@ -320,6 +338,7 @@ def prepare_runtime(vm_config, *, wait=True, activity=True):
     a node awake. Everything else (stop-lock wait, stop-requested staleness)
     is unchanged.
     """
+    require_node_enabled(vm_config)
     if activity:
         vm_service.touch_activity(vm_config)
     if not vm_config.id or not vm_config.ec2_instance_id or not vm_config.ec2_region:

@@ -74,6 +74,8 @@ def lookup_default_ec2(user_id: int) -> tuple[str, str]:
         raise NodeUnavailable() from exc
     if config is None:
         raise NoDefaultNode()
+    if not getattr(config, "enabled", True):
+        raise NodeUnavailable("Default node is disabled")
     instance_id = (getattr(config, "ec2_instance_id", "") or "").strip()
     if not instance_id:
         raise DefaultNodeHasNoInstance()

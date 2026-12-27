@@ -615,6 +615,23 @@ def count_chats_with_execution_target(user_id: int, target_name: str) -> int:
         ).count()
 
 
+def count_running_chats_for_node(user_id: int, target_name: str = "default") -> int:
+    """Running chats that target one node; NULL/empty/ec2 mean the default node."""
+    from sqlalchemy import or_
+
+    canonical = target_name if target_name not in (None, "", "ec2") else "default"
+    with get_db() as session:
+        query = session.query(ChatEntity.id).filter_by(user_id=user_id, status="running")
+        if canonical == "default":
+            query = query.filter(or_(
+                ChatEntity.execution_target.is_(None),
+                ChatEntity.execution_target.in_(("", "default", "ec2")),
+            ))
+        else:
+            query = query.filter(ChatEntity.execution_target == canonical)
+        return query.count()
+
+
 def chat_id_exists(user_id: int, chat_id: str) -> bool:
     """Return True if (user_id, chat_id) already has a row."""
     with get_db() as session:

@@ -132,6 +132,85 @@ def set_enabled(user_id: int, name: str, enabled: bool) -> Optional[VmConfig]:
         return _entity_to_dto(row)
 
 
+def get_plain_config(user_id: int, name: str = "default") -> Optional[VmConfig]:
+    """Read one node row without opening classified columns (no key needed).
+
+    Lifecycle destroy and quota checks need only the plaintext registry
+    metadata (instance id, region, address, enabled), never the encrypted
+    ``api_token`` column.
+    """
+    with get_db() as session:
+        row = session.query(
+            VmConfigEntity.id,
+            VmConfigEntity.name,
+            VmConfigEntity.vm_name,
+            VmConfigEntity.work_dir,
+            VmConfigEntity.ec2_instance_id,
+            VmConfigEntity.ec2_region,
+            VmConfigEntity.platform,
+            VmConfigEntity.enabled,
+            VmConfigEntity.auth_mode,
+        ).filter_by(user_id=user_id, name=name).first()
+        if row is None:
+            return None
+        return VmConfig(
+            id=row.id,
+            name=row.name,
+            api_token="",
+            vm_name=row.vm_name or "",
+            work_dir=row.work_dir or "",
+            ec2_instance_id=row.ec2_instance_id or "",
+            ec2_region=row.ec2_region or "",
+            platform=row.platform,
+            enabled=True if row.enabled is None else bool(row.enabled),
+            auth_mode=row.auth_mode,
+        )
+
+
+def list_ec2_configs() -> List[tuple]:
+    """Plaintext EC2 registry rows for quota checks: ``[(user_id, VmConfig)]``."""
+    with get_db() as session:
+        rows = (
+            session.query(
+                VmConfigEntity.user_id,
+                VmConfigEntity.id,
+                VmConfigEntity.name,
+                VmConfigEntity.vm_name,
+                VmConfigEntity.ec2_instance_id,
+                VmConfigEntity.ec2_region,
+                VmConfigEntity.enabled,
+            )
+            .filter(VmConfigEntity.ec2_instance_id != "")
+            .filter(VmConfigEntity.ec2_instance_id.isnot(None))
+            .all()
+        )
+        result = []
+        for row in rows:
+            config = VmConfig(
+                id=row.id,
+                name=row.name,
+                api_token="",
+                vm_name=row.vm_name or "",
+                ec2_instance_id=row.ec2_instance_id or "",
+                ec2_region=row.ec2_region or "",
+                enabled=True if row.enabled is None else bool(row.enabled),
+            )
+            result.append((row.user_id, config))
+        return result
+
+
+def set_enabled_plaintext(user_id: int, name: str, enabled: bool) -> bool:
+    """Toggle ``enabled`` without decrypting the row's classified columns."""
+    with get_db() as session:
+        count = (
+            session.query(VmConfigEntity)
+            .filter_by(user_id=user_id, name=name)
+            .update({VmConfigEntity.enabled: enabled}, synchronize_session=False)
+        )
+        session.flush()
+        return count > 0
+
+
 def update_last_up(user_id: int, name: str, last_up: int) -> None:
     with get_db() as session:
         row = session.query(VmConfigEntity).filter_by(user_id=user_id, name=name).first()

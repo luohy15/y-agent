@@ -660,15 +660,19 @@ def _ensure_default_node_ready(user_id: int, deadline: float) -> None:
         raise PhotoStoreError("Photo storage is unavailable.", "unavailable") from exc
     if config is None or not config.ec2_instance_id or not config.ec2_region:
         return
+    if not getattr(config, "enabled", True):
+        raise PhotoStoreError("Photo storage is disabled for this node.", "unavailable")
     if not (config.vm_name and config.vm_name.startswith("ssh:")) or not config.api_token:
         return
-    from agent.ec2_wake import request_wake_or_probe
+    from agent.ec2_wake import NodeDisabledError, request_wake_or_probe
 
     first = True
     while True:
         try:
             if request_wake_or_probe(config, activity=first):
                 return
+        except NodeDisabledError as exc:
+            raise PhotoStoreError("Photo storage is disabled for this node.", "unavailable") from exc
         except Exception as exc:
             logger.warning("photo default node wake probe failed: {}", type(exc).__name__)
         first = False

@@ -9,10 +9,13 @@ User=@SERVICE_USER@
 Group=@SERVICE_GROUP@
 WorkingDirectory=/
 Environment=PYTHONUNBUFFERED=1
-# Required runtime env (DATABASE_URL, JWT_SECRET_KEY, instance id, Y_AGENT_HOME,
-# Y_AGENT_TIMEZONE, Y_AGENT_PHOTO_STORE_DIR; optional maintainer id and
-# Y_AGENT_PHOTO_SIGNING_SECRET). storage still calls load_dotenv() on import
-# with override=False, so these explicit values always win.
+# Required runtime env: instance id, Y_AGENT_HOME, Y_AGENT_TIMEZONE,
+# Y_AGENT_PHOTO_STORE_DIR, Y_AGENT_FILE_SERVICE_DATA_MODE, and the
+# control-plane signing secret (tenant signed mode requires only
+# Y_AGENT_FILE_SERVICE_SIGNING_SECRET; direct-DB developer mode also has
+# DATABASE_URL, JWT_SECRET_KEY, optional maintainer id and photo signing
+# secret). storage still calls load_dotenv() on import with override=False, so
+# these explicit values always win.
 EnvironmentFile=/etc/y-agent/file-service.env
 ExecStart=/usr/bin/env @REPO_DIR@/.venv/bin/python -m uvicorn api.file_service.app:app --host 0.0.0.0 --port 8080 --timeout-graceful-shutdown 10
 Restart=on-failure

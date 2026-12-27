@@ -607,6 +607,8 @@ async def run_vm_command(
         raise ModuleVmNotConfiguredError(
             f"no VM configured for owner {user_id} (vm={canonical})"
         )
+    if not getattr(vm_config, "enabled", True):
+        raise ModuleVmNotConfiguredError(f"default node is disabled: {canonical}")
 
     from agent.vm_command import execute_vm_command
 

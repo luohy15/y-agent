@@ -24,6 +24,8 @@ async def wake_vm(request: Request):
     vm_config = vm_service.get_config(user_id, vm_service.DEFAULT_NODE)
     if vm_config is None or not vm_config.ec2_instance_id or not vm_config.ec2_region:
         return {"status": "not_configured", "retry_after": 0}
+    if not vm_config.enabled:
+        return {"status": "disabled", "retry_after": 0}
     try:
         ready = await asyncio.to_thread(request_wake_or_probe, vm_config)
     except Exception:

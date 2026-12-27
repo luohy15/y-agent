@@ -29,12 +29,12 @@ from storage.upload_timing import POST_TTL_MS, POST_TTL_SECONDS
 from storage.util import get_unix_timestamp
 
 MAX_SIZE_BYTES = 200_000_000
-DID_NOT_FINISH = "The upload did not finish. Select the file again."
+DID_NOT_FINISH = upload_placement.DID_NOT_FINISH
 STAGED_EXPIRED = "The staged copy expired. Select the file again."
 ATTEMPTS_EXHAUSTED = "The transfer did not complete after 5 attempts."
 DESTINATION_CHANGED = "The destination already exists. Select the file again and confirm overwrite."
 NOT_A_DIRECTORY = "The upload destination is not a directory. Select another directory."
-CHECKSUM_MISMATCH = "The uploaded file did not match the declared size and checksum."
+CHECKSUM_MISMATCH = upload_placement.CHECKSUM_MISMATCH
 UPLOAD_NODE_WAKING = "The upload node is waking. Try again shortly."
 UPLOAD_UNAVAILABLE = "File uploads are unavailable."
 
@@ -206,15 +206,19 @@ def _ensure_target_ready(user_id: int, canonical: str, config, deadline: float) 
         return
     if canonical != vm_config.DEFAULT_NODE:
         return
+    if not getattr(config, "enabled", True):
+        raise UploadError("The upload target node is disabled.", 503)
     if not (config.vm_name and config.vm_name.startswith("ssh:")) or not config.api_token:
         return
-    from agent.ec2_wake import request_wake_or_probe
+    from agent.ec2_wake import NodeDisabledError, request_wake_or_probe
 
     first = True
     while True:
         try:
             if request_wake_or_probe(config, activity=first):
                 return
+        except NodeDisabledError as exc:
+            raise UploadError("The upload target node is disabled.", 503) from exc
         except Exception as exc:
             logger.warning("upload target node wake probe failed: {}", type(exc).__name__)
         first = False

@@ -9,14 +9,17 @@ import posixpath
 import shlex
 
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from loguru import logger
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from storage.service import upload_job as uploads
-from storage.service import upload_placement, vm_config
+from api.util.file_context import UPLOAD_RESULT_HEADER
+from storage.service import upload_placement
 
 
 async def _abort_upload(row, lease_token: str, result: str = "error") -> None:
+    from storage.service import upload_job as uploads
+
     try:
         await asyncio.to_thread(
             uploads.finish_placement, row["user_id"], row["upload_id"], lease_token, result
@@ -27,6 +30,9 @@ async def _abort_upload(row, lease_token: str, result: str = "error") -> None:
 
 async def handle_upload_request(request, *, route: str, place_local: bool):
     """Authenticate one signed multipart POST, place the bytes and update the job."""
+    from storage.service import upload_job as uploads
+    from storage.service import vm_config
+
     try:
         payload = uploads.verify_upload_token(request.query_params.get("t"), route=route)
         if route == "file":
@@ -138,6 +144,7 @@ def _remote_script(client, script: str, payload: dict, *, work_dir: str, timeout
 
 def _open_target_client(row):
     from agent.chat_target import close_owned_client, layout, open_owned_client, prepare_jump_launch
+    from storage.service import vm_config
 
     canonical = vm_config.normalize_node_name(row["vm_name"])
     node = layout(row["user_id"], canonical, allow_disabled=True)
@@ -233,3 +240,101 @@ def place_remote_file(row, lease_token: str, local_path: str) -> str:
                 close(client)
             except Exception:
                 pass
+
+_SIGNED_UPLOAD_RESULTS = frozenset(
+    {"saved", "already_placed", "destination_changed", "not_a_directory", "checksum_mismatch"}
+)
+
+
+async def handle_signed_upload_request(request, upload_context: dict):
+    """Place one relay-authorized multipart upload without touching the database."""
+    upload_id = upload_context.get("upload_id")
+    lease_token = upload_context.get("lease_token")
+    dest_dir = upload_context.get("dest_dir")
+    filename = upload_context.get("filename")
+    size_bytes = upload_context.get("size_bytes")
+    checksum = upload_context.get("expected_checksum_sha256_b64")
+    overwrite_ack = bool(upload_context.get("overwrite_ack"))
+    work_dir = upload_context.get("work_dir") or ""
+    if (
+        not isinstance(upload_id, str)
+        or not upload_id
+        or not isinstance(lease_token, str)
+        or not lease_token
+        or not isinstance(dest_dir, str)
+        or not dest_dir
+        or not isinstance(filename, str)
+        or not filename
+        or type(size_bytes) is not int
+        or not isinstance(checksum, str)
+        or not isinstance(work_dir, str)
+    ):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "The upload authorization is invalid."},
+            headers={UPLOAD_RESULT_HEADER: "error"},
+        )
+
+    def _failed(status_code: int, detail: str):
+        return JSONResponse(
+            status_code=status_code,
+            content={"detail": detail},
+            headers={UPLOAD_RESULT_HEADER: "error"},
+        )
+
+    form = None
+    try:
+        try:
+            form = await request.form()
+        except Exception:
+            return _failed(400, "The uploaded file could not be read.")
+        try:
+            files = [
+                value for value in form.getlist("file")
+                if isinstance(value, StarletteUploadFile)
+            ]
+            if len(files) != 1:
+                return _failed(
+                    400, "The multipart request must include exactly one file field."
+                )
+            result = await asyncio.to_thread(
+                upload_placement.place_local_stream,
+                files[0].file,
+                upload_id=upload_id,
+                lease_token=lease_token,
+                dest_dir=dest_dir,
+                filename=filename,
+                size_bytes=size_bytes,
+                expected_checksum_sha256_b64=checksum,
+                overwrite_ack=overwrite_ack,
+                work_dir=work_dir,
+            )
+        finally:
+            try:
+                for value in form.getlist("file"):
+                    if isinstance(value, StarletteUploadFile):
+                        await value.close()
+            except Exception:
+                pass
+    except Exception:
+        logger.exception("[upload] local placement failed upload={}", upload_id)
+        return _failed(503, upload_placement.DID_NOT_FINISH)
+
+    headers = {
+        UPLOAD_RESULT_HEADER: result if result in _SIGNED_UPLOAD_RESULTS else "error"
+    }
+    if result in {"saved", "already_placed"}:
+        return JSONResponse(content={"ok": True}, headers=headers)
+    if result in {"destination_changed", "not_a_directory"}:
+        return JSONResponse(content={"ok": True, "state": "failed"}, headers=headers)
+    if result == "checksum_mismatch":
+        return JSONResponse(
+            status_code=400,
+            content={"detail": upload_placement.CHECKSUM_MISMATCH},
+            headers=headers,
+        )
+    return JSONResponse(
+        status_code=503,
+        content={"detail": upload_placement.DID_NOT_FINISH},
+        headers=headers,
+    )

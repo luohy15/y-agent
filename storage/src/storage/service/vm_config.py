@@ -5,6 +5,7 @@ orchestrator and the SSH jump anchor; every other row is a chat-only node
 dialed through it.
 """
 
+import os
 import re
 import time
 from typing import List, Optional
@@ -18,6 +19,12 @@ NODE_PLATFORMS = frozenset({"linux", "darwin"})
 NODE_NAMESPACE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 RETIRED_NODE_NAMESPACES = frozenset({"personal", "work"})
 NODE_AUTH_MODES = frozenset({"relay", "subscription"})
+OPENSSH_PRIVATE_KEY_HEADER = "-----BEGIN OPENSSH PRIVATE KEY-----"
+EC2_FIELDS = frozenset({"ec2_instance_id", "ec2_region"})
+# Deployment VPC for user nodes (control-plane-bootstrap.sh); override with env.
+DEFAULT_NODE_VPC_ID = "vpc-04b58946c3617aa84"
+MANAGED_INSTANCE_TAG = "y-agent:managed"
+SSH_ENDPOINT_TAG = "y-agent:ssh-endpoint"
 # Temporary switch (todo 4992): while False, only the default node accepts new
 # or resumed chats. Node registration, listing, SSH control, and existing
 # launch/monitor/stop paths stay in place so the feature can be re-enabled.
@@ -167,9 +174,150 @@ def validate_idle_guard(value: Optional[list]) -> Optional[list]:
     return list(value)
 
 
-def set_config(user_id: int, config: VmConfig) -> VmConfig:
+def validate_ssh_private_key(token: str) -> None:
+    """Require a non-empty, parseable Ed25519 OpenSSH private key.
+
+    Nodes dial SSH with ``paramiko.Ed25519Key``, so empty and RSA/ECDSA keys
+    must fail at registration with a clear error instead of an SSHException at
+    launch or wake time.
+    """
+    if not isinstance(token, str) or not token.strip():
+        raise InvalidNode("api_token is required and must be an Ed25519 OpenSSH private key")
+    if not token.lstrip().startswith(OPENSSH_PRIVATE_KEY_HEADER):
+        raise InvalidNode("api_token must be an OpenSSH Ed25519 private key (BEGIN OPENSSH PRIVATE KEY)")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    try:
+        key = serialization.load_ssh_private_key(token.encode("utf-8"), password=None)
+    except Exception as exc:
+        raise InvalidNode("api_token is not a parseable OpenSSH Ed25519 private key") from exc
+    if not isinstance(key, Ed25519PrivateKey):
+        raise InvalidNode("api_token must be an Ed25519 private key; RSA/ECDSA keys are not supported")
+
+
+def validate_node_key(config: VmConfig) -> None:
+    """The default node always needs its own key; other nodes may inherit it."""
+    token = config.api_token or ""
+    if config.name == DEFAULT_NODE:
+        validate_ssh_private_key(token)
+    elif token.strip():
+        validate_ssh_private_key(token)
+
+
+def _parse_endpoint(vm_name: Optional[str]):
+    raw = (vm_name or "").strip()
+    if raw.startswith("ssh:"):
+        raw = raw[len("ssh:"):]
+    if "@" in raw:
+        _, raw = raw.split("@", 1)
+    if ":" in raw:
+        host, port_str = raw.rsplit(":", 1)
+        try:
+            port = int(port_str)
+        except ValueError:
+            return None
+        if not host or not 0 < port <= 65535:
+            return None
+    else:
+        host, port = raw, 22
+    return (host.lower(), port) if host else None
+
+
+def endpoint_matches_instance(instance: dict, vm_name: Optional[str]) -> bool:
+    """Whether the SSH endpoint in ``vm_name`` (or host:port) names this instance."""
+    parsed = _parse_endpoint(vm_name)
+    if parsed is None:
+        return False
+    host, port = parsed
+    endpoint = f"{host}:{port}"
+    addresses = {
+        str(instance.get(field) or "").lower()
+        for field in ("PrivateIpAddress", "PrivateDnsName", "PublicIpAddress", "PublicDnsName")
+        if instance.get(field)
+    }
+    if port == 22 and host in addresses:
+        return True
+    return any(
+        tag.get("Key") == SSH_ENDPOINT_TAG and str(tag.get("Value") or "").lower() == endpoint
+        for tag in instance.get("Tags", ())
+    )
+
+
+def validate_ec2_registration(config: VmConfig, *, ec2=None) -> None:
+    """Verify a registered EC2 instance is ours, in the node VPC/tag, at this endpoint.
+
+    Account ownership comes from describing the instance with the caller's
+    credentials; a forged or foreign instance id fails with NotFound. No DB
+    write happens before this check passes.
+    """
+    if not config.ec2_instance_id or not config.ec2_region:
+        return
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    if ec2 is None:
+        import boto3
+        from botocore.config import Config as BotoConfig
+
+        try:
+            ec2 = boto3.client(
+                "ec2",
+                region_name=config.ec2_region,
+                config=BotoConfig(connect_timeout=5, read_timeout=10,
+                                  retries={"max_attempts": 2, "mode": "standard"}),
+            )
+        except BotoCoreError as exc:
+            raise InvalidNode(
+                f"cannot verify EC2 instance {config.ec2_instance_id}: {type(exc).__name__}"
+            ) from exc
+    try:
+        response = ec2.describe_instances(InstanceIds=[config.ec2_instance_id])
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "ClientError")
+        raise InvalidNode(
+            f"EC2 instance {config.ec2_instance_id} was not found in this account/region ({code})"
+        ) from exc
+    except BotoCoreError as exc:
+        raise InvalidNode(
+            f"cannot verify EC2 instance {config.ec2_instance_id}: {type(exc).__name__}"
+        ) from exc
+
+    instances = [
+        instance
+        for reservation in response.get("Reservations", [])
+        for instance in reservation.get("Instances", [])
+    ]
+    if len(instances) != 1:
+        raise InvalidNode(f"EC2 instance {config.ec2_instance_id} was not found in this account")
+    instance = instances[0]
+    state = instance.get("State", {}).get("Name")
+    if state in ("terminated", "shutting-down"):
+        raise InvalidNode(f"EC2 instance {config.ec2_instance_id} is {state}")
+    expected_vpc = os.environ.get("Y_AGENT_NODE_VPC_ID", "").strip() or DEFAULT_NODE_VPC_ID
+    if instance.get("VpcId") != expected_vpc:
+        raise InvalidNode(
+            f"EC2 instance {config.ec2_instance_id} is not in the managed VPC {expected_vpc}"
+        )
+    tags = {tag.get("Key"): str(tag.get("Value") or "") for tag in instance.get("Tags", ())}
+    managed = tags.get(MANAGED_INSTANCE_TAG, "").strip().lower()
+    if not managed or managed in ("false", "0", "no"):
+        raise InvalidNode(
+            f"EC2 instance {config.ec2_instance_id} is missing the {MANAGED_INSTANCE_TAG} tag"
+        )
+    if not endpoint_matches_instance(instance, config.vm_name):
+        raise InvalidNode(
+            f"SSH endpoint in vm_name does not match EC2 instance {config.ec2_instance_id}"
+        )
+
+
+def set_config(user_id: int, config: VmConfig, *, provided_fields=()) -> VmConfig:
     config.namespace = validate_node_namespace(config.namespace)
     config.idle_guard = validate_idle_guard(config.idle_guard)
+    validate_node_key(config)
+    if config.ec2_instance_id or config.ec2_region:
+        fields = set(provided_fields)
+        if config.name == DEFAULT_NODE or fields.intersection(EC2_FIELDS | {"vm_name"}):
+            validate_ec2_registration(config)
     return vm_repo.set_config(user_id, config)
 
 
@@ -219,7 +367,7 @@ def set_node(user_id: int, config: VmConfig, *, api_token_provided: bool = True,
         config.idle_guard = existing.idle_guard if existing else None
     if not namespace_provided:
         config.namespace = existing.namespace if existing else None
-    return set_config(user_id, config)
+    return set_config(user_id, config, provided_fields=ec2_fields)
 
 
 def set_enabled(user_id: int, name: str, enabled: bool) -> VmConfig:
@@ -230,6 +378,44 @@ def set_enabled(user_id: int, name: str, enabled: bool) -> VmConfig:
     if config is None:
         raise UnknownNode(f"unknown node: {canonical}")
     return config
+
+
+def set_default_enabled_for_lifecycle(user_id: int, enabled: bool) -> VmConfig:
+    """Disable or restore the default node's entry from the maintainer destroy flow.
+
+    This bypasses the ordinary ``set_enabled`` default-node protection on
+    purpose; callers (the maintainer-only node lifecycle script) own the
+    authorization check and the audit event.
+    """
+    if not vm_repo.set_enabled_plaintext(user_id, DEFAULT_NODE, enabled):
+        raise UnknownNode(f"unknown node: {DEFAULT_NODE}")
+    config = vm_repo.get_plain_config(user_id, DEFAULT_NODE)
+    if config is None:
+        raise UnknownNode(f"unknown node: {DEFAULT_NODE}")
+    return config
+
+
+def delete_default_node_after_destroy(user_id: int) -> bool:
+    """Delete the default row only after entry is disabled and no chat runs there."""
+    config = vm_repo.get_plain_config(user_id, DEFAULT_NODE)
+    if config is None:
+        raise UnknownNode(f"unknown node: {DEFAULT_NODE}")
+    if config.enabled:
+        raise NodeProtected("disable the default node before destroying it")
+    from storage.repository import chat as chat_repo
+
+    running = chat_repo.count_running_chats_for_node(user_id, DEFAULT_NODE)
+    if running:
+        raise NodeInUse(f"{running} running chat(s) still target {DEFAULT_NODE}")
+    return vm_repo.delete_config(user_id, DEFAULT_NODE)
+
+
+def get_plain_config(user_id: int, name: str = "default") -> Optional[VmConfig]:
+    return vm_repo.get_plain_config(user_id, normalize_node_name(name))
+
+
+def list_ec2_configs() -> list:
+    return vm_repo.list_ec2_configs()
 
 
 def delete_node(user_id: int, name: str) -> bool:

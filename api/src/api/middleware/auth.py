@@ -17,6 +17,54 @@ JWT_ALGORITHM = "HS256"
 PUBLIC_PREFIXES = ("/api/auth", "/api/telegram/webhook", "/api/health", "/docs", "/openapi.json")
 
 
+async def verify_jwt_and_admission(request: Request) -> JSONResponse | None:
+    """Verify the caller JWT and admission, setting request.state.user_id.
+
+    Returns a rejection response when authentication or admission fails, or
+    ``None`` when the request may proceed.
+    """
+    # Protected routes require JWT (header or query param for SSE)
+    auth_header = request.headers.get("Authorization", "")
+    token = None
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:]
+    else:
+        token = request.query_params.get("token")
+
+    if not token:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Missing or invalid Authorization header"},
+        )
+    try:
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
+    except jwt.ExpiredSignatureError:
+        return JSONResponse(status_code=401, content={"detail": "Token expired"})
+    except jwt.InvalidTokenError:
+        return JSONResponse(status_code=401, content={"detail": "Invalid token"})
+
+    user_id = payload.get("user_id")
+    email = payload.get("email") or ""
+    try:
+        decision = await run_in_threadpool(request_admitted, user_id, email)
+    except Exception:
+        logger.exception("admission check failed closed")
+        decision = {"admitted": False, "state": "required"}
+    if not decision.get("admitted"):
+        state = decision.get("state") if decision.get("state") in {"pending", "required"} else "required"
+        logger.info(
+            "access denied user_id={} email={} code=access_not_approved state={}",
+            user_id,
+            email,
+            state,
+        )
+        return access_json(403, "Access not approved.", "access_not_approved", state)
+
+    request.state.user_id = user_id
+    request.state.email = email
+    return None
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
@@ -59,43 +107,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if path == "/api/note/share" and request.method == "GET":
             return await call_next(request)
 
-        # Protected routes require JWT (header or query param for SSE)
-        auth_header = request.headers.get("Authorization", "")
-        token = None
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-        else:
-            token = request.query_params.get("token")
-
-        if not token:
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Missing or invalid Authorization header"},
-            )
-        try:
-            payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
-        except jwt.ExpiredSignatureError:
-            return JSONResponse(status_code=401, content={"detail": "Token expired"})
-        except jwt.InvalidTokenError:
-            return JSONResponse(status_code=401, content={"detail": "Invalid token"})
-
-        user_id = payload.get("user_id")
-        email = payload.get("email") or ""
-        try:
-            decision = await run_in_threadpool(request_admitted, user_id, email)
-        except Exception:
-            logger.exception("admission check failed closed")
-            decision = {"admitted": False, "state": "required"}
-        if not decision.get("admitted"):
-            state = decision.get("state") if decision.get("state") in {"pending", "required"} else "required"
-            logger.info(
-                "access denied user_id={} email={} code=access_not_approved state={}",
-                user_id,
-                email,
-                state,
-            )
-            return access_json(403, "Access not approved.", "access_not_approved", state)
-
-        request.state.user_id = user_id
-        request.state.email = email
+        rejected = await verify_jwt_and_admission(request)
+        if rejected is not None:
+            return rejected
         return await call_next(request)
