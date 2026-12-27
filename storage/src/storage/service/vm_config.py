@@ -149,6 +149,11 @@ def get_config(user_id: int, name: str = "default") -> Optional[VmConfig]:
     return vm_repo.get_config(user_id, name)
 
 
+def get_ec2_instance_id(user_id: int, name: str = "default") -> Optional[str]:
+    """Plaintext instance id for node-side request binding (no tenant key needed)."""
+    return vm_repo.get_ec2_instance_id(user_id, name)
+
+
 def validate_idle_guard(value: Optional[list]) -> Optional[list]:
     """The idle-stop guard is an argv list, never a shell string (todo 4754).
 

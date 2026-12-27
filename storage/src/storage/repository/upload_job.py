@@ -12,6 +12,43 @@ def _dict(row):
     return {column.name: getattr(row, column.name) for column in Job.__table__.columns}
 
 
+# Plaintext state columns needed by the file-service receiver and placement
+# callbacks. Placement fields (filename/dest_dir/work_dir) are classified and
+# arrive in the HMAC-signed upload token instead, so a tenant node without the
+# master key never loads the encrypted entity.
+_PLAINTEXT_COLUMNS = (
+    Job.user_id,
+    Job.upload_id,
+    Job.vm_name,
+    Job.size_bytes,
+    Job.expected_checksum_sha256_b64,
+    Job.overwrite_ack,
+    Job.status,
+    Job.error,
+    Job.saved_at,
+)
+
+
+def get_plain(user_id, upload_id):
+    with get_db() as session:
+        row = session.execute(
+            select(*_PLAINTEXT_COLUMNS).where(
+                Job.user_id == user_id, Job.upload_id == upload_id
+            )
+        ).first()
+        return dict(row._mapping) if row else None
+
+
+def _update_plain(user_id, upload_id, guards, **fields):
+    with get_db() as session:
+        row = session.execute(
+            update(Job).where(
+                Job.user_id == user_id, Job.upload_id == upload_id, *guards
+            ).values(**fields).returning(*_PLAINTEXT_COLUMNS)
+        ).first()
+        return dict(row._mapping) if row else None
+
+
 def owner_id(public_user_id):
     with get_db() as session:
         return session.scalar(select(UserEntity.id).where(
@@ -82,9 +119,9 @@ def claim(user_id, upload_id, token, now):
 
 
 def start_authorized(user_id, upload_id, token, now):
-    return _update(user_id, upload_id, [Job.status == "authorized"],
-                   status="transferring", lease_token=token, lease_expires_at_unix=now + LEASE_MS,
-                   attempts=Job.attempts + 1)
+    return _update_plain(user_id, upload_id, [Job.status == "authorized"],
+                         status="transferring", lease_token=token, lease_expires_at_unix=now + LEASE_MS,
+                         attempts=Job.attempts + 1)
 
 
 def finish_attempt(user_id, upload_id, token, status, error=None, now=None):
@@ -93,7 +130,7 @@ def finish_attempt(user_id, upload_id, token, status, error=None, now=None):
         fields["saved_at"] = get_utc_iso8601_timestamp()
     if status == "staged":
         fields.update(lease_token=None, lease_expires_at_unix=None, last_enqueued_at_unix=now)
-    return _update(user_id, upload_id, [Job.status == "transferring", Job.lease_token == token], **fields)
+    return _update_plain(user_id, upload_id, [Job.status == "transferring", Job.lease_token == token], **fields)
 
 
 def retry(user_id, upload_id, now):

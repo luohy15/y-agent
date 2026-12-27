@@ -90,13 +90,15 @@ def list_notes_at_path(user_id: int, content_key: str) -> List[Note]:
     """Live notes whose content_key equals `content_key` or lives under it.
 
     Used by the filetree rename guard: renaming a path is refused while any
-    note still points at it. `_`/`%` are legal filename characters and SQL
-    LIKE wildcards, so the prefix is escaped before the descendant match.
+    note still points at it. Selects only the plaintext id/path columns so a
+    tenant node without the master key can run the guard without decrypting
+    ``front_matter``. `_`/`%` are legal filename characters and SQL LIKE
+    wildcards, so the prefix is escaped before the descendant match.
     """
     escaped = content_key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     with get_db() as session:
         rows = (
-            session.query(NoteEntity)
+            session.query(NoteEntity.note_id, NoteEntity.content_key)
             .filter(
                 NoteEntity.user_id == user_id,
                 NoteEntity.deleted_at.is_(None),
@@ -107,7 +109,7 @@ def list_notes_at_path(user_id: int, content_key: str) -> List[Note]:
             )
             .all()
         )
-        return [_entity_to_dto(r) for r in rows]
+        return [Note(note_id=note_id, content_key=key) for note_id, key in rows]
 
 
 def get_notes_by_ids(

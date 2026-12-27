@@ -38,11 +38,10 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
             user_id = payload.get("user")
             if type(user_id) is not int or user_id <= 0:
                 raise uploads.UploadError("The upload authorization is invalid.", 403)
-            config = await asyncio.to_thread(
-                vm_config.get_config, user_id, vm_config.DEFAULT_NODE
+            instance_id = await asyncio.to_thread(
+                vm_config.get_ec2_instance_id, user_id, vm_config.DEFAULT_NODE
             )
-            instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
-            if instance_id != local_instance:
+            if (instance_id or "").strip() != local_instance:
                 raise uploads.UploadError("The upload authorization is invalid.", 403)
         row, lease_token = await asyncio.to_thread(uploads.begin_upload, payload)
     except uploads.UploadError as exc:

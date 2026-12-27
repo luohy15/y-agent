@@ -249,6 +249,7 @@ def authorize(public_user_id, *, batch_id, filename, size_bytes, checksum_sha256
     _ensure_target_ready(owner, canonical, vm, deadline)
     upload_id = str(uuid.uuid4())
     key = f"uploads/{public_user_id}/{upload_id}"
+    effective_work_dir = work_dir if work_dir is not None else (vm.work_dir or "")
     token_payload = {
         "op": "upload",
         "route": route,
@@ -256,12 +257,15 @@ def authorize(public_user_id, *, batch_id, filename, size_bytes, checksum_sha256
         "upload_id": upload_id,
         "sha256": checksum_sha256_b64,
         "size": size_bytes,
+        "filename": filename,
+        "dest_dir": dest_dir,
+        "work_dir": effective_work_dir,
     }
     if route == "file":
         token_payload["instance"] = vm.ec2_instance_id
     token = sign_upload_token(token_payload)
     row = repo.create(owner, upload_id=upload_id, batch_id=batch_id, vm_name=canonical,
-                      work_dir=work_dir if work_dir is not None else (vm.work_dir or ""),
+                      work_dir=effective_work_dir,
                       dest_dir=dest_dir, filename=filename, size_bytes=size_bytes,
                       expected_checksum_sha256_b64=checksum_sha256_b64, staging_key=key,
                       overwrite_ack=overwrite_ack)
@@ -309,11 +313,34 @@ def retry_upload(public_user_id, upload_id):
     raise UploadError(row["error"] or STAGED_EXPIRED, 409)
 
 
+def _token_placement(payload: dict[str, Any]) -> dict[str, Any]:
+    """Validated placement fields carried by the signed upload token."""
+    filename = payload.get("filename")
+    dest_dir = payload.get("dest_dir")
+    work_dir = payload.get("work_dir")
+    if (
+        not isinstance(filename, str)
+        or not filename
+        or filename in {".", ".."}
+        or any(c in filename for c in "/\\\0")
+        or len(filename.encode("utf-8")) > 255
+        or not isinstance(dest_dir, str)
+        or not dest_dir
+        or "\0" in dest_dir
+        or not isinstance(work_dir, str)
+        or "\0" in work_dir
+    ):
+        raise UploadError("The upload authorization is invalid.", 403)
+    return {"filename": filename, "dest_dir": dest_dir, "work_dir": work_dir}
+
+
 def begin_upload(payload: dict[str, Any]):
     """Claim one authorized upload for direct placement.
 
     Returns ``(row, lease_token)``; an already saved row returns ``(row, None)``
     so a repeated POST is idempotent. Any other state raises ``UploadError``.
+    Reads only plaintext state columns and takes the classified placement fields
+    from the signed token, so a tenant node needs no master key.
     """
     if not isinstance(payload, dict):
         raise UploadError("The upload authorization is invalid.", 403)
@@ -323,23 +350,24 @@ def begin_upload(payload: dict[str, Any]):
     upload_id = validate_upload_id(payload.get("upload_id"))
     checksum = _validate_checksum(payload.get("sha256"))
     size = _validate_size(payload.get("size"))
-    row = repo.get(user, upload_id)
+    placement = _token_placement(payload)
+    row = repo.get_plain(user, upload_id)
     if row is None:
         raise UploadError("The upload was not found.", 404)
     if row["size_bytes"] != size or row["expected_checksum_sha256_b64"] != checksum:
         raise UploadError("The upload authorization is invalid.", 403)
     if row["status"] == "saved":
-        return row, None
+        return {**row, **placement}, None
     if row["status"] != "authorized":
         raise UploadError("The upload state changed. Refresh its status.", 409)
     lease_token = str(uuid.uuid4())
     claimed = repo.start_authorized(user, upload_id, lease_token, get_unix_timestamp())
     if claimed is None:
-        current = repo.get(user, upload_id)
+        current = repo.get_plain(user, upload_id)
         if current is not None and current["status"] == "saved":
-            return current, None
+            return {**current, **placement}, None
         raise UploadError("The upload state changed. Refresh its status.", 409)
-    return claimed, lease_token
+    return {**claimed, **placement}, lease_token
 
 
 def finish_placement(user_id: int, upload_id: str, lease_token: str, result: str):

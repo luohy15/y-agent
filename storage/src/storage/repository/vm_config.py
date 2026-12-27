@@ -83,6 +83,22 @@ def get_config(user_id: int, name: str = "default") -> Optional[VmConfig]:
         return None
 
 
+def get_ec2_instance_id(user_id: int, name: str = "default") -> Optional[str]:
+    """Read the plaintext ``ec2_instance_id`` without loading the entity.
+
+    Selecting only this plaintext column skips the ORM entity load hook that
+    opens classified columns, so an execution node without the tenant master
+    key can still bind requests to its own instance.
+    """
+    with get_db() as session:
+        row = session.query(VmConfigEntity.ec2_instance_id).filter_by(
+            user_id=user_id, name=name
+        ).first()
+        if row is None:
+            return None
+        return row[0] or ""
+
+
 def set_config(user_id: int, config: VmConfig) -> VmConfig:
     with get_db() as session:
         entity = session.query(VmConfigEntity).filter_by(user_id=user_id, name=config.name).first()

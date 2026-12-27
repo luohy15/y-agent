@@ -76,8 +76,8 @@ def _require_default_node(request: Request) -> int:
             status_code=503,
             detail="File service instance id is not configured",
         )
-    config = vm_service.get_config(user_id, canonical)
-    if config is None or config.ec2_instance_id != local_instance:
+    instance_id = vm_service.get_ec2_instance_id(user_id, canonical)
+    if instance_id is None or instance_id != local_instance:
         raise HTTPException(status_code=403, detail={"reason": "instance_mismatch"})
     return user_id
 
@@ -950,11 +950,10 @@ async def _require_photo_user_instance(user_id) -> None:
     local_instance = os.environ.get("Y_AGENT_FILE_SERVICE_INSTANCE_ID", "").strip()
     if not local_instance:
         raise photo_store.PhotoStoreError("Photo storage is unavailable.", "unavailable")
-    config = await asyncio.to_thread(
-        vm_service.get_config, user_id, vm_service.DEFAULT_NODE
+    instance_id = await asyncio.to_thread(
+        vm_service.get_ec2_instance_id, user_id, vm_service.DEFAULT_NODE
     )
-    instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
-    if instance_id != local_instance:
+    if (instance_id or "").strip() != local_instance:
         raise photo_store.PhotoStoreError("This photo belongs to another node.", "forbidden")
 
 
