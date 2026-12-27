@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install/refresh the persistent y-agent control plane on EC2 (todo 5093, 5105).
-# Creates the blue/green slots, nginx 8080 proxy, and slot-scoped systemd units.
+# Creates the blue/green slots, nginx 8080 proxy/static site directory, and slot-scoped systemd units.
 # Usage: sudo scripts/control-plane-install.sh install
 
 set -euo pipefail
@@ -10,6 +10,9 @@ SERVICE_GROUP="roy"
 STATE_DIR="/opt/y-agent"
 SLOT_ROOT="${STATE_DIR}/slots"
 APP_DIR="${STATE_DIR}/app"
+WEB_ROOT="${STATE_DIR}/web"
+WEB_ASSETS="${WEB_ROOT}/assets"
+WEB_RELEASES="${WEB_ROOT}/releases"
 CURRENT_LINK="${STATE_DIR}/current"
 ENV_DIR="/etc/y-agent"
 ENV_FILE="${ENV_DIR}/control-plane.env"
@@ -238,6 +241,10 @@ install -d -m 0755 -o root -g root "$STATE_DIR"
 chown "$SERVICE_USER:$SERVICE_GROUP" "$STATE_DIR"
 install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
   "$SLOT_ROOT" "$APP_DIR" "$ENV_DIR"
+install -d -m 0755 -o "$SERVICE_USER" -g "$SERVICE_GROUP" \
+  "$WEB_ROOT" "$WEB_ASSETS" "$WEB_RELEASES"
+chown "$SERVICE_USER:$SERVICE_GROUP" "$WEB_ROOT" "$WEB_ASSETS" "$WEB_RELEASES"
+chmod 0755 "$WEB_ROOT" "$WEB_ASSETS" "$WEB_RELEASES"
 
 UV_BIN="$(find_uv "$SERVICE_HOME")" || {
   echo "ERROR: uv not found; install uv for ${SERVICE_USER} or set UV_BIN" >&2

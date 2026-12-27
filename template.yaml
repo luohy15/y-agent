@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: 'y-agent shared infrastructure: queues, storage, web distribution, and CloudFront VPC origins'
+Description: 'y-agent shared infrastructure: queues, cache table, CloudFront distribution, and CloudFront VPC origins'
 
 Parameters:
   DomainName:
@@ -82,8 +82,9 @@ Resources:
           Value: y-agent Job Queue
 
   # -----------------------------------------------------------------------
-  # Web — S3 static site + CloudFront CDN
+  # CloudFront CDN — static site (control-plane nginx) + API origin routing
   # -----------------------------------------------------------------------
+  # Kept for rollback until the CloudFront origin switch is validated (removed after cutover).
   WebBucket:
     Type: AWS::S3::Bucket
     Properties:
@@ -119,7 +120,7 @@ Resources:
           - - !Ref DomainName
           - !Ref AWS::NoValue
         DefaultCacheBehavior:
-          TargetOriginId: S3Origin
+          TargetOriginId: ControlPlaneOrigin
           ViewerProtocolPolicy: allow-all
           CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
           OriginRequestPolicyId: 88a5eaf4-2fd4-4709-b370-b4c650ea3fcf
@@ -152,12 +153,6 @@ Resources:
               - POST
               - DELETE
         Origins:
-          - Id: S3Origin
-            DomainName: !Sub ${WebBucket}.s3-website-${AWS::Region}.amazonaws.com
-            CustomOriginConfig:
-              HTTPPort: 80
-              HTTPSPort: 443
-              OriginProtocolPolicy: http-only
           - Id: ControlPlaneOrigin
             DomainName: !Ref ControlPlaneOriginDomain
             VpcOriginConfig:

@@ -1,67 +1,730 @@
-#!/bin/bash
-set -e
+#!/usr/bin/env bash
+# Local Web deployment from the default node to the control-plane nginx static site (todo 5103).
+# Builds web/dist in the clean canonical checkout, syncs shared assets and a staged
+# release over multiplexed SSH/rsync, atomically switches /opt/y-agent/web/current,
+# syncs and validates the nginx config, runs local content/API checks, invalidates
+# CloudFront, and restores the previous release/config on failure.
+#
+# Target defaults come from the repo .env CONTROL_PLANE_* values; explicit target
+# flags override them.
+#
+# Usage:
+#   scripts/deploy-web.sh [target options]
+#   scripts/deploy-web.sh [target options] --rollback
 
-# Deploy static files to S3 bucket
-AWS_PROFILE=${AWS_PROFILE:-}
-PROFILE_FLAG=""
-if [ -n "$AWS_PROFILE" ]; then
-    PROFILE_FLAG="--profile $AWS_PROFILE"
-fi
+set -euo pipefail
 
-# Load environment variables from .env if it exists (don't override existing vars)
-if [ -f ".env" ]; then
-    echo "Loading environment variables from .env..."
-    while IFS= read -r line; do
-        key="${line%%=*}"
-        value="${line#*=}"
-        if [ -n "$key" ] && [ -z "${!key}" ]; then
-            export "$key=$value"
-        fi
-    done < <(grep -v '^#' .env | grep -v '^$')
-fi
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+ENV_FILE="${WEB_DEPLOY_ENV_FILE:-${ROOT}/.env}"
+WEB_ROOT="/opt/y-agent/web"
+WEB_ASSETS="${WEB_ROOT}/assets"
+WEB_RELEASES="${WEB_ROOT}/releases"
+WEB_CURRENT="${WEB_ROOT}/current"
+NGINX_CONF="/etc/nginx/conf.d/y-agent-api.conf"
+DIST="${ROOT}/web/dist"
+SSH_ALIAS=""
+TARGET_HOST=""
+TARGET_USER=""
+SSH_KEY=""
+SSH_PORT=""
+PORT_SET=0
+SSH_OPTS=()
+SSH_TARGET=""
+RSYNC_RSH=""
+SSH_MUX_DIR=""
+REMOTE_SCRIPT=""
+ROLLBACK=0
+REMOTE_TMP_ID=""
+DEPLOY_SUCCEEDED=0
+PHASE_START_MS=0
+TOTAL_START_MS=0
 
-# Build the web app
-echo "Building web app..."
-npm install --prefix web
-VITE_GOOGLE_CLIENT_ID=$GOOGLE_CLIENT_ID VITE_GA_MEASUREMENT_ID=${VITE_GA_MEASUREMENT_ID:-$GA_MEASUREMENT_ID} npm run build --prefix web
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/deploy-web.sh [target options] [--rollback]
+Target options (defaults read from repo .env CONTROL_PLANE_* when omitted):
+  --ssh ALIAS       use an ssh config alias
+  --host HOST       control-plane host or user@host
+  --user USER       ssh user for --host (default: roy)
+  --key PATH        ssh private key for --host
+  --port PORT       ssh port for --host (default: 22)
+Modes:
+  --rollback        switch /opt/y-agent/web/current and release state back to the
+                    previous release, verify it on the control plane, and invalidate
+EOF
+  exit 1
+}
 
-STATIC_DIR="web/dist"
+env_get() {
+  local key="$1" value=""
+  [ -f "$ENV_FILE" ] || return 0
+  value="$(grep -E "^${key}=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true)"
+  value="${value%$'\r'}"
+  if { [[ "$value" == \"*\" ]] && [[ "$value" == *\" ]]; } || { [[ "$value" == \'*\' ]] && [[ "$value" == *\' ]]; }; then
+    value="${value:1:${#value}-2}"
+  fi
+  printf '%s' "$value"
+}
 
-if [ ! -d "$STATIC_DIR" ]; then
-    echo "Error: Build failed - '$STATIC_DIR' not found"
+require_value() {
+  local name="$1" value="$2"
+  if [ -z "$value" ]; then
+    echo "ERROR: ${name} is required (set it in ${ENV_FILE} or the environment)" >&2
     exit 1
+  fi
+}
+
+format_ms() {
+  local ms="$1"
+  printf '%d.%03ds (%dms)' $((ms / 1000)) $((ms % 1000)) "$ms"
+}
+
+phase_start() {
+  PHASE_START_MS="$(date +%s%3N)"
+}
+
+phase_done() {
+  local name="$1" now
+  now="$(date +%s%3N)"
+  printf 'phase %-10s elapsed=%s\n' "$name" "$(format_ms $((now - PHASE_START_MS)))"
+  PHASE_START_MS="$now"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --ssh) [ $# -ge 2 ] || usage; SSH_ALIAS="$2"; shift 2 ;;
+    --host) [ $# -ge 2 ] || usage; TARGET_HOST="$2"; shift 2 ;;
+    --user) [ $# -ge 2 ] || usage; TARGET_USER="$2"; shift 2 ;;
+    --key) [ $# -ge 2 ] || usage; SSH_KEY="$2"; shift 2 ;;
+    --port) [ $# -ge 2 ] || usage; SSH_PORT="$2"; PORT_SET=1; shift 2 ;;
+    --rollback) ROLLBACK=1; shift ;;
+    -h|--help) usage ;;
+    *) echo "ERROR: unknown argument: $1" >&2; usage ;;
+  esac
+done
+
+if [ -n "$SSH_ALIAS" ] && [ -n "$TARGET_HOST" ]; then
+  echo "ERROR: use either --ssh or --host, not both" >&2
+  exit 1
 fi
-
-echo "Deploying static files to S3 bucket: $WEB_BUCKET_NAME"
-
-# Sync hashed assets first with immutable caching. Do NOT pass --delete here:
-# keeping historical hashed chunks avoids 404s for visitors on cached index.html
-# during rollout and for already-open tabs loading lazy chunks after a deploy.
-if [ -d "$STATIC_DIR/assets" ]; then
-    aws s3 sync "$STATIC_DIR/assets" "s3://$WEB_BUCKET_NAME/assets" \
-        $PROFILE_FLAG \
-        --cache-control "public, max-age=31536000, immutable"
+if [ -z "$SSH_ALIAS" ]; then
+  if [ -z "$TARGET_HOST" ]; then
+    TARGET_HOST="$(env_get CONTROL_PLANE_HOST)"
+  fi
+  if [ -z "$TARGET_HOST" ]; then
+    TARGET_HOST="$(env_get CONTROL_PLANE_ORIGIN_DOMAIN)"
+  fi
+  if [ -z "$TARGET_USER" ]; then
+    TARGET_USER="$(env_get CONTROL_PLANE_USER)"
+  fi
+  if [ -z "$SSH_KEY" ]; then
+    SSH_KEY="$(env_get CONTROL_PLANE_SSH_KEY)"
+  fi
+  if [ -z "$SSH_PORT" ]; then
+    SSH_PORT="$(env_get CONTROL_PLANE_PORT)"
+  fi
 fi
-
-# Sync root static files (index.html, manifest.json, favicons, etc.) with
-# revalidation so deploys take effect immediately.
-aws s3 sync "$STATIC_DIR" "s3://$WEB_BUCKET_NAME" \
-    $PROFILE_FLAG \
-    --delete \
-    --exclude "assets/*" \
-    --cache-control "public, max-age=0, must-revalidate"
-
-echo "Static files deployed successfully!"
-
-# Invalidate CloudFront cache if distribution ID is provided
-if [ -n "$CLOUDFRONT_DISTRIBUTION_ID" ]; then
-    echo "Invalidating CloudFront cache..."
-    aws cloudfront create-invalidation \
-        $PROFILE_FLAG \
-        --distribution-id $CLOUDFRONT_DISTRIBUTION_ID \
-        --paths "/*" \
-        --no-cli-pager
-    echo "CloudFront cache invalidation started"
+TARGET_USER="${TARGET_USER:-roy}"
+SSH_PORT="${SSH_PORT:-22}"
+if [ -n "$SSH_ALIAS" ]; then
+  SSH_TARGET="$SSH_ALIAS"
+elif [ -n "$TARGET_HOST" ]; then
+  if [[ "$TARGET_HOST" == *@* ]]; then
+    SSH_TARGET="$TARGET_HOST"
+  else
+    SSH_TARGET="${TARGET_USER}@${TARGET_HOST}"
+  fi
 else
-    echo "CLOUDFRONT_DISTRIBUTION_ID not set - skipping cache invalidation"
+  echo "ERROR: --ssh/--host or CONTROL_PLANE_HOST/CONTROL_PLANE_ORIGIN_DOMAIN in ${ENV_FILE} is required" >&2
+  exit 1
 fi
+
+CF_DISTRIBUTION_ID="$(env_get CLOUDFRONT_DISTRIBUTION_ID)"
+CF_DISTRIBUTION_ID="${CF_DISTRIBUTION_ID:-${CLOUDFRONT_DISTRIBUTION_ID:-}}"
+require_value "CLOUDFRONT_DISTRIBUTION_ID" "$CF_DISTRIBUTION_ID"
+
+CANDIDATE=""
+GOOGLE_CLIENT_ID_VALUE=""
+GA_MEASUREMENT_VALUE=""
+if [ "$ROLLBACK" -eq 0 ]; then
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "ERROR: node and npm are required on the deploy host" >&2
+    exit 1
+  fi
+  if ! git -C "$ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "ERROR: ${ROOT} is not a git checkout" >&2
+    exit 1
+  fi
+  if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+    echo "ERROR: working tree is not clean; commit before deploying" >&2
+    git -C "$ROOT" status --short >&2
+    exit 1
+  fi
+  CANDIDATE="$(git -C "$ROOT" rev-parse HEAD)"
+  if [[ ! "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "ERROR: invalid candidate SHA: ${CANDIDATE}" >&2
+    exit 1
+  fi
+  GOOGLE_CLIENT_ID_VALUE="$(env_get GOOGLE_CLIENT_ID)"
+  GOOGLE_CLIENT_ID_VALUE="${GOOGLE_CLIENT_ID_VALUE:-${GOOGLE_CLIENT_ID:-}}"
+  require_value "GOOGLE_CLIENT_ID" "$GOOGLE_CLIENT_ID_VALUE"
+  GA_MEASUREMENT_VALUE="$(env_get VITE_GA_MEASUREMENT_ID)"
+  if [ -z "$GA_MEASUREMENT_VALUE" ]; then
+    GA_MEASUREMENT_VALUE="$(env_get GA_MEASUREMENT_ID)"
+  fi
+  GA_MEASUREMENT_VALUE="${GA_MEASUREMENT_VALUE:-${VITE_GA_MEASUREMENT_ID:-${GA_MEASUREMENT_ID:-}}}"
+  require_value "GA_MEASUREMENT_ID/VITE_GA_MEASUREMENT_ID" "$GA_MEASUREMENT_VALUE"
+  if [ ! -f "${ROOT}/scripts/nginx-y-agent-api.conf" ]; then
+    echo "ERROR: missing ${ROOT}/scripts/nginx-y-agent-api.conf" >&2
+    exit 1
+  fi
+fi
+
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
+if [ -n "$SSH_KEY" ]; then
+  SSH_OPTS+=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
+fi
+if [ "$PORT_SET" -eq 1 ] || [ -z "$SSH_ALIAS" ]; then
+  SSH_OPTS+=(-p "$SSH_PORT")
+fi
+# Reuse one SSH connection (and its rsync transport) across all remote steps.
+# The control path and remote helper script live in a short-lived /tmp dir so the
+# Unix socket stays below the 108-byte limit.
+SSH_MUX_DIR="$(mktemp -d /tmp/y-agent-web-ssh.XXXXXX)"
+SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=${SSH_MUX_DIR}/cm-%C" -o ControlPersist=60)
+REMOTE_SCRIPT="${SSH_MUX_DIR}/remote.sh"
+printf -v RSYNC_RSH '%q ' ssh "${SSH_OPTS[@]}"
+RSYNC_RSH="${RSYNC_RSH% }"
+
+cleanup_ssh_mux() {
+  ssh -O exit "${SSH_OPTS[@]}" "$SSH_TARGET" >/dev/null 2>&1 || true
+  if [ -n "${SSH_MUX_DIR:-}" ] && [ -d "$SSH_MUX_DIR" ]; then
+    rm -rf -- "$SSH_MUX_DIR"
+  fi
+}
+
+ssh_run() {
+  ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$@"
+}
+
+remote_run() {
+  ssh_run "bash -s -- $*" < "$REMOTE_SCRIPT"
+}
+
+cat > "$REMOTE_SCRIPT" <<'REMOTE'
+set -euo pipefail
+
+web_root="/opt/y-agent/web"
+assets_dir="${web_root}/assets"
+releases_dir="${web_root}/releases"
+current_link="${web_root}/current"
+nginx_conf="/etc/nginx/conf.d/y-agent-api.conf"
+mode="${1:-}"
+
+read_file() {
+  if [ -f "$1" ]; then
+    tr -d '\r\n' < "$1"
+  fi
+}
+
+write_file() {
+  local path="$1" content="$2" tmp="${1}.tmp.$$"
+  printf '%s\n' "$content" > "$tmp"
+  chmod 0644 "$tmp"
+  mv "$tmp" "$path"
+}
+
+validate_id() {
+  local id="$1"
+  case "$id" in
+    ''|*[!A-Za-z0-9._-]*) echo "ERROR: invalid release id: ${id}" >&2; return 1 ;;
+  esac
+}
+
+verify_release() {
+  local release_dir="$1" expected_index_sha="$2" manifest_path="$3"
+  local actual_index="" count=0 bytes=0 hash size path file actual_size actual_hash
+  if [ ! -d "$release_dir" ]; then
+    echo "ERROR: missing staged release directory ${release_dir}" >&2
+    return 1
+  fi
+  if [ ! -f "${release_dir}/index.html" ]; then
+    echo "ERROR: staged release has no index.html" >&2
+    return 1
+  fi
+  if [ -e "${release_dir}/assets" ]; then
+    echo "ERROR: staged release must not contain shared assets/" >&2
+    return 1
+  fi
+  actual_index="$(sha256sum "${release_dir}/index.html" | awk '{print $1}')"
+  if [ "$actual_index" != "$expected_index_sha" ]; then
+    echo "ERROR: staged index.html sha256 mismatch: expected ${expected_index_sha}, got ${actual_index}" >&2
+    return 1
+  fi
+  if [ ! -f "$manifest_path" ]; then
+    echo "ERROR: missing asset manifest ${manifest_path}" >&2
+    return 1
+  fi
+  while IFS=' ' read -r hash size path; do
+    [ -n "${path:-}" ] || continue
+    file="${assets_dir}/${path}"
+    if [ ! -f "$file" ]; then
+      echo "ERROR: missing shared asset ${path}" >&2
+      return 1
+    fi
+    actual_size="$(stat -c %s "$file")"
+    if [ "$actual_size" != "$size" ]; then
+      echo "ERROR: asset size mismatch for ${path}: expected ${size}, got ${actual_size}" >&2
+      return 1
+    fi
+    actual_hash="$(sha256sum "$file" | awk '{print $1}')"
+    if [ "$actual_hash" != "$hash" ]; then
+      echo "ERROR: asset sha256 mismatch for ${path}" >&2
+      return 1
+    fi
+    count=$((count + 1))
+    bytes=$((bytes + size))
+  done < "$manifest_path"
+  printf 'verified index_sha=%s assets=%d bytes=%d\n' "$actual_index" "$count" "$bytes"
+}
+
+self_check() {
+  local expected_index_sha="$1" tmp headers body asset_url
+  tmp="$(mktemp -d)"
+  headers="${tmp}/headers"
+  body="${tmp}/body"
+  if ! curl -fsS --max-time 10 -D "$headers" -o "$body" http://127.0.0.1:8080/; then
+    echo "ERROR: 8080 / request failed" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [ "$(sha256sum "$body" | awk '{print $1}')" != "$expected_index_sha" ]; then
+    echo "ERROR: 8080 / index sha256 mismatch" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! grep -iq '^Cache-Control:.*public, max-age=0, must-revalidate' "$headers"; then
+    echo "ERROR: 8080 / missing root Cache-Control header" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  asset_url="$(grep -oE '/assets/[A-Za-z0-9._-]+\.(js|css)' "$body" | head -n 1 || true)"
+  if [ -z "$asset_url" ]; then
+    echo "ERROR: no /assets/ reference found in index.html" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! curl -fsS --max-time 10 -D "$headers" -o /dev/null "http://127.0.0.1:8080${asset_url}"; then
+    echo "ERROR: main asset ${asset_url} did not return 200" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! grep -iq '^Cache-Control:.*public, max-age=31536000, immutable' "$headers"; then
+    echo "ERROR: main asset ${asset_url} missing immutable Cache-Control header" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:8080/api/health; then
+    echo "ERROR: /api/health did not return 200" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
+  rm -rf "$tmp"
+  return 0
+}
+
+prepare() {
+  local id="$1"
+  validate_id "$id"
+  if [ ! -d "$web_root" ]; then
+    echo "ERROR: ${web_root} is missing; run scripts/control-plane-install.sh install on the control plane first" >&2
+    return 1
+  fi
+  if [ ! -w "$web_root" ]; then
+    echo "ERROR: ${web_root} is not writable by $(id -un)" >&2
+    return 1
+  fi
+  install -d -m 0755 "$releases_dir" "$assets_dir"
+  rm -rf -- "${web_root}/.incoming-${id}"
+  mkdir -p "${web_root}/.incoming-${id}"
+}
+
+verify() {
+  local id="$1" index_sha="$2"
+  validate_id "$id"
+  verify_release "${releases_dir}/.tmp-${id}" "$index_sha" "${web_root}/.incoming-${id}/assets.manifest"
+}
+
+cleanup() {
+  local id="$1"
+  validate_id "$id" || return 0
+  rm -rf -- "${releases_dir}/.tmp-${id}" "${web_root}/.incoming-${id}"
+}
+
+activate() {
+  local id="$1" candidate="$2" index_sha="$3"
+  validate_id "$id"
+  local tmp_dir="${releases_dir}/.tmp-${id}"
+  local final_dir="${releases_dir}/${id}"
+  local incoming="${web_root}/.incoming-${id}"
+  local manifest="${incoming}/assets.manifest"
+  local incoming_conf="${incoming}/nginx-y-agent-api.conf"
+  local old_link_target="" old_release="" old_rev="" old_prev_release="" old_prev_rev=""
+  local conf_changed=0 conf_backup="${web_root}/.nginx-y-agent-api.conf.previous" conf_had_old=0
+  local moved=0 switched=0
+
+  if ! systemctl is-active --quiet nginx; then
+    echo "ERROR: nginx is not active on the control plane" >&2
+    return 1
+  fi
+  if [ -L "$current_link" ]; then
+    old_link_target="$(readlink "$current_link")"
+    old_release="$(basename "$old_link_target")"
+  fi
+  old_rev="$(read_file "${web_root}/REVISION")"
+  old_prev_release="$(read_file "${web_root}/PREVIOUS")"
+  old_prev_rev="$(read_file "${web_root}/REVISION_PREVIOUS")"
+
+  restore_config() {
+    if [ "$conf_changed" -ne 1 ]; then
+      return 0
+    fi
+    if [ "$conf_had_old" -eq 1 ] && [ -f "$conf_backup" ]; then
+      sudo -n install -m 0644 -o root -g root "$conf_backup" "$nginx_conf"
+    elif [ "$conf_had_old" -eq 0 ]; then
+      sudo -n rm -f "$nginx_conf"
+    fi
+    sudo -n nginx -t -q >/dev/null 2>&1 || true
+    sudo -n systemctl reload nginx >/dev/null 2>&1 || true
+    rm -f "$conf_backup"
+    conf_changed=0
+  }
+
+  restore_state() {
+    if [ -n "$old_rev" ]; then write_file "${web_root}/REVISION" "$old_rev"; else rm -f "${web_root}/REVISION"; fi
+    if [ -n "$old_prev_rev" ]; then write_file "${web_root}/REVISION_PREVIOUS" "$old_prev_rev"; else rm -f "${web_root}/REVISION_PREVIOUS"; fi
+    if [ -n "$old_prev_release" ]; then write_file "${web_root}/PREVIOUS" "$old_prev_release"; else rm -f "${web_root}/PREVIOUS"; fi
+  }
+
+  restore_release() {
+    if [ "$switched" -eq 1 ]; then
+      if [ -n "$old_link_target" ]; then
+        ln -s "$old_link_target" "${web_root}/.current.restore.$$"
+        mv -Tf "${web_root}/.current.restore.$$" "$current_link"
+      else
+        rm -f "$current_link"
+      fi
+      switched=0
+    fi
+    if [ "$moved" -eq 1 ]; then
+      rm -rf -- "$final_dir"
+      moved=0
+    fi
+  }
+
+  fail_activate() {
+    restore_release
+    restore_config
+    rm -rf -- "$tmp_dir" "$incoming"
+    return 1
+  }
+
+  # Verify staged root files and shared assets before touching nginx or current.
+  if ! verify_release "$tmp_dir" "$index_sha" "$manifest"; then
+    fail_activate
+    return 1
+  fi
+  if [ -e "$final_dir" ]; then
+    echo "ERROR: release ${id} already exists" >&2
+    fail_activate
+    return 1
+  fi
+
+  # Sync and validate the nginx config; back up and restore on any failure.
+  if [ ! -f "$incoming_conf" ]; then
+    echo "ERROR: missing incoming nginx config ${incoming_conf}" >&2
+    fail_activate
+    return 1
+  fi
+  if [ -f "$nginx_conf" ]; then
+    conf_had_old=1
+    if cmp -s "$incoming_conf" "$nginx_conf"; then
+      if ! sudo -n nginx -t -q; then
+        echo "ERROR: nginx config test failed" >&2
+        fail_activate
+        return 1
+      fi
+    else
+      if ! cp "$nginx_conf" "$conf_backup"; then
+        echo "ERROR: could not back up ${nginx_conf}" >&2
+        fail_activate
+        return 1
+      fi
+      sudo -n install -m 0644 -o root -g root "$incoming_conf" "$nginx_conf"
+      conf_changed=1
+      if ! sudo -n nginx -t -q; then
+        echo "ERROR: nginx config test failed; restoring previous config" >&2
+        fail_activate
+        return 1
+      fi
+      if ! sudo -n systemctl reload nginx; then
+        echo "ERROR: nginx reload failed; restoring previous config" >&2
+        fail_activate
+        return 1
+      fi
+    fi
+  else
+    conf_had_old=0
+    sudo -n install -m 0644 -o root -g root "$incoming_conf" "$nginx_conf"
+    conf_changed=1
+    if ! sudo -n nginx -t -q; then
+      echo "ERROR: nginx config test failed; removing new config" >&2
+      fail_activate
+      return 1
+    fi
+    if ! sudo -n systemctl reload nginx; then
+      echo "ERROR: nginx reload failed; removing new config" >&2
+      fail_activate
+      return 1
+    fi
+  fi
+
+  # Move the verified staging directory into place, then switch current atomically.
+  mv "$tmp_dir" "$final_dir"
+  moved=1
+  ln -s "releases/${id}" "${web_root}/.current.tmp.$$"
+  mv -Tf "${web_root}/.current.tmp.$$" "$current_link"
+  switched=1
+
+  if ! self_check "$index_sha"; then
+    echo "ERROR: post-switch self-check failed; restoring previous release and config" >&2
+    fail_activate
+    return 1
+  fi
+
+  if ! {
+    write_file "${web_root}/REVISION_PREVIOUS" "$old_rev"
+    write_file "${web_root}/PREVIOUS" "$old_release"
+    write_file "${web_root}/REVISION" "$candidate"
+  }; then
+    echo "ERROR: failed to write release state files; restoring previous release and config" >&2
+    restore_state
+    fail_activate
+    return 1
+  fi
+
+  rm -f "$conf_backup"
+  rm -rf -- "$incoming"
+  printf 'activated release=%s revision=%s previous_release=%s previous_revision=%s\n' \
+    "$id" "$candidate" "$old_release" "$old_rev"
+}
+
+rollback() {
+  if ! systemctl is-active --quiet nginx; then
+    echo "ERROR: nginx is not active on the control plane" >&2
+    return 1
+  fi
+  local previous_release previous_rev current_release current_rev old_link_target target_dir expected_index_sha
+  previous_release="$(read_file "${web_root}/PREVIOUS")"
+  previous_rev="$(read_file "${web_root}/REVISION_PREVIOUS")"
+  current_rev="$(read_file "${web_root}/REVISION")"
+  if [ -z "$previous_release" ]; then
+    echo "ERROR: no previous release recorded" >&2
+    return 1
+  fi
+  validate_id "$previous_release"
+  if [ -z "$previous_rev" ]; then
+    echo "ERROR: REVISION_PREVIOUS is empty" >&2
+    return 1
+  fi
+  target_dir="${releases_dir}/${previous_release}"
+  if [ ! -f "${target_dir}/index.html" ]; then
+    echo "ERROR: previous release ${previous_release} is missing index.html" >&2
+    return 1
+  fi
+  current_release=""
+  old_link_target=""
+  if [ -L "$current_link" ]; then
+    old_link_target="$(readlink "$current_link")"
+    current_release="$(basename "$old_link_target")"
+  fi
+  if [ "$previous_release" = "$current_release" ]; then
+    echo "ERROR: previous release equals current release" >&2
+    return 1
+  fi
+  expected_index_sha="$(sha256sum "${target_dir}/index.html" | awk '{print $1}')"
+
+  ln -s "releases/${previous_release}" "${web_root}/.current.rollback.$$"
+  mv -Tf "${web_root}/.current.rollback.$$" "$current_link"
+  if ! self_check "$expected_index_sha"; then
+    echo "ERROR: rollback self-check failed; restoring current release" >&2
+    if [ -n "$old_link_target" ]; then
+      ln -s "$old_link_target" "${web_root}/.current.restore.$$"
+      mv -Tf "${web_root}/.current.restore.$$" "$current_link"
+    else
+      rm -f "$current_link"
+    fi
+    return 1
+  fi
+  if ! {
+    write_file "${web_root}/REVISION" "$previous_rev"
+    write_file "${web_root}/REVISION_PREVIOUS" "$current_rev"
+    write_file "${web_root}/PREVIOUS" "$current_release"
+  }; then
+    echo "ERROR: failed to update release state files; restoring previous state" >&2
+    write_file "${web_root}/REVISION" "$current_rev" || true
+    write_file "${web_root}/REVISION_PREVIOUS" "$previous_rev" || true
+    write_file "${web_root}/PREVIOUS" "$previous_release" || true
+    if [ -n "$old_link_target" ]; then
+      ln -s "$old_link_target" "${web_root}/.current.restore.$$"
+      mv -Tf "${web_root}/.current.restore.$$" "$current_link" || true
+    else
+      rm -f "$current_link" || true
+    fi
+    return 1
+  fi
+  printf 'rolled back release=%s revision=%s previous_release=%s previous_revision=%s\n' \
+    "$previous_release" "$previous_rev" "$current_release" "$current_rev"
+}
+
+state() {
+  local current_release="" target=""
+  if [ -L "$current_link" ]; then
+    target="$(readlink "$current_link")"
+    current_release="$(basename "$target")"
+  fi
+  printf 'release=%s\n' "$current_release"
+  printf 'revision=%s\n' "$(read_file "${web_root}/REVISION")"
+  printf 'previous_release=%s\n' "$(read_file "${web_root}/PREVIOUS")"
+  printf 'revision_previous=%s\n' "$(read_file "${web_root}/REVISION_PREVIOUS")"
+  printf 'nginx=%s\n' "$(systemctl is-active nginx 2>/dev/null || true)"
+}
+
+case "$mode" in
+  prepare) prepare "${2:-}" ;;
+  verify) verify "${2:-}" "${3:-}" ;;
+  cleanup) cleanup "${2:-}" ;;
+  activate) activate "${2:-}" "${3:-}" "${4:-}" ;;
+  rollback) rollback ;;
+  state) state ;;
+  *) echo "ERROR: unknown remote mode: ${mode}" >&2; exit 1 ;;
+esac
+REMOTE
+
+chmod 0700 "$REMOTE_SCRIPT"
+
+cleanup_all() {
+  if [ -n "${REMOTE_TMP_ID:-}" ] && [ "${DEPLOY_SUCCEEDED:-0}" -ne 1 ]; then
+    remote_run "cleanup '${REMOTE_TMP_ID}'" >/dev/null 2>&1 || true
+  fi
+  cleanup_ssh_mux
+}
+trap cleanup_all EXIT
+
+invalidate_cloudfront() {
+  local invalidation_id=""
+  phase_start
+  echo "==> invalidate CloudFront distribution ${CF_DISTRIBUTION_ID}"
+  if ! invalidation_id="$(aws cloudfront create-invalidation \
+    --distribution-id "$CF_DISTRIBUTION_ID" \
+    --paths "/*" \
+    --no-cli-pager \
+    --query 'Invalidation.Id' \
+    --output text)"; then
+    echo "ERROR: CloudFront invalidation failed" >&2
+    exit 1
+  fi
+  invalidation_id="${invalidation_id//$'\r'/}"
+  invalidation_id="${invalidation_id//$'\n'/}"
+  printf 'invalidation_id=%s started_at=%s\n' "$invalidation_id" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  phase_done "invalidate"
+}
+
+TOTAL_START_MS="$(date +%s%3N)"
+PHASE_START_MS="$TOTAL_START_MS"
+
+if [ "$ROLLBACK" -eq 1 ]; then
+  echo "==> rollback"
+  remote_run "rollback"
+  phase_done "rollback"
+  invalidate_cloudfront
+  TOTAL_END_MS="$(date +%s%3N)"
+  printf 'rollback total elapsed=%s\n' "$(format_ms $((TOTAL_END_MS - TOTAL_START_MS)))"
+  exit 0
+fi
+
+RELEASE_ID="${CANDIDATE:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
+REMOTE_TMP_ID="$RELEASE_ID"
+
+echo "==> build revision ${CANDIDATE} node $(node --version) npm $(npm --version)"
+phase_start
+(
+  cd "$ROOT"
+  npm install --prefix web
+  env VITE_GOOGLE_CLIENT_ID="$GOOGLE_CLIENT_ID_VALUE" \
+    VITE_GA_MEASUREMENT_ID="$GA_MEASUREMENT_VALUE" \
+    npm run build --prefix web
+)
+if [ ! -f "${DIST}/index.html" ]; then
+  echo "ERROR: build failed - ${DIST}/index.html not found" >&2
+  exit 1
+fi
+if grep -q '%VITE_' "${DIST}/index.html"; then
+  echo "ERROR: built index.html still contains an unsubstituted Vite placeholder" >&2
+  exit 1
+fi
+INDEX_SHA="$(sha256sum "${DIST}/index.html" | awk '{print $1}')"
+ASSET_MANIFEST=""
+ASSET_COUNT=0
+ASSET_BYTES=0
+if [ -d "${DIST}/assets" ]; then
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    file="${DIST}/assets/${rel}"
+    hash="$(sha256sum "$file" | awk '{print $1}')"
+    size="$(stat -c %s "$file")"
+    ASSET_MANIFEST+="${hash} ${size} ${rel}"$'\n'
+    ASSET_COUNT=$((ASSET_COUNT + 1))
+    ASSET_BYTES=$((ASSET_BYTES + size))
+  done < <(cd "${DIST}/assets" && find . -type f | LC_ALL=C sort | sed 's|^\./||')
+fi
+printf 'release=%s index_sha=%s assets=%d bytes=%d\n' \
+  "$RELEASE_ID" "$INDEX_SHA" "$ASSET_COUNT" "$ASSET_BYTES"
+phase_done "build"
+
+echo "==> assets"
+phase_start
+remote_run "prepare '${RELEASE_ID}'"
+rsync -az --chmod=F0644 -e "$RSYNC_RSH" \
+  "${ROOT}/scripts/nginx-y-agent-api.conf" \
+  "${SSH_TARGET}:${WEB_ROOT}/.incoming-${RELEASE_ID}/nginx-y-agent-api.conf"
+printf '%s' "$ASSET_MANIFEST" | ssh_run "cat > '${WEB_ROOT}/.incoming-${RELEASE_ID}/assets.manifest'"
+if [ -d "${DIST}/assets" ]; then
+  # Shared hashed assets: never --delete, so historical chunks stay available.
+  rsync -az --chmod=D0755,F0644 -e "$RSYNC_RSH" \
+    "${DIST}/assets/" "${SSH_TARGET}:${WEB_ROOT}/assets/"
+fi
+phase_done "assets"
+
+echo "==> stage"
+phase_start
+rsync -az --delete --exclude 'assets/' --chmod=D0755,F0644 -e "$RSYNC_RSH" \
+  "${DIST}/" "${SSH_TARGET}:${WEB_RELEASES}/.tmp-${RELEASE_ID}/"
+phase_done "stage"
+
+echo "==> verify"
+phase_start
+remote_run "verify '${RELEASE_ID}' '${INDEX_SHA}'"
+phase_done "verify"
+
+echo "==> switch"
+phase_start
+remote_run "activate '${RELEASE_ID}' '${CANDIDATE}' '${INDEX_SHA}'"
+DEPLOY_SUCCEEDED=1
+phase_done "switch"
+
+invalidate_cloudfront
+
+TOTAL_END_MS="$(date +%s%3N)"
+printf 'deployed release=%s revision=%s total elapsed=%s\n' \
+  "$RELEASE_ID" "$CANDIDATE" "$(format_ms $((TOTAL_END_MS - TOTAL_START_MS)))"
