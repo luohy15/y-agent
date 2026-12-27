@@ -94,19 +94,6 @@ def _load_pil():
     return Image
 
 
-# Lazily build the SSH pool so the agent layer (paramiko/cryptography/boto3)
-# stays out of the API import path until an image actually needs SSH upload.
-_SSH_POOL = None
-
-
-def _get_ssh_pool():
-    global _SSH_POOL
-    if _SSH_POOL is None:
-        from agent.ssh_pool import SSHPool
-        _SSH_POOL = SSHPool()
-    return _SSH_POOL
-
-
 def is_remote_image_reference(image_path: str) -> bool:
     return urlparse(image_path).scheme.lower() in _REMOTE_IMAGE_SCHEMES
 
@@ -179,12 +166,17 @@ def ssh_put_image_bytes(content: bytes, *, prefix: str, suffix: str, vm_config) 
     image_name = _image_name(prefix, suffix)
     assets_dir = IMAGE_ASSETS_DIR.expanduser().resolve()
     image_path = assets_dir / image_name
+    pool = None
     sftp = None
-
     try:
+        # Keep the agent layer (paramiko/cryptography/boto3) out of the API
+        # import path until an image actually needs SSH upload.
         from agent.ec2_wake import ensure_and_touch_vm
+        from agent.ssh_pool import SSHPool
+
         ensure_and_touch_vm(vm_config)
-        client = _get_ssh_pool().get_or_create(vm_config)
+        pool = SSHPool()
+        client = pool.get_or_create(vm_config)
         client.exec_command(f"mkdir -p {shlex.quote(str(assets_dir))}")
         sftp = client.open_sftp()
         with sftp.open(str(image_path), "wb") as remote_file:
@@ -199,6 +191,8 @@ def ssh_put_image_bytes(content: bytes, *, prefix: str, suffix: str, vm_config) 
                 sftp.close()
             except Exception:
                 pass
+        if pool is not None:
+            pool.close_all()
 
 
 def save_image_bytes(content: bytes, *, prefix: str, suffix: str, vm_config=None) -> str:

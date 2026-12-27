@@ -13,7 +13,7 @@ from agent.ec2_wake import (
     _ec2_client,
     routine_lock_prefix,
 )
-from agent.tools.ssh_exec import _shell_quote
+from agent.tools.ssh_exec import _SSH_POOL, _shell_quote
 from storage.repository import pipeline_lock, vm_config
 from storage.service.vm_config import idle_stop_action, normalize_node_name
 from worker.process_manager import get_running_processes
@@ -77,6 +77,7 @@ def _probe(rows, owner, node):
     when configured, exits 0. Returns "free" only when both hold; a busy or
     unknown answer never authorizes a stop.
     """
+    _SSH_POOL.close_idle(node)
     anchor = next(config for uid, config in rows if uid == owner and config.name == "default")
     user, host, port = _parse_address(node.vm_name)
     outer = client = None

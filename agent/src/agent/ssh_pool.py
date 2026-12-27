@@ -19,6 +19,7 @@ from agent.ec2_wake import ensure_and_touch_vm
 
 
 SSH_CONNECT_TIMEOUT_SECONDS = 30
+IDLE_POOL_TTL_SECONDS = 120
 
 
 def _connect_vm_client(
@@ -103,7 +104,10 @@ class SSHPool:
 
     def __init__(self):
         self._clients: Dict[Tuple, paramiko.SSHClient] = {}
+        self._deadlines: Dict[Tuple, float] = {}
         self._lock = threading.Lock()
+        self._reaper_cond = threading.Condition(self._lock)
+        self._reaper: threading.Thread | None = None
 
     def _make_key(self, vm_config) -> Tuple[str, int, str]:
         user, host, port = _parse_ssh_target(vm_config.vm_name)
@@ -115,10 +119,42 @@ class SSHPool:
         return (user or "", host, port, fingerprint)
 
     def _discard(self, key) -> None:
+        self._deadlines.pop(key, None)
         client = self._clients.pop(key, None)
         if client is None:
             return
         _close_quietly(client)
+
+    def _start_reaper_locked(self) -> None:
+        if self._reaper is not None and self._reaper.is_alive():
+            return
+        self._reaper = threading.Thread(
+            target=self._reap_idle_slots, name="ssh-pool-reaper", daemon=True,
+        )
+        self._reaper.start()
+
+    def _reap_idle_slots(self) -> None:
+        while True:
+            expired = []
+            with self._reaper_cond:
+                deadlines = [d for key, d in self._deadlines.items() if key in self._clients]
+                if not deadlines:
+                    self._reaper = None
+                    return
+                now = time.monotonic()
+                wait = min(deadlines) - now
+                if wait > 0:
+                    self._reaper_cond.wait(timeout=wait)
+                    continue
+                for key, deadline in list(self._deadlines.items()):
+                    if deadline > now:
+                        continue
+                    self._deadlines.pop(key, None)
+                    client = self._clients.pop(key, None)
+                    if client is not None:
+                        expired.append(client)
+            for client in expired:
+                _close_quietly(client)
 
     def _drop_jumps(self) -> None:
         for key in [item for item in self._clients if item and item[0] == "jump"]:
@@ -157,8 +193,9 @@ class SSHPool:
         key = self._borrow_key(vm_config)
         with self._lock:
             client = self._clients.pop(key, None)
+            deadline = self._deadlines.pop(key, None)
         if client is not None:
-            if _idle_client_alive(client):
+            if deadline is not None and deadline > time.monotonic() and _idle_client_alive(client):
                 return client
             logger.info("ssh_pool: stale connection to {}:{}, reconnecting", key[1], key[2])
             _close_quietly(client)
@@ -184,13 +221,19 @@ class SSHPool:
             existing = self._clients.get(key)
             if existing is None:
                 self._clients[key] = client
+                self._deadlines[key] = time.monotonic() + IDLE_POOL_TTL_SECONDS
+                self._start_reaper_locked()
+                self._reaper_cond.notify_all()
                 return
             existing_transport = existing.get_transport()
             if existing_transport and existing_transport.is_active():
                 to_close = client
             else:
                 self._clients[key] = client
+                self._deadlines[key] = time.monotonic() + IDLE_POOL_TTL_SECONDS
                 to_close = existing
+            self._start_reaper_locked()
+            self._reaper_cond.notify_all()
         _close_quietly(to_close)
 
     def get_or_create(self, target):
@@ -226,8 +269,8 @@ class SSHPool:
         """Close idle connections for one VM so no pooled SSH session lingers.
 
         Idle-stop requires exactly one established sshd connection (its own
-        probe); a cached file-delivery connection would otherwise block
-        hibernation as ssh_busy.
+        probe); any cached pool connection would otherwise block hibernation as
+        ssh_busy.
         """
         keys = []
         try:
@@ -240,17 +283,24 @@ class SSHPool:
             pass
         for key in keys:
             with self._lock:
+                self._deadlines.pop(key, None)
                 client = self._clients.pop(key, None)
             if client is not None:
                 _close_quietly(client)
+        with self._reaper_cond:
+            self._reaper_cond.notify_all()
 
     def close_all(self):
         """Close jump clients first, then the anchor sessions they depend on."""
         self._drop_jumps()
-        for client in self._clients.values():
+        with self._reaper_cond:
+            clients = list(self._clients.values())
+            self._clients.clear()
+            self._deadlines.clear()
+            self._reaper_cond.notify_all()
+        for client in clients:
             try:
                 client.close()
             except Exception:
                 pass
-        self._clients.clear()
         logger.info("ssh_pool: closed all connections")

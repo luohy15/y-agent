@@ -15,9 +15,6 @@ ATTACHMENTS_DIR = Path(os.environ.get(
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 CHAT_ATTACHMENTS_SUBDIR = "chat"
 
-_SSH_POOL = None
-
-
 def chat_attachments_root() -> Path:
     return ATTACHMENTS_DIR.expanduser().resolve() / CHAT_ATTACHMENTS_SUBDIR
 
@@ -51,14 +48,6 @@ def chat_attachment_path_from_upload(dest_dir: str, filename: str) -> str:
     if root not in path.parents:
         raise HTTPException(status_code=400, detail="attachment upload path is outside the chat attachments directory")
     return str(path)
-
-
-def _get_ssh_pool():
-    global _SSH_POOL
-    if _SSH_POOL is None:
-        from agent.ssh_pool import SSHPool
-        _SSH_POOL = SSHPool()
-    return _SSH_POOL
 
 
 def _document_size(document: dict) -> int | None:
@@ -111,11 +100,15 @@ def ssh_put_attachment_bytes(content: bytes, *, filename: str, prefix: str, vm_c
     attachment_name = _attachment_name(filename, fallback_stem=prefix)
     assets_dir = ATTACHMENTS_DIR.expanduser().resolve()
     attachment_path = assets_dir / attachment_name
+    pool = None
     sftp = None
     try:
         from agent.ec2_wake import ensure_and_touch_vm
+        from agent.ssh_pool import SSHPool
+
         ensure_and_touch_vm(vm_config)
-        client = _get_ssh_pool().get_or_create(vm_config)
+        pool = SSHPool()
+        client = pool.get_or_create(vm_config)
         client.exec_command(f"mkdir -p {shlex.quote(str(assets_dir))}")
         sftp = client.open_sftp()
         with sftp.open(str(attachment_path), "wb") as remote_file:
@@ -132,6 +125,8 @@ def ssh_put_attachment_bytes(content: bytes, *, filename: str, prefix: str, vm_c
                 sftp.close()
             except Exception:
                 pass
+        if pool is not None:
+            pool.close_all()
 
 
 def save_attachment_bytes(content: bytes, filename: str, *, prefix: str, vm_config=None) -> str:
