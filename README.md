@@ -53,7 +53,7 @@ If you're an advanced user who wants to deploy your own, use this project as a r
 - An execution node (the default EC2 box or another registered machine) with one agent CLI installed and logged in.
 - A model endpoint the bot's connection entries can reach: any compatible endpoint.
 - PostgreSQL for structured state.
-- AWS SAM for the managed deployment; local development uses Celery with a filesystem broker.
+- AWS CloudFormation (`template.yaml`) for the shared infrastructure and a persistent EC2 control plane; local development uses Celery with a filesystem broker.
 
 Expect to adapt the code and infrastructure to your environment and maintain them yourself.
 

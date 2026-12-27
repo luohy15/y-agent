@@ -6,12 +6,12 @@
 # Usage:
 #   scripts/control-plane-bootstrap.sh
 #   scripts/control-plane-bootstrap.sh --dry-run
-#   scripts/control-plane-bootstrap.sh --write-env
+#   scripts/control-plane-bootstrap.sh --update-env
 #
 # Modes:
 #   (default)     idempotent apply: create/reuse resources, initialize roy, write .env
 #   --dry-run     read-only precheck; prints existing resources and planned actions
-#   --write-env   write existing control-plane values into repo .env (no AWS mutation)
+#   --update-env  write existing control-plane values into repo .env (no AWS mutation)
 
 set -euo pipefail
 
@@ -44,7 +44,7 @@ Usage: scripts/control-plane-bootstrap.sh [options]
 
 Options:
   --dry-run         read-only precheck; prints existing resources and planned actions
-  --write-env       write existing control-plane values into repo .env (no AWS mutations)
+  --update-env      write existing control-plane values into repo .env (no AWS mutations)
   --stack NAME      CloudFormation stack name (default: y-agent)
   --region REGION   AWS region (default: us-east-1)
   -h, --help        show this help
@@ -57,7 +57,7 @@ EOF
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) [ "$MODE" = "apply" ] || usage; MODE="dry-run"; shift ;;
-    --write-env) [ "$MODE" = "apply" ] || usage; MODE="write-env"; shift ;;
+    --update-env) [ "$MODE" = "apply" ] || usage; MODE="update-env"; shift ;;
     --stack) [ $# -ge 2 ] || usage; STACK="$2"; shift 2 ;;
     --region) [ $# -ge 2 ] || usage; AWS_REGION="$2"; shift 2 ;;
     -h|--help) usage ;;
@@ -599,7 +599,7 @@ main() {
   SECURITY_GROUP_ID="$(find_security_group)"
   case "$SECURITY_GROUP_ID" in None) SECURITY_GROUP_ID="" ;; esac
 
-  if [ "$MODE" = "write-env" ]; then
+  if [ "$MODE" = "update-env" ]; then
     resolve_instance
     if [ -z "$INSTANCE_ID" ]; then
       echo "ERROR: no ${INSTANCE_NAME} instance found; run scripts/control-plane-bootstrap.sh first" >&2

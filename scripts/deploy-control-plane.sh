@@ -323,11 +323,11 @@ case "$mode" in
     candidate="$2"
     previous="$3"
     if ! sudo -n "${app}/scripts/control-plane-install.sh" install; then
-      echo "ERROR: initial install failed for candidate ${candidate}; instance kept; run scripts/control-plane-cutover.sh enable-triggers to restore Lambda" >&2
+      echo "ERROR: initial install failed for candidate ${candidate}; instance kept; fix the failure and rerun --initial-install" >&2
       exit 1
     fi
     if ! verify_control_plane_a5; then
-      echo "ERROR: initial install A5 verification failed for candidate ${candidate}; instance kept; run scripts/control-plane-cutover.sh enable-triggers to restore Lambda" >&2
+      echo "ERROR: initial install A5 verification failed for candidate ${candidate}; instance kept; fix the failure and rerun --initial-install" >&2
       exit 1
     fi
     write_revision "$candidate" "$previous"

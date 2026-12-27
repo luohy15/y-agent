@@ -10,7 +10,7 @@ status: active
 
 ## Motivation
 
-A domain feature in y-agent had no unit: its derived logic, API routes, CLI commands, scheduled work and UI lived as a spray of files across five packages sharing only a name prefix. The sharp edge was deploy latency. The VM's CLI is an editable checkout and the UI is publishable as data, but the API Lambda needed a full `sam build && sam deploy` (minutes per iteration) for a change scoped to one domain. Todo 3018 showed the split: a new response field appeared in `y finance investment-returns` immediately but not in the finance artifact until the whole backend redeployed. Schema was already out of band (hand-written SQL), yet the ORM model and repositories over it were deploy-gated. All-or-nothing deploys also gave no per-domain version history and no rollback narrower than the entire backend.
+A domain feature in y-agent had no unit: its derived logic, API routes, CLI commands, scheduled work and UI lived as a spray of files across five packages sharing only a name prefix. The sharp edge was deploy latency. The VM's CLI is an editable checkout and the UI is publishable as data, but the API Lambda needed a full backend redeployment (minutes per iteration) for a change scoped to one domain. Todo 3018 showed the split: a new response field appeared in `y finance investment-returns` immediately but not in the finance artifact until the whole backend redeployed. Schema was already out of band (hand-written SQL), yet the ORM model and repositories over it were deploy-gated. All-or-nothing deploys also gave no per-domain version history and no rollback narrower than the entire backend.
 
 ## Decisions
 

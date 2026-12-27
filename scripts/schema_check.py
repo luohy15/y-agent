@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import importlib
+import json
 import os
 from pathlib import Path
 import pkgutil
@@ -74,13 +75,55 @@ def load_url():
     return make_url(os.environ.get("DATABASE_URL_DEV", os.environ.get("DATABASE_URL", "")))
 
 
+def _control_plane_database_url():
+    def setting(name, default=""):
+        return (os.environ.get(name) or default).strip()
+
+    host = setting("CONTROL_PLANE_HOST") or setting("CONTROL_PLANE_ORIGIN_DOMAIN")
+    if not host:
+        raise GateError("endpoint-unproven:control-plane-target")
+    user = setting("CONTROL_PLANE_USER", "roy")
+    target = host if "@" in host else f"{user}@{host}"
+    ssh_args = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    key = setting("CONTROL_PLANE_SSH_KEY")
+    if key:
+        ssh_args += ["-i", key, "-o", "IdentitiesOnly=yes"]
+    ssh_args += ["-p", setting("CONTROL_PLANE_PORT", "22"), target,
+                 "sudo -n cat /etc/y-agent/control-plane.env"]
+    try:
+        result = subprocess.run(ssh_args, capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise GateError("endpoint-unproven:control-plane-env") from exc
+    if result.returncode != 0:
+        raise GateError("endpoint-unproven:control-plane-env")
+    try:
+        text = result.stdout.decode("utf-8")
+    except UnicodeError as exc:
+        raise GateError("endpoint-unproven:control-plane-env") from exc
+    raw = ""
+    for line in text.splitlines():
+        name, sep, value = line.partition("=")
+        if sep and name == "DATABASE_URL":
+            raw = value
+    if not raw:
+        raise GateError("endpoint-unproven:control-plane-env")
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, str):
+            raw = parsed
+    except (TypeError, ValueError):
+        if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in {"'", '"'}:
+            raw = raw[1:-1]
+    if not raw:
+        raise GateError("endpoint-unproven:control-plane-env")
+    return make_url(raw)
+
+
 def prove_target(url):
     config = Config(connect_timeout=10, read_timeout=20, retries={"max_attempts": 2})
+    deployed = _control_plane_database_url()
     session = boto3.Session(region_name="us-east-1")
-    lamb = session.client("lambda", config=config)
     rds = session.client("rds", config=config)
-    deployed = make_url(lamb.get_function_configuration(FunctionName="y-agent-api")
-                        ["Environment"]["Variables"]["DATABASE_URL"])
     proxies = [proxy for page in rds.get_paginator("describe_db_proxies").paginate()
                for proxy in page["DBProxies"] if proxy["Endpoint"] == deployed.host]
     if len(proxies) != 1 or deployed.query:
@@ -267,7 +310,7 @@ def main(argv=None):
             catalog = read_catalog(url, target)
         missing = sorted(expected - catalog)
         print(f"[schema-gate] env=prod db={target.database} "
-              f"endpoint=y-agent-api->{target.proxy}->{target.endpoint}:{target.port} "
+              f"endpoint=control-plane->{target.proxy}->{target.endpoint}:{target.port} "
               f"tables={len({pair[:2] for pair in expected})} columns={len(expected)} missing={len(missing)}")
         for pair in missing:
             print("missing " + ".".join(pair))

@@ -97,7 +97,7 @@ SERVICE_HOME="$(getent passwd "$SERVICE_USER" | cut -d: -f6)"
 SERVICE_HOME="${SERVICE_HOME:-/home/${SERVICE_USER}}"
 
 [ -f "$ENV_FILE" ] || {
-  echo "ERROR: missing ${ENV_FILE}; run scripts/control-plane-cutover.sh write-env from the default node first" >&2
+  echo "ERROR: missing ${ENV_FILE}; restore it from /Users/roy/luohy15/backups/5098-control-plane.env (root-owned mode 0600) first" >&2
   exit 1
 }
 if [ -e /Users/roy/luohy15 ]; then

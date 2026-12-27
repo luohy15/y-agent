@@ -8,7 +8,7 @@ Personal AI agent platform: web UI, CLI, and Telegram/WeChat channels over a sha
 - Storage follows Entity (ORM) -> Repository (CRUD) -> Service -> Controller; controllers never call repositories directly. `chat` persists a JSON DTO plus promoted columns; every promoted field must be re-read when hydrating the entity.
 - Internal integer IDs stay in DB keys and joins; external surfaces use public string IDs. A todo also accepts its 6-hex `global_id`, stored references stay numeric. Details: [docs/agents/architecture.md](docs/agents/architecture.md).
 - All tool calls use OpenAI format internally; providers convert to native format.
-- Python 3.11+ across the six workspace Python members, React + Tailwind web, AWS SAM deployment (`template.yaml` authoritative for infrastructure and schedules). See `y --help` and per-package configs for commands; `README.md` for deployment assumptions.
+- Python 3.11+ across the six workspace Python members, React + Tailwind web, CloudFormation infrastructure (`template.yaml` authoritative for shared resources; the persistent EC2 control plane runs the scheduler). See `y --help` and per-package configs for commands; `README.md` for deployment assumptions.
 
 ## Conventions
 

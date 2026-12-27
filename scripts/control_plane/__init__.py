@@ -9,10 +9,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @lru_cache(maxsize=1)
 def load_worker_handler():
-    """Load the root worker Lambda handler module by path.
+    """Load the root worker handler module by path.
 
     The installed ``worker`` package is the worker library under
-    ``worker/src/worker``; the Lambda handler itself lives at ``worker/handler.py``.
+    ``worker/src/worker``; the handler entry module lives at ``worker/handler.py``.
     """
     path = ROOT / "worker" / "handler.py"
     spec = importlib.util.spec_from_file_location("control_plane_worker_handler", path)
