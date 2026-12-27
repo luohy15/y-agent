@@ -41,7 +41,6 @@ const API_QUEUE_EXEMPT_PREFIXES = [
   "/api/module/bundle/",
   "/api/file/",
   "/api/module/file/raw",
-  "/api/module/file/image-sizes",
   "/api/upload",
   "/api/module/file/upload",
 ];

@@ -27,7 +27,6 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from loguru import logger
-from PIL import Image
 from pydantic import BaseModel
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
@@ -51,8 +50,6 @@ photo_router = APIRouter(prefix="/api/module/file/photo")
 signed_upload_router = APIRouter(prefix="/api/module/file/upload")
 
 _MAX_STAT_BATCH_PATHS = 500
-_MAX_IMAGE_SIZE_BATCH_PATHS = 100
-_EXIF_ORIENTATION_TAG = 0x0112
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
 _NOTE_CLEANUP_PAGE_SIZE = 10000
 _SKILLS_SUBDIR = ".agents/skills"
@@ -780,64 +777,6 @@ async def write_file(
 def _read_bytes_sync(target: str) -> bytes:
     with open(target, "rb") as fh:
         return fh.read()
-
-
-def _image_dimensions_sync(target: str) -> list[int] | None:
-    """Read only the image header (and EXIF orientation) for the display size."""
-    try:
-        with Image.open(target) as image:
-            width, height = image.size
-            orientation = image.getexif().get(_EXIF_ORIENTATION_TAG)
-            if orientation in (5, 6, 7, 8):
-                width, height = height, width
-            if width <= 0 or height <= 0:
-                return None
-            return [int(width), int(height)]
-    except Exception:
-        return None
-
-
-class ImageSizesRequest(BaseModel):
-    paths: list[str]
-
-
-@router.post("/image-sizes")
-async def image_sizes(
-    request: Request,
-    body: ImageSizesRequest,
-    vm_name: str = Query(None),
-    work_dir: str = Query(None),
-    user_id: int = Depends(_require_default_node),
-):
-    if len(body.paths) > _MAX_IMAGE_SIZE_BATCH_PATHS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Too many paths (max {_MAX_IMAGE_SIZE_BATCH_PATHS})",
-        )
-    paths: list[str] = []
-    seen: set[str] = set()
-    for path in body.paths:
-        if path in seen:
-            continue
-        seen.add(path)
-        paths.append(path)
-    if not paths:
-        return {"sizes": {}}
-
-    def resolve_size(path: str) -> list[int] | None:
-        try:
-            target = resolve_read_path(path, work_dir)
-        except HTTPException:
-            return None
-        if not os.path.isfile(target):
-            return None
-        return _image_dimensions_sync(target)
-
-    with _segment(request, "fs"):
-        sizes = await asyncio.to_thread(
-            lambda: {path: resolve_size(path) for path in paths}
-        )
-    return {"sizes": sizes}
 
 
 @router.get("/raw")
