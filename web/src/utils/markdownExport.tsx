@@ -3,14 +3,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
+import { extractMarkdownHeadings, type MarkdownHeading } from "./markdownHeadings";
 
 export type MarkdownExportFormat = "md" | "html" | "pdf";
 
-export interface MarkdownHeading {
-  id: string;
-  text: string;
-  level: 2 | 3;
-}
+export { extractMarkdownHeadings, type MarkdownHeading };
 
 export function exportFilename(path: string, format: MarkdownExportFormat): string {
   const basename = path.replace(/\\/g, "/").split("/").pop() || "download";
@@ -29,14 +26,6 @@ export function renderMarkdownBody(markdown: string): string {
     </ReactMarkdown>
   );
   return DOMPurify.sanitize(html);
-}
-
-export function extractMarkdownHeadings(root: ParentNode): MarkdownHeading[] {
-  return Array.from(root.querySelectorAll<HTMLElement>("h2[id], h3[id]")).map((element) => ({
-    id: element.id,
-    text: element.textContent || "",
-    level: element.tagName === "H3" ? 3 : 2,
-  }));
 }
 
 function escapeHtml(value: string): string {

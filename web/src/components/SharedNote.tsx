@@ -9,6 +9,7 @@ import DocsToc, { type TocItem } from "./DocsToc";
 import MobileToc from "./MobileToc";
 import { LazyHtmlPreview as HtmlPreview } from "./lazyHeavy";
 import { extractHtmlTitle } from "../utils/previewHtml";
+import { extractMarkdownHeadings } from "../utils/markdownHeadings";
 
 interface NoteShareResponse {
   note_id: string;
@@ -145,16 +146,7 @@ export default function SharedNote({ shareId, onBack }: SharedNoteProps) {
     const article = articleRef.current;
     if (!article) return;
     const id = window.requestAnimationFrame(() => {
-      const headings = Array.from(
-        article.querySelectorAll<HTMLElement>("h2[id], h3[id]"),
-      );
-      setTocItems(
-        headings.map((heading) => ({
-          id: heading.id,
-          text: heading.textContent || "",
-          level: heading.tagName === "H2" ? 2 : 3,
-        })),
-      );
+      setTocItems(extractMarkdownHeadings(article));
     });
     return () => window.cancelAnimationFrame(id);
   }, [data, isHtml]);
