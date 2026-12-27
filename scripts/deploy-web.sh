@@ -38,6 +38,7 @@ REMOTE_SCRIPT=""
 ROLLBACK=0
 BUILD_ONLY=0
 BUILD_MANIFEST_FILE=""
+MANIFEST_PATH=""
 CACHE_DIR="${WEB_DEPLOY_CACHE_DIR:-${ROOT}/web/.cache/web-dist}"
 CACHE_KEY=""
 REMOTE_TMP_ID=""
@@ -415,7 +416,7 @@ verify_release() {
     echo "ERROR: missing asset manifest ${manifest_path}" >&2
     return 1
   fi
-  while IFS=' ' read -r hash size path; do
+  while IFS=' ' read -r hash size path || [ -n "${path:-}" ]; do
     [ -n "${path:-}" ] || continue
     file="${assets_dir}/${path}"
     if [ ! -f "$file" ]; then
@@ -924,7 +925,7 @@ if cache_entry_valid "$CACHE_ENTRY"; then
   mkdir -p "$(dirname "$DIST")"
   cp -a "${CACHE_ENTRY}/dist" "$DIST"
   INDEX_SHA="$(tr -d '\r\n' < "${CACHE_ENTRY}/index.sha256")"
-  ASSET_MANIFEST="$(cat "${CACHE_ENTRY}/manifest")"
+  MANIFEST_PATH="${CACHE_ENTRY}/manifest"
 else
   if [ -d "$CACHE_ENTRY" ]; then
     printf 'cache=invalid\n'
@@ -948,20 +949,18 @@ else
   INDEX_SHA="$(sha256sum "${DIST}/index.html" | awk '{print $1}')"
   BUILD_MANIFEST_FILE="$(mktemp)"
   generate_manifest "${DIST}/assets" "$BUILD_MANIFEST_FILE"
-  ASSET_MANIFEST="$(cat "$BUILD_MANIFEST_FILE")"
+  MANIFEST_PATH="$BUILD_MANIFEST_FILE"
   write_cache_entry "$CACHE_ENTRY"
-  rm -f -- "$BUILD_MANIFEST_FILE"
-  BUILD_MANIFEST_FILE=""
 fi
 prune_cache "$CACHE_KEY"
 ASSET_COUNT=0
 ASSET_BYTES=0
-if [ -n "$ASSET_MANIFEST" ]; then
-  while IFS=' ' read -r _hash size _rel; do
+if [ -f "$MANIFEST_PATH" ]; then
+  while IFS=' ' read -r _hash size _rel || [ -n "${_rel:-}" ]; do
     [ -n "${_rel:-}" ] || continue
     ASSET_COUNT=$((ASSET_COUNT + 1))
     ASSET_BYTES=$((ASSET_BYTES + size))
-  done <<< "$ASSET_MANIFEST"
+  done < "$MANIFEST_PATH"
 fi
 printf 'release=%s index_sha=%s assets=%d bytes=%d\n' \
   "$RELEASE_ID" "$INDEX_SHA" "$ASSET_COUNT" "$ASSET_BYTES"
@@ -979,7 +978,7 @@ remote_run "prepare '${RELEASE_ID}'"
 rsync -az --chmod=F0644 -e "$RSYNC_RSH" \
   "${ROOT}/scripts/nginx-y-agent-api.conf" \
   "${SSH_TARGET}:${WEB_ROOT}/.incoming-${RELEASE_ID}/nginx-y-agent-api.conf"
-printf '%s' "$ASSET_MANIFEST" | ssh_run "cat > '${WEB_ROOT}/.incoming-${RELEASE_ID}/assets.manifest'"
+ssh_run "cat > '${WEB_ROOT}/.incoming-${RELEASE_ID}/assets.manifest'" < "$MANIFEST_PATH"
 if [ -d "${DIST}/assets" ]; then
   # Shared hashed assets: never --delete, so historical chunks stay available.
   rsync -az --chmod=D0755,F0644 -e "$RSYNC_RSH" \
