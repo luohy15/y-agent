@@ -85,9 +85,10 @@ export function isPositiveIntersection(
   return entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
 }
 
-const IMAGE_FRAME_CLASSES = "block w-fit max-h-64 max-w-full";
-const IMAGE_MEDIA_CLASSES = "max-h-64 max-w-full object-contain";
+const IMAGE_FRAME_CLASSES = "block h-64 w-fit max-w-full not-prose";
+const IMAGE_MEDIA_CLASSES = "m-0 h-64 w-auto min-w-24 max-w-full object-contain";
 const CHAT_IMAGE_MEDIA_CLASSES = `block ${IMAGE_MEDIA_CLASSES} rounded border border-sol-base02`;
+const CHAT_IMAGE_PLACEHOLDER_CLASSES = "block h-64 w-64 max-w-full rounded border border-sol-base02 bg-sol-base02";
 
 function decodeImageUrl(url: string): Promise<void> {
   if (typeof Image !== "function") return Promise.resolve();
@@ -103,13 +104,6 @@ function decodeImageUrl(url: string): Promise<void> {
     image.onerror = () => reject(new Error("image load failed"));
     image.src = url;
   });
-}
-
-function placeholderStyle(width?: string | number, height?: string | number): React.CSSProperties {
-  return {
-    width: width ?? 96,
-    height: height ?? 96,
-  };
 }
 
 function ImageFrame({
@@ -139,25 +133,18 @@ function ImageFrame({
 
 function SlotPlaceholder({
   slotRef,
-  width,
-  height,
   pending,
   className,
   inlineImage,
 }: {
   slotRef: (el: Element | null) => void;
-  width?: string | number;
-  height?: string | number;
   pending: boolean;
   className?: string;
   inlineImage?: boolean;
 }) {
   return (
     <ImageFrame slotRef={slotRef} pending={pending} inlineImage={inlineImage}>
-      <span
-        className={`block ${className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}`}
-        style={placeholderStyle(width, height)}
-      />
+      <span className={className || CHAT_IMAGE_PLACEHOLDER_CLASSES} />
     </ImageFrame>
   );
 }
@@ -504,8 +491,6 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
   return (
     <SlotPlaceholder
       slotRef={setSlot}
-      width={width}
-      height={height}
       pending={current?.status === "idle" || current?.status === "loading"}
       className={className}
     />
