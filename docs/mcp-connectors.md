@@ -8,7 +8,7 @@ The API owns OAuth, central credentials, provider connections and the runtime ga
 
 Deployment values are non-secret configuration held in `/etc/y-agent/control-plane.env` on the control plane, authoritative there; `scripts/deploy.sh` passes only the infrastructure parameters to `template.yaml`. Provider tokens, static headers and client secrets must never go there. URLs, including the gateway URL, are explicitly configured, never inferred from a request Host header; with a CloudFront-generated hostname, override the gateway explicitly once the distribution is known. The worker, not just the API, needs the gateway URL and the maintainer gate; connectors of a non-maintainer owner are skipped at launch (`maintainer_required`).
 
-Deploy helpers forward only nonempty environment values. Unsetting a value is not an emergency revocation method and does not reliably clear an existing stack parameter; clearing a parameter needs a reviewed deployment change set. Use connector disconnect/stop for access removal.
+Deployment changes belong in `/etc/y-agent/control-plane.env` on the control plane (root-owned mode 0600) and take effect when the affected API/worker/scheduler units restart; unsetting a value is not an emergency revocation method. Use connector disconnect/stop for access removal.
 
 ## OAuth redirect
 

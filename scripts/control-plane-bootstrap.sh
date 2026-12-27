@@ -79,8 +79,30 @@ require_tools() {
   done
 }
 
+env_value() {
+  local raw="$1" parsed
+  if parsed="$(printf '%s' "$raw" | jq -r 'if type == "string" then . else empty end' 2>/dev/null)"; then
+    printf '%s' "$parsed"
+    return 0
+  fi
+  case "$raw" in
+    \"*\") raw="${raw:1:${#raw}-2}" ;;
+    \'*\') raw="${raw:1:${#raw}-2}" ;;
+  esac
+  printf '%s' "$raw"
+}
+
+env_text_value() {
+  local text="$1" key="$2" line raw
+  line="$(printf '%s\n' "$text" | awk -v k="$key" 'index($0, k "=") == 1 { print; exit }')"
+  [ -n "$line" ] || return 0
+  raw="${line#*=}"
+  raw="${raw%$'\r'}"
+  env_value "$raw"
+}
+
 load_stack_context() {
-  local caller stack_json
+  local caller stack_json runtime_env runtime_status
   caller="$(aws --no-cli-pager sts get-caller-identity --query '[Account,Arn]' --output text)" || {
     echo "ERROR: unable to load AWS caller identity" >&2
     exit 1
@@ -94,10 +116,29 @@ load_stack_context() {
     exit 1
   fi
 
-  Y_AGENT_S3_BUCKET="$(printf '%s' "$stack_json" | jq -r '(.Stacks[0].Parameters // []) | map(select(.ParameterKey == "YAgentS3Bucket")) | .[0].ParameterValue // ""')"
-  TENANT_MASTER_KEY_PARAMETER="$(printf '%s' "$stack_json" | jq -r '(.Stacks[0].Parameters // []) | map(select(.ParameterKey == "TenantMasterKeyParameter")) | .[0].ParameterValue // ""')"
-  case "$Y_AGENT_S3_BUCKET" in None) Y_AGENT_S3_BUCKET="" ;; esac
-  case "$TENANT_MASTER_KEY_PARAMETER" in None) TENANT_MASTER_KEY_PARAMETER="" ;; esac
+  # Both values were Lambda-era stack parameters; the runtime env file is the
+  # authoritative source now that template.yaml no longer defines them.
+  Y_AGENT_S3_BUCKET=""
+  TENANT_MASTER_KEY_PARAMETER=""
+  resolve_instance
+  if [ -n "$INSTANCE_ID" ]; then
+    if runtime_env="$(ssh_roy 'if sudo -n test -f /etc/y-agent/control-plane.env; then sudo -n cat /etc/y-agent/control-plane.env; else exit 44; fi' 2>/dev/null)"; then
+      runtime_status=0
+    else
+      runtime_status=$?
+    fi
+    case "$runtime_status" in
+      0)
+        Y_AGENT_S3_BUCKET="$(env_text_value "$runtime_env" "Y_AGENT_S3_BUCKET")"
+        TENANT_MASTER_KEY_PARAMETER="$(env_text_value "$runtime_env" "Y_AGENT_TENANT_MASTER_KEY_PARAMETER")"
+        ;;
+      44) ;;
+      *)
+        echo "ERROR: unable to read /etc/y-agent/control-plane.env from control plane ${INSTANCE_ID}" >&2
+        exit 1
+        ;;
+    esac
+  fi
 
   JOB_QUEUE_ARN="$(printf '%s' "$stack_json" | jq -r '(.Stacks[0].Outputs // []) | map(select(.OutputKey == "JobQueueArn")) | .[0].OutputValue // ""')"
   if [ -z "$JOB_QUEUE_ARN" ] || [ "$JOB_QUEUE_ARN" = "None" ]; then
