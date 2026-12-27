@@ -1,9 +1,9 @@
 """Persistent control-plane EC2 worker (todo 5093).
 
-Long-polls the job and upload SQS queues, reusing the Lambda worker handlers,
-and keeps the detached-process monitor loop running with a stable lease owner.
-Successful messages are deleted; failures stay on the queue for redelivery and
-DLQ handling. Long-running handlers renew the message visibility timeout.
+Long-polls the job SQS queue, reusing the Lambda worker handlers, and keeps the
+detached-process monitor loop running with a stable lease owner. Successful
+messages are deleted; failures stay on the queue for redelivery and DLQ
+handling. Long-running handlers renew the message visibility timeout.
 """
 
 import asyncio
@@ -120,14 +120,6 @@ async def _handle_job_message(message: dict):
     )
 
 
-async def _handle_upload_message(message: dict):
-    body = json.loads(message["Body"])
-    from worker.steps.transfer_upload import handle_upload_message
-
-    await handle_upload_message(body)
-    logger.info("[control-plane-worker] upload message processed")
-
-
 async def _queue_loop(label: str, queue_url: str, handler):
     client = _sqs_client()
     logger.info("[control-plane-worker] polling queue={} url={}", label, queue_url)
@@ -174,15 +166,11 @@ async def _monitor_supervisor(owner_id: str):
 
 async def _main_async():
     job_queue_url = (os.environ.get("SQS_QUEUE_URL") or "").strip()
-    upload_queue_url = (os.environ.get("Y_AGENT_UPLOAD_QUEUE_URL") or "").strip()
-    if not job_queue_url and not upload_queue_url:
-        raise RuntimeError("SQS_QUEUE_URL and Y_AGENT_UPLOAD_QUEUE_URL are both unset")
     owner_id = _monitor_owner_id()
     logger.info(
-        "[control-plane-worker] starting owner_id={} job_queue={} upload_queue={}",
+        "[control-plane-worker] starting owner_id={} job_queue={}",
         owner_id,
         bool(job_queue_url),
-        bool(upload_queue_url),
     )
     tasks = [asyncio.create_task(_monitor_supervisor(owner_id))]
     if job_queue_url:
@@ -191,16 +179,6 @@ async def _main_async():
         )
     else:
         logger.warning("[control-plane-worker] SQS_QUEUE_URL is unset; job polling disabled")
-    if upload_queue_url:
-        tasks.append(
-            asyncio.create_task(
-                _queue_loop("uploads", upload_queue_url, _handle_upload_message)
-            )
-        )
-    else:
-        logger.warning(
-            "[control-plane-worker] Y_AGENT_UPLOAD_QUEUE_URL is unset; upload polling disabled"
-        )
     await asyncio.gather(*tasks)
 
 

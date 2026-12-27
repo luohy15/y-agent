@@ -790,9 +790,9 @@ async def post_authorize_attachment(req: AuthorizeAttachmentRequest, request: Re
 
     Reuses the `/api/upload` control plane end to end: this route only proves
     the chat's node can receive files and supplies the server-composed
-    destination. Bytes then go browser -> S3, and the worker places them on the
-    node. Polling and retry stay on `/api/upload/active` and
-    `/api/upload/{id}/retry`.
+    destination. Bytes then go browser -> signed file service or control-plane
+    multipart route, which places them on the node directly. Polling and retry
+    stay on `/api/upload/active` and `/api/upload/{id}/retry`.
     """
     user_id = _get_user_id(request)
     chat = None

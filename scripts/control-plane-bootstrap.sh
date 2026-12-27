@@ -144,14 +144,11 @@ load_stack_context() {
   if [ -z "$JOB_QUEUE_ARN" ] || [ "$JOB_QUEUE_ARN" = "None" ]; then
     JOB_QUEUE_ARN="arn:${PARTITION}:sqs:${AWS_REGION}:${ACCOUNT_ID}:${STACK}-job-queue"
   fi
-  UPLOAD_QUEUE_ARN="arn:${PARTITION}:sqs:${AWS_REGION}:${ACCOUNT_ID}:${STACK}-upload-queue"
   CACHE_TABLE_NAME="$(printf '%s' "$stack_json" | jq -r '(.Stacks[0].Outputs // []) | map(select(.OutputKey == "CacheTableName")) | .[0].OutputValue // ""')"
   if [ -z "$CACHE_TABLE_NAME" ] || [ "$CACHE_TABLE_NAME" = "None" ]; then
     CACHE_TABLE_NAME="${STACK}-jobs"
   fi
   CACHE_TABLE_ARN="arn:${PARTITION}:dynamodb:${AWS_REGION}:${ACCOUNT_ID}:table/${CACHE_TABLE_NAME}"
-  UPLOADS_BUCKET="${STACK}-uploads-${ACCOUNT_ID}-${AWS_REGION}"
-  PHOTOS_BUCKET="${STACK}-photos-${ACCOUNT_ID}-${AWS_REGION}"
 }
 
 build_role_policy() {
@@ -160,10 +157,7 @@ build_role_policy() {
     --arg region "$AWS_REGION" \
     --arg account "$ACCOUNT_ID" \
     --arg job_queue_arn "$JOB_QUEUE_ARN" \
-    --arg upload_queue_arn "$UPLOAD_QUEUE_ARN" \
     --arg table_arn "$CACHE_TABLE_ARN" \
-    --arg uploads_bucket "$UPLOADS_BUCKET" \
-    --arg photos_bucket "$PHOTOS_BUCKET" \
     --arg link_bucket "$Y_AGENT_S3_BUCKET" \
     --arg tenant_param "$TENANT_MASTER_KEY_PARAMETER" '
     def bucket_resources($b): ["arn:\($partition):s3:::\($b)", "arn:\($partition):s3:::\($b)/*"];
@@ -181,19 +175,13 @@ build_role_policy() {
             Sid: "SqsQueues",
             Effect: "Allow",
             Action: ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"],
-            Resource: [$job_queue_arn, $upload_queue_arn]
+            Resource: [$job_queue_arn]
           },
           {
             Sid: "JobStateTable",
             Effect: "Allow",
             Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan"],
             Resource: $table_arn
-          },
-          {
-            Sid: "StackBuckets",
-            Effect: "Allow",
-            Action: ["s3:ListBucket", "s3:ListBucketVersions", "s3:GetObject", "s3:GetObjectVersion", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"],
-            Resource: (bucket_resources($uploads_bucket) + bucket_resources($photos_bucket))
           }
         ]
         + (if $link_bucket != "" then [{
@@ -618,8 +606,8 @@ write_env_file() {
 
 print_dry_run_header() {
   echo "dry-run precheck for stack ${STACK} in ${AWS_REGION} (account ${ACCOUNT_ID}):"
-  echo "  policy resources: jobs=${JOB_QUEUE_ARN} upload=${UPLOAD_QUEUE_ARN} table=${CACHE_TABLE_ARN}"
-  echo "  buckets: ${UPLOADS_BUCKET}, ${PHOTOS_BUCKET}${Y_AGENT_S3_BUCKET:+, ${Y_AGENT_S3_BUCKET}}"
+  echo "  policy resources: jobs=${JOB_QUEUE_ARN} table=${CACHE_TABLE_ARN}"
+  echo "  buckets: ${Y_AGENT_S3_BUCKET:-none}"
   if [ -n "$TENANT_MASTER_KEY_PARAMETER" ]; then
     echo "  tenant master key parameter: ${TENANT_MASTER_KEY_PARAMETER}"
   fi

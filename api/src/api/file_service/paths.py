@@ -77,6 +77,13 @@ def resolve_read_path(path: str, work_dir: Optional[str]) -> str:
     return real
 
 
+def validate_photo_owner(owner) -> str:
+    """Validate the signed photo owner segment (one confined path component)."""
+    from storage.service import photo_store
+
+    return photo_store.validate_owner_segment(owner)
+
+
 def resolve_operand(path: str, work_dir: Optional[str]) -> str:
     """Resolve a create/delete/rename/move target to a normalized logical path.
 

@@ -14,7 +14,8 @@ import time
 
 from fastapi import FastAPI
 
-from api.file_service.routes import router as file_router
+from api.file_service.routes import photo_router, router as file_router
+from api.file_service.routes import signed_upload_router
 from api.middleware.api_latency import ApiLatencyMiddleware
 from api.middleware.auth import AuthMiddleware
 from api.responses import UnicodeJSONResponse
@@ -77,11 +78,16 @@ async def health():
     return {"status": "ok"}
 
 
+# Signed photo and upload routes authenticate with HMAC tokens/headers instead
+# of the host JWTAuthMiddleware, so they are mounted before the authed app
+# (todo 5103).
+app.include_router(photo_router)
+app.include_router(signed_upload_router)
 app.mount("/", _authed_app)
 
 # Added last so it is outermost, including auth failures and unmatched paths.
 app.add_middleware(
     ApiLatencyMiddleware,
-    routes=lambda: _inner_app.routes,
+    routes=lambda: [*_inner_app.routes, *photo_router.routes, *signed_upload_router.routes],
     module_slug="file",
 )

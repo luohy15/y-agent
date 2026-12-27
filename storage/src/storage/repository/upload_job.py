@@ -81,6 +81,12 @@ def claim(user_id, upload_id, token, now):
         attempts=Job.attempts + 1)
 
 
+def start_authorized(user_id, upload_id, token, now):
+    return _update(user_id, upload_id, [Job.status == "authorized"],
+                   status="transferring", lease_token=token, lease_expires_at_unix=now + LEASE_MS,
+                   attempts=Job.attempts + 1)
+
+
 def finish_attempt(user_id, upload_id, token, status, error=None, now=None):
     fields = dict(status=status, error=error)
     if status == "saved":

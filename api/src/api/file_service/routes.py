@@ -25,9 +25,10 @@ from typing import Optional
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from loguru import logger
 from pydantic import BaseModel
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from api.file_service.git_history import resolve_history_url
 from api.file_service.paths import (
@@ -38,10 +39,15 @@ from api.file_service.paths import (
     resolve_operand,
     resolve_read_path,
     resolve_work_dir,
+    validate_photo_owner,
 )
 from storage.service import note as note_service
+from storage.service import photo_store
+from api.util.upload_transfer import handle_upload_request
 
 router = APIRouter(prefix="/api/module/file")
+photo_router = APIRouter(prefix="/api/module/file/photo")
+signed_upload_router = APIRouter(prefix="/api/module/file/upload")
 
 _MAX_STAT_BATCH_PATHS = 500
 _MAX_READ_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -911,3 +917,199 @@ async def export_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": _pdf_content_disposition(body.filename)},
     )
+
+
+# ---------------------------------------------------------------------------
+# Signed photo object routes (todo 5103). Mounted without JWT/auth middleware:
+# browser uploads/downloads and host internal calls authenticate with an
+# HMAC-signed token or request signature instead.
+# ---------------------------------------------------------------------------
+
+_PHOTO_ERROR_STATUS = {
+    "invalid": 400,
+    "not_found": 404,
+    "conflict": 409,
+    "forbidden": 403,
+    "unavailable": 503,
+}
+
+
+def _photo_http_error(exc: photo_store.PhotoStoreError) -> HTTPException:
+    status = _PHOTO_ERROR_STATUS.get(exc.code, 500)
+    return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
+
+
+@photo_router.post("/upload")
+async def photo_upload(request: Request, t: str = Query(...)):
+    try:
+        payload = photo_store.verify_photo_token(t, op="upload")
+        owner = validate_photo_owner(payload.get("owner"))
+        object_id = photo_store.validate_object_id(payload.get("id"))
+        variant = photo_store.validate_variant(payload.get("variant"))
+        checksum = photo_store.validate_sha256_b64(payload.get("sha256"))
+        size = photo_store.validate_byte_count(payload.get("size"))
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    try:
+        form = await request.form()
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "invalid", "message": "The uploaded object could not be read."},
+        ) from None
+    try:
+        uploads = [
+            value for value in form.getlist("file") if isinstance(value, StarletteUploadFile)
+        ]
+        if len(uploads) != 1:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "code": "invalid",
+                    "message": "The multipart request must include exactly one file field.",
+                },
+            )
+        upload = uploads[0]
+        try:
+            await asyncio.to_thread(
+                photo_store.write_uploaded_object_local,
+                owner,
+                object_id,
+                variant,
+                upload.file,
+                sha256_b64=checksum,
+                byte_count=size,
+            )
+        except photo_store.PhotoStoreError as exc:
+            raise _photo_http_error(exc) from None
+    finally:
+        try:
+            for value in form.getlist("file"):
+                if isinstance(value, StarletteUploadFile):
+                    await value.close()
+        except Exception:
+            pass
+    return {"ok": True}
+
+
+@photo_router.api_route("/object", methods=["GET", "HEAD"])
+async def photo_object(request: Request, t: str = Query(...)):
+    try:
+        payload = photo_store.verify_photo_token(t, op="get")
+        owner = validate_photo_owner(payload.get("owner"))
+        photo_id = photo_store.validate_object_id(payload.get("id"))
+        variant = photo_store.validate_variant(payload.get("variant"))
+        version = payload.get("version")
+        disposition = payload.get("disp")
+        if disposition is not None and (
+            not isinstance(disposition, str)
+            or "\r" in disposition
+            or "\n" in disposition
+            or "\0" in disposition
+        ):
+            raise photo_store.PhotoStoreError("The photo signature is invalid.", "forbidden")
+        target = await asyncio.to_thread(
+            photo_store.resolve_pinned_object_local, owner, photo_id, variant, version
+        )
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    headers = {"Cache-Control": "no-store"}
+    if disposition:
+        headers["Content-Disposition"] = disposition
+    if request.method == "HEAD":
+        try:
+            info = await asyncio.to_thread(os.stat, target)
+        except OSError:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "not_found", "message": "The photo object is not pinned."},
+            ) from None
+        headers["Content-Length"] = str(info.st_size)
+        return Response(status_code=200, media_type="binary/octet-stream", headers=headers)
+    try:
+        return FileResponse(target, media_type="binary/octet-stream", headers=headers)
+    except OSError:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "not_found", "message": "The photo object is not pinned."},
+        ) from None
+
+
+async def _signed_photo_body(request: Request) -> dict:
+    body = await request.body()
+    try:
+        photo_store.verify_photo_request(request.method, request.url.path, body, request.headers)
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise HTTPException(
+            status_code=400, detail={"code": "invalid", "message": "Invalid photo request."}
+        ) from None
+    if not isinstance(data, dict):
+        raise HTTPException(
+            status_code=400, detail={"code": "invalid", "message": "Invalid photo request."}
+        )
+    return data
+
+
+@photo_router.post("/pins")
+async def photo_pins(request: Request):
+    data = await _signed_photo_body(request)
+    try:
+        owner = validate_photo_owner(data.get("owner"))
+        items = data.get("items")
+        if not isinstance(items, list) or len(items) > photo_store.PHOTO_URL_BATCH_MAX:
+            raise photo_store.PhotoStoreError("Invalid photo pin request.")
+        checked = []
+        for item in items:
+            if not isinstance(item, dict):
+                raise photo_store.PhotoStoreError("Invalid photo pin request.")
+            checked.append((item.get("photo_id"), item.get("variant")))
+        pins = await asyncio.to_thread(photo_store.read_pins_local, owner, checked)
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    return {"pins": pins}
+
+
+@photo_router.post("/verify-pin")
+async def photo_verify_pin(request: Request):
+    data = await _signed_photo_body(request)
+    try:
+        owner = validate_photo_owner(data.get("owner"))
+        photo_id = photo_store.validate_object_id(data.get("photo_id"))
+        variant = photo_store.validate_variant(data.get("variant"))
+        checksum = photo_store.validate_sha256_b64(data.get("sha256"))
+        size = photo_store.validate_byte_count(data.get("byte_count"))
+        result = await asyncio.to_thread(
+            photo_store.verify_and_pin_local,
+            owner,
+            photo_id,
+            variant,
+            sha256_b64=checksum,
+            byte_count=size,
+        )
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    return result
+
+
+@photo_router.post("/delete")
+async def photo_delete(request: Request):
+    data = await _signed_photo_body(request)
+    try:
+        owner = validate_photo_owner(data.get("owner"))
+        photo_id = photo_store.validate_object_id(data.get("photo_id"))
+        result = await asyncio.to_thread(photo_store.delete_photos_local, owner, photo_id)
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
+    return result
+
+
+# Signed multipart upload for the file service host (todo 5103). Mounted
+# without JWT/auth middleware; the HMAC token binds owner, upload id, target
+# instance, exact size and checksum.
+@signed_upload_router.post("/content")
+async def signed_upload_content(request: Request):
+    return await handle_upload_request(request, route="file", place_local=True)

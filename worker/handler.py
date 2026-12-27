@@ -147,17 +147,6 @@ def lambda_handler(event, context):
         return _handle_scheduled_action(action, event)
 
     records = event.get("Records", [])
-    upload_arn = os.environ.get("Y_AGENT_UPLOAD_QUEUE_ARN")
-    if records and upload_arn and records[0].get("eventSourceARN") == upload_arn:
-        from worker.steps.transfer_upload import handle_upload_message
-        failures = []
-        for record in records:
-            try:
-                asyncio.run(handle_upload_message(json.loads(record["body"])))
-            except Exception:
-                logger.warning("[upload] queue record deferred")
-                failures.append({"itemIdentifier": record["messageId"]})
-        return {"batchItemFailures": failures}
 
     async def main():
         # Compute deadline

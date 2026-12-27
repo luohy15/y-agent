@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
 
+from api.util.upload_transfer import handle_upload_request
 from storage.service import upload_job as uploads
 from storage.service import user as users
 
@@ -51,3 +52,9 @@ def batch(batch_id: str, request: Request):
 @router.post("/{upload_id}/retry")
 def retry(upload_id: str, request: Request):
     return _call(uploads.retry_upload, _public_user_id(request), upload_id)
+
+
+@router.post("/content")
+async def content(request: Request):
+    """Receive a signed multipart upload for a non-file-service target node."""
+    return await handle_upload_request(request, route="control", place_local=False)

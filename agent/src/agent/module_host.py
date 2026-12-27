@@ -1961,11 +1961,14 @@ def mcp_launch_status(user_id: int, connector_id: Optional[str] = None) -> dict[
 
 
 # ---------------------------------------------------------------------------
-# v23 photo object store, published-module JSON, tag carrier helpers (todo 3838)
+# v23 photo object store, published-module JSON, tag carrier helpers (todo 3838,
+# local default-node store and signed file-service routes since todo 5103)
 #
-# Photo bytes stay in a private host bucket. These functions take an owner and
-# an opaque id, never a bucket, key or URL. Tag helpers stay on the projection;
-# module hydration is a published JSON route, not a process-global resolver.
+# Photo bytes and pins live on the default node's local photo store and are
+# served by HMAC-signed file-service routes. These functions take an owner and
+# an opaque id, never a store path, key or URL. Tag helpers stay on the
+# projection; module hydration is a published JSON route, not a process-global
+# resolver.
 # ---------------------------------------------------------------------------
 
 
@@ -1982,7 +1985,7 @@ def photo_authorize_upload(
     filename: str,
     file_mtime: str,
 ) -> dict[str, Any]:
-    """Presign a 300s POST for one original. Checksum and length are pinned."""
+    """Sign a 300s file-service POST for one original. Checksum and length are pinned."""
     _require_photo_owner(user_id)
     from storage.service import photo_store
 
@@ -2004,7 +2007,7 @@ def photo_authorize_derived_upload(
     sha256_b64: str,
     byte_count: int,
 ) -> dict[str, Any]:
-    """Presign a 300s POST for thumb or display after the original is pinned."""
+    """Sign a 300s file-service POST for thumb or display after the original is pinned."""
     _require_photo_owner(user_id)
     from storage.service import photo_store
 
@@ -2025,7 +2028,7 @@ def photo_verify_and_pin(
     sha256_b64: str,
     byte_count: int,
 ) -> dict[str, Any]:
-    """HEAD the object and pin the matching version. A different version conflicts."""
+    """Verify the local object and pin its matching version. A different version conflicts."""
     _require_photo_owner(user_id)
     from storage.service import photo_store
 
@@ -2039,7 +2042,7 @@ def photo_verify_and_pin(
 
 
 def photo_authorize_get(user_id: int, photo_id: str, *, variant: str) -> dict[str, Any]:
-    """Sign a 300s GET for the pinned version only."""
+    """Sign a 300s file-service GET for the pinned version only."""
     _require_photo_owner(user_id)
     from storage.service import photo_store
 
@@ -2053,7 +2056,7 @@ def photo_authorize_get_batch(
     variant: str,
     filenames: Optional[Dict[str, str]] = None,
 ) -> dict[str, Any]:
-    """Sign 300s GETs for up to 100 distinct ids with one bucket audit.
+    """Sign 300s GETs for up to 100 distinct ids with one pin lookup.
 
     Returns {data: [{photo_id, variant, url, expires_in, cache_control}],
     missing: [photo_id]} in input order; only an absent pin is missing.
@@ -2067,7 +2070,7 @@ def photo_authorize_get_batch(
 
 
 def photo_delete_objects(user_id: int, photo_id: str) -> dict[str, Any]:
-    """Delete every version and delete marker for this id. Idempotent."""
+    """Delete the stored photo directory for this id. Idempotent."""
     _require_photo_owner(user_id)
     from storage.service import photo_store
 

@@ -41,6 +41,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if any(path.startswith(p) for p in PUBLIC_PREFIXES):
             return await call_next(request)
 
+        # Signed multipart upload for non-file-service target nodes (todo 5103).
+        if request.method == "POST" and path == "/api/upload/content":
+            return await call_next(request)
+
         # Verified-email waitlist application. Every other /api/access route is protected.
         if request.method == "POST" and path == "/api/access/request":
             return await call_next(request)

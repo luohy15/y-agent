@@ -70,6 +70,7 @@ instance_id() {
 write_env_file() {
   local env_src="${REPO_DIR}/.env"
   local database_url jwt_secret maintainer_id y_agent_home y_agent_timezone local_instance tmp
+  local photo_store_dir photo_signing_secret
   [ -f "$env_src" ] || {
     echo "ERROR: missing ${env_src}" >&2
     exit 1
@@ -79,6 +80,8 @@ write_env_file() {
   maintainer_id="$(read_env_value Y_AGENT_MODULE_MAINTAINER_USER_ID "$env_src")"
   y_agent_home="$(read_env_value Y_AGENT_HOME "$env_src")"
   y_agent_timezone="$(read_env_value Y_AGENT_TIMEZONE "$env_src")"
+  photo_store_dir="$(read_env_value Y_AGENT_PHOTO_STORE_DIR "$env_src")"
+  photo_signing_secret="$(read_env_value Y_AGENT_PHOTO_SIGNING_SECRET "$env_src")"
   local_instance="$(instance_id)"
 
   if [ -z "$database_url" ] || [ -z "$jwt_secret" ]; then
@@ -92,6 +95,7 @@ write_env_file() {
   maintainer_id="${maintainer_id:-$DEFAULT_MAINTAINER_USER_ID}"
   y_agent_home="${y_agent_home:-/Users/roy/luohy15}"
   y_agent_timezone="${y_agent_timezone:-Asia/Shanghai}"
+  photo_store_dir="${photo_store_dir:-${y_agent_home}/assets/photo-store}"
 
   install -d -m 0755 -o root -g root "$ENV_DIR"
   tmp="$(mktemp "${ENV_DIR}/.file-service.env.XXXXXX")"
@@ -102,6 +106,10 @@ write_env_file() {
     echo "Y_AGENT_FILE_SERVICE_INSTANCE_ID=$(env_quote "$local_instance")"
     echo "Y_AGENT_HOME=$(env_quote "$y_agent_home")"
     echo "Y_AGENT_TIMEZONE=$(env_quote "$y_agent_timezone")"
+    echo "Y_AGENT_PHOTO_STORE_DIR=$(env_quote "$photo_store_dir")"
+    if [ -n "$photo_signing_secret" ]; then
+      echo "Y_AGENT_PHOTO_SIGNING_SECRET=$(env_quote "$photo_signing_secret")"
+    fi
   } > "$tmp"
   chown root:root "$tmp"
   chmod 0600 "$tmp"
