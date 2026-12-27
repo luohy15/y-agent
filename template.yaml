@@ -84,33 +84,6 @@ Resources:
   # -----------------------------------------------------------------------
   # CloudFront CDN — static site (control-plane nginx) + API origin routing
   # -----------------------------------------------------------------------
-  # Kept for rollback until the CloudFront origin switch is validated (removed after cutover).
-  WebBucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: !Sub ${AWS::StackName}-web-${AWS::AccountId}
-      PublicAccessBlockConfiguration:
-        BlockPublicAcls: false
-        BlockPublicPolicy: false
-        IgnorePublicAcls: false
-        RestrictPublicBuckets: false
-      WebsiteConfiguration:
-        IndexDocument: index.html
-        ErrorDocument: index.html
-
-  WebBucketPolicy:
-    Type: AWS::S3::BucketPolicy
-    Properties:
-      Bucket: !Ref WebBucket
-      PolicyDocument:
-        Version: '2012-10-17'
-        Statement:
-          - Sid: PublicReadGetObject
-            Effect: Allow
-            Principal: '*'
-            Action: s3:GetObject
-            Resource: !Sub ${WebBucket.Arn}/*
-
   CloudFrontDistribution:
     Type: AWS::CloudFront::Distribution
     Properties:
@@ -220,12 +193,6 @@ Outputs:
     Value: !Ref CacheTable
     Export:
       Name: !Sub ${AWS::StackName}-cache-table
-
-  WebBucketName:
-    Description: Name of the web static files S3 bucket
-    Value: !Ref WebBucket
-    Export:
-      Name: !Sub ${AWS::StackName}-web-bucket
 
   CloudFrontDistributionId:
     Description: CloudFront distribution ID
