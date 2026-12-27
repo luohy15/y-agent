@@ -80,7 +80,9 @@ write_roy_file() {
 }
 
 write_port_env() {
-  local slot="$1" port="$2" path="${ENV_DIR}/api-${slot}.env"
+  local slot="$1"
+  local port="$2"
+  local path="${ENV_DIR}/api-${slot}.env"
   printf 'API_PORT=%s\n' "$port" > "${ENV_DIR}/.api-${slot}.env.tmp"
   chmod 0644 "${ENV_DIR}/.api-${slot}.env.tmp"
   mv "${ENV_DIR}/.api-${slot}.env.tmp" "$path"
@@ -148,7 +150,9 @@ install_units() {
 }
 
 wait_for_marker() {
-  local path="$1" timeout="${2:-15}" deadline=$((SECONDS + timeout))
+  local path="$1"
+  local timeout="${2:-15}"
+  local deadline=$((SECONDS + timeout))
   while [ "$SECONDS" -lt "$deadline" ]; do
     [ -f "$path" ] && return 0
     sleep 0.1

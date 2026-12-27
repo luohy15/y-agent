@@ -161,7 +161,9 @@ slot_dir() {
 }
 
 slot_port() {
-  local slot="$1" path="/etc/y-agent/api-${1}.env" port=""
+  local slot="$1"
+  local path="/etc/y-agent/api-${slot}.env"
+  local port=""
   [ -f "$path" ] || return 1
   port="$(sed -n 's/^API_PORT=//p' "$path" | tail -n 1 | tr -d '\r')"
   case "$port" in
@@ -282,7 +284,9 @@ is_active() {
 }
 
 wait_marker() {
-  local path="$1" timeout="${2:-15}" deadline=$((SECONDS + timeout))
+  local path="$1"
+  local timeout="${2:-15}"
+  local deadline=$((SECONDS + timeout))
   while [ "$SECONDS" -lt "$deadline" ]; do
     [ -f "$path" ] && return 0
     sleep 0.1
@@ -409,7 +413,7 @@ disable_slot_services() {
 }
 
 recover_to_slot() {
-  local old="$1" target="$2" old_port old_worker old_monitor old_api target_monitor
+  local old="$1" target="$2" old_worker old_monitor old_api target_monitor
   old_api="y-agent-api@${old}.service"
   old_worker="y-agent-worker@${old}.service"
   old_monitor="y-agent-monitor@${old}.service"
