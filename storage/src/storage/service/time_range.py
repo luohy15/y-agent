@@ -27,11 +27,20 @@ from storage.util import local_today
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-_RANGE_RE = re.compile(r"(.*?)(?:-|to)(?=\s*(?:fy)*\d{4})(.*)")
-_VARIABLE_RE = re.compile(
-    r"\(?(fiscal_year|year|fiscal_quarter|quarter"
-    r"|month|week|day)(?:([-+])(\d+))?\)?"
+_RELATIVE_RE = re.compile(
+    r"(fiscal_year|fiscal_quarter|year|quarter|month|week|day)(?:([-+])(\d+))?"
 )
+_RELATIVE_BASE = (
+    r"(?:fiscal_year|fiscal_quarter|year|quarter|month|week|day)(?:[+-]\d+)?"
+)
+_RELATIVE_ATOM = rf"(?:\({_RELATIVE_BASE}\)|{_RELATIVE_BASE})"
+_DATE_ATOM = r"\d{4}(?:-[wW]\d{2}|-q[1-4]|-\d{2}(?:-\d{2})?)?"
+_FISCAL_ATOM = r"fy\d{4}(?:-q[1-4])?"
+_ATOM = rf"(?:{_DATE_ATOM}|{_FISCAL_ATOM}|{_RELATIVE_ATOM})"
+_ATOM_RE = re.compile(rf"^{_ATOM}$")
+_SPAN_RE = re.compile(rf"^({_ATOM})\s*(?:to|-)\s*({_ATOM})$")
+_OPEN_START_RE = re.compile(rf"^to\s+({_ATOM})$")
+_OPEN_END_RE = re.compile(rf"^({_ATOM})\s+to$")
 
 TIME_RANGE_ALIASES = {
     "ytd": "year to day",
@@ -39,39 +48,12 @@ TIME_RANGE_ALIASES = {
     "qtd": "quarter to day",
     "wtd": "week to day",
     "today": "day",
+    "last month": "month-1",
     "1m": "day-30 to day-1",
     "3m": "day-90 to day-1",
     "1y": "day-365 to day-1",
     "all": "",
 }
-
-
-def _substitute(value: str, today: datetime.date) -> str:
-    for match in _VARIABLE_RE.finditer(value):
-        complete, interval, sign, modifier = match.group(0, 1, 2, 3)
-        offset = int(modifier or 0) * (1 if sign == "+" else -1)
-        if interval in ("year", "fiscal_year"):
-            replacement = str(today.year + offset)
-            if interval == "fiscal_year":
-                replacement = "fy" + replacement
-        elif interval in ("quarter", "fiscal_quarter"):
-            quarter = (today.month - 1) // 3 + offset
-            year = today.year + quarter // 4
-            replacement = f"{year}-q{quarter % 4 + 1}"
-            if interval == "fiscal_quarter":
-                # The original fiscal path validates the shifted date first.
-                datetime.date(year, (quarter % 4) * 3 + 1, 1)
-                replacement = "fy" + replacement
-        elif interval == "month":
-            year = today.year + (today.month + offset - 1) // 12
-            month = (today.month + offset - 1) % 12 + 1
-            replacement = f"{year}-{month:02}"
-        elif interval == "week":
-            replacement = (today + datetime.timedelta(weeks=offset)).strftime("%G-w%V")
-        else:
-            replacement = (today + datetime.timedelta(days=offset)).isoformat()
-        value = value.replace(complete, replacement)
-    return value
 
 
 def _period_end(start: datetime.date, months: int = 0, days: int = 0) -> datetime.date:
@@ -84,44 +66,122 @@ def _period_end(start: datetime.date, months: int = 0, days: int = 0) -> datetim
         return datetime.date.max
 
 
+def _year_period(year: int) -> tuple[datetime.date, datetime.date]:
+    start = datetime.date(year, 1, 1)
+    return start, _period_end(start, months=12)
+
+
+def _quarter_period(year: int, quarter: int) -> tuple[datetime.date, datetime.date]:
+    start = datetime.date(year, (quarter - 1) * 3 + 1, 1)
+    return start, _period_end(start, months=3)
+
+
+def _month_period(year: int, month: int) -> tuple[datetime.date, datetime.date]:
+    start = datetime.date(year, month, 1)
+    return start, _period_end(start, months=1)
+
+
+def _fiscal_period(
+    year: int, quarter: int | None = None,
+) -> tuple[datetime.date, datetime.date]:
+    # Preserve fiscal boundary errors rather than clipping to date.max.
+    start = datetime.date(year - 1, 12, 31) + datetime.timedelta(days=1)
+    if quarter is None:
+        return start, start.replace(year=year + 1)
+    start = start.replace(month=(quarter - 1) * 3 + 1)
+    end_year, end_month = divmod(start.month + 2, 12)
+    return start, start.replace(year=year + end_year, month=end_month + 1)
+
+
+def _parse_absolute(token: str) -> tuple[datetime.date, datetime.date]:
+    match = re.fullmatch(r"fy(\d{4})(?:-q([1-4]))?", token)
+    if match:
+        return _fiscal_period(int(match[1]), int(match[2]) if match[2] else None)
+    match = re.fullmatch(r"(\d{4})", token)
+    if match:
+        return _year_period(int(match[1]))
+    match = re.fullmatch(r"(\d{4})-q([1-4])", token)
+    if match:
+        return _quarter_period(int(match[1]), int(match[2]))
+    match = re.fullmatch(r"(\d{4})-w(\d{2})", token)
+    if match:
+        year, week = map(int, match.groups())
+        start = datetime.date.fromisocalendar(year, week, 1)
+        return start, _period_end(start, days=7)
+    match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", token)
+    if match:
+        start = datetime.date(int(match[1]), int(match[2]), int(match[3]))
+        return start, _period_end(start, days=1)
+    match = re.fullmatch(r"(\d{4})-(\d{2})", token)
+    if match:
+        return _month_period(int(match[1]), int(match[2]))
+    raise ValueError(f"unrecognized time token: {token!r}")
+
+
+def _parse_endpoint(
+    token: str, today: datetime.date,
+) -> tuple[datetime.date, datetime.date]:
+    """Parse one endpoint token into its inclusive start and exclusive end."""
+    token = token.strip().lower()
+    if token.startswith("(") and token.endswith(")"):
+        token = token[1:-1]
+    match = _RELATIVE_RE.fullmatch(token)
+    if not match:
+        return _parse_absolute(token)
+    interval, sign, modifier = match.groups()
+    offset = int(modifier or 0) * (1 if sign == "+" else -1)
+    if interval in ("year", "fiscal_year"):
+        year = today.year + offset
+        if interval == "fiscal_year":
+            return _fiscal_period(year)
+        return _year_period(year)
+    if interval in ("quarter", "fiscal_quarter"):
+        quarter = (today.month - 1) // 3 + offset
+        year = today.year + quarter // 4
+        quarter_number = quarter % 4 + 1
+        if interval == "fiscal_quarter":
+            # The original fiscal path validates the shifted date first.
+            datetime.date(year, (quarter % 4) * 3 + 1, 1)
+            return _fiscal_period(year, quarter_number)
+        return _quarter_period(year, quarter_number)
+    if interval == "month":
+        year = today.year + (today.month + offset - 1) // 12
+        month = (today.month + offset - 1) % 12 + 1
+        return _month_period(year, month)
+    if interval == "week":
+        week_token = (today + datetime.timedelta(weeks=offset)).strftime("%G-w%V")
+        return _parse_absolute(week_token)
+    day = today + datetime.timedelta(days=offset)
+    return day, _period_end(day, days=1)
+
+
 def _parse_grammar(
     value: str, today: datetime.date,
 ) -> tuple[datetime.date | None, datetime.date | None]:
-    """Parse the shared grammar to inclusive start and exclusive end dates."""
-    value = _substitute(value.strip().lower(), today).lower()
-    match = _RANGE_RE.match(value)
-    if match:
-        return _parse_grammar(match[1], today)[0], _parse_grammar(match[2], today)[1]
+    """Parse the shared grammar to inclusive start and exclusive end dates.
 
-    if re.fullmatch(r"\d{4}", value):
-        start = datetime.date(int(value), 1, 1)
-        return start, _period_end(start, months=12)
-    match = re.fullmatch(r"(\d{4})-(\d{2})(?:-(\d{2}))?", value)
+    Raises `ValueError` for an unrecognized token, an invalid calendar date,
+    or a range whose start is not before its end.
+    """
+    value = value.strip().lower()
+    if not value:
+        return None, None
+    if _ATOM_RE.fullmatch(value):
+        return _parse_endpoint(value, today)
+    match = _SPAN_RE.fullmatch(value)
     if match:
-        year, month = int(match[1]), int(match[2])
-        start = datetime.date(year, month, int(match[3]) if match[3] else 1)
-        return start, _period_end(start, days=1) if match[3] else _period_end(start, months=1)
-    match = re.fullmatch(r"(\d{4})-w(\d{2})", value)
+        start = _parse_endpoint(match[1], today)[0]
+        end = _parse_endpoint(match[2], today)[1]
+        if start >= end:
+            raise ValueError("time range start must not be after end")
+        return start, end
+    match = _OPEN_START_RE.fullmatch(value)
     if match:
-        year, week = map(int, match.groups())
-        start = datetime.datetime.strptime(f"{year}-W{week}-1", "%G-W%V-%w").date()
-        return start, _period_end(start, days=7)
-    match = re.fullmatch(r"(\d{4})-q([1234])", value)
+        return None, _parse_endpoint(match[1], today)[1]
+    match = _OPEN_END_RE.fullmatch(value)
     if match:
-        year, quarter = map(int, match.groups())
-        start = datetime.date(year, (quarter - 1) * 3 + 1, 1)
-        return start, _period_end(start, months=3)
-    match = re.fullmatch(r"fy(\d{4})(?:-q([1234]))?", value)
-    if match:
-        year = int(match[1])
-        # Preserve fiscal boundary errors rather than clipping to date.max.
-        start = datetime.date(year - 1, 12, 31) + datetime.timedelta(days=1)
-        if not match[2]:
-            return start, start.replace(year=year + 1)
-        start = start.replace(month=(int(match[2]) - 1) * 3 + 1)
-        end_year, end_month = divmod(start.month + 2, 12)
-        return start, start.replace(year=year + end_year, month=end_month + 1)
-    return None, None
+        return _parse_endpoint(match[1], today)[0], None
+    raise ValueError(f"unrecognized time range: {value!r}")
 
 
 def parse_time_range(
@@ -129,13 +189,17 @@ def parse_time_range(
 ) -> tuple[datetime.date | None, datetime.date | None]:
     """`tz` (an IANA name, e.g. a client's browser timezone) overrides the
     configured Y_AGENT_TIMEZONE when resolving relative tokens ("today" /
-    "month" / "ytd" / ...) against "now". Omitting `tz` preserves existing
-    behavior byte-for-byte."""
+    "month" / "ytd" / ...) against "now". An unrecognized token, invalid
+    calendar date or inverted range raises `ValueError` instead of falling
+    back to an unbounded range."""
     value = (time_filter or default or "").strip()
     value = TIME_RANGE_ALIASES.get(value.lower(), value)
-    if not value:
+    if not value.strip():
         return None, None
-    return _parse_grammar(value, local_today(tz))
+    try:
+        return _parse_grammar(value, local_today(tz))
+    except OverflowError as exc:
+        raise ValueError(f"time range out of range: {value!r}") from exc
 
 
 def describe_time_range(
@@ -147,13 +211,14 @@ def describe_time_range(
 ) -> dict:
     """Inclusive display bounds for a time-grammar input (todo 3580).
 
-    Reuses `parse_time_range` (byte-identical parser). Returns
+    Reuses `parse_time_range`. Returns
     `{input, recognized, from_date, to_date}` where the dates are inclusive
-    ISO `YYYY-MM-DD` (`end_exclusive - 1 day`). `recognized` is false only
-    when a non-empty input (after aliases) parses to nothing or raises;
-    `all` / empty stay recognized with both bounds null. `effective` is an
-    exclusive-end `(start, end)` pair that replaces the parsed window, for
-    callers that substituted a fallback (finance history's trailing year).
+    ISO `YYYY-MM-DD` (`end_exclusive - 1 day`). `recognized` is false when a
+    non-empty input (after aliases) is unrecognized, has an invalid calendar
+    date, or is inverted; `all` / empty stay recognized with both bounds null.
+    `effective` is an exclusive-end `(start, end)` pair that replaces the
+    parsed window, for callers that substituted a fallback (finance history's
+    trailing year).
     """
     raw = (time_filter or "").strip()
     value = (time_filter or default or "").strip()

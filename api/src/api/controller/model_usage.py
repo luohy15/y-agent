@@ -27,6 +27,23 @@ def _local_now():
     return datetime.now(_time_filter_tz())
 
 
+def _resolve_time_filter(
+    time: str, tz: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Parse a shared-grammar `time` input to inclusive ISO bounds.
+
+    Unrecognized tokens, invalid calendar dates and inverted ranges are 422
+    instead of a silent unbounded range or 500. Empty / `all` stay unbounded.
+    """
+    try:
+        start, end = parse_time_range(time, tz=tz)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=f"invalid time range: {exc}") from exc
+    from_date = start.isoformat() if start else None
+    to_date = (end - timedelta(days=1)).isoformat() if end else None
+    return from_date, to_date
+
+
 def _resolve_usage_user(own_user_id: int, user: Optional[str], *,
                         public_of=None, is_admin=None,
                         internal_of=None) -> int:
@@ -84,9 +101,7 @@ def list_model_daily(
         # `time` is authoritative; its parsed (possibly None) bounds pass
         # straight through, so `all` / `''` stay unbounded instead of
         # collapsing back to the today-default below.
-        start, end = parse_time_range(time, tz=tz)
-        from_date = start.isoformat() if start else None
-        to_date = (end - timedelta(days=1)).isoformat() if end else None
+        from_date, to_date = _resolve_time_filter(time, tz)
     else:
         today = local_today(tz).isoformat()
         from_date = from_date or today
@@ -120,9 +135,7 @@ def get_model_activity(
     """
     user_id = _resolve_usage_user(request.state.user_id, user)
     if time is not None:
-        start, end = parse_time_range(time, tz=tz)
-        from_date = start.isoformat() if start else None
-        to_date = (end - timedelta(days=1)).isoformat() if end else None
+        from_date, to_date = _resolve_time_filter(time, tz)
     else:
         today = local_today(tz).isoformat()
         from_date = from_date or today
@@ -164,9 +177,7 @@ def list_model_hourly(
     partial-hour marker. `user` follows the admin target rule."""
     user_id = _resolve_usage_user(request.state.user_id, user)
     if time is not None:
-        start, end = parse_time_range(time, tz=tz)
-        from_date = start.isoformat() if start else None
-        to_date = (end - timedelta(days=1)).isoformat() if end else None
+        from_date, to_date = _resolve_time_filter(time, tz)
     else:
         today = local_today(tz).isoformat()
         from_date = from_date or today
@@ -254,9 +265,7 @@ def list_usage_users(
     if not user_service.is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin access required")
     if time is not None:
-        start, end = parse_time_range(time, tz=tz)
-        from_date = start.isoformat() if start else None
-        to_date = (end - timedelta(days=1)).isoformat() if end else None
+        from_date, to_date = _resolve_time_filter(time, tz)
     else:
         today = local_today(tz).isoformat()
         from_date = from_date or today
@@ -348,9 +357,7 @@ def limit_history(
     No internal ids are returned.
     """
     if time is not None:
-        start, end = parse_time_range(time, tz=tz)
-        from_date = start.isoformat() if start else None
-        to_date = (end - timedelta(days=1)).isoformat() if end else None
+        from_date, to_date = _resolve_time_filter(time, tz)
     else:
         today = local_today(tz).isoformat()
         from_date = from_date or today

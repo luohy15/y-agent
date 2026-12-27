@@ -19,7 +19,10 @@ from storage.util import local_today
 
 def _window(time_expr: str | None, from_date: str | None, to_date: str | None) -> tuple[str, str]:
     if time_expr:
-        start, end = parse_time_range(time_expr)
+        try:
+            start, end = parse_time_range(time_expr)
+        except ValueError as exc:
+            raise click.ClickException(f"invalid time range: {exc}") from exc
         if start is None or end is None:
             raise click.ClickException("limit history requires a bounded date range")
         return start.isoformat(), (end - timedelta(days=1)).isoformat()

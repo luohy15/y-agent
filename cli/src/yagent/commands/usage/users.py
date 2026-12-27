@@ -16,7 +16,10 @@ from storage.util import local_today
 def _window(time_expr: str | None, from_date: str | None,
             to_date: str | None) -> tuple[str | None, str | None]:
     if time_expr:
-        start, end = parse_time_range(time_expr)
+        try:
+            start, end = parse_time_range(time_expr)
+        except ValueError as exc:
+            raise click.ClickException(f"invalid time range: {exc}") from exc
         from_date = start.isoformat() if start else None
         to_date = (end - timedelta(days=1)).isoformat() if end else None
     else:
