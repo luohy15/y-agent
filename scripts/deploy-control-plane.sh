@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Fast code-only deployment from the default node to the persistent control plane (todo 5093).
 # Syncs source over a multiplexed SSH connection, conditionally runs uv sync,
-# refreshes changed systemd unit templates, restarts the three systemd units,
-# verifies health/active state, records REVISION and keeps a previous snapshot
-# for --rollback. Prints elapsed time.
+# refreshes changed systemd unit templates, restarts the API unit first and waits
+# for readiness, then restarts worker and scheduler and verifies health/active state,
+# records REVISION and keeps a previous snapshot for --rollback. Prints elapsed time.
 #
 # Target defaults come from the repo .env CONTROL_PLANE_* values written by
 # scripts/control-plane-bootstrap.sh; explicit target flags override them.
@@ -241,18 +241,17 @@ refresh_units() {
 }
 
 wait_ready() {
-  local attempt=0 ready unit
-  while [ "$attempt" -lt 300 ]; do
+  local deadline=$((SECONDS + 30)) ready unit
+  while [ "$SECONDS" -lt "$deadline" ]; do
     ready=yes
     for unit in "${units[@]}"; do
       if ! systemctl is-active --quiet "${unit}.service" 2>/dev/null; then
         ready=no
       fi
     done
-    if [ "$ready" = "yes" ] && curl -fsS --max-time 2 http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
+    if [ "$ready" = "yes" ] && curl -fsS --max-time 1 http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
       return 0
     fi
-    attempt=$((attempt + 1))
     sleep 0.1
   done
   for unit in "${units[@]}"; do
@@ -265,9 +264,9 @@ wait_ready() {
 }
 
 restart_and_validate() {
-  if ! sudo -n systemctl restart "${units[@]/%/.service}"; then
-    : # wait_ready reports which unit or health check failed.
-  fi
+  sudo -n systemctl restart y-agent-api.service || return 1
+  wait_ready || return 1
+  sudo -n systemctl restart y-agent-worker.service y-agent-scheduler.service || return 1
   wait_ready
 }
 
