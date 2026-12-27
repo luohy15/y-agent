@@ -27,6 +27,21 @@ Parameters:
     Description: Security group ID on the default EC2 node that receives port 8080 from CloudFront's origin-facing prefix list
     Default: sg-03d4742d244d92efb
 
+  SecondFileServiceInstanceId:
+    Type: String
+    Description: EC2 instance ID of the second tenant default node behind the CloudFront VPC origin for /api/module/file/* (todo 5115)
+    Default: i-080548190140c23d7
+
+  SecondFileServiceOriginDomain:
+    Type: String
+    Description: Private DNS name of the second tenant default node file service origin (todo 5115)
+    Default: ip-10-2-1-94.ec2.internal
+
+  SecondFileServiceSecurityGroupId:
+    Type: String
+    Description: Security group ID on the second tenant default node that receives port 8080 from CloudFront's origin-facing prefix list (todo 5115)
+    Default: sg-0ed69f9598db12746
+
   ControlPlaneInstanceId:
     Type: String
     Description: EC2 instance ID of the persistent control plane behind the CloudFront VPC origin for /api/* and /api/mcp/*
@@ -106,6 +121,9 @@ Resources:
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            FunctionAssociations:
+              - EventType: viewer-request
+                FunctionARN: !GetAtt FileOriginRouter.FunctionARN
           - PathPattern: /api/mcp/*
             TargetOriginId: ControlPlaneOrigin
             ViewerProtocolPolicy: https-only
@@ -137,6 +155,13 @@ Resources:
             DomainName: !Ref FileServiceOriginDomain
             VpcOriginConfig:
               VpcOriginId: !Ref FileServiceVpcOrigin
+              OwnerAccountId: !Ref AWS::AccountId
+              OriginReadTimeout: 120
+              OriginKeepaliveTimeout: 60
+          - Id: FileServiceOriginSecond
+            DomainName: !Ref SecondFileServiceOriginDomain
+            VpcOriginConfig:
+              VpcOriginId: !Ref SecondFileServiceVpcOrigin
               OwnerAccountId: !Ref AWS::AccountId
               OriginReadTimeout: 120
               OriginKeepaliveTimeout: 60
@@ -172,6 +197,137 @@ Resources:
       ToPort: 8080
       SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
       Description: CloudFront origin-facing to EC2 file service (todo 5087)
+
+  # -----------------------------------------------------------------------
+  # CloudFront Function + KVS routing /api/module/file/* to the caller's default
+  # node origin (todo 5115). The function only parses an unverified routing hint
+  # (JWT user_id, signed token user, or internal query user) and selects a
+  # configured origin; the node remains the JWT/HMAC and instance authority.
+  # KVS keys are u:<internal user id> -> distribution origin id, synced by
+  # scripts/file_origin_routes.py after node/origin changes.
+  # -----------------------------------------------------------------------
+  FileOriginStore:
+    Type: AWS::CloudFront::KeyValueStore
+    Properties:
+      Name: y-agent-file-origins
+      Comment: user id to file service origin id for /api/module/file/* (todo 5115)
+
+  FileOriginRouter:
+    Type: AWS::CloudFront::Function
+    Properties:
+      Name: file-origin-router
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Route /api/module/file/* to each user's default node origin (todo 5115)
+        Runtime: cloudfront-js-2.0
+        KeyValueStoreAssociations:
+          - KeyValueStoreARN: !GetAtt FileOriginStore.Arn
+      FunctionCode: |
+        import cf from 'cloudfront';
+
+        const KEY_PREFIX = 'u:';
+
+        function decodeB64Url(segment) {
+          let value = segment.replace(/-/g, '+').replace(/_/g, '/');
+          while (value.length % 4) {
+            value += '=';
+          }
+          return Buffer.from(value, 'base64').toString('utf8');
+        }
+
+        function parsePayload(segment) {
+          try {
+            const payload = JSON.parse(decodeB64Url(segment));
+            return payload && typeof payload === 'object' ? payload : null;
+          } catch (err) {
+            return null;
+          }
+        }
+
+        function userIdFromValue(value) {
+          if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+            return String(value);
+          }
+          if (typeof value === 'string' && /^[0-9]{1,18}$/.test(value)) {
+            const parsed = Number(value);
+            if (Number.isSafeInteger(parsed) && parsed > 0) {
+              return String(parsed);
+            }
+          }
+          return null;
+        }
+
+        function userIdFromAuthorization(request) {
+          const header = request.headers && request.headers.authorization;
+          const value = header && header.value;
+          if (typeof value !== 'string') {
+            return null;
+          }
+          const match = /^Bearer\s+([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.exec(value.trim());
+          if (!match) {
+            return null;
+          }
+          const payload = parsePayload(match[1]);
+          return payload ? userIdFromValue(payload.user_id) : null;
+        }
+
+        function userIdFromToken(request) {
+          const token = request.querystring && request.querystring.t && request.querystring.t.value;
+          if (typeof token !== 'string') {
+            return null;
+          }
+          const dot = token.indexOf('.');
+          if (dot <= 0) {
+            return null;
+          }
+          const payload = parsePayload(token.slice(0, dot));
+          return payload ? userIdFromValue(payload.user) : null;
+        }
+
+        function userIdFromQuery(request) {
+          const value = request.querystring && request.querystring.user && request.querystring.user.value;
+          return userIdFromValue(value);
+        }
+
+        async function handler(event) {
+          const request = event.request;
+          try {
+            const userId =
+              userIdFromAuthorization(request) ||
+              userIdFromToken(request) ||
+              userIdFromQuery(request);
+            if (!userId) {
+              return request;
+            }
+            const originId = await cf.kvs().get(KEY_PREFIX + userId);
+            if (typeof originId === 'string' && originId.length > 0) {
+              cf.selectRequestOriginById(originId);
+            }
+          } catch (err) {
+            // Missing mapping or malformed hint keeps the default FileServiceOrigin.
+          }
+          return request;
+        }
+
+  SecondFileServiceVpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: !Sub ${AWS::StackName}-file-service-second
+        Arn: !Sub arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${SecondFileServiceInstanceId}
+        HTTPPort: 8080
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+
+  SecondFileServiceSecurityGroupIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref SecondFileServiceSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
+      Description: CloudFront origin-facing to second tenant EC2 file service (todo 5115)
 
   # -----------------------------------------------------------------------
   # Persistent control plane EC2 — private CloudFront VPC origin (instance/IAM/SG created by

@@ -939,10 +939,26 @@ def _photo_http_error(exc: photo_store.PhotoStoreError) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
 
 
+def _require_photo_user_instance(user_id) -> None:
+    """Bind a signed photo token/request to the user's own default node here."""
+    from storage.service import vm_config as vm_service
+
+    if type(user_id) is not int or user_id <= 0:
+        raise photo_store.PhotoStoreError("The photo signature is invalid.", "forbidden")
+    local_instance = os.environ.get("Y_AGENT_FILE_SERVICE_INSTANCE_ID", "").strip()
+    if not local_instance:
+        raise photo_store.PhotoStoreError("Photo storage is unavailable.", "unavailable")
+    config = vm_service.get_config(user_id, vm_service.DEFAULT_NODE)
+    instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
+    if instance_id != local_instance:
+        raise photo_store.PhotoStoreError("This photo belongs to another node.", "forbidden")
+
+
 @photo_router.post("/upload")
 async def photo_upload(request: Request, t: str = Query(...)):
     try:
         payload = photo_store.verify_photo_token(t, op="upload")
+        _require_photo_user_instance(payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         object_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -996,6 +1012,7 @@ async def photo_upload(request: Request, t: str = Query(...)):
 async def photo_object(request: Request, t: str = Query(...)):
     try:
         payload = photo_store.verify_photo_token(t, op="get")
+        _require_photo_user_instance(payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         photo_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -1051,6 +1068,10 @@ async def _signed_photo_body(request: Request) -> dict:
         raise HTTPException(
             status_code=400, detail={"code": "invalid", "message": "Invalid photo request."}
         )
+    try:
+        _require_photo_user_instance(data.get("user"))
+    except photo_store.PhotoStoreError as exc:
+        raise _photo_http_error(exc) from None
     return data
 
 

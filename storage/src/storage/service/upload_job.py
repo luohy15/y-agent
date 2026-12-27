@@ -75,23 +75,14 @@ def spool_dir() -> str:
     return os.path.join(tempfile.gettempdir(), "y-agent-uploads")
 
 
-def file_service_instance_id() -> str:
-    """The instance hosting the default-node file service.
+def file_service_instance_id(user_id: int) -> str:
+    """The EC2 instance hosting this user's default-node file service.
 
-    When the control plane has no explicit ``Y_AGENT_FILE_SERVICE_INSTANCE_ID``,
-    the maintainer's default node is the file service host (the same default
-    node the signed photo routes treat as local storage).
+    Every user's default EC2 node runs its own file service; non-default and
+    non-EC2 nodes still use the control-plane SSH/SFTP upload route.
     """
-    value = (os.environ.get("Y_AGENT_FILE_SERVICE_INSTANCE_ID") or "").strip()
-    if value:
-        return value
     try:
-        from storage.service.user import get_module_maintainer_user_id
-
-        maintainer = get_module_maintainer_user_id()
-        if maintainer is None:
-            return ""
-        config = vm_config.get_config(maintainer, vm_config.DEFAULT_NODE)
+        config = vm_config.get_config(user_id, vm_config.DEFAULT_NODE)
     except Exception:
         return ""
     return (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
@@ -248,9 +239,11 @@ def authorize(public_user_id, *, batch_id, filename, size_bytes, checksum_sha256
     vm = vm_config.get_config(owner, canonical)
     if vm is None:
         raise UploadError("No upload VM is configured for your account.", 404)
-    fs_instance = file_service_instance_id()
+    fs_instance = file_service_instance_id(owner)
     route = "file" if (
-        fs_instance and getattr(vm, "ec2_instance_id", None) == fs_instance
+        canonical == vm_config.DEFAULT_NODE
+        and fs_instance
+        and getattr(vm, "ec2_instance_id", None) == fs_instance
     ) else "control"
     deadline = time.monotonic() + _UPLOAD_WAKE_TIMEOUT_SECONDS
     _ensure_target_ready(owner, canonical, vm, deadline)

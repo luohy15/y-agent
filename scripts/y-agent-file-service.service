@@ -5,12 +5,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=roy
-Group=roy
+User=@SERVICE_USER@
+Group=@SERVICE_GROUP@
 WorkingDirectory=/
 Environment=PYTHONUNBUFFERED=1
-# Required runtime env (DATABASE_URL, JWT_SECRET_KEY, maintainer id, instance
-# id, Y_AGENT_HOME, Y_AGENT_TIMEZONE, Y_AGENT_PHOTO_STORE_DIR; optional
+# Required runtime env (DATABASE_URL, JWT_SECRET_KEY, instance id, Y_AGENT_HOME,
+# Y_AGENT_TIMEZONE, Y_AGENT_PHOTO_STORE_DIR; optional maintainer id and
 # Y_AGENT_PHOTO_SIGNING_SECRET). storage still calls load_dotenv() on import
 # with override=False, so these explicit values always win.
 EnvironmentFile=/etc/y-agent/file-service.env

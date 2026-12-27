@@ -252,6 +252,12 @@ def validate_file_mtime(file_mtime: str) -> str:
     return file_mtime
 
 
+def _validate_user_id(user_id: Any) -> int:
+    if type(user_id) is not int or user_id <= 0:
+        raise PhotoStoreError("Photo storage is unavailable.", "unavailable")
+    return user_id
+
+
 def _require_owner(user_id: int) -> str:
     from storage.service.user import get_live_public_user_id, get_module_maintainer_user_id
 
@@ -551,8 +557,11 @@ def plan_upload_post(
     variant: str,
     sha256_b64: str,
     byte_count: int,
+    *,
+    user_id: int,
 ) -> dict[str, Any]:
     owner = validate_owner_segment(public_user_id)
+    user_id = _validate_user_id(user_id)
     object_id = validate_object_id(object_id)
     variant = validate_variant(variant)
     checksum = validate_sha256_b64(sha256_b64)
@@ -561,6 +570,7 @@ def plan_upload_post(
         {
             "op": "upload",
             "owner": owner,
+            "user": user_id,
             "id": object_id,
             "variant": variant,
             "sha256": checksum,
@@ -579,9 +589,11 @@ def plan_get_url(
     variant: str,
     version: str,
     *,
+    user_id: int,
     disposition: Optional[str] = None,
 ) -> str:
     owner = validate_owner_segment(public_user_id)
+    user_id = _validate_user_id(user_id)
     object_id = validate_object_id(object_id)
     variant = validate_variant(variant)
     if (
@@ -594,6 +606,7 @@ def plan_get_url(
     payload: dict[str, Any] = {
         "op": "get",
         "owner": owner,
+        "user": user_id,
         "id": object_id,
         "variant": variant,
         "version": version,
@@ -712,12 +725,13 @@ def _call_file_service(
 ) -> dict[str, Any]:
     import httpx
 
+    signed_payload = None if payload is None else {**payload, "user": user_id}
     body = (
         b""
-        if payload is None
-        else json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        if signed_payload is None
+        else json.dumps(signed_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
-    url = public_base_url() + path
+    url = f"{public_base_url()}{path}?user={user_id}"
     deadline = time.monotonic() + PHOTO_WAKE_TIMEOUT_SECONDS
     while True:
         _ensure_default_node_ready(user_id, deadline)
@@ -792,7 +806,7 @@ def authorize_upload(
     pins = _fetch_pins(user_id, public, [(upload_id, "original")])
     if pins[0] is not None:
         raise PhotoStoreError("A ready photo cannot be overwritten.", "conflict")
-    grant = plan_upload_post(public, upload_id, "original", checksum, size)
+    grant = plan_upload_post(public, upload_id, "original", checksum, size, user_id=user_id)
     return {
         "upload_id": upload_id,
         "variant": "original",
@@ -825,7 +839,7 @@ def authorize_derived_upload(
         raise PhotoStoreError("The original photo is not pinned.", "not_found")
     if pins[1] is not None:
         raise PhotoStoreError("A ready photo cannot be overwritten.", "conflict")
-    grant = plan_upload_post(public, photo_id, variant, checksum, size)
+    grant = plan_upload_post(public, photo_id, variant, checksum, size, user_id=user_id)
     return {
         "photo_id": photo_id,
         "variant": variant,
@@ -909,7 +923,7 @@ def authorize_get_batch(
             missing.append(photo_id)
             continue
         disposition = content_disposition(filenames[photo_id]) if filenames is not None else None
-        url = plan_get_url(public, photo_id, variant, version_id, disposition=disposition)
+        url = plan_get_url(public, photo_id, variant, version_id, user_id=user_id, disposition=disposition)
         data.append({
             "photo_id": photo_id,
             "variant": variant,

@@ -33,6 +33,13 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
             ).strip()
             if not local_instance or payload.get("instance") != local_instance:
                 raise uploads.UploadError("The upload authorization is invalid.", 403)
+            user_id = payload.get("user")
+            if type(user_id) is not int or user_id <= 0:
+                raise uploads.UploadError("The upload authorization is invalid.", 403)
+            config = vm_config.get_config(user_id, vm_config.DEFAULT_NODE)
+            instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
+            if instance_id != local_instance:
+                raise uploads.UploadError("The upload authorization is invalid.", 403)
         row, lease_token = uploads.begin_upload(payload)
     except uploads.UploadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None

@@ -5,8 +5,10 @@
 set -euo pipefail
 
 SERVICE_NAME="y-agent-file-service"
-SERVICE_USER="roy"
-SERVICE_GROUP="roy"
+# Each default EC2 node serves only its own workspace; override these when a
+# tenant node uses a different account. (todo 5115)
+SERVICE_USER="${FILE_SERVICE_USER:-roy}"
+SERVICE_GROUP="${FILE_SERVICE_GROUP:-roy}"
 ENV_DIR="/etc/y-agent"
 ENV_FILE="${ENV_DIR}/file-service.env"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
@@ -96,6 +98,10 @@ write_env_file() {
   y_agent_home="${y_agent_home:-/Users/roy/luohy15}"
   y_agent_timezone="${y_agent_timezone:-Asia/Shanghai}"
   photo_store_dir="${photo_store_dir:-${y_agent_home}/assets/photo-store}"
+  if [ ! -d "$y_agent_home" ]; then
+    echo "ERROR: Y_AGENT_HOME directory ${y_agent_home} does not exist on this node" >&2
+    exit 1
+  fi
 
   install -d -m 0755 -o root -g root "$ENV_DIR"
   tmp="$(mktemp "${ENV_DIR}/.file-service.env.XXXXXX")"
@@ -123,7 +129,11 @@ install_unit() {
   }
   local tmp
   tmp="$(mktemp "${UNIT_PATH}.XXXXXX")"
-  sed "s|@REPO_DIR@|${REPO_DIR}|g" "$UNIT_SRC" > "$tmp"
+  sed \
+    -e "s|@REPO_DIR@|${REPO_DIR}|g" \
+    -e "s|@SERVICE_USER@|${SERVICE_USER}|g" \
+    -e "s|@SERVICE_GROUP@|${SERVICE_GROUP}|g" \
+    "$UNIT_SRC" > "$tmp"
   chown root:root "$tmp"
   chmod 0644 "$tmp"
   mv -f "$tmp" "$UNIT_PATH"
@@ -150,6 +160,14 @@ case "$cmd" in
 esac
 
 require_root
+id "$SERVICE_USER" >/dev/null 2>&1 || {
+  echo "ERROR: service user ${SERVICE_USER} does not exist" >&2
+  exit 1
+}
+getent group "$SERVICE_GROUP" >/dev/null 2>&1 || {
+  echo "ERROR: service group ${SERVICE_GROUP} does not exist" >&2
+  exit 1
+}
 [ -x "$VENV_PYTHON" ] || {
   echo "ERROR: missing worktree venv python ${VENV_PYTHON}; run uv sync --locked first" >&2
   exit 1
