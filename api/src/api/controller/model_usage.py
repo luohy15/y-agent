@@ -27,6 +27,33 @@ def _local_now():
     return datetime.now(_time_filter_tz())
 
 
+def _resolve_usage_user(own_user_id: int, user: Optional[str], *,
+                        public_of=None, is_admin=None,
+                        internal_of=None) -> int:
+    """Resolve a usage read's target user (todo 5126).
+
+    `user` is a public string user_id. Absent or the caller's own id targets
+    the caller; any other id requires an admin caller (403 otherwise) and must
+    name a live user (404). Service calls take the internal integer id.
+    """
+    if not user:
+        return own_user_id
+    public_of = public_of or user_service.get_live_public_user_id
+    if public_of(own_user_id) == user:
+        return own_user_id
+    is_admin = is_admin or user_service.is_admin
+    if not is_admin(own_user_id):
+        raise HTTPException(
+            status_code=403,
+            detail="admin access required to view another user's usage",
+        )
+    internal_of = internal_of or user_service.get_internal_user_id_by_public_id
+    target = internal_of(user)
+    if target is None:
+        raise HTTPException(status_code=404, detail="unknown user")
+    return target
+
+
 @router.get("/model-daily")
 def list_model_daily(
     request: Request,
@@ -36,6 +63,7 @@ def list_model_daily(
     to_date: Optional[str] = Query(None),
     limit: int = Query(100000),
     tz: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
 ):
     """Per-model daily usage rows. Defaults to every source (`openrouter`,
     `deepseek`, `agy`, `inline`, and imported legacy `relay` rows) and today's
@@ -48,8 +76,10 @@ def list_model_daily(
     IANA timezone) resolves relative tokens / the no-range "today" default
     against that timezone's current date instead of the configured
     Y_AGENT_TIMEZONE, picking which pre-bucketed (Y_AGENT_TIMEZONE-stamped)
-    usage_date rows to fetch -- it does not re-bucket stored rows."""
-    user_id = request.state.user_id
+    usage_date rows to fetch -- it does not re-bucket stored rows. `user` (a
+    public user_id) selects another user's rows for an admin caller (403 for a
+    non-admin, 404 for an unknown id)."""
+    user_id = _resolve_usage_user(request.state.user_id, user)
     if time is not None:
         # `time` is authoritative; its parsed (possibly None) bounds pass
         # straight through, so `all` / `''` stay unbounded instead of
@@ -79,14 +109,16 @@ def get_model_activity(
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
     tz: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
 ):
     """Distinct y-agent chat sessions and answered turns by assistant model.
 
     The response uses the same inclusive, optionally unbounded date-window
     mapping as model-daily. `coverage_from` is null until an explicit historical
     backfill creates facts; callers must treat a later coverage date than a
-    non-null `from_date` as partial.
+    non-null `from_date` as partial. `user` follows the admin target rule.
     """
+    user_id = _resolve_usage_user(request.state.user_id, user)
     if time is not None:
         start, end = parse_time_range(time, tz=tz)
         from_date = start.isoformat() if start else None
@@ -103,7 +135,7 @@ def get_model_activity(
         raise HTTPException(status_code=422, detail="invalid model activity date range") from exc
     if start_date is not None and end_date is not None and end_date < start_date:
         raise HTTPException(status_code=422, detail="to_date must be on or after from_date")
-    result = activity_service.aggregate(request.state.user_id, start_date, end_date)
+    result = activity_service.aggregate(user_id, start_date, end_date)
     return {
         "from_date": from_date,
         "to_date": to_date,
@@ -120,6 +152,7 @@ def list_model_hourly(
     to_date: Optional[str] = Query(None),
     limit: int = Query(100000),
     tz: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
 ):
     """Per-model hourly usage rows. Defaults to every source and today's date
     when no range is given (same raw-grain convention as model-daily), with
@@ -128,8 +161,8 @@ def list_model_hourly(
     rows whose (usage_date, usage_hour) equals the server's current
     configured-timezone hour; the browser clock never decides this (todo
     3165) -- `tz` only affects which bucket dates are fetched, not the
-    partial-hour marker."""
-    user_id = request.state.user_id
+    partial-hour marker. `user` follows the admin target rule."""
+    user_id = _resolve_usage_user(request.state.user_id, user)
     if time is not None:
         start, end = parse_time_range(time, tz=tz)
         from_date = start.isoformat() if start else None
@@ -157,14 +190,15 @@ def list_model_hourly(
 
 
 @router.get("/rate")
-def rate(request: Request):
+def rate(request: Request, user: Optional[str] = Query(None)):
     """Current local-hour run rate, derived inside y-agent from the stored
     `model_usage_window` hour rows: requests and tokens summed across every
     source in the current hour, divided by elapsed minutes since the hour
     start (floored at 1). No relay, credentials, or external call sits on this
     read path; an empty hour is an honest `0`. See
-    docs/prd/bot-usage.md "Realtime run rate"."""
-    return usage_service.read_rate(request.state.user_id)
+    docs/prd/bot-usage.md "Realtime run rate". `user` follows the admin target
+    rule."""
+    return usage_service.read_rate(_resolve_usage_user(request.state.user_id, user))
 
 
 @router.get("/range")
@@ -186,6 +220,7 @@ def list_daily_totals(
     request: Request,
     source: Optional[str] = Query(None),
     year: Optional[int] = Query(None),
+    user: Optional[str] = Query(None),
 ):
     """Per-day usage totals (tokens / cost / requests) over the contribution
     heatmap's window, independent of the Live time-range filter. A specific
@@ -194,9 +229,41 @@ def list_daily_totals(
     cost and cost_basis aggregate only non-subscription rows (a subscription-
     only day is cost 0 with `unknown` basis, todo 4918). Used so the heatmap
     always renders its full historical window regardless of the donut/table
-    time selection."""
-    user_id = request.state.user_id
+    time selection. `user` follows the admin target rule."""
+    user_id = _resolve_usage_user(request.state.user_id, user)
     return usage_service.daily_totals(user_id, year=year, source=source)
+
+
+@router.get("/users")
+def list_usage_users(
+    request: Request,
+    source: Optional[str] = Query(None),
+    time: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    tz: Optional[str] = Query(None),
+):
+    """Admin-only per-user usage summary (todo 5126).
+
+    Each row carries the public `user_id`, email, all-source tokens and
+    requests, and paid-only cost with its `cost_basis`. `time`/from-to follow
+    the shared time grammar; with no range it is local today. Non-admins get
+    403; only public ids and email are returned, never internal integer ids.
+    """
+    user_id = request.state.user_id
+    if not user_service.is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin access required")
+    if time is not None:
+        start, end = parse_time_range(time, tz=tz)
+        from_date = start.isoformat() if start else None
+        to_date = (end - timedelta(days=1)).isoformat() if end else None
+    else:
+        today = local_today(tz).isoformat()
+        from_date = from_date or today
+        to_date = to_date or today
+    rows = usage_service.users_summary(
+        user_id, source=source, from_date=from_date, to_date=to_date)
+    return UnicodeJSONResponse(content=rows)
 
 
 @router.post("/sync")
@@ -205,14 +272,13 @@ def sync(
     source: Optional[str] = Query(None),
     if_stale_seconds: Optional[int] = Query(None, ge=0),
 ):
-    """Trigger the model-usage sync and this caller's chat-activity sync.
+    """Trigger this caller's usage rollup and chat-activity sync.
 
-    Activity runs first so the model-activity panel is current; it no longer
-    feeds the usage rollup, which reads the request ledger directly.
-    With no `source`, OpenRouter Analytics owns `openrouter` and the ledger
-    rollup owns every other source (`deepseek`, `agy`, `inline`, a legacy
-    `relay` pipe), plus `openrouter` when analytics produced no rows. A
-    failure in either writer is isolated in its own result entry.
+    Activity runs first so the model-activity panel is current; it does not
+    feed the usage rollup, which reads the request ledger directly. Every
+    source, including `openrouter`, is a per-user ledger rollup (todo 5126);
+    sync never targets another user. A failure in either writer is isolated in
+    its own result entry.
 
     `if_stale_seconds` (todos 4465, 5113) lets the Live panel fire a
     non-blocking refresh on open without repeating work: for a full sync

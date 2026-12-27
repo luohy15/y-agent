@@ -11,6 +11,7 @@ from .provider import provider
 from .rate import rate
 from .sync import sync
 from .transcripts import ingest_transcripts
+from .users import users
 
 
 @click.group("usage")
@@ -30,3 +31,4 @@ usage_group.add_command(flat_rate_group)
 usage_group.add_command(rate)
 usage_group.add_command(provider)
 usage_group.add_command(ingest_transcripts)
+usage_group.add_command(users)

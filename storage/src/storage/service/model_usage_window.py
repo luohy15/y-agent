@@ -2,15 +2,11 @@
 
 Replaces the old model_usage_daily + model_usage_hourly pair with one
 `model_usage_window` table (grain = hour | day, `window_start` timestamptz).
-One writer owns each `source`:
-
-- `openrouter`: the OpenRouter Analytics API (management key). Real USD from
-  the provider aggregate; hourly rows are re-bucketed into the configured
-  local hour and folded into the local day by the adapter.
-- every other source (`deepseek`, `agy`, `inline`, a legacy `relay` pipe):
-  a ledger rollup over `model_request_usage`. Cost is estimated from the
-  public price catalog, so `cost_basis` is `estimated`, or `unknown` when a
-  contributing request had no resolvable price.
+Every `source`, including `openrouter`, is a per-user ledger rollup over
+`model_request_usage` (todo 5126): OpenRouter Analytics is read-only (trace
+session overlay and provider reconciliation) and its account-level aggregate is
+never written into a user's window. Cost comes from the ledger rows' stored
+`cost_usd` / `cost_basis` (real, estimated or unknown).
 
 The API payload keeps the legacy shape (`usage_date`, `usage_hour`, a computed
 `all_tokens`, `provider` derived from `model`) so the Bot Usage UI reads the
@@ -44,11 +40,11 @@ SOURCE_OPENCODE = "opencode"
 SOURCE_AIPING = "aiping"
 SOURCE_UNKNOWN = "unknown"
 
-# Sources that have no provider analytics endpoint and are therefore rolled up
-# from the request ledger. `openrouter` is added only when analytics produced
-# no rows (analytics wins when it did).
+# Sources rolled up from the request ledger. Every source is per-user now,
+# including `openrouter` (todo 5126): the account-level analytics pull is
+# read-only and never feeds any user's window.
 LEDGER_ROLLUP_SOURCES = (
-    SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
+    SOURCE_OPENROUTER, SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
     SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_OPENCODE, SOURCE_AIPING, SOURCE_UNKNOWN,
 )
 
@@ -56,8 +52,8 @@ LEDGER_ROLLUP_SOURCES = (
 # repaired after midnight. A backfill may widen it.
 FORWARD_DAYS = 2
 
-# Persisted marker of the last analytics pull, mirroring the old CRS cooldown
-# (todo 4465). A sync that wrote nothing still records that it ran.
+# Persisted marker of the last sync pass (mirrors the old CRS cooldown, todo
+# 4465). Every sync pass records that it ran.
 SYNC_STATE_KEY = "model_usage_sync"
 
 
@@ -359,6 +355,69 @@ def read_rate(user_id: int, now: datetime | None = None) -> dict:
     return build_rate(rows, local)
 
 
+def _fold_user_usage(rows) -> list[dict]:
+    """Fold per-(user, cost_basis) day totals into one summary per user.
+
+    Tokens and requests cover every source; cost and `cost_basis` count priced
+    rows only (`cost_basis != 'unknown'`), so an unknown-basis or subscription
+    row never poses as paid cost and an unknown-only user keeps cost 0 with
+    `unknown` basis. A real + estimated mix rolls up to `estimated`.
+    """
+    by_user: dict[str, dict] = {}
+    for row in rows:
+        entry = by_user.setdefault(row.user_id, {
+            "all_tokens": 0, "requests": 0, "cost": 0.0, "bases": set(),
+        })
+        entry["all_tokens"] += int(row.all_tokens or 0)
+        entry["requests"] += int(row.requests or 0)
+        basis = row.cost_basis or "unknown"
+        if basis != "unknown":
+            entry["cost"] += float(row.cost or 0.0)
+            entry["bases"].add(basis)
+    out = []
+    for public, entry in by_user.items():
+        if "estimated" in entry["bases"]:
+            basis = "estimated"
+        elif entry["bases"]:
+            basis = "real"
+        else:
+            basis = "unknown"
+        out.append({
+            "user_id": public,
+            "all_tokens": entry["all_tokens"],
+            "requests": entry["requests"],
+            "cost": round(entry["cost"], 10),
+            "cost_basis": basis,
+        })
+    return out
+
+
+def users_summary(caller_user_id: int, source: str | None = None,
+                  from_date: str | None = None, to_date: str | None = None) -> list[dict]:
+    """Per-user token/request/paid-cost totals for an admin caller (todo 5126).
+
+    Raises `PermissionError` for a non-admin caller. Only the public string
+    `user_id` and email are exposed, never the internal integer id.
+    """
+    from storage.service.user import is_admin, list_users
+
+    if not is_admin(caller_user_id):
+        raise PermissionError("admin access required")
+    start, end = _window_bounds(from_date, to_date)
+    rows = repo.aggregate_users_between(start, end, source=source)
+    emails = {
+        user.user_id: user.email
+        for user in list_users()
+        if isinstance(user.user_id, str)
+    }
+    out = [
+        {"email": emails.get(entry["user_id"]), **entry}
+        for entry in _fold_user_usage(rows)
+    ]
+    out.sort(key=lambda item: (-item["cost"], -item["all_tokens"], item["user_id"]))
+    return out
+
+
 def _heatmap_window(year: int | None) -> tuple[str, str]:
     """Contribution heatmap range, independent of the Live time filter."""
     if year is not None:
@@ -493,39 +552,22 @@ def skipped_sync_envelope(last_synced_at: str | None) -> dict:
 
 # --- orchestration ----------------------------------------------------------
 
-def _openrouter_falls_back(analytics_skipped: bool, status: str | None,
-                           rows: int) -> bool:
-    """Whether the ledger rollup may write `openrouter` for this pass.
-
-    Only two cases fall back: analytics cannot run at all (no management key or
-    unknown user), or a successful pull genuinely produced zero rows. A cooldown
-    skip and a transport/parse error leave the analytics window untouched.
-    """
-    if analytics_skipped:
-        return False
-    if status == "unavailable":
-        return True
-    return status == "ok" and rows == 0
-
-
 def sync(user_id: int, source: str | None = None,
          if_stale_seconds: int | None = None,
          *, activity_synced: bool = False,
          provider_aliases: dict | None = None,
          flat_subscriptions: dict | None = None,
          preferences: dict | None = None) -> dict:
-    """Run the enabled source writers.
+    """Roll the per-user request ledger into the usage windows.
 
-    OpenRouter Analytics owns `openrouter`; the request-ledger rollup owns
-    every other source. `if_stale_seconds` only skips the analytics HTTP pull;
-    the cheap ledger rollup still runs for its own sources. OpenRouter falls
-    back to the ledger rollup only when analytics produced no rows (a missing
-    management key, or a successful pull with zero rows). A cooldown skip or a
-    transport/parse error leaves the analytics window untouched, so a prior
-    real `provider_aggregate` reading is never deleted and replaced with an
-    estimate.
+    Every source, including `openrouter`, is a ledger rollup (todo 5126);
+    OpenRouter Analytics is read-only and never writes an account aggregate
+    into a user's window. The per-user sync marker is stamped on every pass.
+    `if_stale_seconds` cooldown skipping is decided by the panel's
+    `fresh_sync_marker` check before this runs; the parameter stays accepted
+    for callers.
     """
-    del activity_synced  # activity no longer feeds the rollup; kept for callers
+    del activity_synced
     if provider_aliases is None or flat_subscriptions is None:
         from storage.service import model_pricing
 
@@ -535,31 +577,11 @@ def sync(user_id: int, source: str | None = None,
         if flat_subscriptions is None:
             flat_subscriptions = overrides["flat_subscriptions"]
     synced_at = get_utc_iso8601_timestamp()
-    stored_last = _stored_last_synced_at(user_id, preferences)
-    last_synced_at = stored_last
-    analytics_skipped = False
+    user_pref_service.upsert_preference(
+        user_id, SYNC_STATE_KEY, {"last_synced_at": synced_at},
+    )
+    last_synced_at = synced_at
     results: list[dict] = []
-
-    run_analytics = source in (None, SOURCE_OPENROUTER)
-    analytics_rows = 0
-    analytics_status: str | None = None
-    if run_analytics:
-        if is_within_cooldown(stored_last, if_stale_seconds):
-            analytics_skipped = True
-        else:
-            from storage.service import model_usage_analytics as analytics
-
-            # Stamp the attempt before the call so a failing API still
-            # suppresses repeated pulls inside the cooldown window.
-            user_pref_service.upsert_preference(
-                user_id, SYNC_STATE_KEY, {"last_synced_at": synced_at},
-            )
-            last_synced_at = synced_at
-            result = analytics.sync_analytics(
-                user_id, synced_at=synced_at, provider_aliases=provider_aliases)
-            results.append(result)
-            analytics_rows = int(result.get("rows") or 0)
-            analytics_status = result.get("status")
 
     rollup_sources: list[str] = []
     if source is None:
@@ -567,9 +589,7 @@ def sync(user_id: int, source: str | None = None,
         for sub_source in sorted(flat_usage.subscription_sources(user_id, flat_subscriptions)):
             if sub_source not in rollup_sources:
                 rollup_sources.append(sub_source)
-        if _openrouter_falls_back(analytics_skipped, analytics_status, analytics_rows):
-            rollup_sources.append(SOURCE_OPENROUTER)
-    elif source != SOURCE_OPENROUTER:
+    else:
         rollup_sources = [source]
 
     if rollup_sources:
@@ -580,15 +600,11 @@ def sync(user_id: int, source: str | None = None,
                 user_id, sources=rollup_sources, synced_at=synced_at,
                 flat_subscriptions=flat_subscriptions,
             ))
-        except Exception as exc:  # noqa: BLE001 - isolate the rollup from analytics
+        except Exception as exc:  # noqa: BLE001 - isolate the rollup failure
             logger.opt(exception=exc).error(
                 "usage sync: ledger rollup failed for user {}: {}", user_id, exc,
             )
             results.append({"source": "ledger", "status": "error",
                             "reason": type(exc).__name__, "rows": 0})
 
-    envelope: dict = {"status": "ok", "results": results}
-    if analytics_skipped:
-        envelope["analytics_skipped"] = True
-    envelope["last_synced_at"] = last_synced_at
-    return envelope
+    return {"status": "ok", "results": results, "last_synced_at": last_synced_at}

@@ -284,3 +284,43 @@ def latest_updated(user_id: str):
                 ModelUsageWindowEntity.user_id == user_id,
             )
         ).scalar_one_or_none()
+
+
+def aggregate_users_between(start: datetime, end: datetime,
+                            source: str | None = None):
+    """Per-(user, cost_basis) day-grain totals for the admin summary (todo 5126).
+
+    Rows are `(user_id, cost_basis, all_tokens, requests, cost)`. The service
+    folds them per user so tokens/requests cover every row while paid cost and
+    its basis come from priced rows only.
+    """
+    all_tokens = (
+        sa_func.coalesce(ModelUsageWindowEntity.input_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.output_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.cache_read_tokens, 0)
+        + sa_func.coalesce(ModelUsageWindowEntity.cache_write_tokens, 0)
+    )
+    basis = sa_func.coalesce(
+        sa_func.nullif(ModelUsageWindowEntity.cost_basis, ""), "unknown",
+    )
+    clauses = [
+        ModelUsageWindowEntity.window_start >= start,
+        ModelUsageWindowEntity.window_start < end,
+        ModelUsageWindowEntity.grain == "day",
+    ]
+    if source:
+        clauses.append(ModelUsageWindowEntity.source == source)
+    query = (
+        select(
+            ModelUsageWindowEntity.user_id.label("user_id"),
+            basis.label("cost_basis"),
+            sa_func.coalesce(sa_func.sum(all_tokens), 0).label("all_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.requests), 0).label("requests"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cost), 0.0).label("cost"),
+        )
+        .where(*clauses)
+        .group_by(ModelUsageWindowEntity.user_id, basis)
+        .order_by(ModelUsageWindowEntity.user_id)
+    )
+    with get_db() as session:
+        return list(session.execute(query).all())

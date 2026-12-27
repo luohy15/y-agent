@@ -1,8 +1,9 @@
 """Scheduled action: pull LLM token/cost usage into model_usage_window.
 
 Runs every 5 minutes on an EventBridge schedule (todo 4465; hourly at minute 50
-before that). OpenRouter Analytics is per-account, and the request-ledger
-rollup is per-user, so it iterates users.
+before that). Every source, including `openrouter`, is a per-user ledger
+rollup (todo 5126), so it iterates users and never writes an account-wide
+analytics aggregate.
 
 Both grains live in one table: `grain='day' | 'hour'`, keyed on
 (user, grain, window_start, source, model). Re-pulling the in-progress

@@ -19,13 +19,12 @@ from storage.service.user import get_cli_user_id
 @click.option("--user-id", type=int, default=None, help="Internal user id (default: CLI user)")
 @click.option("--json", "as_json", is_flag=True, help="Emit the raw result envelope")
 def sync(source: str | None, user_id: int | None, as_json: bool):
-    """Pull daily + hourly LLM token/cost usage (idempotent upsert).
+    """Roll the per-user request ledger up into daily + hourly usage windows.
 
-    With no `--source`, OpenRouter Analytics owns `openrouter` and the request
-    ledger rolls up every other source (deepseek, agy, inline, a legacy relay
-    pipe, and each configured flat subscription such as opencode). Without a
-    management key, `openrouter` falls back to the estimated ledger rows
-    instead of a blank panel.
+    With no `--source`, every source (openrouter, deepseek, agy, inline, a
+    legacy relay pipe, and each configured flat subscription such as opencode)
+    is a ledger rollup for this user. OpenRouter Analytics is read-only and
+    never writes an account-wide aggregate into a user's window (todo 5126).
     """
     target_user_id = user_id or get_cli_user_id()
     result = usage_service.sync(target_user_id, source=source)

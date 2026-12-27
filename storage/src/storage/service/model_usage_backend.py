@@ -185,10 +185,12 @@ def _rewrite_subscription_period(public: str, source: str, period_start,
 
 def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
                  refresh_activity: bool = True,
-                 flat_subscriptions: dict | None = None) -> dict:
+                 flat_subscriptions: dict | None = None,
+                 days: int | None = None) -> dict:
     """Rewrite the ledger-rollup windows for `sources`.
 
-    Non-subscription sources keep the two-day (yesterday + today) rewrite. A
+    Non-subscription sources keep the two-day (yesterday + today) rewrite
+    unless `days` widens the window for an explicit backfill. A
     subscription source (`flat_subscriptions` keys plus known subscription
     backends) gets a monthly token snapshot recomputed and its whole
     current-month windows rewritten token-only; any earlier unfinalized month
@@ -219,7 +221,8 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
     tz_name = windows._sql_tz_name()
     today = local_today()
     current_period = today.replace(day=1)
-    first = today - timedelta(days=windows.FORWARD_DAYS - 1)
+    window_days = max(1, int(days or windows.FORWARD_DAYS))
+    first = today - timedelta(days=window_days - 1)
     start = windows.day_start_utc(first)
     end = windows.day_start_utc(today + timedelta(days=1))
 

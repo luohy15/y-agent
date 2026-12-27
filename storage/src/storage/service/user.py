@@ -55,6 +55,14 @@ def get_live_public_user_id(internal_id):
     return user.user_id if user else None
 
 
+def get_internal_user_id_by_public_id(public_id: str):
+    """Resolve a live public user_id to its internal PK, or None."""
+    from storage.repository.user import get_user_by_user_id
+
+    user = get_user_by_user_id(public_id)
+    return user.id if user is not None and user.id is not None else None
+
+
 def get_module_maintainer_user_id():
     """Resolve the configured module maintainer's public ID to its internal ID."""
     configured = os.environ.get("Y_AGENT_MODULE_MAINTAINER_USER_ID", "").strip()
