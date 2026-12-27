@@ -85,3 +85,10 @@ const CALLBACK_VALUE_LIMIT = 7;
 export function truncateCallbackValue(value: string): string {
   return value.length > CALLBACK_VALUE_LIMIT ? value.slice(0, CALLBACK_VALUE_LIMIT) : value;
 }
+
+/** Visible label for an evidence path: the message-body note/path chip rule
+ * shows only the file name (basename). The full path stays in the tooltip. */
+export function callbackEvidenceLabel(evidence: string): string {
+  const slash = evidence.lastIndexOf("/");
+  return slash >= 0 && slash < evidence.length - 1 ? evidence.slice(slash + 1) : evidence;
+}

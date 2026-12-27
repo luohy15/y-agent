@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useI18n } from "../../i18n";
 import {
+  callbackEvidenceLabel,
   truncateCallbackValue,
   verdictTone,
   type DevCallback,
@@ -58,6 +59,7 @@ export default function DevCallbackFooter({
     ? resolveFileReference(callback.evidence, { allowRelative: true })
     : null;
   const canOpenEvidence = Boolean(resolvedEvidence && onOpenFile);
+  const evidenceLabel = callback.evidence ? callbackEvidenceLabel(callback.evidence) : "";
   return (
     <div
       data-testid="dev-callback"
@@ -104,7 +106,7 @@ export default function DevCallbackFooter({
                   }}
                   className="pointer-events-auto inline-block max-w-full cursor-pointer overflow-hidden text-ellipsis whitespace-nowrap rounded bg-sol-cyan/12 px-[5px] py-[1.5px] font-mono text-[11px] font-medium leading-[1.2] text-sol-cyan transition-colors hover:bg-sol-cyan/22 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan"
                 >
-                  {callback.evidence}
+                  {evidenceLabel}
                 </button>
               ) : (
                 <span
@@ -112,7 +114,7 @@ export default function DevCallbackFooter({
                   title={callback.evidence}
                   className="inline-block max-w-full cursor-default overflow-hidden text-ellipsis whitespace-nowrap rounded bg-sol-base01/10 px-[5px] py-[1.5px] font-mono text-[11px] font-medium leading-[1.2] text-sol-base0"
                 >
-                  {callback.evidence}
+                  {evidenceLabel}
                 </span>
               )}
             </span>
