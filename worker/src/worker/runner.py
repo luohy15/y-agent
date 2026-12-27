@@ -750,20 +750,67 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
     the chat has none yet. A queued backend override is not accepted.
 
     `run_seq` is the reservation this entry is claiming (see
-    `chat_repo.claim_chat_run`): a second delivery of the same reservation is
-    dropped here rather than starting a second backend. `continuation_from_id` /
+    `chat_repo.claim_chat_run_status`): a second delivery of the same
+    reservation is dropped when its backend launch is already registered, or it
+    recovers a stale pre-launch claim when the previous worker died before
+    registering a detached process. `continuation_from_id` /
     `handled_input_ids` scope the prompt when a closeout relaunched this run to
     answer input the previous one did not.
     """
     logger.info("run_chat start chat_id={} bot_name={} user_id={} vm_name={} work_dir={} post_hooks={}", chat_id, bot_name, user_id, vm_name, work_dir, post_hooks)
 
     from storage.repository import chat as chat_repo
+    from worker.process_manager import get_process
 
     # Claim the reservation before touching anything: an unclaimed duplicate
     # must not even re-persist routing identity.
-    if not chat_repo.claim_chat_run(user_id, chat_id, run_seq):
-        logger.info("run_chat skipped chat_id={}: run_seq={} already claimed", chat_id, run_seq)
+    claim_status, expected_run_seq = chat_repo.claim_chat_run_status(
+        user_id, chat_id, run_seq
+    )
+    if claim_status == "stale":
+        logger.info(
+            "run_chat skipped chat_id={}: run_seq={} reservation is stale",
+            chat_id, run_seq,
+        )
         return "done"
+    if claim_status in ("in_progress", "stale_claim"):
+        try:
+            proc = get_process(chat_id)
+        except Exception as e:
+            logger.warning(
+                "run_chat deferred chat_id={}: process lookup failed error={}",
+                chat_id, type(e).__name__,
+            )
+            return "retry"
+        if proc and proc.get("run_seq") == expected_run_seq:
+            logger.info(
+                "run_chat skipped chat_id={}: run_seq={} launch already registered",
+                chat_id, expected_run_seq,
+            )
+            return "done"
+        if claim_status == "in_progress":
+            logger.info(
+                "run_chat deferred chat_id={}: run_seq={} claim in progress",
+                chat_id, expected_run_seq,
+            )
+            return "retry"
+        if not chat_repo.reclaim_chat_run(user_id, chat_id, expected_run_seq):
+            logger.info(
+                "run_chat deferred chat_id={}: run_seq={} claim changed during recovery",
+                chat_id, expected_run_seq,
+            )
+            return "retry"
+        logger.warning(
+            "run_chat recovered stale claim chat_id={}: run_seq={}",
+            chat_id, expected_run_seq,
+        )
+    elif claim_status != "claimed":
+        logger.warning(
+            "run_chat deferred chat_id={}: unknown claim status={}",
+            chat_id, claim_status,
+        )
+        return "retry"
+    run_seq = expected_run_seq
 
     # Load chat from DB (with user_id access check)
     chat = await chat_service.get_chat(user_id, chat_id)

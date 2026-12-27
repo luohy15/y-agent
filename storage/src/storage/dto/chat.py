@@ -195,8 +195,12 @@ class Chat:
     # `run_claimed_seq` is set by the worker that actually entered that run. A
     # duplicate queue delivery therefore finds the sequence already claimed
     # instead of starting a second backend behind a `running` check.
+    # `run_claimed_at` is the epoch-seconds start of that claim; a redelivered
+    # queue message may recover a claim only once it is stale and no detached
+    # process was registered for the run.
     run_seq: int = 0
     run_claimed_seq: int = 0
+    run_claimed_at: float = 0.0
     closeout_receipt: Optional[Dict] = None
     post_hooks: Optional[List[Dict]] = None
     # Live context of the latest complete main-model request. These four plus
@@ -264,6 +268,7 @@ class Chat:
             running=data.get('running', False),
             run_seq=data.get('run_seq', 0),
             run_claimed_seq=data.get('run_claimed_seq', 0),
+            run_claimed_at=float(data.get('run_claimed_at') or 0),
             closeout_receipt=data.get('closeout_receipt'),
             post_hooks=data.get('post_hooks'),
             input_tokens=data.get('input_tokens'),
@@ -343,6 +348,8 @@ class Chat:
             result['run_seq'] = self.run_seq
         if self.run_claimed_seq:
             result['run_claimed_seq'] = self.run_claimed_seq
+        if self.run_claimed_at:
+            result['run_claimed_at'] = self.run_claimed_at
         if self.closeout_receipt is not None:
             result['closeout_receipt'] = self.closeout_receipt
         if self.post_hooks:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from contextlib import nullcontext
 from typing import Callable, Dict, List, Optional, Tuple
 from dataclasses import dataclass
@@ -1243,13 +1244,30 @@ def mutate_chat_locked(chat_id: str, mutate, *, user_id: int = None):
         return chat, outcome
 
 
-def claim_chat_run(user_id: int, chat_id: str, run_seq: int = None) -> bool:
-    """Claim a reserved run sequence for this worker entry.
+# A redelivered SQS message may recover a claimed run only after the claim age
+# exceeds this bound; the worker heartbeat keeps a live delivery invisible, so a
+# redelivery after this window is an abandoned pre-launch delivery (todo 5105).
+RUN_CLAIM_RECOVERY_SECONDS = 90
 
-    Returns False when the sequence was already claimed (a duplicate queue
-    delivery, or an old monitor racing the successor), so run entry is fenced by
-    an explicit reservation identity rather than by reading `running`.
+
+def claim_chat_run_status(
+    user_id: int,
+    chat_id: str,
+    run_seq: int = None,
+    stale_after_seconds: float = RUN_CLAIM_RECOVERY_SECONDS,
+) -> Tuple[str, int]:
+    """Attempt to enter a reserved run and report a duplicate's disposition.
+
+    Returns ``(status, expected_seq)``:
+      - ``claimed``: this delivery now owns the reservation.
+      - ``in_progress``: the same sequence was claimed recently; a duplicate
+        delivery must leave the message for redelivery.
+      - ``stale_claim``: the same sequence was claimed before the recovery
+        window; the worker may reclaim it when no process was registered.
+      - ``stale``: the chat is idle/interrupted or the reservation moved on.
     """
+    now = time.time()
+
     def mutate(chat):
         expected = run_seq
         if not expected:
@@ -1257,17 +1275,64 @@ def claim_chat_run(user_id: int, chat_id: str, run_seq: int = None) -> bool:
             # Only the first such entry can bootstrap it; later unversioned
             # deliveries must not claim a reserved successor.
             if chat.run_seq:
-                return False
+                return "stale", chat.run_seq
             expected = 1
             chat.run_seq = expected
-        if (not chat.running or chat.run_seq != expected
-                or (chat.run_claimed_seq or 0) >= expected):
-            return False
+        if chat.interrupted:
+            if chat.running:
+                chat.running = False
+            return "stale", expected
+        if not chat.running or chat.run_seq != expected:
+            return "stale", expected
+        claimed_seq = chat.run_claimed_seq or 0
+        if claimed_seq > expected:
+            return "stale", expected
+        if claimed_seq == expected:
+            claimed_at = float(chat.run_claimed_at or 0)
+            if claimed_at and now - claimed_at < stale_after_seconds:
+                return "in_progress", expected
+            return "stale_claim", expected
         chat.run_claimed_seq = expected
+        chat.run_claimed_at = now
+        return "claimed", expected
+
+    _chat, outcome = mutate_chat_locked(chat_id, mutate, user_id=user_id)
+    if outcome is None:
+        return "stale", run_seq or 0
+    return outcome
+
+
+def claim_chat_run(user_id: int, chat_id: str, run_seq: int = None) -> bool:
+    """Claim a reserved run sequence for this worker entry (boolean wrapper)."""
+    status, _expected = claim_chat_run_status(user_id, chat_id, run_seq)
+    return status == "claimed"
+
+
+def reclaim_chat_run(
+    user_id: int,
+    chat_id: str,
+    run_seq: int,
+    stale_after_seconds: float = RUN_CLAIM_RECOVERY_SECONDS,
+) -> bool:
+    """Take over a stale claim after the worker confirmed no process registered.
+
+    The timestamp update serializes concurrent recovery attempts: only one
+    redelivery wins the reclaim, and another attempt is deferred.
+    """
+    now = time.time()
+
+    def mutate(chat):
+        if (not chat.running or chat.interrupted or chat.run_seq != run_seq
+                or (chat.run_claimed_seq or 0) != run_seq):
+            return False
+        claimed_at = float(chat.run_claimed_at or 0)
+        if claimed_at and now - claimed_at < stale_after_seconds:
+            return False
+        chat.run_claimed_at = now
         return True
 
-    _chat, claimed = mutate_chat_locked(chat_id, mutate, user_id=user_id)
-    return bool(claimed)
+    _chat, reclaimed = mutate_chat_locked(chat_id, mutate, user_id=user_id)
+    return bool(reclaimed)
 
 
 async def get_chat_by_id(chat_id: str) -> Optional[Chat]:

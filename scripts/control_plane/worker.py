@@ -24,6 +24,10 @@ VISIBILITY_RENEW_SECONDS = 30
 SHUTDOWN_GRACE_SECONDS = 30
 
 
+class MessageDeferred(Exception):
+    """Handler asked for the SQS message to be redelivered without a failure."""
+
+
 def _sqs_client():
     import boto3
 
@@ -77,6 +81,12 @@ async def _process_message(client, queue_url: str, message: dict, handler):
     except asyncio.CancelledError:
         cancelled = True
         raise
+    except MessageDeferred as exc:
+        logger.info(
+            "[control-plane-worker] message deferred queue={} reason={}",
+            queue_url,
+            exc,
+        )
     except Exception as exc:
         logger.exception(
             "[control-plane-worker] message failed queue={} error={}",
@@ -113,6 +123,10 @@ async def _handle_job_message(message: dict):
         logger.info("[control-plane-worker] acknowledging continuation message")
         return
     result = await load_worker_handler()._process_record(body)
+    if result == "retry":
+        raise MessageDeferred(
+            f"chat_id={body.get('chat_id', '?')} run_seq={body.get('run_seq')}"
+        )
     logger.info(
         "[control-plane-worker] job processed task_type={} result={}",
         body.get("task_type", "chat"),
