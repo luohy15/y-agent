@@ -117,7 +117,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
         onClick={(e) => { e.stopPropagation(); onCloseFile(entry.path); }}
         aria-label={label}
         title={label}
-        className="shrink-0 text-sol-base01 hover:text-sol-base1 leading-none ml-1 cursor-pointer"
+        className="-ml-1.5 flex shrink-0 items-center justify-center px-1.5 py-0.5 text-sm text-sol-base01 hover:text-sol-base1 leading-none cursor-pointer"
       >
         &times;
       </button>
@@ -224,6 +224,7 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                       i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
                     }`}
                   >
+                    {renderCloseButton(entry)}
                     <span className="flex-1 min-w-0 truncate">{entry.label}</span>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -250,7 +251,6 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                         </button>
                       )}
                     </div>
-                    {renderCloseButton(entry)}
                   </div>
                 ) : (
                   <div
@@ -259,8 +259,8 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
                       i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
                     }`}
                   >
-                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
                     {renderCloseButton(entry)}
+                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
                   </div>
                 )}
               </Fragment>
