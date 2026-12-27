@@ -15,11 +15,14 @@ stale ``u:*`` keys for users that no longer have a matched default origin.
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 import boto3
+from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +38,17 @@ KEY_PREFIX = "u:"
 
 def _client(service: str, region: str):
     return boto3.client(service, region_name=region)
+
+
+def _aws_cli_json(args: list[str], region: str) -> dict:
+    """Run a CloudFront KVS data-plane AWS CLI call (SigV4A via bundled CRT)."""
+    command = ["aws", *args, "--region", region, "--output", "json"]
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        message = result.stderr.strip() or result.stdout.strip() or "aws command failed"
+        raise SystemExit(message)
+    output = result.stdout.strip()
+    return json.loads(output) if output else {}
 
 
 def _distribution_origins(cloudfront, distribution_id: str) -> list[dict]:
@@ -115,19 +129,13 @@ def _find_store_arn(cloudfront, store_name: str) -> str:
             )
 
 
-def _list_kvs_items(kvs, kvs_arn: str) -> dict[str, str]:
-    items: dict[str, str] = {}
-    token = None
-    while True:
-        kwargs = {"KvsARN": kvs_arn}
-        if token:
-            kwargs["NextToken"] = token
-        response = kvs.list_keys(**kwargs)
-        for item in response.get("Items", []):
-            items[item["Key"]] = item["Value"]
-        token = response.get("NextToken")
-        if not token:
-            return items
+def _list_kvs_items(kvs_arn: str, region: str) -> dict[str, str]:
+    """List every KVS key; the AWS CLI auto-paginates and merges Items."""
+    response = _aws_cli_json(
+        ["cloudfront-keyvaluestore", "list-keys", "--kvs-arn", kvs_arn],
+        region,
+    )
+    return {item["Key"]: item["Value"] for item in response.get("Items", [])}
 
 
 def sync(
@@ -141,23 +149,51 @@ def sync(
     cloudfront = _client("cloudfront", region)
     if not dry_run:
         store_arn = _find_store_arn(cloudfront, store_name)
-        kvs = _client("cloudfront-keyvaluestore", region)
-        store = kvs.describe_key_value_store(KvsARN=store_arn)
+        store = _aws_cli_json(
+            ["cloudfront-keyvaluestore", "describe-key-value-store", "--kvs-arn", store_arn],
+            region,
+        )
         if store.get("Status") != "READY":
             raise SystemExit(f"KVS store {store_name!r} is {store.get('Status')}, not READY")
-        current = _list_kvs_items(kvs, store_arn)
+        current = _list_kvs_items(store_arn, region)
         etag = store["ETag"]
         actions: list[str] = []
         for key, value in sorted(desired.items()):
             if current.get(key) == value:
                 continue
-            result = kvs.put_key(KvsARN=store_arn, Key=key, Value=value, IfMatch=etag)
+            result = _aws_cli_json(
+                [
+                    "cloudfront-keyvaluestore",
+                    "put-key",
+                    "--kvs-arn",
+                    store_arn,
+                    "--key",
+                    key,
+                    "--value",
+                    value,
+                    "--if-match",
+                    etag,
+                ],
+                region,
+            )
             etag = result["ETag"]
             actions.append(f"set {key} -> {value}")
         if prune:
             for key in sorted(current):
                 if key.startswith(KEY_PREFIX) and key not in desired:
-                    result = kvs.delete_key(KvsARN=store_arn, Key=key, IfMatch=etag)
+                    result = _aws_cli_json(
+                        [
+                            "cloudfront-keyvaluestore",
+                            "delete-key",
+                            "--kvs-arn",
+                            store_arn,
+                            "--key",
+                            key,
+                            "--if-match",
+                            etag,
+                        ],
+                        region,
+                    )
                     etag = result["ETag"]
                     actions.append(f"delete {key}")
         return actions
@@ -165,10 +201,13 @@ def sync(
     # Dry-run only needs the distribution and DB mapping; the store may not exist yet.
     try:
         store = cloudfront.describe_key_value_store(Name=store_name)
-        store_arn = store["KeyValueStore"]["ARN"]
-        current = _list_kvs_items(_client("cloudfront-keyvaluestore", region), store_arn)
-    except Exception:
+    except ClientError as exc:
+        if exc.response.get("Error", {}).get("Code") != "EntityNotFound":
+            raise
         current = {}
+    else:
+        store_arn = store["KeyValueStore"]["ARN"]
+        current = _list_kvs_items(store_arn, region)
     planned: list[str] = []
     for key, value in sorted(desired.items()):
         if current.get(key) != value:

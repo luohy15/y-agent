@@ -16,9 +16,11 @@ from storage.service import upload_job as uploads
 from storage.service import upload_placement, vm_config
 
 
-def _abort_upload(row, lease_token: str, result: str = "error") -> None:
+async def _abort_upload(row, lease_token: str, result: str = "error") -> None:
     try:
-        uploads.finish_placement(row["user_id"], row["upload_id"], lease_token, result)
+        await asyncio.to_thread(
+            uploads.finish_placement, row["user_id"], row["upload_id"], lease_token, result
+        )
     except Exception:
         logger.warning("[upload] abort state update failed upload={}", row["upload_id"])
 
@@ -36,11 +38,13 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
             user_id = payload.get("user")
             if type(user_id) is not int or user_id <= 0:
                 raise uploads.UploadError("The upload authorization is invalid.", 403)
-            config = vm_config.get_config(user_id, vm_config.DEFAULT_NODE)
+            config = await asyncio.to_thread(
+                vm_config.get_config, user_id, vm_config.DEFAULT_NODE
+            )
             instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
             if instance_id != local_instance:
                 raise uploads.UploadError("The upload authorization is invalid.", 403)
-        row, lease_token = uploads.begin_upload(payload)
+        row, lease_token = await asyncio.to_thread(uploads.begin_upload, payload)
     except uploads.UploadError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     if lease_token is None:
@@ -51,7 +55,7 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
         try:
             form = await request.form()
         except Exception:
-            _abort_upload(row, lease_token)
+            await _abort_upload(row, lease_token)
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded file could not be read.",
@@ -62,7 +66,7 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
                 if isinstance(value, StarletteUploadFile)
             ]
             if len(files) != 1:
-                _abort_upload(row, lease_token)
+                await _abort_upload(row, lease_token)
                 raise HTTPException(
                     status_code=400,
                     detail="The multipart request must include exactly one file field.",
@@ -91,7 +95,7 @@ async def handle_upload_request(request, *, route: str, place_local: bool):
         raise
     except Exception:
         logger.exception("[upload] placement failed upload={}", row["upload_id"])
-        _abort_upload(row, lease_token)
+        await _abort_upload(row, lease_token)
         raise HTTPException(status_code=503, detail=uploads.DID_NOT_FINISH) from None
 
     if result in {"saved", "already_placed"}:

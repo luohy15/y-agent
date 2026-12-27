@@ -587,7 +587,7 @@ async def delete_file(
         content_key = os.path.relpath(entry, home)
     if content_key:
         with _segment(request, "note"):
-            _cleanup_notes_after_delete(user_id, content_key)
+            await asyncio.to_thread(_cleanup_notes_after_delete, user_id, content_key)
     return {"path": body.path, "deleted": True}
 
 
@@ -646,7 +646,9 @@ async def rename_file(
             raise HTTPException(status_code=409, detail="An entry with that name already exists")
         content_key = os.path.relpath(entry, home)
     with _segment(request, "note"):
-        blocking = note_service.list_notes_at_path(user_id, content_key)
+        blocking = await asyncio.to_thread(
+            note_service.list_notes_at_path, user_id, content_key
+        )
     if blocking:
         keys = [note.content_key for note in blocking[:5]]
         remainder = len(blocking) - len(keys)
@@ -939,7 +941,7 @@ def _photo_http_error(exc: photo_store.PhotoStoreError) -> HTTPException:
     return HTTPException(status_code=status, detail={"code": exc.code, "message": str(exc)})
 
 
-def _require_photo_user_instance(user_id) -> None:
+async def _require_photo_user_instance(user_id) -> None:
     """Bind a signed photo token/request to the user's own default node here."""
     from storage.service import vm_config as vm_service
 
@@ -948,7 +950,9 @@ def _require_photo_user_instance(user_id) -> None:
     local_instance = os.environ.get("Y_AGENT_FILE_SERVICE_INSTANCE_ID", "").strip()
     if not local_instance:
         raise photo_store.PhotoStoreError("Photo storage is unavailable.", "unavailable")
-    config = vm_service.get_config(user_id, vm_service.DEFAULT_NODE)
+    config = await asyncio.to_thread(
+        vm_service.get_config, user_id, vm_service.DEFAULT_NODE
+    )
     instance_id = (getattr(config, "ec2_instance_id", "") or "").strip() if config else ""
     if instance_id != local_instance:
         raise photo_store.PhotoStoreError("This photo belongs to another node.", "forbidden")
@@ -958,7 +962,7 @@ def _require_photo_user_instance(user_id) -> None:
 async def photo_upload(request: Request, t: str = Query(...)):
     try:
         payload = photo_store.verify_photo_token(t, op="upload")
-        _require_photo_user_instance(payload.get("user"))
+        await _require_photo_user_instance(payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         object_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -1012,7 +1016,7 @@ async def photo_upload(request: Request, t: str = Query(...)):
 async def photo_object(request: Request, t: str = Query(...)):
     try:
         payload = photo_store.verify_photo_token(t, op="get")
-        _require_photo_user_instance(payload.get("user"))
+        await _require_photo_user_instance(payload.get("user"))
         owner = validate_photo_owner(payload.get("owner"))
         photo_id = photo_store.validate_object_id(payload.get("id"))
         variant = photo_store.validate_variant(payload.get("variant"))
@@ -1069,7 +1073,7 @@ async def _signed_photo_body(request: Request) -> dict:
             status_code=400, detail={"code": "invalid", "message": "Invalid photo request."}
         )
     try:
-        _require_photo_user_instance(data.get("user"))
+        await _require_photo_user_instance(data.get("user"))
     except photo_store.PhotoStoreError as exc:
         raise _photo_http_error(exc) from None
     return data

@@ -42,6 +42,11 @@ Parameters:
     Description: Security group ID on the second tenant default node that receives port 8080 from CloudFront's origin-facing prefix list (todo 5115)
     Default: sg-0ed69f9598db12746
 
+  RdsSecurityGroupId:
+    Type: String
+    Description: Security group ID attached to the PostgreSQL RDS instance that tenant file services reach on port 5432 (todo 5115)
+    Default: sg-0df5e0269f8d7513a
+
   ControlPlaneInstanceId:
     Type: String
     Description: EC2 instance ID of the persistent control plane behind the CloudFront VPC origin for /api/* and /api/mcp/*
@@ -263,11 +268,11 @@ Resources:
           if (typeof value !== 'string') {
             return null;
           }
-          const match = /^Bearer\s+([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.exec(value.trim());
+          const match = /^Bearer\s+([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(value.trim());
           if (!match) {
             return null;
           }
-          const payload = parsePayload(match[1]);
+          const payload = parsePayload(match[2]);
           return payload ? userIdFromValue(payload.user_id) : null;
         }
 
@@ -328,6 +333,26 @@ Resources:
       ToPort: 8080
       SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
       Description: CloudFront origin-facing to second tenant EC2 file service (todo 5115)
+
+  SecondFileServiceRdsEgress:
+    Type: AWS::EC2::SecurityGroupEgress
+    Properties:
+      GroupId: !Ref SecondFileServiceSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      DestinationSecurityGroupId: !Ref RdsSecurityGroupId
+      Description: y-agent Wu 4490 file service to RDS (todo 5115)
+
+  RdsSecurityGroupIngressFromSecondFileService:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref RdsSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 5432
+      ToPort: 5432
+      SourceSecurityGroupId: !Ref SecondFileServiceSecurityGroupId
+      Description: y-agent Wu 4490 file service to RDS (todo 5115)
 
   # -----------------------------------------------------------------------
   # Persistent control plane EC2 — private CloudFront VPC origin (instance/IAM/SG created by

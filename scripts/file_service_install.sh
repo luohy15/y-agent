@@ -12,8 +12,10 @@ SERVICE_GROUP="${FILE_SERVICE_GROUP:-roy}"
 ENV_DIR="/etc/y-agent"
 ENV_FILE="${ENV_DIR}/file-service.env"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
+SLEEP_HOOK_PATH="/usr/lib/systemd/system-sleep/${SERVICE_NAME}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 UNIT_SRC="${REPO_DIR}/scripts/${SERVICE_NAME}.service"
+SLEEP_HOOK_SRC="${REPO_DIR}/scripts/${SERVICE_NAME}-sleep-hook.sh"
 VENV_PYTHON="${REPO_DIR}/.venv/bin/python"
 DEFAULT_MAINTAINER_USER_ID="4e3938bd4da22878a12f094f18ffa543_luohycs_at_gmail_dot_com"
 
@@ -139,6 +141,20 @@ install_unit() {
   mv -f "$tmp" "$UNIT_PATH"
 }
 
+install_sleep_hook() {
+  [ -f "$SLEEP_HOOK_SRC" ] || {
+    echo "ERROR: missing sleep hook ${SLEEP_HOOK_SRC}" >&2
+    exit 1
+  }
+  install -d -m 0755 -o root -g root /usr/lib/systemd/system-sleep
+  local tmp
+  tmp="$(mktemp "${SLEEP_HOOK_PATH}.XXXXXX")"
+  cp "$SLEEP_HOOK_SRC" "$tmp"
+  chown root:root "$tmp"
+  chmod 0755 "$tmp"
+  mv -f "$tmp" "$SLEEP_HOOK_PATH"
+}
+
 wait_for_health() {
   local attempt
   for attempt in $(seq 1 30); do
@@ -179,6 +195,7 @@ getent group "$SERVICE_GROUP" >/dev/null 2>&1 || {
 
 write_env_file
 install_unit
+install_sleep_hook
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}.service" >/dev/null
 systemctl restart "${SERVICE_NAME}.service"
