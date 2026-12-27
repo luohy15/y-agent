@@ -189,11 +189,12 @@ function entityReferenceDisplay(
 }
 
 /** One entity reference chip. With both capabilities the target is verified
- * first: a passing target becomes focusable/clickable, while a rejected one
- * renders an inert gray chip (no dead link) unless the caller supplied a
- * `rejected` fallback such as the path-shaped note-code fallback. Without
- * capabilities (public share, read-only snapshot, fallback view) it renders an
- * inert chip and makes no request. */
+ * first: a passing target becomes focusable/clickable, while pending and
+ * rejected targets render the same inert gray chip geometry (no dead link)
+ * unless a rejected target has a caller-supplied `rejected` fallback such as
+ * the path-shaped note-code fallback. Without capabilities (public share,
+ * read-only snapshot, fallback view) it renders an inert chip and makes no
+ * request. */
 export function EntityReferenceChip({
   entityType,
   id,
@@ -211,7 +212,7 @@ export function EntityReferenceChip({
 }) {
   const { t } = useI18n();
   const target = useMemo(() => ({ entityType, id }), [entityType, id]);
-  const usable = useVerifiedTargetKey(
+  const state = useVerifiedTargetState(
     target,
     `${entityType}:${id}`,
     verifyEntity ? (value) => verifyEntity(value.entityType, value.id) : undefined,
@@ -231,7 +232,7 @@ export function EntityReferenceChip({
     : label || `${entityType} ${id}`;
   const display = entityReferenceDisplay(entityType, id, label, strippedLabel);
   if (onOpenEntity && verifyEntity) {
-    if (usable) {
+    if (state === "ok") {
       return (
         <a
           role="link"
@@ -253,7 +254,7 @@ export function EntityReferenceChip({
         </a>
       );
     }
-    if (rejected !== undefined) return <>{rejected}</>;
+    if (state === "rejected" && rejected !== undefined) return <>{rejected}</>;
   }
   return (
     <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
@@ -298,11 +299,13 @@ const COPY_OVERLAY_CLASSES =
  * or a shifting label would re-run the check on every render, so both callers
  * pass prop-derived values only.
  */
-function useVerifiedTargetKey<T>(
+type VerifiedTargetState = "pending" | "ok" | "rejected";
+
+function useVerifiedTargetState<T>(
   value: T | null,
   label: string,
   verify?: (value: T) => boolean | Promise<boolean>,
-): boolean {
+): VerifiedTargetState {
   const [verification, setVerification] = useState<{ label: string; ok: boolean } | null>(null);
 
   useEffect(() => {
@@ -321,8 +324,18 @@ function useVerifiedTargetKey<T>(
     };
   }, [label, value, verify, verification]);
 
-  if (!verify) return value !== null;
-  return value !== null && verification?.label === label && verification.ok;
+  if (!verify) return value !== null ? "ok" : "rejected";
+  if (value === null) return "rejected";
+  if (verification?.label !== label) return "pending";
+  return verification.ok ? "ok" : "rejected";
+}
+
+function useVerifiedTargetKey<T>(
+  value: T | null,
+  label: string,
+  verify?: (value: T) => boolean | Promise<boolean>,
+): boolean {
+  return useVerifiedTargetState(value, label, verify) === "ok";
 }
 
 function useVerifiedPathTarget(

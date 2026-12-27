@@ -176,6 +176,7 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
   };
   // Only auto-scroll while pinned to the bottom so a manual scroll-up is never yanked back.
   const atBottomRef = useRef(true);
+  const lastTopRef = useRef(0);
 
   useEffect(() => { atBottomRef.current = true; }, [scopeId]);
   useEffect(() => {
@@ -184,7 +185,13 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
     if (!el) return;
     const stick = () => { if (atBottomRef.current) el.scrollTop = el.scrollHeight; };
     const onScroll = () => {
-      atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      const top = el.scrollTop;
+      if (el.scrollHeight - top - el.clientHeight < 80) {
+        atBottomRef.current = true;
+      } else if (top < lastTopRef.current) {
+        atBottomRef.current = false;
+      }
+      lastTopRef.current = top;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     // Re-stick when async content (images, HTML previews) or the container resizes.
@@ -192,6 +199,7 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
     ro?.observe(el);
     const inner = el.firstElementChild;
     if (inner) ro?.observe(inner);
+    lastTopRef.current = el.scrollTop;
     stick();
     return () => {
       el.removeEventListener("scroll", onScroll);
