@@ -711,6 +711,8 @@
   "chat.handoff.label": "Context handoff reminder",
   "chat.handoff.showDetail": "Show the handoff detail",
   "chat.handoff.hideDetail": "Hide the handoff detail",
+  "chat.callback.showRaw": "Show raw callback marker",
+  "chat.callback.hideRaw": "Hide raw callback marker",
   "chat.toc.pin": "Pin TOC open",
   "chat.toc.unpin": "Unpin TOC",
   "chat.toc.title": "Message TOC",

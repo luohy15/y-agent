@@ -10,7 +10,9 @@ import remarkEntityReferences from "../../utils/remarkEntityReferences";
 import { isChatImagePath, isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
+import { splitDevCallbackMarker } from "../../utils/devCallbackMarker";
 import HandoffTip from "./HandoffTip";
+import DevCallbackFooter from "./DevCallbackFooter";
 import { EntityReferenceChip, MarkdownFencedBlock, MarkdownImageReferenceProvider, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode, type MarkdownImageReferenceRenderProps } from "../shell/MarkdownPathLink";
 import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
@@ -176,7 +178,7 @@ const renderChatImageReference = (props: MarkdownImageReferenceRenderProps) => (
   <ChatImageReference raw={props.raw} noteId={props.noteId} fallback={props.fallback} />
 );
 
-function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes">) {
+function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes, resolveFileReference, onOpenFile }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes" | "resolveFileReference" | "onOpenFile">) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [clamped, setClamped] = useState(false);
@@ -185,9 +187,13 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // The handoff markers render as a tip and are removed from the bubble only
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
-  const displayContent = cleanContent;
+  // The dev callback marker renders as a structured footer and is removed from
+  // the bubble only here: the stored message, copy-free raw line and the
+  // model-facing prompt keep it.
+  const { callback, rawLine, cleanContent: displayContent } = splitDevCallbackMarker(cleanContent);
+  const callbackFooter = callback && rawLine !== null ? { callback, rawLine } : null;
   const contentParts = splitEntityContent(displayContent, entityTypes);
-  const hasBody = cleanContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || markers.length === 0;
+  const hasBody = displayContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || (markers.length === 0 && callbackFooter === null);
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return;
@@ -251,9 +257,26 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
               {voice && voiceControl ? voiceControl(voice) : null}
               <ChatMessageImages images={images} />
               <ChatMessageFiles files={files} />
+              {callbackFooter && (
+                <DevCallbackFooter
+                  callback={callbackFooter.callback}
+                  rawLine={callbackFooter.rawLine}
+                  resolveFileReference={resolveFileReference}
+                  onOpenFile={onOpenFile}
+                />
+              )}
             </div>
           </div>
         </div>
+      )}
+      {!hasBody && callbackFooter && (
+        <DevCallbackFooter
+          callback={callbackFooter.callback}
+          rawLine={callbackFooter.rawLine}
+          standalone
+          resolveFileReference={resolveFileReference}
+          onOpenFile={onOpenFile}
+        />
       )}
     </div>
   );
@@ -308,7 +331,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       />
     );
   }
-  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} />;
+  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} />;
 
   const markdownContent = preprocessCitationLinks(content, links);
   const citationLinks = normalizeLinks(links);

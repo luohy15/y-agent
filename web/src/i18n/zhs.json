@@ -711,6 +711,8 @@
   "chat.handoff.label": "上下文交接提醒",
   "chat.handoff.showDetail": "查看移交详情",
   "chat.handoff.hideDetail": "收起移交详情",
+  "chat.callback.showRaw": "查看原始回调标记",
+  "chat.callback.hideRaw": "收起原始回调标记",
   "chat.toc.pin": "固定目录展开",
   "chat.toc.unpin": "取消固定目录",
   "chat.toc.title": "消息目录",
