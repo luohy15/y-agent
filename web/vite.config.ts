@@ -34,6 +34,9 @@ export default defineConfig(({ mode }) => {
         },
       },
     ],
+    build: {
+      reportCompressedSize: false,
+    },
     resolve: {
       dedupe: ["react", "react-dom"],
     },

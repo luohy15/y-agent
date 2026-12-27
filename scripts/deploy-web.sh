@@ -12,6 +12,7 @@
 # Usage:
 #   scripts/deploy-web.sh [target options]
 #   scripts/deploy-web.sh [target options] --rollback
+#   scripts/deploy-web.sh --build-only
 
 set -euo pipefail
 
@@ -35,6 +36,10 @@ RSYNC_RSH=""
 SSH_MUX_DIR=""
 REMOTE_SCRIPT=""
 ROLLBACK=0
+BUILD_ONLY=0
+BUILD_MANIFEST_FILE=""
+CACHE_DIR="${WEB_DEPLOY_CACHE_DIR:-${ROOT}/web/.cache/web-dist}"
+CACHE_KEY=""
 REMOTE_TMP_ID=""
 DEPLOY_SUCCEEDED=0
 PHASE_START_MS=0
@@ -42,7 +47,7 @@ TOTAL_START_MS=0
 
 usage() {
   cat >&2 <<'EOF'
-Usage: scripts/deploy-web.sh [target options] [--rollback]
+Usage: scripts/deploy-web.sh [target options] [--rollback] [--build-only]
 Target options (defaults read from repo .env CONTROL_PLANE_* when omitted):
   --ssh ALIAS       use an ssh config alias
   --host HOST       control-plane host or user@host
@@ -52,6 +57,9 @@ Target options (defaults read from repo .env CONTROL_PLANE_* when omitted):
 Modes:
   --rollback        switch /opt/y-agent/web/current and release state back to the
                     previous release, verify it on the control plane, and invalidate
+  --build-only      validate inputs, resolve dependencies, build or restore the cached
+                    web/dist, emit the asset manifest summary, and exit before any
+                    SSH/nginx/CloudFront step
 EOF
   exit 1
 }
@@ -91,6 +99,135 @@ phase_done() {
   PHASE_START_MS="$now"
 }
 
+file_digest() {
+  local path="$1"
+  if [ -f "$path" ]; then
+    sha256sum "$path" | awk '{print $1}'
+  else
+    printf 'absent'
+  fi
+}
+
+deps_digest() {
+  {
+    sha256sum "${ROOT}/web/package.json" | awk '{print $1}'
+    sha256sum "${ROOT}/web/package-lock.json" | awk '{print $1}'
+  } | sha256sum | awk '{print $1}'
+}
+
+handle_deps() {
+  local lock="${ROOT}/web/node_modules/.y-install-lock" digest actual=""
+  digest="$(deps_digest)"
+  if [ -f "$lock" ]; then
+    actual="$(tr -d '\r\n' < "$lock")"
+  fi
+  if [ "$actual" = "$digest" ] && [ -f "${ROOT}/web/node_modules/.bin/vite" ]; then
+    printf 'deps=skip\n'
+    return 0
+  fi
+  printf 'deps=install\n'
+  (
+    cd "$ROOT"
+    npm install --prefix web --no-audit --no-fund
+  )
+  local tmp="${lock}.tmp.$$"
+  printf '%s\n' "$digest" > "$tmp"
+  mv "$tmp" "$lock"
+}
+
+generate_manifest() {
+  local assets_dir="$1" out="$2"
+  local -a rels=() hashes=() sizes=()
+  local i
+  : > "$out"
+  if [ ! -d "$assets_dir" ]; then
+    return 0
+  fi
+  mapfile -t rels < <(cd "$assets_dir" && find . -type f -printf '%P\n' | LC_ALL=C sort)
+  if [ "${#rels[@]}" -eq 0 ]; then
+    return 0
+  fi
+  mapfile -t hashes < <(cd "$assets_dir" && sha256sum -- "${rels[@]}" | awk '{print $1}')
+  mapfile -t sizes < <(cd "$assets_dir" && stat -c '%s' -- "${rels[@]}")
+  for i in "${!rels[@]}"; do
+    printf '%s %s %s\n' "${hashes[$i]}" "${sizes[$i]}" "${rels[$i]}"
+  done > "$out"
+}
+
+compute_cache_key() {
+  local candidate="$1" web_tree sdk_tree env_lines
+  web_tree="$(git -C "$ROOT" rev-parse "${candidate}:web")"
+  sdk_tree="$(git -C "$ROOT" rev-parse "${candidate}:cli/src/yagent/sdk")"
+  env_lines="$(
+    {
+      env | grep -E '^VITE_' | grep -Ev '^VITE_(GOOGLE_CLIENT_ID|GA_MEASUREMENT_ID)=' || true
+      printf 'VITE_GOOGLE_CLIENT_ID=%s\n' "$GOOGLE_CLIENT_ID_VALUE"
+      printf 'VITE_GA_MEASUREMENT_ID=%s\n' "$GA_MEASUREMENT_VALUE"
+    } | LC_ALL=C sort
+  )"
+  {
+    printf 'web_tree=%s\n' "$web_tree"
+    printf 'sdk_tree=%s\n' "$sdk_tree"
+    printf 'web_env=%s\n' "$(file_digest "${ROOT}/web/.env")"
+    printf 'web_env_local=%s\n' "$(file_digest "${ROOT}/web/.env.local")"
+    printf 'web_env_production=%s\n' "$(file_digest "${ROOT}/web/.env.production")"
+    printf 'web_env_production_local=%s\n' "$(file_digest "${ROOT}/web/.env.production.local")"
+    printf 'vite_env=%s\n' "$(printf '%s\n' "$env_lines" | sha256sum | awk '{print $1}')"
+    printf 'node=%s\n' "$(node --version)"
+  } | sha256sum | awk '{print $1}'
+}
+
+cache_entry_valid() {
+  local entry="$1" index_sha expected_index tmp_manifest
+  [ -d "${entry}/dist" ] || return 1
+  [ -f "${entry}/dist/index.html" ] || return 1
+  [ -f "${entry}/manifest" ] || return 1
+  [ -f "${entry}/index.sha256" ] || return 1
+  if grep -q '%VITE_' "${entry}/dist/index.html"; then
+    return 1
+  fi
+  index_sha="$(sha256sum "${entry}/dist/index.html" | awk '{print $1}')"
+  expected_index="$(tr -d '\r\n' < "${entry}/index.sha256")"
+  if [ "$index_sha" != "$expected_index" ]; then
+    return 1
+  fi
+  tmp_manifest="$(mktemp)"
+  generate_manifest "${entry}/dist/assets" "$tmp_manifest"
+  if ! cmp -s "$tmp_manifest" "${entry}/manifest"; then
+    rm -f "$tmp_manifest"
+    return 1
+  fi
+  rm -f "$tmp_manifest"
+  return 0
+}
+
+write_cache_entry() {
+  local entry="$1" tmp
+  mkdir -p "$CACHE_DIR"
+  tmp="$(mktemp -d "${CACHE_DIR}/.tmp-${CACHE_KEY}.XXXXXX")"
+  cp -a "$DIST" "${tmp}/dist"
+  cp "$BUILD_MANIFEST_FILE" "${tmp}/manifest"
+  printf '%s\n' "$INDEX_SHA" > "${tmp}/index.sha256"
+  rm -rf -- "$entry"
+  mv "$tmp" "$entry"
+}
+
+prune_cache() {
+  local active="$1" dir
+  [ -d "$CACHE_DIR" ] || return 0
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    if [ "$dir" = "${CACHE_DIR}/${active}" ]; then
+      continue
+    fi
+    rm -rf -- "$dir"
+  done < <(
+    find "$CACHE_DIR" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@ %p\n' \
+      | LC_ALL=C sort -rn \
+      | awk 'NR>3 { sub(/^[0-9.]+ /, ""); print }'
+  )
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --ssh) [ $# -ge 2 ] || usage; SSH_ALIAS="$2"; shift 2 ;;
@@ -99,50 +236,57 @@ while [ $# -gt 0 ]; do
     --key) [ $# -ge 2 ] || usage; SSH_KEY="$2"; shift 2 ;;
     --port) [ $# -ge 2 ] || usage; SSH_PORT="$2"; PORT_SET=1; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
+    --build-only) BUILD_ONLY=1; shift ;;
     -h|--help) usage ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage ;;
   esac
 done
 
-if [ -n "$SSH_ALIAS" ] && [ -n "$TARGET_HOST" ]; then
-  echo "ERROR: use either --ssh or --host, not both" >&2
+if [ "$ROLLBACK" -eq 1 ] && [ "$BUILD_ONLY" -eq 1 ]; then
+  echo "ERROR: --rollback cannot be combined with --build-only" >&2
   exit 1
 fi
-if [ -z "$SSH_ALIAS" ]; then
-  if [ -z "$TARGET_HOST" ]; then
-    TARGET_HOST="$(env_get CONTROL_PLANE_HOST)"
+if [ "$BUILD_ONLY" -eq 0 ]; then
+  if [ -n "$SSH_ALIAS" ] && [ -n "$TARGET_HOST" ]; then
+    echo "ERROR: use either --ssh or --host, not both" >&2
+    exit 1
   fi
-  if [ -z "$TARGET_HOST" ]; then
-    TARGET_HOST="$(env_get CONTROL_PLANE_ORIGIN_DOMAIN)"
+  if [ -z "$SSH_ALIAS" ]; then
+    if [ -z "$TARGET_HOST" ]; then
+      TARGET_HOST="$(env_get CONTROL_PLANE_HOST)"
+    fi
+    if [ -z "$TARGET_HOST" ]; then
+      TARGET_HOST="$(env_get CONTROL_PLANE_ORIGIN_DOMAIN)"
+    fi
+    if [ -z "$TARGET_USER" ]; then
+      TARGET_USER="$(env_get CONTROL_PLANE_USER)"
+    fi
+    if [ -z "$SSH_KEY" ]; then
+      SSH_KEY="$(env_get CONTROL_PLANE_SSH_KEY)"
+    fi
+    if [ -z "$SSH_PORT" ]; then
+      SSH_PORT="$(env_get CONTROL_PLANE_PORT)"
+    fi
   fi
-  if [ -z "$TARGET_USER" ]; then
-    TARGET_USER="$(env_get CONTROL_PLANE_USER)"
-  fi
-  if [ -z "$SSH_KEY" ]; then
-    SSH_KEY="$(env_get CONTROL_PLANE_SSH_KEY)"
-  fi
-  if [ -z "$SSH_PORT" ]; then
-    SSH_PORT="$(env_get CONTROL_PLANE_PORT)"
-  fi
-fi
-TARGET_USER="${TARGET_USER:-roy}"
-SSH_PORT="${SSH_PORT:-22}"
-if [ -n "$SSH_ALIAS" ]; then
-  SSH_TARGET="$SSH_ALIAS"
-elif [ -n "$TARGET_HOST" ]; then
-  if [[ "$TARGET_HOST" == *@* ]]; then
-    SSH_TARGET="$TARGET_HOST"
+  TARGET_USER="${TARGET_USER:-roy}"
+  SSH_PORT="${SSH_PORT:-22}"
+  if [ -n "$SSH_ALIAS" ]; then
+    SSH_TARGET="$SSH_ALIAS"
+  elif [ -n "$TARGET_HOST" ]; then
+    if [[ "$TARGET_HOST" == *@* ]]; then
+      SSH_TARGET="$TARGET_HOST"
+    else
+      SSH_TARGET="${TARGET_USER}@${TARGET_HOST}"
+    fi
   else
-    SSH_TARGET="${TARGET_USER}@${TARGET_HOST}"
+    echo "ERROR: --ssh/--host or CONTROL_PLANE_HOST/CONTROL_PLANE_ORIGIN_DOMAIN in ${ENV_FILE} is required" >&2
+    exit 1
   fi
-else
-  echo "ERROR: --ssh/--host or CONTROL_PLANE_HOST/CONTROL_PLANE_ORIGIN_DOMAIN in ${ENV_FILE} is required" >&2
-  exit 1
-fi
 
-CF_DISTRIBUTION_ID="$(env_get CLOUDFRONT_DISTRIBUTION_ID)"
-CF_DISTRIBUTION_ID="${CF_DISTRIBUTION_ID:-${CLOUDFRONT_DISTRIBUTION_ID:-}}"
-require_value "CLOUDFRONT_DISTRIBUTION_ID" "$CF_DISTRIBUTION_ID"
+  CF_DISTRIBUTION_ID="$(env_get CLOUDFRONT_DISTRIBUTION_ID)"
+  CF_DISTRIBUTION_ID="${CF_DISTRIBUTION_ID:-${CLOUDFRONT_DISTRIBUTION_ID:-}}"
+  require_value "CLOUDFRONT_DISTRIBUTION_ID" "$CF_DISTRIBUTION_ID"
+fi
 
 CANDIDATE=""
 GOOGLE_CLIENT_ID_VALUE=""
@@ -175,12 +319,22 @@ if [ "$ROLLBACK" -eq 0 ]; then
   fi
   GA_MEASUREMENT_VALUE="${GA_MEASUREMENT_VALUE:-${VITE_GA_MEASUREMENT_ID:-${GA_MEASUREMENT_ID:-}}}"
   require_value "GA_MEASUREMENT_ID/VITE_GA_MEASUREMENT_ID" "$GA_MEASUREMENT_VALUE"
-  if [ ! -f "${ROOT}/scripts/nginx-y-agent-api.conf" ]; then
+  if [ "$BUILD_ONLY" -eq 0 ] && [ ! -f "${ROOT}/scripts/nginx-y-agent-api.conf" ]; then
     echo "ERROR: missing ${ROOT}/scripts/nginx-y-agent-api.conf" >&2
     exit 1
   fi
 fi
 
+cleanup_ssh_mux() {
+  if [ -n "${SSH_TARGET:-}" ] && [ -n "${SSH_MUX_DIR:-}" ]; then
+    ssh -O exit "${SSH_OPTS[@]}" "$SSH_TARGET" >/dev/null 2>&1 || true
+  fi
+  if [ -n "${SSH_MUX_DIR:-}" ] && [ -d "$SSH_MUX_DIR" ]; then
+    rm -rf -- "$SSH_MUX_DIR"
+  fi
+}
+
+if [ "$BUILD_ONLY" -eq 0 ]; then
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=10)
 if [ -n "$SSH_KEY" ]; then
   SSH_OPTS+=(-i "$SSH_KEY" -o IdentitiesOnly=yes)
@@ -196,13 +350,6 @@ SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=${SSH_MUX_DIR}/cm-%C" -o Contro
 REMOTE_SCRIPT="${SSH_MUX_DIR}/remote.sh"
 printf -v RSYNC_RSH '%q ' ssh "${SSH_OPTS[@]}"
 RSYNC_RSH="${RSYNC_RSH% }"
-
-cleanup_ssh_mux() {
-  ssh -O exit "${SSH_OPTS[@]}" "$SSH_TARGET" >/dev/null 2>&1 || true
-  if [ -n "${SSH_MUX_DIR:-}" ] && [ -d "$SSH_MUX_DIR" ]; then
-    rm -rf -- "$SSH_MUX_DIR"
-  fi
-}
 
 ssh_run() {
   ssh "${SSH_OPTS[@]}" "$SSH_TARGET" "$@"
@@ -244,7 +391,9 @@ validate_id() {
 
 verify_release() {
   local release_dir="$1" expected_index_sha="$2" manifest_path="$3"
-  local actual_index="" count=0 bytes=0 hash size path file actual_size actual_hash
+  local actual_index="" count=0 bytes=0 hash size path file i
+  local -a m_hashes=() m_sizes=() m_paths=() files=() actual_sizes=() actual_hashes=()
+  local sizes_out hashes_out line
   if [ ! -d "$release_dir" ]; then
     echo "ERROR: missing staged release directory ${release_dir}" >&2
     return 1
@@ -273,19 +422,40 @@ verify_release() {
       echo "ERROR: missing shared asset ${path}" >&2
       return 1
     fi
-    actual_size="$(stat -c %s "$file")"
-    if [ "$actual_size" != "$size" ]; then
-      echo "ERROR: asset size mismatch for ${path}: expected ${size}, got ${actual_size}" >&2
+    m_hashes+=("$hash")
+    m_sizes+=("$size")
+    m_paths+=("$path")
+    files+=("$file")
+  done < "$manifest_path"
+  if [ "${#files[@]}" -gt 0 ]; then
+    if ! sizes_out="$(stat -c '%s' -- "${files[@]}")"; then
+      echo "ERROR: failed to stat shared assets" >&2
       return 1
     fi
-    actual_hash="$(sha256sum "$file" | awk '{print $1}')"
-    if [ "$actual_hash" != "$hash" ]; then
+    if ! hashes_out="$(sha256sum -- "${files[@]}")"; then
+      echo "ERROR: failed to hash shared assets" >&2
+      return 1
+    fi
+    mapfile -t actual_sizes <<< "$sizes_out"
+    mapfile -t actual_hashes <<< "$hashes_out"
+  fi
+  for i in "${!m_paths[@]}"; do
+    path="${m_paths[$i]}"
+    size="${m_sizes[$i]}"
+    hash="${m_hashes[$i]}"
+    line="${actual_hashes[$i]:-}"
+    line="${line%% *}"
+    if [ "${actual_sizes[$i]:-}" != "$size" ]; then
+      echo "ERROR: asset size mismatch for ${path}: expected ${size}, got ${actual_sizes[$i]:-}" >&2
+      return 1
+    fi
+    if [ "$line" != "$hash" ]; then
       echo "ERROR: asset sha256 mismatch for ${path}" >&2
       return 1
     fi
     count=$((count + 1))
     bytes=$((bytes + size))
-  done < "$manifest_path"
+  done
   printf 'verified index_sha=%s assets=%d bytes=%d\n' "$actual_index" "$count" "$bytes"
 }
 
@@ -691,8 +861,12 @@ esac
 REMOTE
 
 chmod 0700 "$REMOTE_SCRIPT"
+fi
 
 cleanup_all() {
+  if [ -n "${BUILD_MANIFEST_FILE:-}" ] && [ -f "$BUILD_MANIFEST_FILE" ]; then
+    rm -f -- "$BUILD_MANIFEST_FILE"
+  fi
   if [ -n "${REMOTE_TMP_ID:-}" ] && [ "${DEPLOY_SUCCEEDED:-0}" -ne 1 ]; then
     remote_run "cleanup '${REMOTE_TMP_ID}'" >/dev/null 2>&1 || true
   fi
@@ -733,43 +907,71 @@ if [ "$ROLLBACK" -eq 1 ]; then
 fi
 
 RELEASE_ID="${CANDIDATE:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
-REMOTE_TMP_ID="$RELEASE_ID"
+if [ "$BUILD_ONLY" -eq 0 ]; then
+  REMOTE_TMP_ID="$RELEASE_ID"
+fi
 
 echo "==> build revision ${CANDIDATE} node $(node --version) npm $(npm --version)"
 phase_start
-(
-  cd "$ROOT"
-  npm install --prefix web
-  env VITE_GOOGLE_CLIENT_ID="$GOOGLE_CLIENT_ID_VALUE" \
-    VITE_GA_MEASUREMENT_ID="$GA_MEASUREMENT_VALUE" \
-    npm run build --prefix web
-)
-if [ ! -f "${DIST}/index.html" ]; then
-  echo "ERROR: build failed - ${DIST}/index.html not found" >&2
-  exit 1
+handle_deps
+
+CACHE_KEY="$(compute_cache_key "$CANDIDATE")"
+printf 'cache_key=%s\n' "$CACHE_KEY"
+CACHE_ENTRY="${CACHE_DIR}/${CACHE_KEY}"
+if cache_entry_valid "$CACHE_ENTRY"; then
+  printf 'cache=hit\n'
+  rm -rf -- "$DIST"
+  mkdir -p "$(dirname "$DIST")"
+  cp -a "${CACHE_ENTRY}/dist" "$DIST"
+  INDEX_SHA="$(tr -d '\r\n' < "${CACHE_ENTRY}/index.sha256")"
+  ASSET_MANIFEST="$(cat "${CACHE_ENTRY}/manifest")"
+else
+  if [ -d "$CACHE_ENTRY" ]; then
+    printf 'cache=invalid\n'
+  else
+    printf 'cache=miss\n'
+  fi
+  (
+    cd "$ROOT"
+    env VITE_GOOGLE_CLIENT_ID="$GOOGLE_CLIENT_ID_VALUE" \
+      VITE_GA_MEASUREMENT_ID="$GA_MEASUREMENT_VALUE" \
+      npm run build --prefix web
+  )
+  if [ ! -f "${DIST}/index.html" ]; then
+    echo "ERROR: build failed - ${DIST}/index.html not found" >&2
+    exit 1
+  fi
+  if grep -q '%VITE_' "${DIST}/index.html"; then
+    echo "ERROR: built index.html still contains an unsubstituted Vite placeholder" >&2
+    exit 1
+  fi
+  INDEX_SHA="$(sha256sum "${DIST}/index.html" | awk '{print $1}')"
+  BUILD_MANIFEST_FILE="$(mktemp)"
+  generate_manifest "${DIST}/assets" "$BUILD_MANIFEST_FILE"
+  ASSET_MANIFEST="$(cat "$BUILD_MANIFEST_FILE")"
+  write_cache_entry "$CACHE_ENTRY"
+  rm -f -- "$BUILD_MANIFEST_FILE"
+  BUILD_MANIFEST_FILE=""
 fi
-if grep -q '%VITE_' "${DIST}/index.html"; then
-  echo "ERROR: built index.html still contains an unsubstituted Vite placeholder" >&2
-  exit 1
-fi
-INDEX_SHA="$(sha256sum "${DIST}/index.html" | awk '{print $1}')"
-ASSET_MANIFEST=""
+prune_cache "$CACHE_KEY"
 ASSET_COUNT=0
 ASSET_BYTES=0
-if [ -d "${DIST}/assets" ]; then
-  while IFS= read -r rel; do
-    [ -n "$rel" ] || continue
-    file="${DIST}/assets/${rel}"
-    hash="$(sha256sum "$file" | awk '{print $1}')"
-    size="$(stat -c %s "$file")"
-    ASSET_MANIFEST+="${hash} ${size} ${rel}"$'\n'
+if [ -n "$ASSET_MANIFEST" ]; then
+  while IFS=' ' read -r _hash size _rel; do
+    [ -n "${_rel:-}" ] || continue
     ASSET_COUNT=$((ASSET_COUNT + 1))
     ASSET_BYTES=$((ASSET_BYTES + size))
-  done < <(cd "${DIST}/assets" && find . -type f | LC_ALL=C sort | sed 's|^\./||')
+  done <<< "$ASSET_MANIFEST"
 fi
 printf 'release=%s index_sha=%s assets=%d bytes=%d\n' \
   "$RELEASE_ID" "$INDEX_SHA" "$ASSET_COUNT" "$ASSET_BYTES"
 phase_done "build"
+
+if [ "$BUILD_ONLY" -eq 1 ]; then
+  TOTAL_END_MS="$(date +%s%3N)"
+  printf 'build-only elapsed=%s\n' "$(format_ms $((TOTAL_END_MS - TOTAL_START_MS)))"
+  exit 0
+fi
 
 echo "==> assets"
 phase_start
