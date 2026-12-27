@@ -573,11 +573,6 @@ write_env_file() {
   set_env_key "$ENV_FILE" "CONTROL_PLANE_PORT" "22"
   chmod 600 "$ENV_FILE"
   echo "wrote ${ENV_FILE}: CONTROL_PLANE_INSTANCE_ID=${INSTANCE_ID} CONTROL_PLANE_ORIGIN_DOMAIN=${INSTANCE_DNS} CONTROL_PLANE_SECURITY_GROUP_ID=${SECURITY_GROUP_ID}"
-  cat <<EOF
-Set GitHub repository variables for infra deploys:
-  gh variable set CONTROL_PLANE_INSTANCE_ID --body "${INSTANCE_ID}"
-  gh variable set CONTROL_PLANE_ORIGIN_DOMAIN --body "${INSTANCE_DNS}"
-EOF
 }
 
 print_dry_run_header() {
