@@ -47,6 +47,11 @@ Parameters:
     Description: Security group ID attached to the PostgreSQL RDS instance that tenant file services reach on port 5432 (todo 5115)
     Default: sg-0df5e0269f8d7513a
 
+  ControlPlaneSecurityGroupId:
+    Type: String
+    Description: Security group ID of the persistent control plane whose file relay reaches node file services on port 8080 (todo 5115)
+    Default: sg-05cf17b3bcf19da6b
+
   ControlPlaneInstanceId:
     Type: String
     Description: EC2 instance ID of the persistent control plane behind the CloudFront VPC origin for /api/* and /api/mcp/*
@@ -120,15 +125,16 @@ Resources:
         # No distribution access logging: callback query strings contain codes.
         # External WAF/proxy logs must also redact this path before rollout.
         CacheBehaviors:
+          # Single relay path (todo 5115): the control-plane nginx forwards this
+          # behavior to the local file relay, which streams to each caller's
+          # default node. Legacy function/KVS/VPC-origin components remain
+          # defined below only for rollback.
           - PathPattern: /api/module/file/*
-            TargetOriginId: FileServiceOrigin
+            TargetOriginId: ControlPlaneOrigin
             ViewerProtocolPolicy: https-only
             CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
             OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
-            FunctionAssociations:
-              - EventType: viewer-request
-                FunctionARN: !GetAtt FileOriginRouter.FunctionARN
           - PathPattern: /api/mcp/*
             TargetOriginId: ControlPlaneOrigin
             ViewerProtocolPolicy: https-only
@@ -203,13 +209,21 @@ Resources:
       SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
       Description: CloudFront origin-facing to EC2 file service (todo 5087)
 
+  FileServiceSecurityGroupIngressFromControlPlane:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref FileServiceSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !Ref ControlPlaneSecurityGroupId
+      Description: Control-plane file relay to EC2 file service (todo 5115)
+
   # -----------------------------------------------------------------------
-  # CloudFront Function + KVS routing /api/module/file/* to the caller's default
-  # node origin (todo 5115). The function only parses an unverified routing hint
-  # (JWT user_id, signed token user, or internal query user) and selects a
-  # configured origin; the node remains the JWT/HMAC and instance authority.
-  # KVS keys are u:<internal user id> -> distribution origin id, synced by
-  # scripts/file_origin_routes.py after node/origin changes.
+  # Legacy plan A routing components retained for rollback (todo 5115):
+  # CloudFront Function + KVS that routed /api/module/file/* straight to each
+  # user's VPC origin. The active behavior now targets ControlPlaneOrigin and
+  # the control-plane file relay; delete these after G validation.
   # -----------------------------------------------------------------------
   FileOriginStore:
     Type: AWS::CloudFront::KeyValueStore
@@ -333,6 +347,16 @@ Resources:
       ToPort: 8080
       SourcePrefixListId: pl-3b927c52  # com.amazonaws.global.cloudfront.origin-facing (us-east-1)
       Description: CloudFront origin-facing to second tenant EC2 file service (todo 5115)
+
+  SecondFileServiceSecurityGroupIngressFromControlPlane:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref SecondFileServiceSecurityGroupId
+      IpProtocol: tcp
+      FromPort: 8080
+      ToPort: 8080
+      SourceSecurityGroupId: !Ref ControlPlaneSecurityGroupId
+      Description: Control-plane file relay to second tenant EC2 file service (todo 5115)
 
   SecondFileServiceRdsEgress:
     Type: AWS::EC2::SecurityGroupEgress

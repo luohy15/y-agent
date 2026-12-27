@@ -1,0 +1,22 @@
+[Unit]
+Description=y-agent file relay (/api/module/file/* to each user's default node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roy
+Group=roy
+WorkingDirectory=/opt/y-agent/current
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/y-agent/control-plane.env
+# Access logs would record signed token query strings; keep them off.
+ExecStart=/usr/bin/env /opt/y-agent/current/.venv/bin/python -m uvicorn api.file_relay:app --host 127.0.0.1 --port 8090 --no-access-log --timeout-graceful-shutdown 10
+ExecStartPost=/usr/bin/timeout 30 /usr/bin/bash -c 'until /usr/bin/curl -fsS --max-time 1 "http://127.0.0.1:8090/health" >/dev/null 2>&1; do sleep 0.1; done'
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

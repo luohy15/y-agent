@@ -152,7 +152,8 @@ slot_root="/opt/y-agent/slots"
 app_dir="/opt/y-agent/app"
 current_link="/opt/y-agent/current"
 nginx_upstream="/etc/nginx/y-agent-api-upstream.conf"
-unit_templates=(y-agent-api@ y-agent-worker@ y-agent-monitor@ y-agent-scheduler)
+nginx_conf="/etc/nginx/conf.d/y-agent-api.conf"
+unit_templates=(y-agent-api@ y-agent-worker@ y-agent-monitor@ y-agent-scheduler y-agent-file-relay)
 source_paths=(api worker admin storage agent cli scripts pyproject.toml uv.lock)
 mode="${1:-}"
 
@@ -265,10 +266,13 @@ refresh_units() {
   for unit in "${unit_templates[@]}"; do
     src="$(slot_dir "$slot")/scripts/${unit}.service"
     dst="/etc/systemd/system/${unit}.service"
-    [ -f "$src" ] || {
+    if [ ! -f "$src" ]; then
+      if [ "$unit" = "y-agent-file-relay" ] && [ -f "$dst" ]; then
+        continue
+      fi
       echo "ERROR: missing unit template ${src}" >&2
       return 1
-    }
+    fi
     if ! cmp -s "$src" "$dst" 2>/dev/null; then
       sudo -n install -m 0644 -o root -g root "$src" "$dst"
       changed=1
@@ -316,6 +320,42 @@ wait_health_8080() {
   return 1
 }
 
+wait_health_relay() {
+  local deadline=$((SECONDS + 10))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    if curl -fsS --max-time 1 "http://127.0.0.1:8090/health" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
+restart_file_relay() {
+  if [ ! -f "${current_link}/api/src/api/file_relay/app.py" ]; then
+    if is_active y-agent-file-relay.service; then
+      echo "WARN: current slot has no file relay module; keeping the running relay process" >&2
+      wait_health_relay
+    else
+      echo "WARN: current slot has no file relay module; relay not started" >&2
+    fi
+    return 0
+  fi
+  sudo -n systemctl enable y-agent-file-relay.service >/dev/null 2>&1 || true
+  if ! sudo -n systemctl restart y-agent-file-relay.service; then
+    echo "ERROR: file relay restart failed" >&2
+    return 1
+  fi
+  is_active y-agent-file-relay.service || {
+    echo "ERROR: file relay is not active after restart" >&2
+    return 1
+  }
+  wait_health_relay || {
+    echo "ERROR: file relay did not answer health on 8090 after restart" >&2
+    return 1
+  }
+}
+
 restore_upstream_content() {
   local backup="$1"
   if [ -s "$backup" ]; then
@@ -323,6 +363,53 @@ restore_upstream_content() {
   else
     sudo -n rm -f "$nginx_upstream"
   fi
+}
+
+restore_nginx_conf_content() {
+  local backup="$1"
+  if [ -s "$backup" ]; then
+    sudo -n install -m 0644 -o root -g root "$backup" "$nginx_conf"
+  else
+    sudo -n rm -f "$nginx_conf"
+  fi
+}
+
+refresh_nginx_conf() {
+  local slot="$1" src backup="${state_dir}/.nginx-api.previous"
+  src="$(slot_dir "$slot")/scripts/nginx-y-agent-api.conf"
+  [ -f "$src" ] || {
+    echo "ERROR: missing nginx config template ${src}" >&2
+    return 1
+  }
+  if [ -f "$nginx_conf" ]; then
+    cat "$nginx_conf" > "$backup"
+  else
+    : > "$backup"
+  fi
+  if ! sudo -n install -m 0644 -o root -g root "$src" "${nginx_conf}.new"; then
+    rm -f "$backup"
+    return 1
+  fi
+  if ! sudo -n mv "${nginx_conf}.new" "$nginx_conf"; then
+    restore_nginx_conf_content "$backup"
+    rm -f "$backup"
+    return 1
+  fi
+  if ! sudo -n nginx -t -q; then
+    restore_nginx_conf_content "$backup"
+    rm -f "$backup"
+    echo "ERROR: nginx config test failed after installing ${src}" >&2
+    return 1
+  fi
+  if ! sudo -n systemctl reload nginx; then
+    restore_nginx_conf_content "$backup"
+    sudo -n nginx -t -q >/dev/null 2>&1 || true
+    sudo -n systemctl reload nginx >/dev/null 2>&1 || true
+    rm -f "$backup"
+    echo "ERROR: nginx reload failed after installing ${src}; restored previous config" >&2
+    return 1
+  fi
+  rm -f "$backup"
 }
 
 write_upstream() {
@@ -463,6 +550,10 @@ recover_to_slot() {
     echo "ERROR: recovery could not restart scheduler" >&2
     return 1
   fi
+  if ! restart_file_relay; then
+    echo "ERROR: recovery could not refresh the file relay" >&2
+    return 1
+  fi
   wait_health_8080 || {
     echo "ERROR: recovery health check on 8080 failed" >&2
     return 1
@@ -506,6 +597,9 @@ deploy_candidate() {
   fi
   if ! (cd "$(slot_dir "$target")" && ./.venv/bin/python -c 'import scripts.control_plane.scheduler'); then
     echo "ERROR: candidate slot ${target} cannot import the scheduler" >&2
+    return 1
+  fi
+  if ! refresh_nginx_conf "$target"; then
     return 1
   fi
 
@@ -605,6 +699,10 @@ deploy_candidate() {
   fi
   if ! is_active y-agent-scheduler.service; then
     echo "ERROR: scheduler is not active after restart" >&2
+    recover_to_slot "$old" "$target" || true
+    return 1
+  fi
+  if ! restart_file_relay; then
     recover_to_slot "$old" "$target" || true
     return 1
   fi
@@ -709,6 +807,10 @@ rollback_candidate() {
   }
   if ! is_active y-agent-scheduler.service; then
     echo "ERROR: scheduler is not active after rollback restart" >&2
+    return 1
+  fi
+  if ! restart_file_relay; then
+    echo "ERROR: rollback could not refresh the file relay" >&2
     return 1
   fi
   wait_health_8080 || {

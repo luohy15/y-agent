@@ -33,6 +33,7 @@ add_param "DomainName" "DOMAIN_NAME"
 add_param "CertificateArn" "CERTIFICATE_ARN"
 add_param "ControlPlaneInstanceId" "CONTROL_PLANE_INSTANCE_ID"
 add_param "ControlPlaneOriginDomain" "CONTROL_PLANE_ORIGIN_DOMAIN"
+add_param "ControlPlaneSecurityGroupId" "CONTROL_PLANE_SECURITY_GROUP_ID"
 
 # Run only from a DB-reachable deploy host. With no parameter name set, the
 # guard does not read SSM, so this deploy stays available before the separate

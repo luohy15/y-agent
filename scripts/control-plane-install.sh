@@ -18,7 +18,7 @@ ENV_DIR="/etc/y-agent"
 ENV_FILE="${ENV_DIR}/control-plane.env"
 NGINX_CONF="/etc/nginx/conf.d/y-agent-api.conf"
 NGINX_UPSTREAM="/etc/nginx/y-agent-api-upstream.conf"
-UNITS=(y-agent-api@.service y-agent-worker@.service y-agent-monitor@.service y-agent-scheduler.service)
+UNITS=(y-agent-api@.service y-agent-worker@.service y-agent-monitor@.service y-agent-scheduler.service y-agent-file-relay.service)
 SLOTS=(blue green)
 LEGACY_UNITS=(y-agent-api.service y-agent-worker.service)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -167,6 +167,17 @@ wait_for_health() {
   local attempt
   for attempt in $(seq 1 60); do
     if curl -fsS --max-time 2 http://127.0.0.1:8080/api/health >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  return 1
+}
+
+wait_for_relay_health() {
+  local attempt
+  for attempt in $(seq 1 60); do
+    if curl -fsS --max-time 2 http://127.0.0.1:8090/health >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.25
@@ -355,6 +366,7 @@ if [ "$migration" -eq 1 ]; then
 
   systemctl enable y-agent-api@blue.service y-agent-worker@blue.service \
     y-agent-monitor@blue.service
+  systemctl enable --now y-agent-file-relay.service
   systemctl enable y-agent-scheduler.service
   systemctl restart y-agent-scheduler.service
   for unit in "${LEGACY_UNITS[@]}"; do
@@ -379,6 +391,10 @@ else
   if ! systemctl is-active --quiet "y-agent-monitor@${active_slot}.service"; then
     activate_monitor "$active_slot"
   fi
+  systemctl enable y-agent-file-relay.service
+  if ! systemctl is-active --quiet y-agent-file-relay.service; then
+    systemctl start y-agent-file-relay.service
+  fi
   systemctl enable y-agent-scheduler.service
   systemctl restart y-agent-scheduler.service
 fi
@@ -389,9 +405,16 @@ if ! wait_for_health; then
   journalctl -u "y-agent-api@${active_slot}.service" -n 80 --no-pager >&2 || true
   exit 1
 fi
+if ! wait_for_relay_health; then
+  echo "ERROR: file relay did not answer /health on 8090" >&2
+  systemctl --no-pager status y-agent-file-relay.service >&2 || true
+  journalctl -u y-agent-file-relay.service -n 80 --no-pager >&2 || true
+  exit 1
+fi
 for unit in nginx "y-agent-api@${active_slot}.service" \
   "y-agent-worker@${active_slot}.service" \
-  "y-agent-monitor@${active_slot}.service" y-agent-scheduler.service; do
+  "y-agent-monitor@${active_slot}.service" y-agent-scheduler.service \
+  y-agent-file-relay.service; do
   if ! systemctl is-active --quiet "$unit"; then
     echo "ERROR: ${unit} is not active" >&2
     systemctl --no-pager status "$unit" >&2 || true
@@ -400,4 +423,4 @@ for unit in nginx "y-agent-api@${active_slot}.service" \
   fi
 done
 
-echo "control plane installed: active slot ${active_slot}, nginx + api/worker/monitor/scheduler active, health ok on 8080"
+echo "control plane installed: active slot ${active_slot}, nginx + api/worker/monitor/scheduler/file-relay active, health ok on 8080/8090"
