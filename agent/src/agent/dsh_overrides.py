@@ -6,9 +6,10 @@ y-agent redeploy. The bytes now come from an `overrides` bundle that the
 worker loads at launch time (from the `agent` module, cached per owner), and
 this module turns that bundle into the launch files. The host ships no built-in
 bundle: when no bundle is reachable the launch renders the host-generated base
-patch (route rows, no banner or system-prompt section) plus the two plugins the
-host owns, the OpenRouter usage plugin (cache-counter normalization, session
-affinity and the reported-cost spool) and the cross-model replay repair:
+patch (route rows, no banner or system-prompt section) plus the host-owned
+plugins: the OpenRouter usage plugin (cache-counter normalization, session
+affinity and the reported-cost spool), the cross-model replay repair, and the
+Fireworks session-affinity header plugin:
 
   launch template   declarative text generation. The host owns the route
                     (provider, model, thinking policy, reasoning effort) and
@@ -195,9 +196,12 @@ OPENCODE_CONFIGURED_ROWS = (
 # The plugin rows the host wires into every launch, in insertion order, with
 # the slug their staged file name uses (`./cc-<chat_id>-<slug>.mjs`). The
 # replay repair is host-owned and always first: it repairs the outbound request
-# on both routes and in the bundle-less base patch.
+# on both routes and in the bundle-less base patch. The Fireworks session
+# affinity plugin is host-owned too and inserted on every launch; it only
+# touches requests to `api.fireworks.ai` (todo 5131).
 PLUGIN_ROLES = {
     "dsh-replay-repair": "replay",
+    "dsh-session-affinity": "affinity",
     # Baseten's Anthropic-compatible endpoint only reads a Bearer token, so a
     # launch against it needs a second auth header beside dsh's own `x-api-key`
     # (todo 4727). The plugin comes from the bundle, adds the header the request
@@ -227,6 +231,12 @@ FALLBACK_PLUGIN_FILE = "openrouter_usage_plugin.mjs"
 # safety, not prose, so the host owns the bytes on every route.
 REPLAY_PLUGIN_ID = "dsh-replay-repair"
 REPLAY_PLUGIN_FILE = "replay_repair_plugin.mjs"
+
+# Fireworks/Nexus prompt-cache affinity (todo 5131). The host always inserts
+# this wire plugin so a Fireworks-routed turn carries the per-chat sticky key
+# even when the module bundle is unavailable; it is inert on every other host.
+SESSION_AFFINITY_PLUGIN_ID = "dsh-session-affinity"
+SESSION_AFFINITY_PLUGIN_FILE = "session_affinity_plugin.mjs"
 
 FALLBACK_PLUGIN_DIR = Path(__file__).with_name("dsh_fallback")
 
@@ -776,6 +786,35 @@ def host_replay_plugin() -> Optional[PluginBundle]:
     return _read_host_plugin(REPLAY_PLUGIN_ID, REPLAY_PLUGIN_FILE)
 
 
+def ensure_session_affinity_plugin(bundle: DshOverrides) -> DshOverrides:
+    """Replace any bundle-declared affinity plugin with the host copy.
+
+    Fireworks prompt-cache affinity is a wire behavior on every Fireworks
+    launch, so the host owns the bytes and substitutes its copy even when a
+    bundle ships the same id. A missing host copy leaves the bundle as it is.
+    """
+    fallback = host_session_affinity_plugin()
+    if fallback is None:
+        return bundle
+    plugins = tuple(
+        plugin for plugin in bundle.plugins if plugin.id != SESSION_AFFINITY_PLUGIN_ID
+    ) + (fallback,)
+    return DshOverrides(
+        launch_yaml=bundle.launch_yaml,
+        plugins=plugins,
+        source=bundle.source,
+        version=bundle.version,
+        placeholder=bundle.placeholder,
+    )
+
+
+def host_session_affinity_plugin() -> Optional[PluginBundle]:
+    """The host's own Fireworks session-affinity plugin, read beside this module."""
+    return _read_host_plugin(
+        SESSION_AFFINITY_PLUGIN_ID, SESSION_AFFINITY_PLUGIN_FILE, ("net:fetch",),
+    )
+
+
 @lru_cache(maxsize=8)
 def _read_host_plugin(plugin_id: str, filename: str,
                       capabilities: Tuple[str, ...] = ("net:fetch",)) -> Optional[PluginBundle]:
@@ -846,6 +885,10 @@ def _plugin_config(role_id: str, chat_id: Optional[str], directives: Dict[str, s
     """The host-decided config of one wired plugin row."""
     if role_id == "y-agent-steer":
         return {"dir": spool_dir(chat_id)}
+    if role_id == "dsh-session-affinity":
+        # The chat id is the sticky key the Fireworks plugin sends as
+        # `x-session-affinity`; without one the plugin stays inert (todo 5131).
+        return {"session_id": json.dumps(chat_id)} if chat_id else {}
     if role_id == "dsh-openrouter-usage":
         # The plugin's own identifiers are host-rendered, never bundle text:
         # the chat id becomes the provider's `x-session-id`, and the spool is

@@ -51,7 +51,7 @@ ATTEMPT_SUFFIXES = (
     ".stdin", ".stdout", ".stderr", ".exit", ".model-catalog.json",
     ".dsh-patch.yml", ".killed", ".claude-ec", ".codex-home", "-images",
     "-steer", "-steer.mjs", "-bearer.mjs", "-prompt.mjs", "-openrouter.mjs",
-    "-openrouter-cost.jsonl",
+    "-openrouter-cost.jsonl", "-affinity.mjs",
 )
 
 
