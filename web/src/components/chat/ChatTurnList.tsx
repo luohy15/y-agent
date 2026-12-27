@@ -194,11 +194,11 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
       lastTopRef.current = top;
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    // Re-stick when async content (images, HTML previews) or the container resizes.
+    // Re-stick when the scroll container resizes. Async content growth inside
+    // the list (loaded images) is left to browser scroll anchoring so it does
+    // not force the viewport to the new bottom.
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(stick) : null;
     ro?.observe(el);
-    const inner = el.firstElementChild;
-    if (inner) ro?.observe(inner);
     lastTopRef.current = el.scrollTop;
     stick();
     return () => {

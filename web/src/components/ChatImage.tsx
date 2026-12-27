@@ -85,11 +85,56 @@ export function isPositiveIntersection(
   return entry.isIntersecting && entry.intersectionRect.width > 0 && entry.intersectionRect.height > 0;
 }
 
+const IMAGE_FRAME_CLASSES = "block w-fit max-h-64 max-w-full";
+const IMAGE_MEDIA_CLASSES = "max-h-64 max-w-full object-contain";
+const CHAT_IMAGE_MEDIA_CLASSES = `block ${IMAGE_MEDIA_CLASSES} rounded border border-sol-base02`;
+
+function decodeImageUrl(url: string): Promise<void> {
+  if (typeof Image !== "function") return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      if (typeof image.decode === "function") {
+        image.decode().then(() => resolve(), () => resolve());
+      } else {
+        resolve();
+      }
+    };
+    image.onerror = () => reject(new Error("image load failed"));
+    image.src = url;
+  });
+}
+
 function placeholderStyle(width?: string | number, height?: string | number): React.CSSProperties {
   return {
     width: width ?? 96,
     height: height ?? 96,
   };
+}
+
+function ImageFrame({
+  slotRef,
+  pending,
+  inlineImage,
+  className,
+  children,
+}: {
+  slotRef?: (el: Element | null) => void;
+  pending?: boolean;
+  inlineImage?: boolean;
+  className?: string;
+  children?: ReactNode;
+}) {
+  return (
+    <span
+      ref={slotRef}
+      className={`${IMAGE_FRAME_CLASSES} ${className ?? ""}`.trim()}
+      {...(pending ? { [CHAT_IMAGE_PENDING_ATTR]: "" } : {})}
+      {...(inlineImage ? { [CHAT_INLINE_IMAGE_ATTR]: "" } : {})}
+    >
+      {children}
+    </span>
+  );
 }
 
 function SlotPlaceholder({
@@ -100,7 +145,7 @@ function SlotPlaceholder({
   className,
   inlineImage,
 }: {
-  slotRef: (el: HTMLDivElement | null) => void;
+  slotRef: (el: Element | null) => void;
   width?: string | number;
   height?: string | number;
   pending: boolean;
@@ -108,13 +153,12 @@ function SlotPlaceholder({
   inlineImage?: boolean;
 }) {
   return (
-    <div
-      ref={slotRef}
-      className={className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}
-      style={placeholderStyle(width, height)}
-      {...(pending ? { [CHAT_IMAGE_PENDING_ATTR]: "" } : {})}
-      {...(inlineImage ? { [CHAT_INLINE_IMAGE_ATTR]: "" } : {})}
-    />
+    <ImageFrame slotRef={slotRef} pending={pending} inlineImage={inlineImage}>
+      <span
+        className={`block ${className || "h-24 w-24 rounded border border-sol-base02 bg-sol-base02"}`}
+        style={placeholderStyle(width, height)}
+      />
+    </ImageFrame>
   );
 }
 
@@ -222,6 +266,7 @@ export function ChatImageScope({
       const path = entry.source.path;
       const key = entry.key;
       void (async () => {
+        let url: string | null = null;
         try {
           const response = await authFetch(
             `${API}/api/module/file/raw?path=${encodeURIComponent(path)}`,
@@ -230,7 +275,8 @@ export function ChatImageScope({
           if (!response.ok) throw new Error("failed to load image");
           const blob = await response.blob();
           if (abort.signal.aborted) return;
-          const url = URL.createObjectURL(blob);
+          url = URL.createObjectURL(blob);
+          await decodeImageUrl(url);
           if (abort.signal.aborted || storeRef.current.get(key) !== entry) {
             URL.revokeObjectURL(url);
             return;
@@ -238,10 +284,12 @@ export function ChatImageScope({
           if (entry.ownedBlob) URL.revokeObjectURL(entry.ownedBlob);
           entry.displayUrl = url;
           entry.ownedBlob = url;
+          url = null;
           entry.status = "ready";
           entry.abort = undefined;
           bump();
         } catch {
+          if (url) URL.revokeObjectURL(url);
           if (abort.signal.aborted || storeRef.current.get(key) !== entry) return;
           entry.status = "failed";
           entry.abort = undefined;
@@ -265,9 +313,23 @@ export function ChatImageScope({
       return;
     }
     if (entry.source.kind === "remote") {
-      entry.status = "ready";
-      entry.displayUrl = entry.source.url;
+      entry.status = "loading";
       bump();
+      const key = entry.key;
+      const url = entry.source.url;
+      void decodeImageUrl(url).then(
+        () => {
+          if (storeRef.current.get(key) !== entry || entry.status !== "loading") return;
+          entry.displayUrl = url;
+          entry.status = "ready";
+          bump();
+        },
+        () => {
+          if (storeRef.current.get(key) !== entry || entry.status !== "loading") return;
+          entry.status = "failed";
+          bump();
+        },
+      );
       return;
     }
     if (!allowLocalRef.current || !getToken()) {
@@ -426,16 +488,17 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
   if (!raw || !entry) return null;
   if (current?.displayUrl) {
     return (
-      <img
-        ref={setSlot}
-        src={current.displayUrl}
-        alt={alt || ""}
-        title={title}
-        width={width}
-        height={height}
-        className={className || "max-w-full"}
-        onError={() => controller?.onImageError(entry.key)}
-      />
+      <ImageFrame slotRef={setSlot}>
+        <img
+          src={current.displayUrl}
+          alt={alt || ""}
+          title={title}
+          width={width}
+          height={height}
+          className={`${className ?? ""} ${className ? IMAGE_MEDIA_CLASSES : `block ${IMAGE_MEDIA_CLASSES}`}`.trim()}
+          onError={() => controller?.onImageError(entry.key)}
+        />
+      </ImageFrame>
     );
   }
   return (
@@ -551,21 +614,21 @@ export function ChatImageReference({ raw, noteId, fallback = null, title }: Chat
   }
   return (
     <>
-      <button
-        type="button"
-        title={title ?? loadPath}
-        onClick={() => setLightbox(true)}
-        className="block cursor-zoom-in"
-        {...{ [CHAT_INLINE_IMAGE_ATTR]: "" }}
-      >
-        <img
-          ref={setSlot}
-          src={displayUrl}
-          alt={loadPath.split("/").pop() || "attached image"}
-          className="max-h-64 max-w-full rounded border border-sol-base02 object-contain"
-          onError={() => entry && controller.onImageError(entry.key)}
-        />
-      </button>
+      <ImageFrame slotRef={setSlot} inlineImage>
+        <button
+          type="button"
+          title={title ?? loadPath}
+          onClick={() => setLightbox(true)}
+          className="block cursor-zoom-in"
+        >
+          <img
+            src={displayUrl}
+            alt={loadPath.split("/").pop() || "attached image"}
+            className={CHAT_IMAGE_MEDIA_CLASSES}
+            onError={() => entry && controller.onImageError(entry.key)}
+          />
+        </button>
+      </ImageFrame>
       <ImageLightbox
         images={[displayUrl]}
         index={lightbox ? 0 : -1}
@@ -585,15 +648,16 @@ function ChatMessageImageSlot({ path, onOpen }: { path: string; onOpen: () => vo
   const setSlot = useSlot(controller, entry?.key ?? null);
   if (current?.displayUrl) {
     return (
-      <button type="button" onClick={onOpen} className="block cursor-zoom-in">
-        <img
-          ref={setSlot}
-          src={current.displayUrl}
-          alt={path.split("/").pop() || "attached image"}
-          className="max-h-64 max-w-full rounded border border-sol-base02 object-contain"
-          onError={() => entry && controller?.onImageError(entry.key)}
-        />
-      </button>
+      <ImageFrame slotRef={setSlot}>
+        <button type="button" onClick={onOpen} className="block cursor-zoom-in">
+          <img
+            src={current.displayUrl}
+            alt={path.split("/").pop() || "attached image"}
+            className={CHAT_IMAGE_MEDIA_CLASSES}
+            onError={() => entry && controller?.onImageError(entry.key)}
+          />
+        </button>
+      </ImageFrame>
     );
   }
   return (
