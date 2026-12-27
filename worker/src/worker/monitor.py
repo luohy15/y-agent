@@ -171,6 +171,15 @@ async def _monitor_loop(deadline_at: float, lambda_req_id: str = None, owner_id:
 
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
     finally:
+        # A graceful monitor handoff cancels this loop; stop every tail task and
+        # join its reader/writer before releasing the shared SSH pool. Leases are
+        # deliberately preserved for the next process with the same owner id.
+        pending_tails = list(tail_tasks.values())
+        for task in pending_tails:
+            if not task.done():
+                task.cancel()
+        if pending_tails:
+            await asyncio.gather(*pending_tails, return_exceptions=True)
         ssh_pool.close_all()
 
 

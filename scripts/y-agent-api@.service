@@ -1,0 +1,23 @@
+[Unit]
+Description=y-agent control plane API slot %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roy
+Group=roy
+WorkingDirectory=/opt/y-agent/slots/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=Y_AGENT_SLOT=%i
+EnvironmentFile=/etc/y-agent/control-plane.env
+EnvironmentFile=/etc/y-agent/api-%i.env
+ExecStart=/usr/bin/env /opt/y-agent/slots/%i/.venv/bin/python -m uvicorn api.app:app --host 127.0.0.1 --port ${API_PORT} --workers 2
+ExecStartPost=/usr/bin/timeout 30 /usr/bin/bash -c 'until /usr/bin/curl -fsS --max-time 1 "http://127.0.0.1:${API_PORT}/api/health" >/dev/null 2>&1; do sleep 0.1; done'
+Restart=always
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

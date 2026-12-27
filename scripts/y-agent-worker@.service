@@ -1,0 +1,25 @@
+[Unit]
+Description=y-agent control plane SQS worker slot %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=roy
+Group=roy
+WorkingDirectory=/opt/y-agent/slots/%i
+Environment=PYTHONUNBUFFERED=1
+Environment=Y_AGENT_SLOT=%i
+Environment=Y_AGENT_WORKER_RUN_DIR=/run/y-agent-worker-%i
+EnvironmentFile=/etc/y-agent/control-plane.env
+RuntimeDirectory=y-agent-worker-%i
+RuntimeDirectoryMode=0755
+ExecStart=/usr/bin/env /opt/y-agent/slots/%i/.venv/bin/python -m scripts.control_plane.worker
+ExecStartPost=/usr/bin/timeout 30 /usr/bin/bash -c 'until /usr/bin/test -f /run/y-agent-worker-%i/ready; do sleep 0.1; done'
+Restart=always
+RestartSec=3
+TimeoutStopSec=45
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

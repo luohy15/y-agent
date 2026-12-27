@@ -7,10 +7,10 @@ Wants=network-online.target
 Type=simple
 User=roy
 Group=roy
-WorkingDirectory=/opt/y-agent/app
+WorkingDirectory=/opt/y-agent/current
 Environment=PYTHONUNBUFFERED=1
 EnvironmentFile=/etc/y-agent/control-plane.env
-ExecStart=/usr/bin/env /opt/y-agent/app/.venv/bin/python -m scripts.control_plane.scheduler
+ExecStart=/usr/bin/env /opt/y-agent/current/.venv/bin/python -m scripts.control_plane.scheduler
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
