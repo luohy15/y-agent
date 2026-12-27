@@ -24,6 +24,7 @@ _PLAINTEXT_COLUMNS = (
     Job.expected_checksum_sha256_b64,
     Job.overwrite_ack,
     Job.status,
+    Job.lease_token,
     Job.error,
     Job.saved_at,
 )

@@ -342,7 +342,10 @@ def begin_upload(payload: dict[str, Any]):
     """Claim one authorized upload for direct placement.
 
     Returns ``(row, lease_token)``; an already saved row returns ``(row, None)``
-    so a repeated POST is idempotent. Any other state raises ``UploadError``.
+    so a repeated POST is idempotent. A row already claimed by an in-flight
+    placement re-attaches with its existing lease instead of failing with 409,
+    so a repeated POST or a legacy node handler that also calls ``begin_upload``
+    never creates a second claim. Any other state raises ``UploadError``.
     Reads only plaintext state columns and takes the classified placement fields
     from the signed token, so a tenant node needs no master key.
     """
@@ -362,6 +365,11 @@ def begin_upload(payload: dict[str, Any]):
         raise UploadError("The upload authorization is invalid.", 403)
     if row["status"] == "saved":
         return {**row, **placement}, None
+    if row["status"] == "transferring":
+        existing_lease = row.get("lease_token")
+        if isinstance(existing_lease, str) and existing_lease:
+            return {**row, **placement}, existing_lease
+        raise UploadError("The upload state changed. Refresh its status.", 409)
     if row["status"] != "authorized":
         raise UploadError("The upload state changed. Refresh its status.", 409)
     lease_token = str(uuid.uuid4())
@@ -386,9 +394,17 @@ def finish_placement(user_id: int, upload_id: str, lease_token: str, result: str
             "error": DID_NOT_FINISH,
         }.get(result, DID_NOT_FINISH)
     row = repo.finish_attempt(user_id, upload_id, lease_token, status, error)
-    if row is None:
-        raise UploadError("The upload state changed. Refresh its status.", 409)
-    return row
+    if row is not None:
+        return row
+    current = repo.get_plain(user_id, upload_id)
+    if current is None:
+        raise UploadError("The upload was not found.", 404)
+    # A terminal row already holds the authoritative outcome (for example a
+    # legacy node that finished placement itself, or an upstream failure with
+    # its own error). Never overwrite it with a later DID_NOT_FINISH.
+    if current["status"] in {"saved", "failed"}:
+        return current
+    raise UploadError("The upload state changed. Refresh its status.", 409)
 
 
 def accept_local_stream(row, lease_token: str, stream: BinaryIO):
