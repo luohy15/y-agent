@@ -1,4 +1,4 @@
-# Lint for the six Python workspace members. Run: uvx ruff@0.17.3 check
+# Lint for the six Python workspace members. Run: scripts/lint.sh (uvx ruff@0.17.3 check)
 # Do not add per-file ignores.
 required-version = "==0.17.3"
 target-version = "py311"

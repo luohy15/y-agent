@@ -5,8 +5,9 @@
 # when this file exists, echoes its output, and refuses the push on any
 # non-zero status. Repositories without this file are unaffected.
 #
-# The outgoing range is PREFLIGHT_BASE + PREFLIGHT_CANDIDATE (set by
-# y dev commit) or two positional revisions. A range with no tracked
+# First runs scripts/lint.sh (Ruff) and stops on its non-zero status. Then the
+# outgoing range is PREFLIGHT_BASE + PREFLIGHT_CANDIDATE (set by y dev commit)
+# or two positional revisions. A range with no tracked
 # storage/src/storage/entity/** path and no tracked migration file prints
 # [schema-gate] not-required and exits 0. migration/ is gitignored, so this
 # does not look at on-disk SQL. A schema-bearing range, or no range at all,
@@ -22,6 +23,8 @@ if ! command -v uv >/dev/null 2>&1; then
   echo "preflight-publish: uv is required to run scripts/schema_check.py" >&2
   exit 2
 fi
+
+scripts/lint.sh
 
 args=()
 if [[ $# -gt 0 ]]; then

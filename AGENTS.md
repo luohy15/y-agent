@@ -12,7 +12,7 @@ Personal AI agent platform: web UI, CLI, and Telegram/WeChat channels over a sha
 
 ## Conventions
 
-- Python: Ruff (`uvx ruff@0.17.3 check`, root `ruff.toml`). Do not add per-file ignores or new noqa comments, and do not reformat. Minimum Python 3.11.
+- Python: Ruff (`scripts/lint.sh`, which runs `uvx ruff@0.17.3 check` against root `ruff.toml`; enable the shared pre-commit hook with `git config core.hooksPath .githooks`). Do not add per-file ignores or new noqa comments, and do not reformat. Minimum Python 3.11.
 - Tests are local-only and untracked (`.gitignore`); fresh clones have no test files. Do not write unit tests; verify the changed area with targeted checks (see `$Y_AGENTS_ROOT/references/engineering.md` "Deterministic verification contract").
 - Frontend: TypeScript strict, TailwindCSS utility classes, Solarized light/dark. Control patterns (4px radius, `shadow-float`, host classes `.y-check` / `.y-field`) are in [design-language.md](docs/prd/design-language.md) and `docs/prd/design-language.html`.
 - DB migrations: never wire automatic migrations; put SQL under `migration/<todo_id>_<short_desc>.sql` (gitignored, shared through the worktree symlink). Agents run safe SQL (reads and additive DDL) themselves; apply additive DDL with `psql -X -v ON_ERROR_STOP=1 --single-transaction -f <file>`. Data changes and destructive DDL need the user's approval first.

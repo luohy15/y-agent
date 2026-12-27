@@ -1,0 +1,6 @@
+#!/bin/bash
+# Run the repository Ruff check before committing.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec "$root/scripts/lint.sh"
