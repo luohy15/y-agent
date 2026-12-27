@@ -93,6 +93,24 @@ def get_marker(action: str, name: str) -> Optional[datetime]:
         return _parse_iso8601(marker.locked_at) if marker else None
 
 
+def get_markers(action: str, names) -> dict[str, Optional[datetime]]:
+    """Read several durable markers for one action in a single query."""
+    names = tuple(names)
+    marker_actions = {_marker_action(action, name): name for name in names}
+    with get_db() as session:
+        rows = (
+            session.query(PipelineLockEntity.action, PipelineLockEntity.locked_at)
+            .filter(PipelineLockEntity.action.in_(list(marker_actions)))
+            .all()
+        )
+    values = {name: None for name in names}
+    for marker_action, locked_at in rows:
+        name = marker_actions.get(marker_action)
+        if name is not None:
+            values[name] = _parse_iso8601(locked_at)
+    return values
+
+
 def set_marker_text(action: str, name: str, value: str) -> None:
     """Persist an opaque string marker under the durable marker name."""
     marker_action = _marker_action(action, name)

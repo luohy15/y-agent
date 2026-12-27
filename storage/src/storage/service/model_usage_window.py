@@ -438,7 +438,8 @@ def _stored_last_synced_at(user_id: int, preferences: dict | None = None) -> str
     return stored if isinstance(stored, str) and stored else None
 
 
-def is_within_cooldown(last_synced_at: str | None, if_stale_seconds: int | None) -> bool:
+def is_within_cooldown(last_synced_at: str | None, if_stale_seconds: int | None,
+                       *, now: datetime | None = None) -> bool:
     if if_stale_seconds is None or if_stale_seconds <= 0 or last_synced_at is None:
         return False
     try:
@@ -447,8 +448,47 @@ def is_within_cooldown(last_synced_at: str | None, if_stale_seconds: int | None)
         return False
     if last.tzinfo is None:
         last = last.replace(tzinfo=timezone.utc)
-    age = (datetime.now(timezone.utc) - last).total_seconds()
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    age = (current.astimezone(timezone.utc) - last).total_seconds()
     return 0 <= age < if_stale_seconds
+
+
+def fresh_sync_marker(source: str | None, if_stale_seconds: int | None,
+                      preferences: dict | None = None, *,
+                      user_id: int | None = None,
+                      now: datetime | None = None) -> str | None:
+    """Stored sync marker when a panel auto-sync should skip every writer.
+
+    Only a full sync (`source is None`) with an `if_stale_seconds` window and a
+    marker inside it short-circuits; worker, CLI, source-scoped and
+    unparameterized calls keep the full path.
+    """
+    if source is not None:
+        return None
+    if if_stale_seconds is None or if_stale_seconds <= 0:
+        return None
+    if preferences is None and user_id is None:
+        return None
+    stored = _stored_last_synced_at(user_id, preferences)
+    if is_within_cooldown(stored, if_stale_seconds, now=now):
+        return stored
+    return None
+
+
+def skipped_sync_envelope(last_synced_at: str | None) -> dict:
+    """Compatible response for a fresh panel sync that skipped all writers."""
+    return {
+        "status": "ok",
+        "results": [
+            {"source": "activity", "status": "skipped"},
+            {"source": "ledger", "status": "skipped"},
+        ],
+        "analytics_skipped": True,
+        "last_synced_at": last_synced_at,
+        "activity": {"status": "skipped"},
+    }
 
 
 # --- orchestration ----------------------------------------------------------

@@ -23,6 +23,10 @@ def get_marker(action: str, name: str) -> datetime | None:
     return pipeline_lock_repo.get_marker(action, name)
 
 
+def get_markers(action: str, names) -> dict[str, datetime | None]:
+    return pipeline_lock_repo.get_markers(action, names)
+
+
 def record_success(action: str) -> None:
     pipeline_lock_repo.record_success(action)
 

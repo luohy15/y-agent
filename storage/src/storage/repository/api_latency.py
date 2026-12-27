@@ -373,10 +373,24 @@ def _distinct_route_count(session, last_rollup: datetime | None) -> int:
     return int(rollup_routes.union(delta_routes).count())
 
 
+def _rollup_min(session) -> datetime | None:
+    """Earliest rollup bucket, one indexed lookup per grain."""
+    values = []
+    for grain in ("hour", "day"):
+        value = (
+            session.query(func.min(ApiLatencyRollupEntity.bucket_start))
+            .filter(ApiLatencyRollupEntity.grain == grain)
+            .scalar()
+        )
+        if value is not None:
+            values.append(value)
+    return min(values) if values else None
+
+
 def storage_meta(last_rollup: datetime | None = None) -> dict:
     with get_db() as session:
         event_min = session.query(func.min(ApiLatencyEventEntity.started_at)).scalar()
-        rollup_min = session.query(func.min(ApiLatencyRollupEntity.bucket_start)).scalar()
+        rollup_min = _rollup_min(session)
         if _dialect_name(session) == "postgresql":
             event_count = _estimated_event_count(session)
             event_count_estimated = True

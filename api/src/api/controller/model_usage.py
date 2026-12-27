@@ -11,6 +11,7 @@ from storage.service import chat_context as context_service
 from storage.service import chat_request_usage as request_usage_service
 from storage.service import chat_model_activity as activity_service
 from storage.service import model_usage_window as usage_service
+from storage.service.model_usage_window import fresh_sync_marker, skipped_sync_envelope
 from storage.service import model_usage_limit_history as limit_history_service
 from storage.service import user as user_service
 from storage.service import user_preference as user_pref_service
@@ -213,22 +214,30 @@ def sync(
     `relay` pipe), plus `openrouter` when analytics produced no rows. A
     failure in either writer is isolated in its own result entry.
 
-    `if_stale_seconds` (todo 4465) lets the Live panel fire a non-blocking
-    refresh on open without repeating the analytics HTTP pull: when this
-    user's last pull is younger than the window, it is skipped
-    (`analytics_skipped`). Every envelope carries `last_synced_at`.
+    `if_stale_seconds` (todos 4465, 5113) lets the Live panel fire a
+    non-blocking refresh on open without repeating work: for a full sync
+    (`source is None`) when this user's last sync is younger than the window,
+    the whole pass is skipped (no overrides read, no activity or ledger
+    rollup, no analytics pull) and the compatible envelope reports
+    `analytics_skipped` with `last_synced_at` unchanged. Worker, CLI,
+    source-scoped and unparameterized calls always run the full path. Every
+    envelope carries `last_synced_at`.
     """
     user_id = request.state.user_id
-    from storage.service import model_pricing
-
-    overrides = model_pricing.load_overrides(user_id)
-    provider_aliases = overrides["aliases"]
-    flat_subscriptions = overrides["flat_subscriptions"]
     preferences = user_pref_service.get_preferences(
         user_id,
         [activity_service.WATERMARK_KEY, activity_service.FACT_VERSION_KEY,
          usage_service.SYNC_STATE_KEY],
     )
+    fresh_marker = fresh_sync_marker(source, if_stale_seconds, preferences)
+    if fresh_marker is not None:
+        return skipped_sync_envelope(fresh_marker)
+
+    from storage.service import model_pricing
+
+    overrides = model_pricing.load_overrides(user_id)
+    provider_aliases = overrides["aliases"]
+    flat_subscriptions = overrides["flat_subscriptions"]
     try:
         activity = activity_service.sync(
             user_id, provider_aliases=provider_aliases,

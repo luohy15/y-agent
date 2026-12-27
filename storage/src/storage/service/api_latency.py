@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import math
 import os
 import re
-from collections import defaultdict
+import threading
+import time
+from collections import OrderedDict, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Iterable
 
@@ -38,10 +41,94 @@ RETENTION_BATCH_SIZE = 1000
 HOT_WINDOW = timedelta(hours=3)
 MAX_DIRTY_HOURS_PER_RUN = 24
 MAINTENANCE_ACTION = "rollup_api_latency"
+CACHE_TTL_SECONDS = 30.0
+CACHE_MAX_ENTRIES = 64
 
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _monotonic() -> float:
+    return time.monotonic()
+
+
+class _CacheSlot:
+    __slots__ = ("value", "stored_at", "loading")
+
+    def __init__(self):
+        self.value = None
+        self.stored_at = 0.0
+        self.loading = False
+
+
+class _TTLCache:
+    """Process-local TTL cache with synchronous single-flight per key."""
+
+    def __init__(self, ttl_seconds: float, max_entries: int):
+        self._ttl_seconds = ttl_seconds
+        self._max_entries = max_entries
+        self._slots: OrderedDict = OrderedDict()
+        self._condition = threading.Condition()
+
+    def __len__(self) -> int:
+        with self._condition:
+            return len(self._slots)
+
+    def _fresh(self, slot: _CacheSlot, now: float) -> bool:
+        return slot.value is not None and now - slot.stored_at < self._ttl_seconds
+
+    def _evict(self, keep_key) -> None:
+        while len(self._slots) > self._max_entries:
+            victim = next(
+                (
+                    key
+                    for key, slot in self._slots.items()
+                    if key != keep_key and not slot.loading
+                ),
+                None,
+            )
+            if victim is None:
+                return
+            del self._slots[victim]
+
+    def get_or_compute(self, key, compute):
+        with self._condition:
+            while True:
+                slot = self._slots.get(key)
+                if slot is not None and self._fresh(slot, _monotonic()):
+                    self._slots.move_to_end(key)
+                    return copy.deepcopy(slot.value)
+                if slot is not None and slot.loading:
+                    self._condition.wait()
+                    continue
+                if slot is None:
+                    slot = _CacheSlot()
+                    self._slots[key] = slot
+                slot.loading = True
+                self._slots.move_to_end(key)
+                self._evict(keep_key=key)
+                break
+        try:
+            value = compute()
+        except BaseException:
+            with self._condition:
+                slot.loading = False
+                slot.value = None
+                slot.stored_at = 0.0
+                self._condition.notify_all()
+            raise
+        with self._condition:
+            slot.value = value
+            slot.stored_at = _monotonic()
+            slot.loading = False
+            self._condition.notify_all()
+            self._slots.move_to_end(key)
+            self._evict(keep_key=key)
+            return copy.deepcopy(value)
+
+
+_QUERY_CACHE = _TTLCache(CACHE_TTL_SECONDS, CACHE_MAX_ENTRIES)
 
 
 def capture(values: dict) -> None:
@@ -508,6 +595,49 @@ def routes(
         completion=completion,
         module_slug=module_slug,
     )
+    if now is not None:
+        return _routes_result(
+            range_name,
+            min_samples=min_samples,
+            limit=limit,
+            filters=filters,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            now=now,
+        )
+    key = (
+        "routes",
+        range_name,
+        min_samples,
+        limit,
+        sort_by,
+        sort_dir,
+        tuple(sorted(filters.items())),
+    )
+    return _QUERY_CACHE.get_or_compute(
+        key,
+        lambda: _routes_result(
+            range_name,
+            min_samples=min_samples,
+            limit=limit,
+            filters=filters,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            now=None,
+        ),
+    )
+
+
+def _routes_result(
+    range_name: str,
+    *,
+    min_samples: int,
+    limit: int,
+    filters: dict,
+    sort_by: str,
+    sort_dir: str,
+    now: datetime | None,
+) -> dict:
     start, end, source, rows = _load_range(range_name, now, None, filters)
     if source == "raw":
         ranked = [
@@ -605,13 +735,18 @@ def events(
 
 
 def meta() -> dict:
-    last_rollup = pipeline_lock_service.last_success_at(MAINTENANCE_ACTION)
+    return _QUERY_CACHE.get_or_compute(("meta",), _compute_meta)
+
+
+def _compute_meta() -> dict:
+    markers = pipeline_lock_service.get_markers(
+        MAINTENANCE_ACTION, ("last_success", "collection_start")
+    )
+    last_rollup = markers.get("last_success")
     values = repo.storage_meta(last_rollup)
     event_min = values.pop("event_min")
     rollup_min = values.pop("rollup_min")
-    collection_start = pipeline_lock_service.get_marker(
-        MAINTENANCE_ACTION, "collection_start"
-    )
+    collection_start = markers.get("collection_start")
     if collection_start is None:
         collection_start = event_min or rollup_min
     return {
