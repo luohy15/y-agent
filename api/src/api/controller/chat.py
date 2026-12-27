@@ -3,10 +3,11 @@ import json
 import os
 import re
 import time
+from dataclasses import replace
 from typing import Annotated, List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import Response
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 from storage.role import legacy_topic_to_role, validate_role
@@ -25,6 +26,7 @@ from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_uni
 from storage.entity.dto import Chat, Message
 from storage.repository.chat import ChatIdCollision, is_general_manager
 from api.util.attachments import chat_attachment_dest, chat_attachment_path_from_upload
+from api.util.chat_snapshot_cache import ChatSnapshotCache
 from api.util.images import (
     chat_image_dest,
     chat_image_path_from_upload,
@@ -1395,7 +1397,7 @@ async def get_share_chat(share_id: str = Query(...), password: Optional[str] = Q
     }
 
 
-def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
+def _current_provider_route(user_id: int, chat: Chat, configs=None) -> Optional[str]:
     """The provider route this chat runs on now, or None when its bot has none.
 
     `chat.provider_route` stores the chat's provider pin: a creation-time pin
@@ -1406,31 +1408,28 @@ def _current_provider_route(user_id: int, chat: Chat) -> Optional[str]:
     """
     if not chat.bot_name:
         return None
-    config = bot_service.get_config(user_id, chat.bot_name)
+    if configs is not None:
+        config = next((cfg for cfg in configs if cfg.name == chat.bot_name), None)
+    else:
+        config = bot_service.get_config(user_id, chat.bot_name)
     from storage.service.llm_routing import chat_provider_route
 
     return chat_provider_route(config, chat.id, chat.provider_route, chat.backend)
 
 
-@router.get("/exists")
-async def get_chat_exists(chat_id: str = Query(""), request: Request = None):
-    """Owner-scoped chat-id existence check (todo 4981)."""
-    user_id = _get_user_id(request)
-    return {"exists": await chat_service.chat_exists(user_id, chat_id)}
+def _build_chat_detail(user_id: int, chat: Chat) -> dict:
+    """The `/api/chat/detail` payload, shared by detail and snapshot (todo 5116).
 
-
-@router.get("/detail")
-async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
-    user_id = _get_user_id(request)
-    chat = await chat_service.get_chat(user_id, chat_id)
-    if chat is None:
-        raise HTTPException(status_code=404, detail="chat not found")
+    One owner config list serves both the provider route and the resume gate.
+    Synchronous on purpose: callers run it in a worker thread.
+    """
+    configs = bot_service.list_configs(user_id)
     result = {
         "chat_id": chat.id,
     }
     refusal = (
         None if chat.running
-        else await asyncio.to_thread(chat_service.resume_gate.evaluate, user_id, chat)
+        else chat_service.resume_gate.evaluate(user_id, chat, configs=configs)
     )
     if refusal:
         result["resume_gate"] = {"read_only": True, **refusal.detail()}
@@ -1459,7 +1458,7 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         result["backend_version_launched"] = chat.backend_version_launched
     if chat.bot_name:
         result["bot_name"] = chat.bot_name
-    provider_route = await asyncio.to_thread(_current_provider_route, user_id, chat)
+    provider_route = _current_provider_route(user_id, chat, configs=configs)
     if provider_route:
         result["provider_route"] = provider_route
     if chat.tier:
@@ -1481,31 +1480,28 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     return result
 
 
-# First snapshot a process serves is flagged in Server-Timing (cold container).
-_snapshot_served = False
+@router.get("/exists")
+async def get_chat_exists(chat_id: str = Query(""), request: Request = None):
+    """Owner-scoped chat-id existence check (todo 4981)."""
+    user_id = _get_user_id(request)
+    return {"exists": await chat_service.chat_exists(user_id, chat_id)}
 
 
-@router.get("/messages/snapshot")
-async def get_chat_messages_snapshot(
-    chat_id: str = Query(...),
-    request: Request = None,
-    tool_content_limit: Optional[int] = Query(None, ge=TOOL_CONTENT_LIMIT_MIN, le=TOOL_CONTENT_LIMIT_MAX),
-):
-    global _snapshot_served
-    t_start = time.perf_counter()
-    cold = not _snapshot_served
-    _snapshot_served = True
+@router.get("/detail")
+async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     user_id = _get_user_id(request)
     chat = await chat_service.get_chat(user_id, chat_id)
-    t_db = time.perf_counter()
     if chat is None:
         raise HTTPException(status_code=404, detail="chat not found")
-    limit = tool_content_limit
+    return await asyncio.to_thread(_build_chat_detail, user_id, chat)
 
-    payload = [msg.to_dict() for msg in chat.messages]
-    payload = apply_tool_content_limit(payload, limit)
-    messages = [{"index": idx, "type": "message", "data": data} for idx, data in enumerate(payload)]
 
+# First snapshot a process serves is flagged in Server-Timing (cold container).
+_snapshot_served = False
+_snapshot_cache = ChatSnapshotCache()
+
+
+def _extract_reference_keys(payload: List[dict]) -> List[str]:
     reference_keys = []
     seen_reference_keys = set()
     for data in payload:
@@ -1533,15 +1529,17 @@ async def get_chat_messages_snapshot(
                 break
         if len(reference_keys) >= reference_service.MAX_REFERENCE_CANDIDATES:
             break
+    return reference_keys
 
+
+def _resolve_snapshot_references(user_id: int, reference_keys: List[str]) -> dict:
     db_pairs = []
     for key in reference_keys:
         entity_type, _, ident = key.partition(":")
         if entity_type in reference_service.HOST_REFERENCE_TYPES:
             db_pairs.append((entity_type, ident))
     resolved = (
-        await asyncio.to_thread(
-            reference_service.resolve_references,
+        reference_service.resolve_references(
             user_id,
             db_pairs,
             include_files=False,
@@ -1563,14 +1561,108 @@ async def get_chat_messages_snapshot(
             # for the client's batched existence check.
             continue
         references[key] = found
+    return references
 
-    # JSONResponse directly: same bytes as FastAPI's default, minus jsonable_encoder.
-    response = JSONResponse({
-        "messages": messages,
-        "references": references,
-        "running": chat.running,
-        "interrupted": chat.interrupted,
-    })
+
+def _render_snapshot_messages(chat: Chat, limit, extract_references: bool):
+    payload = [msg.to_dict() for msg in chat.messages]
+    payload = apply_tool_content_limit(payload, limit)
+    messages = [{"index": idx, "type": "message", "data": data} for idx, data in enumerate(payload)]
+    messages_bytes = json.dumps(
+        messages, ensure_ascii=False, allow_nan=False, separators=(",", ":"),
+    ).encode("utf-8")
+    reference_keys = _extract_reference_keys(payload) if extract_references else None
+    return messages_bytes, reference_keys
+
+
+def _snapshot_chat_meta(chat: Chat) -> Chat:
+    """The cached Chat metadata: user message id/timestamp stubs only.
+
+    The resume gate's legacy stored-row fallback reads the user-message floor
+    (id and unix timestamp), and nothing else in detail reads messages.
+    """
+    stubs = [
+        Message(role="user", content="", timestamp="", unix_timestamp=msg.unix_timestamp, id=msg.id)
+        for msg in chat.messages if msg.role == "user"
+    ]
+    return replace(chat, messages=stubs)
+
+
+def _reference_keys_from_cached_messages(messages_bytes: bytes) -> List[str]:
+    items = json.loads(messages_bytes)
+    payload = [item["data"] for item in items if isinstance(item, dict) and isinstance(item.get("data"), dict)]
+    return _extract_reference_keys(payload)
+
+
+def _snapshot_body(messages_bytes: bytes, references: dict, running: bool,
+                   interrupted: bool, detail: dict) -> bytes:
+    tail = json.dumps(
+        {
+            "references": references,
+            "running": running,
+            "interrupted": interrupted,
+            "detail": detail,
+        },
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return b'{"messages":' + messages_bytes + b"," + tail[1:]
+
+
+@router.get("/messages/snapshot")
+async def get_chat_messages_snapshot(
+    chat_id: str = Query(...),
+    request: Request = None,
+    tool_content_limit: Optional[int] = Query(None, ge=TOOL_CONTENT_LIMIT_MIN, le=TOOL_CONTENT_LIMIT_MAX),
+    include_references: bool = Query(True),
+):
+    global _snapshot_served
+    t_start = time.perf_counter()
+    cold = not _snapshot_served
+    _snapshot_served = True
+    user_id = _get_user_id(request)
+    version = await chat_service.get_chat_row_version(user_id, chat_id)
+    if version is None:
+        _snapshot_cache.invalidate_chat(user_id, chat_id)
+        raise HTTPException(status_code=404, detail="chat not found")
+    key = (user_id, chat_id, tool_content_limit)
+    entry = _snapshot_cache.get(key, version)
+    if entry is None:
+        chat = await chat_service.get_chat(user_id, chat_id)
+        if chat is None:
+            _snapshot_cache.invalidate_chat(user_id, chat_id)
+            raise HTTPException(status_code=404, detail="chat not found")
+        messages_bytes, reference_keys = await asyncio.to_thread(
+            _render_snapshot_messages, chat, tool_content_limit, include_references,
+        )
+        detail_chat = _snapshot_chat_meta(chat)
+        _snapshot_cache.put(
+            key, version, messages_bytes, reference_keys, detail_chat,
+        )
+    else:
+        messages_bytes = entry.messages_bytes
+        reference_keys = entry.reference_keys
+        detail_chat = entry.chat
+    t_db = time.perf_counter()
+
+    detail = await asyncio.to_thread(_build_chat_detail, user_id, detail_chat)
+    if include_references:
+        if reference_keys is None:
+            reference_keys = await asyncio.to_thread(
+                _reference_keys_from_cached_messages, messages_bytes,
+            )
+            _snapshot_cache.set_reference_keys(key, reference_keys)
+        references = await asyncio.to_thread(
+            _resolve_snapshot_references, user_id, list(reference_keys),
+        )
+    else:
+        references = {}
+    body = _snapshot_body(
+        messages_bytes, references, detail_chat.running, detail_chat.interrupted, detail,
+    )
+    # Same bytes as FastAPI's default JSONResponse, minus jsonable_encoder.
+    response = Response(content=body, media_type="application/json")
     t_end = time.perf_counter()
     timing = (
         f"db;dur={(t_db - t_start) * 1000:.1f}, "

@@ -598,6 +598,11 @@ async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
     return await chat_repo.get_chat(user_id, chat_id)
 
 
+async def get_chat_row_version(user_id: int, chat_id: str):
+    """Snapshot cache freshness metadata without reading `json_content`."""
+    return await chat_repo.get_chat_row_version(user_id, chat_id)
+
+
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
 
 

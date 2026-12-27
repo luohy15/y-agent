@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, Column, ForeignKey, Index, Integer, String, UniqueConstraint, text
 
 from .base import Base, BaseEntity
 
@@ -65,4 +65,10 @@ class ChatRequestUsageEntity(Base, BaseEntity):
         ),
         Index("ix_chat_request_usage_user_chat", "user_id", "chat_id"),
         Index("ix_chat_request_usage_user_backend_at", "user_id", "backend", "requested_at"),
+        # Legacy resume-gate stored-row lookup (todo 5116). Created manually by
+        # migration/5116_chat_request_usage_session_idx.sql with CONCURRENTLY.
+        Index(
+            "ix_chat_request_usage_user_chat_session_at",
+            "user_id", "chat_id", "session_id", text("requested_at DESC"),
+        ),
     )

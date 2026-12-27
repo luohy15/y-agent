@@ -583,6 +583,30 @@ async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
     return await asyncio.to_thread(_get_chat_sync, user_id, chat_id)
 
 
+def get_chat_row_version_sync(user_id: int, chat_id: str) -> Optional[tuple]:
+    """Row version metadata without touching `json_content` (todo 5116).
+
+    Returns `(updated_at, updated_at_unix, xmin)` for the snapshot cache's
+    freshness check; `xmin` changes on any row write even when the timestamp
+    precision repeats.
+    """
+    with get_db() as session:
+        row = session.execute(
+            text(
+                "SELECT updated_at, updated_at_unix, xmin::text FROM chat "
+                "WHERE user_id = :user_id AND chat_id = :chat_id"
+            ),
+            {"user_id": user_id, "chat_id": chat_id},
+        ).first()
+        if row is None:
+            return None
+        return (row[0], row[1], row[2])
+
+
+async def get_chat_row_version(user_id: int, chat_id: str) -> Optional[tuple]:
+    return await asyncio.to_thread(get_chat_row_version_sync, user_id, chat_id)
+
+
 def count_chats_with_execution_target(user_id: int, target_name: str) -> int:
     """Chats pinned to an execution node, for the vm_config delete guard."""
     with get_db() as session:

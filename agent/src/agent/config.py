@@ -162,7 +162,14 @@ def bot_tier_pools(configs: List[BotConfig], auth_mode: str = "relay") -> dict[s
     return pools
 
 
-def _deref_bot_config(user_id: int, bot_config: BotConfig, visited: Optional[set] = None, depth: int = 0, auth_mode: str = "relay") -> BotConfig:
+def _lookup_config(user_id: int, name: str, configs: Optional[List[BotConfig]] = None) -> Optional[BotConfig]:
+    """One named bot, from a prefetched owner config list when supplied (todo 5116)."""
+    if configs is not None:
+        return next((cfg for cfg in configs if cfg.name == name), None)
+    return bot_service.get_config(user_id, name)
+
+
+def _deref_bot_config(user_id: int, bot_config: BotConfig, visited: Optional[set] = None, depth: int = 0, auth_mode: str = "relay", configs: Optional[List[BotConfig]] = None) -> BotConfig:
     """Recursively dereference a ref bot to its target config.
 
     Relay follows ref_bot_name. Subscription follows sub_ref_bot_name and
@@ -186,7 +193,7 @@ def _deref_bot_config(user_id: int, bot_config: BotConfig, visited: Optional[set
         )
     visited.add(ref_name)
 
-    target = bot_service.get_config(user_id, ref_name)
+    target = _lookup_config(user_id, ref_name, configs)
     if not target:
         if auth_mode == "subscription":
             raise BotAuthModeError(
@@ -202,10 +209,10 @@ def _deref_bot_config(user_id: int, bot_config: BotConfig, visited: Optional[set
             f"pointer {bot_config.name!r} subscription ref {ref_name!r} is not a runnable subscription bot"
         )
 
-    return _deref_bot_config(user_id, target, visited, depth + 1, auth_mode)
+    return _deref_bot_config(user_id, target, visited, depth + 1, auth_mode, configs=configs)
 
 
-def _universe(user_id: int) -> List[BotConfig]:
+def _universe(user_id: int, configs: Optional[List[BotConfig]] = None) -> List[BotConfig]:
     """Return enabled, non-pointer configs eligible for explicit filters.
 
     Only the user's own configs are eligible. Disabled and pointer bots are
@@ -213,7 +220,8 @@ def _universe(user_id: int) -> List[BotConfig]:
     resolve_bot_config). Model-type configs remain here so name and backend
     pins can reach them. Tier candidacy excludes them in _candidates.
     """
-    configs = bot_service.list_configs(user_id)
+    if configs is None:
+        configs = bot_service.list_configs(user_id)
     return [
         cfg for cfg in configs
         if cfg.enabled
@@ -289,7 +297,7 @@ def _select(candidates: List[BotConfig], user_id: int = None, tier: str = None, 
     return _pick_by_weight(candidates, tier, auth_mode)
 
 
-def _subscription_pointer(user_id: int, universe: List[BotConfig], pinned: BotConfig) -> BotConfig:
+def _subscription_pointer(user_id: int, universe: List[BotConfig], pinned: BotConfig, configs: Optional[List[BotConfig]] = None) -> BotConfig:
     """Resolve an enabled pointer on a subscription node. Never follows ref_bot_name."""
     if not pinned.sub_ref_bot_name:
         selected = _select(
@@ -301,7 +309,7 @@ def _subscription_pointer(user_id: int, universe: List[BotConfig], pinned: BotCo
                 f"pointer {pinned.name!r} has no subscription ref and no runnable subscription tier2 bot"
             )
         return selected
-    return _deref_bot_config(user_id, pinned, auth_mode="subscription")
+    return _deref_bot_config(user_id, pinned, auth_mode="subscription", configs=configs)
 
 
 def _global_default(user_id: int) -> BotConfig:
@@ -312,7 +320,8 @@ def _global_default(user_id: int) -> BotConfig:
 
 
 def _resolve_filters(user_id: int, universe: List[BotConfig], bot_name: str = None,
-                     backend: str = None, tier: str = None, effort: str = None, auth_mode: str = "relay") -> Optional[BotConfig]:
+                     backend: str = None, tier: str = None, effort: str = None, auth_mode: str = "relay",
+                     configs: Optional[List[BotConfig]] = None) -> Optional[BotConfig]:
     """Intersect the filters over the universe, without the tier2 fallback."""
     candidates = _candidates(universe, bot_name=bot_name, backend=backend, tier=tier,
                              effort=effort, auth_mode=auth_mode)
@@ -323,14 +332,14 @@ def _resolve_filters(user_id: int, universe: List[BotConfig], bot_name: str = No
         # Explicit name pins keep pointer-deref semantics even though
         # ref bots are excluded from the universe: name addressing
         # (story 20 aliasing) should still reach the pointer's target.
-        pinned = bot_service.get_config(user_id, bot_name)
+        pinned = _lookup_config(user_id, bot_name, configs)
         if pinned and pinned.ref_bot_name and pinned.enabled:
             if auth_mode == "subscription":
-                selected = _subscription_pointer(user_id, universe, pinned)
+                selected = _subscription_pointer(user_id, universe, pinned, configs=configs)
             else:
-                selected = _deref_bot_config(user_id, pinned)
+                selected = _deref_bot_config(user_id, pinned, configs=configs)
     if bot_name and auth_mode == "subscription":
-        pinned = selected or _resolve_filters(user_id, universe, bot_name)
+        pinned = selected or _resolve_filters(user_id, universe, bot_name, configs=configs)
         if pinned is None:
             raise BotAuthModeError(f"bot {bot_name!r} is not a runnable named bot")
         if not bot_supports_auth_mode(pinned, auth_mode):
@@ -338,20 +347,21 @@ def _resolve_filters(user_id: int, universe: List[BotConfig], bot_name: str = No
     return selected
 
 
-def _resolve_named(user_id: int, bot_name: str, backend: str = None, tier: str = None) -> Optional[BotConfig]:
+def _resolve_named(user_id: int, bot_name: str, backend: str = None, tier: str = None,
+                   configs: Optional[List[BotConfig]] = None) -> Optional[BotConfig]:
     """Resolve one named bot the way resolve_bot_config does, without round-robin.
 
     A backend or tier filter disables pointer deref. Zero or several matches
     stay unresolved, so effort admission cannot pick a substitute.
     """
-    matches = _candidates(_universe(user_id), bot_name=bot_name, backend=backend, tier=tier)
+    matches = _candidates(_universe(user_id, configs), bot_name=bot_name, backend=backend, tier=tier)
     if len(matches) == 1:
         return matches[0]
     if backend or tier or matches:
         return None
-    pinned = bot_service.get_config(user_id, bot_name)
+    pinned = _lookup_config(user_id, bot_name, configs)
     if pinned and pinned.ref_bot_name and pinned.enabled:
-        return _deref_bot_config(user_id, pinned)
+        return _deref_bot_config(user_id, pinned, configs=configs)
     return None
 
 
@@ -435,7 +445,8 @@ def resolve_creation_backend(user_id: int, *, bot_name: str = None, tier: str = 
     )
 
 
-def resolve_pinned_bot_config(user_id: int, bot_name: str, tier: str = None, auth_mode: str = "relay") -> Optional[BotConfig]:
+def resolve_pinned_bot_config(user_id: int, bot_name: str, tier: str = None, auth_mode: str = "relay",
+                              configs: Optional[List[BotConfig]] = None) -> Optional[BotConfig]:
     """Resolve an explicit bot-name pin, or None when the pin does not resolve.
 
     Same candidate rules as resolve_bot_config for a name pin (pointer deref
@@ -446,7 +457,10 @@ def resolve_pinned_bot_config(user_id: int, bot_name: str, tier: str = None, aut
     erases that difference so a dispatch always gets a bot. Raises on a broken
     ref chain, like resolve_bot_config.
     """
-    return _resolve_filters(user_id, _universe(user_id), bot_name, tier=tier, auth_mode=auth_mode)
+    return _resolve_filters(
+        user_id, _universe(user_id, configs), bot_name, tier=tier, auth_mode=auth_mode,
+        configs=configs,
+    )
 
 
 def _require_declared(selected: Optional[BotConfig], effort: str, bot_name: str) -> None:

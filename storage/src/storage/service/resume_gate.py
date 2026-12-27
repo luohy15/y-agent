@@ -169,18 +169,22 @@ def pick_limit(current_limit, pending_limit, measured):
     return min(limits) if limits else None
 
 
-def limit_bounds(user_id: int, chat: Chat, bot_name=None, bot_tier=None):
-    """Current and pending limits. No usage read, so admission can do this before the lock."""
+def limit_bounds(user_id: int, chat: Chat, bot_name=None, bot_tier=None, *, configs=None):
+    """Current and pending limits. No usage read, so admission can do this before the lock.
+
+    `configs` is the owner's prefetched bot-config list (todo 5116); when
+    supplied, resolution reads no bot config table.
+    """
     from agent.config import _resolve_named, resolve_pinned_bot_config
     from storage.dto.bot import entry_names
 
     if chat.backend not in AGENTIC_BACKENDS or not chat.external_id:
         return None, None
-    current = _resolve_named(user_id, chat.bot_name, backend=chat.backend)
+    current = _resolve_named(user_id, chat.bot_name, backend=chat.backend, configs=configs)
     current_limit = effective_limit(current)
     pending_limit = None
     if bot_name and bot_name != chat.bot_name:
-        config = resolve_pinned_bot_config(user_id, bot_name, bot_tier)
+        config = resolve_pinned_bot_config(user_id, bot_name, bot_tier, configs=configs)
         if config and chat.backend not in entry_names(config):
             config = None
         if config is None:
@@ -189,8 +193,8 @@ def limit_bounds(user_id: int, chat: Chat, bot_name=None, bot_tier=None):
     return current_limit, pending_limit
 
 
-def resolve_limit(user_id: int, chat: Chat, bot_name=None, bot_tier=None, *, measured=None):
-    current_limit, pending_limit = limit_bounds(user_id, chat, bot_name, bot_tier)
+def resolve_limit(user_id: int, chat: Chat, bot_name=None, bot_tier=None, *, measured=None, configs=None):
+    current_limit, pending_limit = limit_bounds(user_id, chat, bot_name, bot_tier, configs=configs)
     if measured is None:
         measured = measure(chat)
     return pick_limit(current_limit, pending_limit, measured)
@@ -326,30 +330,35 @@ def policy_refusal(user_id: int, chat: Chat, measurement, current_limit, pending
 
 def evaluate(user_id: int, chat: Chat, bot_name=None, bot_tier=None, *, bot_config=None,
              measurement=None, pending_input_ids=None, session=None, boundary_reliable: bool = True,
-             now=None):
+             now=None, configs=None):
     """Evaluate a resume, including worker launches whose reservation is running.
 
     Over-limit size refuses only when the measurement's own timestamp is strictly
     older than the warm window. Unknown or future age does not refuse.
     Imported archive chats are always read-only (todo 4988).
+
+    `configs` is the owner's prefetched bot-config list (todo 5116); limits are
+    resolved once from it instead of reading bot config rows per step.
     """
     if is_imported_archive(chat):
         return imported_archive_refusal()
     if chat.backend not in AGENTIC_BACKENDS or not chat.external_id:
         return None
     clock = decision_clock(now)
+    current_limit = pending_limit = None
+    if bot_config is None:
+        current_limit, pending_limit = limit_bounds(user_id, chat, bot_name, bot_tier, configs=configs)
     if measurement is None:
         if bot_config is not None:
             applicable = effective_limit(bot_config) is not None
         else:
-            current_limit, pending_limit = limit_bounds(user_id, chat, bot_name, bot_tier)
             applicable = current_limit is not None or pending_limit is not None
         measurement = resolve_measurement(
             user_id, chat, session=session, pending_input_ids=pending_input_ids,
             limit_applicable=applicable, boundary_reliable=boundary_reliable, now=clock,
         )
     limit = (effective_limit(bot_config) if bot_config is not None
-             else resolve_limit(user_id, chat, bot_name, bot_tier, measured=measurement.tokens))
+             else pick_limit(current_limit, pending_limit, measurement.tokens))
     if limit is None or measurement.tokens is None or measurement.tokens < limit:
         return None
     if not age_exceeds_window(measurement.requested_at, clock):

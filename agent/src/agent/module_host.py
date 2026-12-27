@@ -406,6 +406,14 @@ node stat for note file candidates and one resolve per module carrier type
 (ids chunked at 200). Deploy this host v66 before publishing the chat and
 file modules that declare `min_backend_version: 66`; roll those modules back
 before lowering the host below v66.
+Todo 5116 bumps 66 to 67: `GET /api/chat/messages/snapshot` embeds a `detail`
+object with the same shape as `GET /api/chat/detail`, and accepts
+`include_references=false` (default true) to skip synchronous reference
+extraction and resolution and return `references: {}`. Clients open with the
+snapshot alone and verify references asynchronously through the batched
+existence route. Deploy this host v67 before publishing the chat module that
+declares `min_backend_version: 67`; roll that module back before lowering the
+host below v67.
 """
 
 from __future__ import annotations
@@ -426,7 +434,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 66
+BACKEND_CONTRACT_VERSION = 67
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
