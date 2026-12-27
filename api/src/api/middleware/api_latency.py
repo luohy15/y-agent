@@ -210,9 +210,12 @@ class ApiLatencyMiddleware:
     or cancelled handoff discards the candidate and measures the unwind.
     """
 
-    def __init__(self, app, routes: Callable[[], Iterable]):
+    def __init__(
+        self, app, routes: Callable[[], Iterable], module_slug: str = ""
+    ):
         self.app = app
         self.routes = routes
+        self.module_slug = module_slug
 
     async def __call__(self, scope, receive, send):
         if not should_capture(scope):
@@ -233,7 +236,7 @@ class ApiLatencyMiddleware:
         status = None
         disconnected = False
         completion = "normal"
-        scope[MONITOR_SCOPE_KEY] = {}
+        scope[MONITOR_SCOPE_KEY] = {"module_slug": self.module_slug}
 
         async def monitored_receive():
             nonlocal disconnected

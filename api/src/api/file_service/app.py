@@ -15,6 +15,7 @@ import time
 from fastapi import FastAPI
 
 from api.file_service.routes import router as file_router
+from api.middleware.api_latency import ApiLatencyMiddleware
 from api.middleware.auth import AuthMiddleware
 from api.responses import UnicodeJSONResponse
 
@@ -77,3 +78,10 @@ async def health():
 
 
 app.mount("/", _authed_app)
+
+# Added last so it is outermost, including auth failures and unmatched paths.
+app.add_middleware(
+    ApiLatencyMiddleware,
+    routes=lambda: _inner_app.routes,
+    module_slug="file",
+)
