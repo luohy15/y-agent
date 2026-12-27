@@ -142,7 +142,7 @@ class CheckRequest(BaseModel):
 
 
 @router.get("/detail")
-async def get_detail(request: Request, project: str = Query(...)):
+def get_detail(request: Request, project: str = Query(...)):
     try:
         actor = _actor(request)
         slot = release_service.get_slot(project)
@@ -152,7 +152,7 @@ async def get_detail(request: Request, project: str = Query(...)):
 
 
 @router.get("/list")
-async def list_active(request: Request, limit: int = Query(50)):
+def list_active(request: Request, limit: int = Query(50)):
     _get_user_id(request)
     slots = release_service.list_active(limit)
     # Ownership projection only: conflict discovery does not expose other
@@ -218,7 +218,7 @@ async def takeover(req: TakeoverRequest, request: Request):
 
 
 @router.post("/check")
-async def check(req: CheckRequest, request: Request):
+def check(req: CheckRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         actor = _actor(request)
@@ -265,7 +265,7 @@ async def enqueue(req: EnqueueRequest, request: Request):
 
 
 @router.post("/cancel-waiter")
-async def cancel_waiter(req: CancelWaiterRequest, request: Request):
+def cancel_waiter(req: CancelWaiterRequest, request: Request):
     """Withdraw a pending registration. An already-granted claim is never released."""
     user_id = _get_user_id(request)
     try:
@@ -281,7 +281,7 @@ async def cancel_waiter(req: CancelWaiterRequest, request: Request):
 
 
 @router.get("/waiters")
-async def list_waiters(request: Request, project: Optional[str] = Query(None),
+def list_waiters(request: Request, project: Optional[str] = Query(None),
                        limit: int = Query(50)):
     """This account's own waiter receipts, including the frozen candidate."""
     user_id = _get_user_id(request)

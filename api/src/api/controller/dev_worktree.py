@@ -37,7 +37,7 @@ class WorktreeIdRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_worktrees(
+def list_worktrees(
     request: Request,
     status: Optional[str] = Query(None),
     limit: Optional[int] = Query(None),
@@ -51,7 +51,7 @@ async def list_worktrees(
 
 
 @router.get("/detail")
-async def get_worktree(request: Request, worktree_id: str = Query(...)):
+def get_worktree(request: Request, worktree_id: str = Query(...)):
     user_id = _get_user_id(request)
     wt = wt_service.get_worktree(user_id, worktree_id)
     if not wt:
@@ -60,7 +60,7 @@ async def get_worktree(request: Request, worktree_id: str = Query(...)):
 
 
 @router.get("/by-name")
-async def get_worktree_by_name(request: Request, name: str = Query(...)):
+def get_worktree_by_name(request: Request, name: str = Query(...)):
     user_id = _get_user_id(request)
     wt = wt_service.get_worktree_by_name(user_id, name)
     if not wt:
@@ -69,7 +69,7 @@ async def get_worktree_by_name(request: Request, name: str = Query(...)):
 
 
 @router.post("")
-async def create_worktree(req: CreateDevWorktreeRequest, request: Request):
+def create_worktree(req: CreateDevWorktreeRequest, request: Request):
     user_id = _get_user_id(request)
     wt = wt_service.create_worktree(
         user_id, req.name,
@@ -82,7 +82,7 @@ async def create_worktree(req: CreateDevWorktreeRequest, request: Request):
 
 
 @router.post("/update")
-async def update_worktree(req: UpdateDevWorktreeRequest, request: Request):
+def update_worktree(req: UpdateDevWorktreeRequest, request: Request):
     user_id = _get_user_id(request)
     fields = {k: v for k, v in req.model_dump(exclude={"worktree_id"}).items() if v is not None}
     if not fields:
@@ -94,7 +94,7 @@ async def update_worktree(req: UpdateDevWorktreeRequest, request: Request):
 
 
 @router.post("/remove")
-async def remove_worktree(req: WorktreeIdRequest, request: Request):
+def remove_worktree(req: WorktreeIdRequest, request: Request):
     user_id = _get_user_id(request)
     wt = wt_service.remove_worktree(user_id, req.worktree_id)
     if not wt:

@@ -421,6 +421,7 @@ from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional
 from sqlalchemy.orm import Session
 
 from storage.project_key import ProjectKeyError as ProjectKeyError, normalize_project_key as normalize_project_key
+from storage.util.singleflight import coalesce
 
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
@@ -858,62 +859,98 @@ async def chat_list(
     from storage.service import chat as chat_service
     from storage.service.resume_gate import IMPORTED_ORIGINS
 
-    chats = await chat_service.list_chats(
+    key = (
+        "chat_list",
         user_id,
-        limit=limit,
-        query=query,
-        offset=offset,
-        trace_id=trace_id,
-        include_linked=bool(include_linked),
-        topic=topic,
-        role=role,
-        skill=skill,
-        tier=tier,
-        bot_name=bot_name,
-        status=status,
-        routine_id=routine_id,
-        routine_name=routine_name,
-        routine_only=routine_only,
-        identity=identity,
-        tag=tag,
-        trace_tag=trace_tag,
-        on=on,
-        from_=from_,
-        to=to,
-        created_on=created_on,
-        created_from=created_from,
-        created_to=created_to,
-        updated_on=updated_on,
-        updated_from=updated_from,
-        updated_to=updated_to,
-        sort_by=sort_by,
-        sort_order=sort_order,
+        limit,
+        query,
+        offset,
+        trace_id,
+        bool(include_linked),
+        topic,
+        role,
+        skill,
+        tier,
+        bot_name,
+        status,
+        routine_id,
+        routine_name,
+        routine_only,
+        identity,
+        tag,
+        trace_tag,
+        on,
+        from_,
+        to,
+        created_on,
+        created_from,
+        created_to,
+        updated_on,
+        updated_from,
+        updated_to,
+        sort_by,
+        sort_order,
     )
-    return [
-        {
-            "chat_id": chat.chat_id,
-            "title": chat.title,
-            "created_at": chat.created_at,
-            "updated_at": chat.updated_at,
-            "topic": chat.topic,
-            "role": chat.role,
-            "skill": chat.skill,
-            "trace_id": chat.trace_id,
-            "routine_id": chat.routine_id,
-            "routine_name": chat.routine_name,
-            "backend": chat.backend,
-            "bot_name": chat.bot_name,
-            "tier": chat.tier,
-            "execution_target": chat.execution_target,
-            "status": chat.status,
-            "needs_attention": chat.needs_attention,
-            "manager_identity": chat.manager_identity,
-            "manager_tag": chat.manager_tag,
-            "origin": chat.origin,
-            "read_only": chat.origin in IMPORTED_ORIGINS,
-        }
-        for chat in chats
-    ]
+
+    async def load() -> list[dict[str, Any]]:
+        chats = await chat_service.list_chats(
+            user_id,
+            limit=limit,
+            query=query,
+            offset=offset,
+            trace_id=trace_id,
+            include_linked=bool(include_linked),
+            topic=topic,
+            role=role,
+            skill=skill,
+            tier=tier,
+            bot_name=bot_name,
+            status=status,
+            routine_id=routine_id,
+            routine_name=routine_name,
+            routine_only=routine_only,
+            identity=identity,
+            tag=tag,
+            trace_tag=trace_tag,
+            on=on,
+            from_=from_,
+            to=to,
+            created_on=created_on,
+            created_from=created_from,
+            created_to=created_to,
+            updated_on=updated_on,
+            updated_from=updated_from,
+            updated_to=updated_to,
+            sort_by=sort_by,
+            sort_order=sort_order,
+        )
+        return [
+            {
+                "chat_id": chat.chat_id,
+                "title": chat.title,
+                "created_at": chat.created_at,
+                "updated_at": chat.updated_at,
+                "topic": chat.topic,
+                "role": chat.role,
+                "skill": chat.skill,
+                "trace_id": chat.trace_id,
+                "routine_id": chat.routine_id,
+                "routine_name": chat.routine_name,
+                "backend": chat.backend,
+                "bot_name": chat.bot_name,
+                "tier": chat.tier,
+                "execution_target": chat.execution_target,
+                "status": chat.status,
+                "needs_attention": chat.needs_attention,
+                "manager_identity": chat.manager_identity,
+                "manager_tag": chat.manager_tag,
+                "origin": chat.origin,
+                "read_only": chat.origin in IMPORTED_ORIGINS,
+            }
+            for chat in chats
+        ]
+
+    return await coalesce(key, load)
 
 
 def _chat_provider_route(user_id: int, chat) -> Optional[str]:
@@ -932,22 +969,26 @@ async def chat_get(user_id: int, chat_id: str) -> Optional[dict[str, Any]]:
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service
 
-    chat = await chat_service.get_chat(user_id, chat_id)
-    if chat is None:
-        return None
-    manager_identity = chat_service.effective_manager_identity(chat)
-    return {
-        "chat_id": chat.id,
-        "messages": [message.to_dict() for message in chat.messages],
-        "create_time": chat.create_time,
-        "update_time": chat.update_time,
-        "backend": chat.backend,
-        "backend_version": chat.backend_version,
-        "backend_version_launched": chat.backend_version_launched,
-        "provider_route": _chat_provider_route(user_id, chat),
-        "manager_identity": manager_identity,
-        "manager_tag": chat_service.manager_identity_tag(manager_identity),
-    }
+    async def load() -> Optional[dict[str, Any]]:
+        chat = await chat_service.get_chat(user_id, chat_id)
+        if chat is None:
+            return None
+        manager_identity = chat_service.effective_manager_identity(chat)
+        provider_route = await asyncio.to_thread(_chat_provider_route, user_id, chat)
+        return {
+            "chat_id": chat.id,
+            "messages": [message.to_dict() for message in chat.messages],
+            "create_time": chat.create_time,
+            "update_time": chat.update_time,
+            "backend": chat.backend,
+            "backend_version": chat.backend_version,
+            "backend_version_launched": chat.backend_version_launched,
+            "provider_route": provider_route,
+            "manager_identity": manager_identity,
+            "manager_tag": chat_service.manager_identity_tag(manager_identity),
+        }
+
+    return await coalesce(("chat_get", user_id, chat_id), load)
 
 
 async def chat_message_bounds(

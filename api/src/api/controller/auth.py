@@ -31,7 +31,7 @@ class LoginResponse(BaseModel):
 
 
 @router.post("/google", response_model=LoginResponse)
-async def google_login(req: GoogleLoginRequest):
+def google_login(req: GoogleLoginRequest):
     try:
         identity = verify_google_id_token(req.id_token)
     except GoogleIdentityError as exc:

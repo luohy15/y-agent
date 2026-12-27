@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import List, Optional
 
@@ -37,7 +38,7 @@ def _extract_segments(messages: list) -> List[dict]:
 
 
 @router.get("/list")
-async def list_traces(request: Request, trace_id: str = Query(None), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
+def list_traces(request: Request, trace_id: str = Query(None), offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200)):
     """List distinct trace_ids from chats, ordered by most recent. Includes todo name."""
     user_id = _get_user_id(request)
     from storage.repository.chat import list_trace_ids
@@ -57,7 +58,7 @@ async def list_traces(request: Request, trace_id: str = Query(None), offset: int
 
 
 @router.get("/usage")
-async def get_trace_usage(request: Request, trace_id: str = Query(...)):
+def get_trace_usage(request: Request, trace_id: str = Query(...)):
     """Per-trace usage: chats, turns, requests and token counters (todo 3729).
 
     Cost is reported unavailable and historical completeness is always unknown.
@@ -118,7 +119,7 @@ def resolve_open_chat(chats, handle, todo_status):
 
 
 @router.get("/latest_chat")
-async def get_latest_chat(request: Request, trace_id: str = Query(...)):
+def get_latest_chat(request: Request, trace_id: str = Query(...)):
     """Open the trace's held chat, falling back to coordinator/newest."""
     from storage.service.todo import find_handle_state
 
@@ -129,10 +130,7 @@ async def get_latest_chat(request: Request, trace_id: str = Query(...)):
     return {"chat_id": chosen.chat_id if chosen is not None else None}
 
 
-@router.get("/chats")
-async def get_trace_chats(request: Request, trace_id: str = Query(...)):
-    """Get all chats participating in a trace, with message-derived time segments and todo info."""
-    user_id = _get_user_id(request)
+def _load_trace_chats_sync(user_id: int, trace_id: str) -> dict:
     chats = find_chats_with_messages_by_trace_id(user_id, trace_id)
     result_chats = []
     for chat_id, title, topic, role, skill, backend, bot_name, json_content in chats:
@@ -239,10 +237,6 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
             if share:
                 note_data.update(share)
             notes.append(note_data)
-        # Read-time file metadata for non-.md rows (todo 4778); .md rows are
-        # returned untouched.
-        from api.note_file_meta import attach_note_file_meta
-        await attach_note_file_meta(user_id, notes)
 
     # Fetch associated calendar events (calendar_event.todo_id = trace_id)
     from storage.repository.calendar_event import list_events as list_calendar_events
@@ -258,6 +252,19 @@ async def get_trace_chats(request: Request, trace_id: str = Query(...)):
         "calendar_events": calendar_events,
     }
 
+
+@router.get("/chats")
+async def get_trace_chats(request: Request, trace_id: str = Query(...)):
+    """Get all chats participating in a trace, with message-derived time segments and todo info."""
+    user_id = _get_user_id(request)
+    payload = await asyncio.to_thread(_load_trace_chats_sync, user_id, trace_id)
+    notes = payload["notes"]
+    if notes:
+        # Read-time file metadata for non-.md rows (todo 4778); .md rows are
+        # returned untouched.
+        from api.note_file_meta import attach_note_file_meta
+        await attach_note_file_meta(user_id, notes)
+    return payload
 
 def _strip_tool_results(messages: list) -> list:
     """Strip tool result content from messages to avoid leaking sensitive data."""
@@ -389,7 +396,7 @@ async def create_share(req: CreateShareRequest, request: Request):
 
 
 @router.delete("/share")
-async def delete_share(request: Request, share_id: str = Query(...)):
+def delete_share(request: Request, share_id: str = Query(...)):
     """Revoke a public share.
 
     Deletes its item snapshots and revokes any related ``note_share`` rows for
@@ -425,7 +432,7 @@ async def delete_share(request: Request, share_id: str = Query(...)):
 
 
 @router.get("/share/mine")
-async def get_my_share(request: Request, trace_id: str = Query(...)):
+def get_my_share(request: Request, trace_id: str = Query(...)):
     """Get the current user's public share for a trace, if any."""
     from storage.repository.todo_share import get_public_by_trace_id
     from storage.service.todo_share import selection_payload
@@ -445,7 +452,7 @@ async def get_my_share(request: Request, trace_id: str = Query(...)):
 
 
 @router.get("/shares")
-async def list_shares(request: Request):
+def list_shares(request: Request):
     """List all shares owned by the current user."""
     from storage.repository.todo_share import list_public_by_user
 

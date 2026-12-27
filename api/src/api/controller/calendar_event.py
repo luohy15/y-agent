@@ -38,7 +38,7 @@ class EventIdRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_events(
+def list_events(
     request: Request,
     source: Optional[str] = Query(None),
     todo_id: Optional[str] = Query(None),
@@ -67,7 +67,7 @@ async def list_events(
 
 
 @router.get("/detail")
-async def get_event(request: Request, event_id: str = Query(...)):
+def get_event(request: Request, event_id: str = Query(...)):
     user_id = _get_user_id(request)
     event = event_service.get_event(user_id, event_id)
     if not event:
@@ -76,7 +76,7 @@ async def get_event(request: Request, event_id: str = Query(...)):
 
 
 @router.post("")
-async def create_event(req: CreateEventRequest, request: Request):
+def create_event(req: CreateEventRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         event = event_service.add_event(
@@ -91,7 +91,7 @@ async def create_event(req: CreateEventRequest, request: Request):
 
 
 @router.post("/update")
-async def update_event(req: UpdateEventRequest, request: Request):
+def update_event(req: UpdateEventRequest, request: Request):
     user_id = _get_user_id(request)
     fields = {k: v for k, v in req.model_dump(exclude={"event_id"}).items() if v is not None}
     if not fields:
@@ -106,7 +106,7 @@ async def update_event(req: UpdateEventRequest, request: Request):
 
 
 @router.post("/delete")
-async def delete_event(req: EventIdRequest, request: Request):
+def delete_event(req: EventIdRequest, request: Request):
     user_id = _get_user_id(request)
     event = event_service.delete_event(user_id, req.event_id)
     if not event:
@@ -115,7 +115,7 @@ async def delete_event(req: EventIdRequest, request: Request):
 
 
 @router.post("/restore")
-async def restore_event(req: EventIdRequest, request: Request):
+def restore_event(req: EventIdRequest, request: Request):
     user_id = _get_user_id(request)
     event = event_service.restore_event(user_id, req.event_id)
     if not event:
@@ -124,7 +124,7 @@ async def restore_event(req: EventIdRequest, request: Request):
 
 
 @router.get("/deleted")
-async def list_deleted_events(
+def list_deleted_events(
     request: Request,
     limit: int = Query(50),
 ):

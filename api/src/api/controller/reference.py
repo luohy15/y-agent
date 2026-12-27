@@ -14,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from storage.service import reference as reference_service
+from storage.util.singleflight import coalesce
 
 router = APIRouter(prefix="/reference")
 
@@ -90,7 +91,7 @@ def _batch_pairs(references: List[ReferenceItem]):
 
 
 @router.get("/exists")
-def reference_exists(
+async def reference_exists(
     request: Request,
     entity_type: str = Query(""),
     id: str = Query(""),
@@ -98,7 +99,12 @@ def reference_exists(
     """Owner-scoped existence check for one referenced object."""
     user_id = request.state.user_id
     pairs = _batch_pairs([ReferenceItem(entity_type=entity_type, id=id)])
-    resolved = reference_service.resolve_references(user_id, pairs)
+    key = ("reference_exists", user_id, tuple(pairs))
+
+    async def load():
+        return await asyncio.to_thread(reference_service.resolve_references, user_id, pairs)
+
+    resolved = await coalesce(key, load)
     return {"exists": bool(resolved.get(pairs[0][0] + ":" + pairs[0][1], False))}
 
 

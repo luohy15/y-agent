@@ -57,13 +57,13 @@ def _node_dict(config: VmConfig) -> dict:
 
 
 @router.get("/list")
-async def list_vm_configs(request: Request):
+def list_vm_configs(request: Request):
     user_id = _get_user_id(request)
     return [_node_dict(config) for config in vm_service.list_configs(user_id)]
 
 
 @router.post("")
-async def set_vm_config(req: VmConfigRequest, request: Request):
+def set_vm_config(req: VmConfigRequest, request: Request):
     user_id = _get_user_id(request)
     name = vm_service.normalize_node_name(req.name)
     config = VmConfig(
@@ -129,17 +129,17 @@ def _set_enabled(user_id: int, name: str, enabled: bool) -> dict:
 
 
 @router.post("/{name}/enable")
-async def enable_vm_config(request: Request, name: str):
+def enable_vm_config(request: Request, name: str):
     return _set_enabled(_get_user_id(request), name, True)
 
 
 @router.post("/{name}/disable")
-async def disable_vm_config(request: Request, name: str):
+def disable_vm_config(request: Request, name: str):
     return _set_enabled(_get_user_id(request), name, False)
 
 
 @router.delete("")
-async def delete_vm_config(request: Request, name: str = Query("default")):
+def delete_vm_config(request: Request, name: str = Query("default")):
     user_id = _get_user_id(request)
     try:
         deleted = vm_service.delete_node(user_id, name)

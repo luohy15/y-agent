@@ -33,7 +33,7 @@ def _require_maintainer(request: Request) -> dict:
 
 
 @router.post("/request")
-async def request_access(body: AccessRequestBody):
+def request_access(body: AccessRequestBody):
     try:
         identity = verify_google_id_token(body.id_token)
     except GoogleIdentityError as exc:
@@ -42,7 +42,7 @@ async def request_access(body: AccessRequestBody):
 
 
 @router.get("/applications")
-async def applications(request: Request, status: Annotated[Optional[str], Query()] = None):
+def applications(request: Request, status: Annotated[Optional[str], Query()] = None):
     _require_maintainer(request)
     if status is not None and status not in {"pending", "approved"}:
         raise HTTPException(status_code=422, detail="status must be pending or approved")
@@ -50,7 +50,7 @@ async def applications(request: Request, status: Annotated[Optional[str], Query(
 
 
 @router.post("/applications/approve")
-async def approve(request: Request, body: ApproveBody):
+def approve(request: Request, body: ApproveBody):
     maintainer = _require_maintainer(request)
     decided_by = maintainer["public_id"] or get_live_public_user_id(request.state.user_id) or ""
     row = approve_access(body.email, decided_by)
@@ -60,6 +60,6 @@ async def approve(request: Request, body: ApproveBody):
 
 
 @router.get("/inventory")
-async def inventory(request: Request):
+def inventory(request: Request):
     _require_maintainer(request)
     return access_inventory()

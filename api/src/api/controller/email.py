@@ -78,14 +78,14 @@ class EmailThreadTagRequest(BaseModel):
 
 
 @router.get("/account/list")
-async def list_email_accounts(request: Request):
+def list_email_accounts(request: Request):
     user_id = _get_user_id(request)
     accounts = email_account_service.list_accounts(user_id)
     return [a.to_dict() for a in accounts]
 
 
 @router.get("/account/credentials")
-async def list_email_account_credentials(request: Request):
+def list_email_account_credentials(request: Request):
     """Accounts with app passwords, for the owner's sync CLI only."""
     user_id = _get_user_id(request)
     accounts = email_account_service.list_accounts(user_id)
@@ -93,7 +93,7 @@ async def list_email_account_credentials(request: Request):
 
 
 @router.post("/account")
-async def add_email_account(req: AddEmailAccountRequest, request: Request):
+def add_email_account(req: AddEmailAccountRequest, request: Request):
     user_id = _get_user_id(request)
     address = req.address.strip()
     app_password = req.app_password.strip()
@@ -104,7 +104,7 @@ async def add_email_account(req: AddEmailAccountRequest, request: Request):
 
 
 @router.delete("/account/{address}")
-async def delete_email_account(address: str, request: Request):
+def delete_email_account(address: str, request: Request):
     user_id = _get_user_id(request)
     if not email_account_service.delete_account(user_id, address):
         raise HTTPException(status_code=404, detail="Account not found")
@@ -160,7 +160,7 @@ async def sync_email_account(address: str, request: Request):
 
 
 @router.post("/batch")
-async def batch_create_emails(req: BatchCreateEmailsRequest, request: Request):
+def batch_create_emails(req: BatchCreateEmailsRequest, request: Request):
     user_id = _get_user_id(request)
     count = email_service.add_emails_batch(
         user_id, [e.model_dump() for e in req.emails], account=req.account,
@@ -169,7 +169,7 @@ async def batch_create_emails(req: BatchCreateEmailsRequest, request: Request):
 
 
 @router.get("/list")
-async def list_emails(
+def list_emails(
     request: Request,
     query: Optional[str] = Query(None),
     account: Optional[str] = Query(None),
@@ -202,7 +202,7 @@ async def list_emails(
 
 
 @router.get("/threads")
-async def list_threads(
+def list_threads(
     request: Request,
     query: Optional[str] = Query(None),
     account: Optional[str] = Query(None),
@@ -241,7 +241,7 @@ def _email_tag_http_error(exc: Exception) -> HTTPException:
 
 
 @router.get("/thread/{thread_id}/tags")
-async def list_thread_tags(thread_id: str, request: Request):
+def list_thread_tags(thread_id: str, request: Request):
     user_id = _get_user_id(request)
     try:
         tags = email_service.list_thread_tags(user_id, thread_id)
@@ -251,7 +251,7 @@ async def list_thread_tags(thread_id: str, request: Request):
 
 
 @router.post("/thread/{thread_id}/tags")
-async def add_thread_tag(thread_id: str, req: EmailThreadTagRequest, request: Request):
+def add_thread_tag(thread_id: str, req: EmailThreadTagRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         added = email_service.add_thread_tag(user_id, thread_id, req.tag)
@@ -262,7 +262,7 @@ async def add_thread_tag(thread_id: str, req: EmailThreadTagRequest, request: Re
 
 
 @router.post("/thread/{thread_id}/tags/remove")
-async def remove_thread_tag(thread_id: str, req: EmailThreadTagRequest, request: Request):
+def remove_thread_tag(thread_id: str, req: EmailThreadTagRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         removed = email_service.remove_thread_tag(user_id, thread_id, req.tag)
@@ -273,14 +273,14 @@ async def remove_thread_tag(thread_id: str, req: EmailThreadTagRequest, request:
 
 
 @router.get("/thread/{thread_id}")
-async def get_thread(thread_id: str, request: Request, account: Optional[str] = Query(None)):
+def get_thread(thread_id: str, request: Request, account: Optional[str] = Query(None)):
     user_id = _get_user_id(request)
     emails = email_service.get_emails_by_thread(user_id, thread_id, account=account)
     return [e.to_dict() for e in emails]
 
 
 @router.get("/{email_id}")
-async def get_email(email_id: str, request: Request):
+def get_email(email_id: str, request: Request):
     user_id = _get_user_id(request)
     email = email_service.get_email(user_id, email_id)
     if not email:

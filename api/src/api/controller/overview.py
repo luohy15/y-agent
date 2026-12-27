@@ -8,7 +8,7 @@ router = APIRouter()
 
 
 @router.get("/overview")
-async def get_overview(
+def get_overview(
     request: Request,
     since: str = Query(overview_service.DEFAULT_SINCE),
     limit: int = Query(overview_service.DEFAULT_LIMIT),

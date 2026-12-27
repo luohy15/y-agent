@@ -71,7 +71,7 @@ class RoutineIdRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_routines(
+def list_routines(
     request: Request,
     enabled: Optional[bool] = Query(None),
     limit: int = Query(50),
@@ -97,7 +97,7 @@ async def list_routines(
 
 
 @router.get("/detail")
-async def get_routine(request: Request, routine_id: str = Query(...)):
+def get_routine(request: Request, routine_id: str = Query(...)):
     user_id = _get_user_id(request)
     routine = routine_service.get_routine(user_id, routine_id)
     if not routine:
@@ -106,7 +106,7 @@ async def get_routine(request: Request, routine_id: str = Query(...)):
 
 
 @router.post("")
-async def create_routine(req: CreateRoutineRequest, request: Request):
+def create_routine(req: CreateRoutineRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         routine = routine_service.add_routine(
@@ -133,7 +133,7 @@ async def create_routine(req: CreateRoutineRequest, request: Request):
 
 
 @router.post("/update")
-async def update_routine(req: UpdateRoutineRequest, request: Request):
+def update_routine(req: UpdateRoutineRequest, request: Request):
     user_id = _get_user_id(request)
     fields = {k: v for k, v in req.model_dump(exclude={"routine_id", "target_topic"}).items() if v is not None}
     if "target_role" in req.model_fields_set:
@@ -150,7 +150,7 @@ async def update_routine(req: UpdateRoutineRequest, request: Request):
 
 
 @router.post("/enable")
-async def enable_routine(req: RoutineIdRequest, request: Request):
+def enable_routine(req: RoutineIdRequest, request: Request):
     user_id = _get_user_id(request)
     routine = routine_service.enable_routine(user_id, req.routine_id)
     if not routine:
@@ -159,7 +159,7 @@ async def enable_routine(req: RoutineIdRequest, request: Request):
 
 
 @router.post("/disable")
-async def disable_routine(req: RoutineIdRequest, request: Request):
+def disable_routine(req: RoutineIdRequest, request: Request):
     user_id = _get_user_id(request)
     routine = routine_service.disable_routine(user_id, req.routine_id)
     if not routine:
@@ -168,7 +168,7 @@ async def disable_routine(req: RoutineIdRequest, request: Request):
 
 
 @router.post("/delete")
-async def delete_routine(req: RoutineIdRequest, request: Request):
+def delete_routine(req: RoutineIdRequest, request: Request):
     user_id = _get_user_id(request)
     ok = routine_service.delete_routine(user_id, req.routine_id)
     if not ok:
@@ -177,7 +177,7 @@ async def delete_routine(req: RoutineIdRequest, request: Request):
 
 
 @router.post("/run")
-async def run_routine(req: RoutineIdRequest, request: Request):
+def run_routine(req: RoutineIdRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         chat_id = routine_service.fire_routine(user_id, req.routine_id)

@@ -14,6 +14,7 @@ import posixpath
 import shutil
 import stat
 import sys
+import threading
 import zipfile
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -57,15 +58,20 @@ class LoadedModule:
 
 # api_sha256 -> LoadedModule. Process-local; cold starts start empty (lazy).
 _cache: dict[str, LoadedModule] = {}
+# Loads now run in worker threads; serialize extract/import and cache writes
+# because sys.modules and the extraction tree are process-global.
+_LOAD_LOCK = threading.RLock()
 
 
 def clear_cache() -> None:
     """Test helper: drop every cached load. Does not unload sys.modules entries."""
-    _cache.clear()
+    with _LOAD_LOCK:
+        _cache.clear()
 
 
 def cache_size() -> int:
-    return len(_cache)
+    with _LOAD_LOCK:
+        return len(_cache)
 
 
 def package_name_for(slug: str, api_sha256: str) -> str:
@@ -116,40 +122,41 @@ def load_from_bytes(
             version_no=version.version_no,
         )
 
-    cached = _cache.get(actual)
-    if cache and cached is not None and cached.slug == slug:
-        return cached
+    with _LOAD_LOCK:
+        cached = _cache.get(actual)
+        if cache and cached is not None and cached.slug == slug:
+            return cached
 
-    root = extract_root_for(actual)
-    pkg_name = package_name_for(slug, actual)
+        root = extract_root_for(actual)
+        pkg_name = package_name_for(slug, actual)
 
-    try:
-        _extract_zip(api_bytes, root, slug)
-        router = _import_router(slug, pkg_name, root, version)
-    except ModuleRuntimeError:
-        evict_package(pkg_name)
-        raise
-    except Exception as exc:
-        evict_package(pkg_name)
-        raise ModuleImportError(
-            slug,
-            f"import failed for {slug} v{version.version_no}: {exc}",
-            version_id=version.version_id,
-            version_no=version.version_no,
-        ) from exc
+        try:
+            _extract_zip(api_bytes, root, slug)
+            router = _import_router(slug, pkg_name, root, version)
+        except ModuleRuntimeError:
+            evict_package(pkg_name)
+            raise
+        except Exception as exc:
+            evict_package(pkg_name)
+            raise ModuleImportError(
+                slug,
+                f"import failed for {slug} v{version.version_no}: {exc}",
+                version_id=version.version_id,
+                version_no=version.version_no,
+            ) from exc
 
-    app = FastAPI()
-    app.include_router(router)
-    loaded = LoadedModule(
-        slug=slug,
-        version=version,
-        package_name=pkg_name,
-        router=router,
-        app=app,
-    )
-    if cache:
-        _cache[actual] = loaded
-    return loaded
+        app = FastAPI()
+        app.include_router(router)
+        loaded = LoadedModule(
+            slug=slug,
+            version=version,
+            package_name=pkg_name,
+            router=router,
+            app=app,
+        )
+        if cache:
+            _cache[actual] = loaded
+        return loaded
 
 
 def resolve_active_version(user_id: int, slug: str) -> ModuleVersion:
@@ -179,11 +186,12 @@ def resolve_active_version(user_id: int, slug: str) -> ModuleVersion:
 
 def load_module_version(slug: str, version: ModuleVersion) -> LoadedModule:
     """Load an already-resolved immutable API version."""
-    cached = _cache.get(version.api_sha256)
-    if cached is not None:
-        if cached.version.version_id == version.version_id:
-            return cached
-        return replace(cached, version=version)
+    with _LOAD_LOCK:
+        cached = _cache.get(version.api_sha256)
+        if cached is not None:
+            if cached.version.version_id == version.version_id:
+                return cached
+            return replace(cached, version=version)
 
     try:
         from api.controller import module as module_ctrl
@@ -323,9 +331,10 @@ def _prepare_package_root(
 
 def evict_package(pkg_name: str) -> None:
     """Remove a package and every imported child from sys.modules."""
-    for key in list(sys.modules):
-        if key == pkg_name or key.startswith(pkg_name + "."):
-            sys.modules.pop(key, None)
+    with _LOAD_LOCK:
+        for key in list(sys.modules):
+            if key == pkg_name or key.startswith(pkg_name + "."):
+                sys.modules.pop(key, None)
 
 
 def _import_submodule(pkg_name: str, root: Path, dotted: str):
@@ -412,35 +421,36 @@ def import_candidate_for_preflight(
         min_backend_version=min_backend_version,
     )
 
-    try:
-        loaded = load_from_bytes(
-            slug=slug,
-            version=version,
-            api_bytes=api_bytes,
-            expected_sha256=actual,
-            cache=False,
-        )
-
-        # `ModuleNotFoundError` here is the module-level import of our own typed
-        # error (api.module_runtime.errors.ModuleNotFoundError), which shadows
-        # the builtin error importlib raises when `<pkg>.entities` is absent.
+    with _LOAD_LOCK:
         try:
-            entities_mod = importlib.import_module(f"{pkg_name}.entities")
-        except builtins.ModuleNotFoundError as exc:
-            if exc.name != f"{pkg_name}.entities":
-                raise ModuleImportError(
-                    slug, f"import failed for {slug}.entities: {exc}"
-                ) from exc
-            entities_mod = None
-        except Exception as exc:
-            raise ModuleImportError(slug, f"import failed for {slug}.entities: {exc}") from exc
+            loaded = load_from_bytes(
+                slug=slug,
+                version=version,
+                api_bytes=api_bytes,
+                expected_sha256=actual,
+                cache=False,
+            )
 
-        metadata = None
-        if entities_mod is not None:
-            metadata = getattr(entities_mod, "metadata", None)
-            if metadata is None:
-                raise ModuleImportError(slug, f"{slug}.entities does not export `metadata`")
-        return pkg_name, loaded.router, metadata
-    except Exception:
-        evict_package(pkg_name)
-        raise
+            # `ModuleNotFoundError` here is the module-level import of our own typed
+            # error (api.module_runtime.errors.ModuleNotFoundError), which shadows
+            # the builtin error importlib raises when `<pkg>.entities` is absent.
+            try:
+                entities_mod = importlib.import_module(f"{pkg_name}.entities")
+            except builtins.ModuleNotFoundError as exc:
+                if exc.name != f"{pkg_name}.entities":
+                    raise ModuleImportError(
+                        slug, f"import failed for {slug}.entities: {exc}"
+                    ) from exc
+                entities_mod = None
+            except Exception as exc:
+                raise ModuleImportError(slug, f"import failed for {slug}.entities: {exc}") from exc
+
+            metadata = None
+            if entities_mod is not None:
+                metadata = getattr(entities_mod, "metadata", None)
+                if metadata is None:
+                    raise ModuleImportError(slug, f"{slug}.entities does not export `metadata`")
+            return pkg_name, loaded.router, metadata
+        except Exception:
+            evict_package(pkg_name)
+            raise

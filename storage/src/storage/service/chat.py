@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import sys
@@ -604,7 +605,7 @@ async def chat_exists(user_id: int, chat_id: str) -> bool:
     """Owner-scoped existence check for a chat id reference (todo 4981)."""
     if not isinstance(chat_id, str) or not _CHAT_ID_RE.fullmatch(chat_id):
         return False
-    return chat_repo.chat_exists(user_id, chat_id)
+    return await asyncio.to_thread(chat_repo.chat_exists, user_id, chat_id)
 
 
 def derive_phase(text: Optional[str], skill: Optional[str] = None) -> Optional[str]:
@@ -695,7 +696,7 @@ def _insert_generated_chat_sync(user_id: int, build_chat) -> Chat:
 
 async def insert_generated_chat(user_id: int, build_chat) -> Chat:
     """Async wrapper around allocate-and-insert with collision retry."""
-    return _insert_generated_chat_sync(user_id, build_chat)
+    return await asyncio.to_thread(_insert_generated_chat_sync, user_id, build_chat)
 
 
 async def create_chat(user_id: int, messages: List[Message], external_id: Optional[str] = None, chat_id: Optional[str] = None) -> Chat:
@@ -766,7 +767,7 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
     Creating one releases only the same identity's previous active session.
     """
     identity = validate_manager_identity(user_id, identity)
-    existing = chat_repo.find_active_manager(user_id, identity)
+    existing = await asyncio.to_thread(chat_repo.find_active_manager, user_id, identity)
     if existing is not None:
         return existing
     timestamp = get_utc_iso8601_timestamp()
@@ -780,8 +781,10 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
         )
 
     chat = await insert_generated_chat(user_id, build)
-    chat_repo.release_role(user_id, "manager", except_chat_id=chat.id, identity=identity)
-    tag_manager_chat(user_id, chat)
+    await asyncio.to_thread(
+        chat_repo.release_role, user_id, "manager", except_chat_id=chat.id, identity=identity,
+    )
+    await asyncio.to_thread(tag_manager_chat, user_id, chat)
     return chat
 
 

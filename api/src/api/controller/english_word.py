@@ -40,7 +40,7 @@ class DefinitionRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_words(
+def list_words(
     request: Request,
     status: Optional[str] = Query(None),
     limit: int = Query(50),
@@ -78,7 +78,7 @@ async def list_words(
 
 
 @router.post("/mark")
-async def mark_words(req: MarkRequest, request: Request):
+def mark_words(req: MarkRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         rows = vocab_service.mark_words(
@@ -93,14 +93,14 @@ async def mark_words(req: MarkRequest, request: Request):
 
 
 @router.get("/review")
-async def review_words(request: Request, limit: int = Query(50)):
+def review_words(request: Request, limit: int = Query(50)):
     user_id = _get_user_id(request)
     rows = vocab_service.list_due_words(user_id, limit=limit)
     return [r.to_dict() for r in rows]
 
 
 @router.post("/review/grade")
-async def grade_word(req: GradeRequest, request: Request):
+def grade_word(req: GradeRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         row = vocab_service.grade_word(user_id, req.word_id, req.grade)
@@ -154,7 +154,7 @@ async def ensure_definition(req: DefinitionRequest, request: Request):
 
 
 @router.post("/ignore")
-async def ignore_words(req: IgnoreRequest, request: Request):
+def ignore_words(req: IgnoreRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         rows = vocab_service.ignore_words(
@@ -182,6 +182,6 @@ async def import_inline_history(req: ImportRequest, request: Request):
 
 
 @router.get("/stats")
-async def vocab_stats(request: Request):
+def vocab_stats(request: Request):
     user_id = _get_user_id(request)
     return vocab_service.stats(user_id)

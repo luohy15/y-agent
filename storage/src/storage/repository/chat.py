@@ -1,5 +1,6 @@
 """Chat repository using SQLAlchemy ORM."""
 
+import asyncio
 import json
 from contextlib import nullcontext
 from typing import Callable, Dict, List, Optional, Tuple
@@ -274,7 +275,7 @@ def _entity_to_chat(entity: ChatEntity) -> Chat:
     return chat
 
 
-async def list_chats(
+def _list_chats_sync(
     user_id: int,
     limit: int = 10,
     query: Optional[str] = None,
@@ -500,7 +501,72 @@ async def list_chats(
         return summaries
 
 
-async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
+async def list_chats(
+    user_id: int,
+    limit: int = 10,
+    query: Optional[str] = None,
+    offset: int = 0,
+    trace_id: Optional[str] = None,
+    include_linked: bool = False,
+    topic: Optional[str] = None,
+    role: Optional[str] = None,
+    skill: Optional[str] = None,
+    tier: Optional[str] = None,
+    bot_name: Optional[str] = None,
+    status: Optional[str] = None,
+    routine_id: Optional[str] = None,
+    routine_name: Optional[str] = None,
+    routine_only: Optional[bool] = None,
+    identity: Optional[str] = None,
+    tag: Optional[str] = None,
+    trace_tag: Optional[str] = None,
+    on: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    created_on: Optional[str] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    updated_on: Optional[str] = None,
+    updated_from: Optional[str] = None,
+    updated_to: Optional[str] = None,
+    sort_by: Optional[str] = None,
+    sort_order: Optional[str] = None,
+) -> List[ChatSummary]:
+    return await asyncio.to_thread(
+        _list_chats_sync,
+        user_id,
+        limit=limit,
+        query=query,
+        offset=offset,
+        trace_id=trace_id,
+        include_linked=include_linked,
+        topic=topic,
+        role=role,
+        skill=skill,
+        tier=tier,
+        bot_name=bot_name,
+        status=status,
+        routine_id=routine_id,
+        routine_name=routine_name,
+        routine_only=routine_only,
+        identity=identity,
+        tag=tag,
+        trace_tag=trace_tag,
+        on=on,
+        from_=from_,
+        to=to,
+        created_on=created_on,
+        created_from=created_from,
+        created_to=created_to,
+        updated_on=updated_on,
+        updated_from=updated_from,
+        updated_to=updated_to,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+
+def _get_chat_sync(user_id: int, chat_id: str) -> Optional[Chat]:
     with get_db() as session:
         row = session.query(ChatEntity).filter_by(user_id=user_id, chat_id=chat_id).first()
         if not row:
@@ -510,6 +576,10 @@ async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
         except Exception as e:
             logger.exception("Error parsing chat JSON: {}", e)
             return None
+
+
+async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
+    return await asyncio.to_thread(_get_chat_sync, user_id, chat_id)
 
 
 def count_chats_with_execution_target(user_id: int, target_name: str) -> int:
@@ -603,7 +673,7 @@ def _insert_chat_sync(user_id: int, chat: Chat, *, session=None) -> Chat:
 
 
 async def insert_chat(user_id: int, chat: Chat) -> Chat:
-    return _insert_chat_sync(user_id, chat)
+    return await asyncio.to_thread(_insert_chat_sync, user_id, chat)
 
 
 async def add_chat(user_id: int, chat: Chat) -> Chat:
@@ -618,10 +688,14 @@ async def update_chat(user_id: int, chat: Chat) -> Chat:
     return await save_chat(user_id, chat)
 
 
-async def delete_chat(user_id: int, chat_id: str) -> bool:
+def _delete_chat_sync(user_id: int, chat_id: str) -> bool:
     with get_db() as session:
         count = session.query(ChatEntity).filter_by(user_id=user_id, chat_id=chat_id).delete()
         return count > 0
+
+
+async def delete_chat(user_id: int, chat_id: str) -> bool:
+    return await asyncio.to_thread(_delete_chat_sync, user_id, chat_id)
 
 
 def get_chat_meta(user_id: int, chat_id: str) -> Optional[tuple]:
@@ -1078,7 +1152,7 @@ def close_out_chat_run(user_id: int, chat_id: str, *, trace_id=None, handled_ids
 
 
 async def save_chat(user_id: int, chat: Chat) -> Chat:
-    return _save_chat_sync(user_id, chat)
+    return await asyncio.to_thread(_save_chat_sync, user_id, chat)
 
 
 def _get_chat_by_id_sync(chat_id: str) -> Optional[Chat]:
@@ -1197,7 +1271,7 @@ def claim_chat_run(user_id: int, chat_id: str, run_seq: int = None) -> bool:
 
 
 async def get_chat_by_id(chat_id: str) -> Optional[Chat]:
-    return _get_chat_by_id_sync(chat_id)
+    return await asyncio.to_thread(_get_chat_by_id_sync, chat_id)
 
 
 def find_external_id_map(user_id: int, backend: str) -> Dict[str, tuple]:
@@ -1210,8 +1284,7 @@ def find_external_id_map(user_id: int, backend: str) -> Dict[str, tuple]:
         return {r.external_id: (r.chat_id, r.updated_at_unix) for r in rows}
 
 
-async def find_chat_by_origin(user_id: int, origin_chat_id: str) -> List[Chat]:
-    """Find chats by origin_chat_id column (for share dedup)."""
+def _find_chat_by_origin_sync(user_id: int, origin_chat_id: str) -> List[Chat]:
     with get_db() as session:
         rows = (session.query(ChatEntity)
                 .filter_by(user_id=user_id, origin_chat_id=origin_chat_id)
@@ -1225,8 +1298,13 @@ async def find_chat_by_origin(user_id: int, origin_chat_id: str) -> List[Chat]:
         return result
 
 
+async def find_chat_by_origin(user_id: int, origin_chat_id: str) -> List[Chat]:
+    """Find chats by origin_chat_id column (for share dedup)."""
+    return await asyncio.to_thread(_find_chat_by_origin_sync, user_id, origin_chat_id)
+
+
 async def save_chat_by_id(chat: Chat) -> Chat:
-    return _save_chat_by_id_sync(chat)
+    return await asyncio.to_thread(_save_chat_by_id_sync, chat)
 
 
 def find_running_chats_older_than(cutoff_unix: int, *, after_id: int = 0,

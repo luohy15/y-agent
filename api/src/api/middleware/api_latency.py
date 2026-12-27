@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import queue
 import threading
 import time
 from collections import deque
@@ -39,6 +40,13 @@ FREEZE_WATCHDOG_THRESHOLD_SECONDS = 1.0
 _FREEZE_SPAN_RETENTION_SECONDS = 600.0
 _WATCHDOG_INIT_LOCK = threading.Lock()
 _watchdog: "FreezeWatchdog | None" = None
+_CAPTURE_QUEUE_MAX = 1024
+_CAPTURE_DROP_LOG_INTERVAL_SECONDS = 60.0
+_capture_queue: "queue.Queue[dict] | None" = None
+_capture_queue_lock = threading.Lock()
+_capture_drop_lock = threading.Lock()
+_capture_drop_count = 0
+_capture_last_drop_log = 0.0
 
 
 class FreezeWatchdog:
@@ -129,6 +137,67 @@ def _get_watchdog() -> FreezeWatchdog:
             if _watchdog is None:
                 _watchdog = FreezeWatchdog()
     return _watchdog
+
+
+def _capture_writer(capture_queue: "queue.Queue[dict]") -> None:
+    while True:
+        payload = capture_queue.get()
+        try:
+            latency_service.capture(payload)
+        except Exception as err:
+            try:
+                logger.warning(
+                    "api latency capture failed completion={} error_type={}",
+                    payload.get("completion"),
+                    type(err).__name__,
+                )
+            except Exception:
+                pass
+
+
+def _ensure_capture_queue() -> "queue.Queue[dict]":
+    global _capture_queue
+    if _capture_queue is not None:
+        return _capture_queue
+    with _capture_queue_lock:
+        if _capture_queue is None:
+            capture_queue: "queue.Queue[dict]" = queue.Queue(maxsize=_CAPTURE_QUEUE_MAX)
+            thread = threading.Thread(
+                target=_capture_writer,
+                args=(capture_queue,),
+                name="api-latency-capture-writer",
+                daemon=True,
+            )
+            thread.start()
+            _capture_queue = capture_queue
+    return _capture_queue
+
+
+def _log_capture_drop() -> None:
+    global _capture_drop_count, _capture_last_drop_log
+    with _capture_drop_lock:
+        _capture_drop_count += 1
+        now = time.monotonic()
+        if now - _capture_last_drop_log < _CAPTURE_DROP_LOG_INTERVAL_SECONDS:
+            return
+        dropped = _capture_drop_count
+        _capture_drop_count = 0
+        _capture_last_drop_log = now
+    try:
+        logger.warning(
+            "api latency capture dropped reason=queue_full dropped={}",
+            dropped,
+        )
+    except Exception:
+        pass
+
+
+def _enqueue_capture(payload: dict) -> None:
+    capture_queue = _ensure_capture_queue()
+    try:
+        capture_queue.put_nowait(payload)
+    except queue.Full:
+        _log_capture_drop()
 
 
 def normalize_method(value: object) -> str:
@@ -319,7 +388,7 @@ class ApiLatencyMiddleware:
                     monitor = scope.get(MONITOR_SCOPE_KEY) or {}
                     if completion == "normal" and finished is None:
                         completion = "disconnect" if disconnected else "internal_failure"
-                    latency_service.capture({
+                    _enqueue_capture({
                         "started_at": started_at,
                         "duration_ms": duration_ms,
                         "method": normalize_method(scope.get("method")),

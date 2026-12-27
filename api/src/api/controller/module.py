@@ -20,6 +20,7 @@ exists, so a publish that passes it is guaranteed to load at request time
 too, and a failure moves neither the bundle bytes nor the active pointer.
 """
 
+import asyncio
 import hashlib
 import os
 import re
@@ -228,8 +229,23 @@ def _resolve_module(user_id: int, module_id: Optional[str], slug: Optional[str])
     return module
 
 
+def _run_api_preflight(slug: str, api_content: bytes, min_backend_version, api_actual: str) -> None:
+    candidate_package_name = package_name_for(slug, api_actual)
+    preflight_succeeded = False
+    try:
+        _pkg_name, _router, entities_metadata = import_candidate_for_preflight(
+            slug, api_content, min_backend_version
+        )
+        if entities_metadata is not None:
+            check_metadata_against_database(slug, entities_metadata, get_engine())
+        preflight_succeeded = True
+    finally:
+        if not preflight_succeeded:
+            evict_package(candidate_package_name)
+
+
 @router.post("/create")
-async def create_module(req: CreateRequest, request: Request):
+def create_module(req: CreateRequest, request: Request):
     """Mint a module row. Idempotent by slug, so a re-run of `y module create` is safe."""
     user_id = _get_user_id(request)
     if not SLUG_RE.match(req.slug):
@@ -262,7 +278,7 @@ def _public_active_version(active: ModuleVersion) -> dict:
 
 
 @router.get("/list")
-async def list_modules(request: Request, enabled_only: bool = Query(False)):
+def list_modules(request: Request, enabled_only: bool = Query(False)):
     """Maintainer modules plus enabled authenticated-scoped modules for other users."""
     user_id = _get_user_id(request)
     owner_id = default_owner_user_id()
@@ -291,7 +307,7 @@ async def list_modules(request: Request, enabled_only: bool = Query(False)):
 
 
 @router.get("/versions")
-async def list_versions(
+def list_versions(
     request: Request,
     module_id: Optional[str] = Query(None),
     slug: Optional[str] = Query(None),
@@ -345,7 +361,7 @@ async def publish(
         )
     # Ownership check must precede the bundle write: storage_key is built from
     # the client-supplied module_id.
-    module = module_service.get_module(user_id, module_id)
+    module = await asyncio.to_thread(module_service.get_module, user_id, module_id)
     if not module:
         raise HTTPException(status_code=404, detail="Module not found")
     # D13 / phase 1.3: a reserved slug can only collide with the management
@@ -467,32 +483,30 @@ async def publish(
         candidate_min_backend_version = (
             min_backend_version if isinstance(min_backend_version, int) else None
         )
-        candidate_package_name = package_name_for(module.slug, api_actual)
-        preflight_succeeded = False
         try:
-            _pkg_name, _router, entities_metadata = import_candidate_for_preflight(
-                module.slug, api_content, candidate_min_backend_version
+            await asyncio.to_thread(
+                _run_api_preflight,
+                module.slug, api_content, candidate_min_backend_version, api_actual,
             )
-            if entities_metadata is not None:
-                check_metadata_against_database(module.slug, entities_metadata, get_engine())
-            preflight_succeeded = True
         except ModuleRuntimeError as exc:
             raise HTTPException(status_code=400, detail=exc.detail()) from exc
         except SchemaPreflightError as exc:
             raise HTTPException(status_code=400, detail=exc.report) from exc
-        finally:
-            if not preflight_succeeded:
-                evict_package(candidate_package_name)
 
     # Write both halves before inserting the version row so a mid-write crash
     # leaves only orphan content-addressed objects (harmless).
     if ui_content is not None and ui_storage_key is not None:
-        _write_bundle(ui_storage_key, ui_content, content_type="text/javascript")
+        await asyncio.to_thread(
+            _write_bundle, ui_storage_key, ui_content, content_type="text/javascript",
+        )
     if api_content is not None and api_storage_key is not None:
-        _write_bundle(api_storage_key, api_content, content_type="application/zip")
+        await asyncio.to_thread(
+            _write_bundle, api_storage_key, api_content, content_type="application/zip",
+        )
 
     try:
-        version = module_service.publish(
+        version = await asyncio.to_thread(
+            module_service.publish,
             user_id,
             module_id,
             ui_sha256=ui_actual,
@@ -522,7 +536,7 @@ async def publish(
 
 
 @router.post("/rollback")
-async def rollback(req: RollbackRequest, request: Request):
+def rollback(req: RollbackRequest, request: Request):
     user_id = _get_user_id(request)
     module = _resolve_module(user_id, req.module_id, req.slug)
     try:
@@ -543,7 +557,7 @@ async def rollback(req: RollbackRequest, request: Request):
 
 
 @router.post("/activate")
-async def activate(req: ActivateRequest, request: Request):
+def activate(req: ActivateRequest, request: Request):
     user_id = _get_user_id(request)
     module = _resolve_module(user_id, req.module_id, req.slug)
     from storage.service.module_carrier import CarrierConflict
@@ -558,7 +572,7 @@ async def activate(req: ActivateRequest, request: Request):
 
 
 @router.post("/enable")
-async def set_enabled(req: EnableRequest, request: Request):
+def set_enabled(req: EnableRequest, request: Request):
     user_id = _get_user_id(request)
     module = _resolve_module(user_id, req.module_id, req.slug)
     updated = module_service.set_enabled(user_id, module.module_id, req.enabled)
@@ -568,7 +582,7 @@ async def set_enabled(req: EnableRequest, request: Request):
 
 
 @router.post("/delete")
-async def delete_module(req: DeleteRequest, request: Request):
+def delete_module(req: DeleteRequest, request: Request):
     """Hard-delete a module and all of its versions, then clean up bundle bytes.
 
     storage.service.module.delete_module removes the module and every version
@@ -595,7 +609,7 @@ async def delete_module(req: DeleteRequest, request: Request):
 
 
 @router.get("/bundle/{version_id}")
-async def get_bundle(version_id: str, request: Request):
+def get_bundle(version_id: str, request: Request):
     user_id = _get_user_id(request)
     owner_id = default_owner_user_id()
     if owner_id is None:

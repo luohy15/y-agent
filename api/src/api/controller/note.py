@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 from typing import Dict, Optional
@@ -82,7 +83,7 @@ async def share_note(
     from storage.repository.note_share import get_by_share_id, set_snapshot_key
     from storage.service import note_share as note_share_service
 
-    note = note_service.get_note(user_id, note_id)
+    note = await asyncio.to_thread(note_service.get_note, user_id, note_id)
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
     body = await _read_note_content(user_id, note.content_key)
@@ -91,20 +92,25 @@ async def share_note(
     password_hash: Optional[str] = None
     if generate_password and not (password and password.strip()):
         generated_password = sp.generate_password()
-        password_hash = sp.hash_password(generated_password)
+        password_hash = await asyncio.to_thread(sp.hash_password, generated_password)
     elif password and password.strip():
-        password_hash = sp.hash_password(password)
+        password_hash = await asyncio.to_thread(sp.hash_password, password)
 
-    share_id, _ = note_share_service.ensure_share(user_id, note_id, password_hash=password_hash)
-    previous = get_by_share_id(share_id)
-    key = _snapshot_key(user_id, share_id, note_id)
-    old_key = previous.snapshot_key if previous and previous.snapshot_key else _legacy_snapshot_key(user_id, note_id)
-    put_snapshot(key, body)
+    share_id, _ = await asyncio.to_thread(
+        note_share_service.ensure_share, user_id, note_id, password_hash=password_hash,
+    )
+    previous = await asyncio.to_thread(get_by_share_id, share_id)
+    key = await asyncio.to_thread(_snapshot_key, user_id, share_id, note_id)
+    old_key = (
+        previous.snapshot_key if previous and previous.snapshot_key
+        else await asyncio.to_thread(_legacy_snapshot_key, user_id, note_id)
+    )
+    await asyncio.to_thread(put_snapshot, key, body)
     # Switch the DB pointer before deleting the old object: a concurrent read
     # must never see a key whose object is already gone.
-    set_snapshot_key(share_id, key)
+    await asyncio.to_thread(set_snapshot_key, share_id, key)
     if old_key != key:
-        delete_snapshot(old_key)
+        await asyncio.to_thread(delete_snapshot, old_key)
 
     resp: Dict = {"share_id": share_id}
     if generated_password is not None:
@@ -137,7 +143,7 @@ def revoke_note_share(share) -> None:
 
 
 @router.delete("/share")
-async def delete_share(request: Request, share_id: str = Query(...)):
+def delete_share(request: Request, share_id: str = Query(...)):
     from storage.repository.note_share import get_by_share_id
 
     user_id = _get_user_id(request)
@@ -149,7 +155,7 @@ async def delete_share(request: Request, share_id: str = Query(...)):
 
 
 @router.get("/share/mine")
-async def get_my_share(request: Request, note_id: str = Query(...)):
+def get_my_share(request: Request, note_id: str = Query(...)):
     from storage.repository.note_share import get_by_note_id
 
     user_id = _get_user_id(request)
@@ -164,7 +170,7 @@ async def get_my_share(request: Request, note_id: str = Query(...)):
 
 
 @router.get("/shares")
-async def list_shares(request: Request):
+def list_shares(request: Request):
     from storage.repository.note_share import list_by_user
 
     user_id = _get_user_id(request)
@@ -184,7 +190,7 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
     from storage import share_password as sp
     from storage.repository.note_share import get_by_share_id
 
-    share = get_by_share_id(share_id)
+    share = await asyncio.to_thread(get_by_share_id, share_id)
     if not share or share.revoked_at:
         raise HTTPException(status_code=404, detail="Share not found")
 
@@ -198,7 +204,7 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
             sp.record_failure(share_id)
             raise HTTPException(status_code=403, detail="Invalid password")
 
-    note = note_service.get_note(share.user_id, share.note_id)
+    note = await asyncio.to_thread(note_service.get_note, share.user_id, share.note_id)
     if not note:
         raise HTTPException(status_code=404, detail="Note not found")
     # Same guard as the create path: a path that is now a directory must not
@@ -211,7 +217,8 @@ async def get_share(share_id: str = Query(...), password: Optional[str] = Query(
 
     data = note.to_dict()
     from api.share_snapshot import read_snapshot
-    content = read_snapshot(_share_snapshot_key(share))
+    snapshot_key = await asyncio.to_thread(_share_snapshot_key, share)
+    content = await asyncio.to_thread(read_snapshot, snapshot_key)
     if content is None:
         raise HTTPException(status_code=404, detail="Note content not found")
     data["content"] = content

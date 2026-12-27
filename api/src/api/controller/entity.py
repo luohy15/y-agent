@@ -39,7 +39,7 @@ class DeleteEntityRequest(BaseModel):
 
 
 @router.post("")
-async def create_entity(req: CreateEntityRequest, request: Request):
+def create_entity(req: CreateEntityRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         entity = entity_service.create_entity(user_id, req.name, req.type, front_matter=req.front_matter)
@@ -49,7 +49,7 @@ async def create_entity(req: CreateEntityRequest, request: Request):
 
 
 @router.post("/import")
-async def import_entity(req: ImportEntityRequest, request: Request):
+def import_entity(req: ImportEntityRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         entity = entity_service.import_entity(user_id, req.name, req.type, front_matter=req.front_matter)
@@ -59,7 +59,7 @@ async def import_entity(req: ImportEntityRequest, request: Request):
 
 
 @router.post("/update")
-async def update_entity(req: UpdateEntityRequest, request: Request):
+def update_entity(req: UpdateEntityRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         entity = entity_service.update_entity(
@@ -77,14 +77,14 @@ async def update_entity(req: UpdateEntityRequest, request: Request):
 
 
 @router.post("/delete")
-async def delete_entity(req: DeleteEntityRequest, request: Request):
+def delete_entity(req: DeleteEntityRequest, request: Request):
     user_id = _get_user_id(request)
     deleted = entity_service.delete_entity(user_id, req.entity_id)
     return {"ok": True, "deleted": deleted}
 
 
 @router.get("/detail")
-async def get_entity(request: Request, entity_id: str = Query(...)):
+def get_entity(request: Request, entity_id: str = Query(...)):
     user_id = _get_user_id(request)
     entity = entity_service.get_entity(user_id, entity_id)
     if not entity:
@@ -93,7 +93,7 @@ async def get_entity(request: Request, entity_id: str = Query(...)):
 
 
 @router.get("/list")
-async def list_entities(
+def list_entities(
     request: Request,
     limit: int = Query(50),
     offset: int = Query(0),

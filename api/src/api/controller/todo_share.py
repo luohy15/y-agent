@@ -1,3 +1,4 @@
+import asyncio
 import os
 from pathlib import Path
 from typing import List, Optional
@@ -113,12 +114,12 @@ def _notes_by_id(owner_id: int, note_ids: List[str]) -> dict:
     return {note.note_id: note for note in note_repo.get_notes_by_ids(owner_id, note_ids)}
 
 
-def _note_payload(item: dict, notes_by_id: dict) -> dict:
+async def _note_payload(item: dict, notes_by_id: dict) -> dict:
     note = notes_by_id.get(item["ref_id"])
     return {
         "note_id": item["ref_id"],
         "title": note_title(note) if note else item["ref_id"],
-        "content": read_snapshot(item.get("snapshot_key")),
+        "content": await asyncio.to_thread(read_snapshot, item.get("snapshot_key")),
     }
 
 
@@ -134,9 +135,8 @@ async def _chat_payload(owner_id: int, todo_id: str, chat_id: str, titles: dict)
 
 
 async def _link_payloads(owner_id: int, link_ids: List[str]) -> List[dict]:
-    activities = {
-        row.activity_id: row for row in link_repo.get_links_by_activity_ids(owner_id, link_ids)
-    }
+    rows = await asyncio.to_thread(link_repo.get_links_by_activity_ids, owner_id, link_ids)
+    activities = {row.activity_id: row for row in rows}
     links = []
     for activity_id in link_ids:
         activity = activities.get(activity_id)
@@ -184,10 +184,12 @@ async def _shared_detail_payload(meta: dict) -> dict:
     owner_id = meta["owner_id"]
     items = meta["items"]
     note_items = [item for item in items if item["kind"] == "note"]
-    notes_by_id = _notes_by_id(owner_id, [item["ref_id"] for item in note_items])
-    notes = [_note_payload(item, notes_by_id) for item in note_items]
+    notes_by_id = await asyncio.to_thread(
+        _notes_by_id, owner_id, [item["ref_id"] for item in note_items],
+    )
+    notes = [await _note_payload(item, notes_by_id) for item in note_items]
     chat_ids = [item["ref_id"] for item in items if item["kind"] == "chat"]
-    titles = get_chat_metas(owner_id, chat_ids)
+    titles = await asyncio.to_thread(get_chat_metas, owner_id, chat_ids)
     chats = []
     for chat_id in chat_ids:
         chat = await _chat_payload(owner_id, meta["todo_id"], chat_id, titles)
@@ -207,9 +209,10 @@ async def _shared_item_payload(meta: dict, kind: str, ref_id: str) -> Optional[d
     if item is None:
         return None
     if kind == "note":
-        payload = _note_payload(item, _notes_by_id(meta["owner_id"], [item["ref_id"]]))
+        notes_by_id = await asyncio.to_thread(_notes_by_id, meta["owner_id"], [item["ref_id"]])
+        payload = await _note_payload(item, notes_by_id)
         return _as_shared_item("note", payload)
-    titles = get_chat_metas(meta["owner_id"], [item["ref_id"]])
+    titles = await asyncio.to_thread(get_chat_metas, meta["owner_id"], [item["ref_id"]])
     payload = await _chat_payload(meta["owner_id"], meta["todo_id"], item["ref_id"], titles)
     if payload is None:
         return None
@@ -219,7 +222,8 @@ async def _shared_item_payload(meta: dict, kind: str, ref_id: str) -> Optional[d
 @router.post("/share")
 async def create_share(req: ShareTodoRequest, request: Request):
     user_id = _get_user_id(request)
-    prepared = _run(
+    prepared = await asyncio.to_thread(
+        _run,
         share_service.prepare_share,
         user_id,
         req.todo_id,
@@ -240,11 +244,14 @@ async def create_share(req: ShareTodoRequest, request: Request):
     for item in prepared["items"]:
         if item["kind"] == "note":
             bodies[item["ref_id"]] = await _read_note_bytes(user_id, item["content_key"])
-    keyed = _run(share_service.snapshot_items, user_id, prepared["share_id"], prepared["items"])
+    keyed = await asyncio.to_thread(
+        _run, share_service.snapshot_items, user_id, prepared["share_id"], prepared["items"],
+    )
     for item in keyed:
         if item["kind"] == "note":
-            put_snapshot(item["snapshot_key"], bodies[item["ref_id"]])
-    saved = _run(
+            await asyncio.to_thread(put_snapshot, item["snapshot_key"], bodies[item["ref_id"]])
+    saved = await asyncio.to_thread(
+        _run,
         share_service.save_share,
         user_id,
         prepared["recipient_id"],
@@ -253,8 +260,9 @@ async def create_share(req: ShareTodoRequest, request: Request):
         keyed,
     )
     for key in saved["obsolete_keys"]:
-        delete_snapshot(key)
-    notified = share_service.notify_share(
+        await asyncio.to_thread(delete_snapshot, key)
+    notified = await asyncio.to_thread(
+        share_service.notify_share,
         prepared["recipient_id"], prepared["owner_label"], prepared["todo_name"],
     )
     return {
@@ -265,7 +273,7 @@ async def create_share(req: ShareTodoRequest, request: Request):
 
 
 @router.delete("/share")
-async def delete_share(request: Request, todo_id: str = Query(...), to: str = Query(...)):
+def delete_share(request: Request, todo_id: str = Query(...), to: str = Query(...)):
     user_id = _get_user_id(request)
     revoked = _run(share_service.revoke_share, user_id, todo_id, to)
     for key in revoked["snapshot_keys"]:
@@ -274,19 +282,19 @@ async def delete_share(request: Request, todo_id: str = Query(...), to: str = Qu
 
 
 @router.get("/shares")
-async def list_shares(request: Request):
+def list_shares(request: Request):
     return _run(share_service.list_outgoing, _get_user_id(request))
 
 
 @router.get("/shared")
-async def list_shared(request: Request):
+def list_shared(request: Request):
     return _run(share_service.list_shared, _get_user_id(request))
 
 
 @router.get("/shared/detail")
 async def shared_detail(request: Request, share_id: str = Query(...)):
     user_id = _get_user_id(request)
-    meta = _run(share_service.shared_detail, user_id, share_id)
+    meta = await asyncio.to_thread(_run, share_service.shared_detail, user_id, share_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="Share not found")
     return await _shared_detail_payload(meta)
@@ -301,9 +309,9 @@ async def shared_item(
 ):
     user_id = _get_user_id(request)
     if share_id:
-        meta = _run(share_service.shared_detail, user_id, share_id)
+        meta = await asyncio.to_thread(_run, share_service.shared_detail, user_id, share_id)
     else:
-        meta = share_service.shared_item_by_ref(user_id, kind, ref_id)
+        meta = await asyncio.to_thread(share_service.shared_item_by_ref, user_id, kind, ref_id)
     if meta is None:
         raise HTTPException(status_code=404, detail="Share not found")
     payload = await _shared_item_payload(meta, kind, ref_id)
@@ -313,15 +321,15 @@ async def shared_item(
 
 
 @router.get("/share/summary")
-async def share_summary(request: Request):
+def share_summary(request: Request):
     return _run(share_service.summary, _get_user_id(request))
 
 
 @router.post("/visit")
-async def visit_share(req: VisitTodoRequest, request: Request):
+def visit_share(req: VisitTodoRequest, request: Request):
     return _run(share_service.record_visit, _get_user_id(request), req.share_id)
 
 
 @router.get("/public")
-async def list_public(request: Request):
+def list_public(request: Request):
     return _run(share_service.list_public, _get_user_id(request))

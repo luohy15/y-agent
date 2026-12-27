@@ -34,7 +34,7 @@ def _conflict_body(key: str, current: Optional[UserPreference]) -> dict:
 
 
 @router.get("/batch")
-async def get_preferences_batch(request: Request, keys: str = Query("")):
+def get_preferences_batch(request: Request, keys: str = Query("")):
     user_id = _get_user_id(request)
     parsed_keys = list(dict.fromkeys(part.strip() for part in keys.split(",") if part.strip()))
     if len(parsed_keys) > _MAX_BATCH_KEYS:
@@ -54,7 +54,7 @@ async def get_preferences_batch(request: Request, keys: str = Query("")):
 
 
 @router.get("")
-async def get_preference(request: Request, key: str = Query(...)):
+def get_preference(request: Request, key: str = Query(...)):
     user_id = _get_user_id(request)
     pref = user_pref_service.get_preference(user_id, key)
     if pref is None:
@@ -63,7 +63,7 @@ async def get_preference(request: Request, key: str = Query(...)):
 
 
 @router.put("")
-async def upsert_preference(req: UpsertPreferenceRequest, request: Request):
+def upsert_preference(req: UpsertPreferenceRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         pref = user_pref_service.upsert_preference(
@@ -78,7 +78,7 @@ async def upsert_preference(req: UpsertPreferenceRequest, request: Request):
 
 
 @router.delete("")
-async def delete_preference(request: Request, key: str = Query(...)):
+def delete_preference(request: Request, key: str = Query(...)):
     user_id = _get_user_id(request)
     deleted = user_pref_service.delete_preference(user_id, key)
     return {"deleted": deleted}

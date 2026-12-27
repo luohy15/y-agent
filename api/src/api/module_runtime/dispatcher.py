@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 from typing import Callable, Optional
 
+from starlette.concurrency import run_in_threadpool
+
 from agent.module_host import request_owner
 from api.controller.module import RESERVED_SLUGS, SLUG_RE, default_owner_user_id
 from api.module_runtime import loader
@@ -128,7 +130,7 @@ class ModuleDispatcher:
             return
 
         try:
-            version = self._resolve(owner_id, slug)
+            version = await run_in_threadpool(self._resolve, owner_id, slug)
         except ModuleRuntimeError as err:
             await _send_json(send, _status_for(err), err.detail())
             return
@@ -142,7 +144,7 @@ class ModuleDispatcher:
             return
 
         try:
-            loaded = self._load(owner_id, slug, version)
+            loaded = await run_in_threadpool(self._load, owner_id, slug, version)
         except ModuleRuntimeError as err:
             await _send_json(send, _status_for(err), err.detail())
             return

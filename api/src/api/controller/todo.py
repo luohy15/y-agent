@@ -46,7 +46,7 @@ class UpdateTodoRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_todos(
+def list_todos(
     request: Request,
     status: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
@@ -135,12 +135,10 @@ async def list_todos(
         )
 
 
-@router.get("/detail")
-async def get_todo(request: Request, todo_id: str = Query(...)):
-    user_id = _get_user_id(request)
+def _load_todo_detail_sync(user_id: int, todo_id: str):
     todo = todo_service.get_todo(user_id, todo_id)
     if not todo:
-        raise HTTPException(status_code=404, detail="Todo not found")
+        return None
     todo_service.attach_next_wakeup(user_id, [todo])
     todo_service.attach_pending_release_waiter(user_id, [todo])
     todo_service.attach_runtime_evidence(user_id, [todo])
@@ -149,22 +147,32 @@ async def get_todo(request: Request, todo_id: str = Query(...)):
     result["leader_claim"] = leader_claim_service.get_view(todo)
 
     # Include associated notes, with read-time file metadata for non-.md rows
-    from api.note_file_meta import attach_note_file_meta
     from storage.service import note_todo_relation as relation_service
     from storage.repository.note import get_notes_by_ids
     note_ids = relation_service.list_visible_note_ids(user_id, todo.todo_id)
-    if note_ids:
-        notes = [n.to_dict() for n in get_notes_by_ids(user_id, note_ids)]
-        await attach_note_file_meta(user_id, notes)
-        result["notes"] = notes
+    notes = [n.to_dict() for n in get_notes_by_ids(user_id, note_ids)] if note_ids else None
 
     from storage.service import link_todo_relation as link_relation_service
     result["links"] = link_relation_service.list_links_for_todo(user_id, todo.todo_id)
+    return result, notes
+
+
+@router.get("/detail")
+async def get_todo(request: Request, todo_id: str = Query(...)):
+    user_id = _get_user_id(request)
+    detail = await asyncio.to_thread(_load_todo_detail_sync, user_id, todo_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Todo not found")
+    result, notes = detail
+    if notes is not None:
+        from api.note_file_meta import attach_note_file_meta
+        await attach_note_file_meta(user_id, notes)
+        result["notes"] = notes
     return result
 
 
 @router.post("")
-async def create_todo(req: CreateTodoRequest, request: Request):
+def create_todo(req: CreateTodoRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         todo = todo_service.create_todo(
@@ -245,7 +253,7 @@ class PinTodoRequest(BaseModel):
 
 
 @router.post("/pin")
-async def pin_todo(req: PinTodoRequest, request: Request):
+def pin_todo(req: PinTodoRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         todo = todo_service.pin_todo(user_id, req.todo_id, req.pinned, req.sla)
@@ -339,7 +347,7 @@ class BulkUpdateRequest(BaseModel):
 
 
 @router.post("/bulk_update")
-async def bulk_update(req: BulkUpdateRequest, request: Request):
+def bulk_update(req: BulkUpdateRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         count = todo_service.bulk_update_todos(
@@ -360,7 +368,7 @@ class RenewTodoRequest(BaseModel):
 
 
 @router.post("/renew")
-async def renew_todo(req: RenewTodoRequest, request: Request):
+def renew_todo(req: RenewTodoRequest, request: Request):
     try:
         todo = todo_service.renew_todo(_get_user_id(request), req.todo_id, req.sla)
     except ValueError as exc:
@@ -371,7 +379,7 @@ async def renew_todo(req: RenewTodoRequest, request: Request):
 
 
 @router.get("/audit")
-async def audit_todos(request: Request):
+def audit_todos(request: Request):
     return todo_service.audit_todos(_get_user_id(request))
 
 

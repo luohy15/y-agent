@@ -27,7 +27,7 @@ def _local_now():
 
 
 @router.get("/model-daily")
-async def list_model_daily(
+def list_model_daily(
     request: Request,
     source: Optional[str] = Query(None),
     time: Optional[str] = Query(None),
@@ -72,7 +72,7 @@ async def list_model_daily(
 
 
 @router.get("/model-activity")
-async def get_model_activity(
+def get_model_activity(
     request: Request,
     time: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
@@ -111,7 +111,7 @@ async def get_model_activity(
 
 
 @router.get("/model-hourly")
-async def list_model_hourly(
+def list_model_hourly(
     request: Request,
     source: Optional[str] = Query(None),
     time: Optional[str] = Query(None),
@@ -156,7 +156,7 @@ async def list_model_hourly(
 
 
 @router.get("/rate")
-async def rate(request: Request):
+def rate(request: Request):
     """Current local-hour run rate, derived inside y-agent from the stored
     `model_usage_window` hour rows: requests and tokens summed across every
     source in the current hour, divided by elapsed minutes since the hour
@@ -167,7 +167,7 @@ async def rate(request: Request):
 
 
 @router.get("/range")
-async def get_range(
+def get_range(
     time: Optional[str] = Query(None),
     tz: Optional[str] = Query(None),
 ):
@@ -181,7 +181,7 @@ async def get_range(
 
 
 @router.get("/daily-totals")
-async def list_daily_totals(
+def list_daily_totals(
     request: Request,
     source: Optional[str] = Query(None),
     year: Optional[int] = Query(None),
@@ -253,7 +253,7 @@ def sync(
 
 
 @router.get("/limit-history")
-async def limit_history(
+def limit_history(
     request: Request,
     time: Optional[str] = None,
     from_date: Optional[str] = None,
@@ -427,7 +427,7 @@ async def upload_context(request: Request):
 
 
 @router.get("/context")
-async def read_context(
+def read_context(
     request: Request,
     chat_id: str,
     offset: int = Query(0, ge=0),

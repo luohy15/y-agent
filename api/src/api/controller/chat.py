@@ -629,7 +629,7 @@ def _message_dict(role: str, content: str, images: Optional[List[str]] = None, r
 
 
 @router.get("/bot-options")
-async def get_bot_options(request: Request):
+def get_bot_options(request: Request):
     return [
         {
             "name": config.name,
@@ -641,7 +641,7 @@ async def get_bot_options(request: Request):
 
 
 @router.get("/bot-resolution")
-async def get_bot_resolution(
+def get_bot_resolution(
     request: Request,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -683,9 +683,7 @@ async def get_bot_resolution(
     }
 
 
-@router.post("")
-async def post_create_chat(req: CreateChatRequest, request: Request):
-    user_id = _get_user_id(request)
+def _prepare_create_chat(user_id: int, req: CreateChatRequest):
     _admit_bot_pin(user_id, req.bot_name, req.bot_tier)
     reasoning_effort = _normalize_reasoning_effort(req.reasoning_effort)
     # Reject an unsupported effort before image upload or any chat write.
@@ -713,6 +711,19 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     )
     from agent.config import resolve_vm_config
     vm_config = resolve_vm_config(user_id, req.vm_name, work_dir=req.work_dir)
+    return (
+        reasoning_effort, admitted, pinned_backend, pinned_backend_version,
+        pinned_provider, vm_config,
+    )
+
+
+@router.post("")
+async def post_create_chat(req: CreateChatRequest, request: Request):
+    user_id = _get_user_id(request)
+    (
+        reasoning_effort, admitted, pinned_backend, pinned_backend_version,
+        pinned_provider, vm_config,
+    ) = await asyncio.to_thread(_prepare_create_chat, user_id, req)
     images = await resolve_message_images(
         user_id, req.images, req.image_uploads, req.image_upload_ids,
         prefix="chat-upload", vm_config=vm_config,
@@ -746,7 +757,11 @@ async def post_create_chat(req: CreateChatRequest, request: Request):
     from storage.repository import chat as chat_repo
     await chat_repo.save_chat(user_id, chat)
 
-    send_chat_message(chat.id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, vm_name=req.vm_name, work_dir=req.work_dir, post_hooks=req.post_hooks)
+    await asyncio.to_thread(
+        send_chat_message, chat.id, bot_name=req.bot_name, bot_tier=req.bot_tier,
+        user_id=user_id, vm_name=req.vm_name, work_dir=req.work_dir,
+        post_hooks=req.post_hooks,
+    )
     return CreateChatResponse(chat_id=chat.id)
 
 
@@ -1000,7 +1015,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         chat_id = req.chat_id
     elif role and req.trace_id and not req.force_new:
         from storage.repository.chat import find_chat_by_role_and_trace
-        found = find_chat_by_role_and_trace(user_id, role, req.trace_id)
+        found = await asyncio.to_thread(find_chat_by_role_and_trace, user_id, role, req.trace_id)
         if found:
             chat_id = found.id
             existing_chat = await chat_service.get_chat(user_id, chat_id)
@@ -1177,7 +1192,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     # active chat of the same Manager identity (todo 4959).
     if role == "manager":
         manager_identity = chat.manager_identity or chat_service.GENERAL_MANAGER_IDENTITY
-        released = chat_repo.release_role(
+        released = await asyncio.to_thread(
+            chat_repo.release_role,
             user_id, role, except_chat_id=chat_id, identity=manager_identity,
         )
         if released:
@@ -1185,9 +1201,12 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 "Released role '{}' identity '{}' from {} previous chat(s) on new claim by {}",
                 role, manager_identity, released, chat_id,
             )
-        chat_service.tag_manager_chat(user_id, chat)
+        await asyncio.to_thread(chat_service.tag_manager_chat, user_id, chat)
 
-    send_chat_message(chat_id, bot_name=req.bot_name, bot_tier=req.bot_tier, user_id=user_id, work_dir=work_dir, trace_id=req.trace_id, role=role, skill=skill)
+    await asyncio.to_thread(
+        send_chat_message, chat_id, bot_name=req.bot_name, bot_tier=req.bot_tier,
+        user_id=user_id, work_dir=work_dir, trace_id=req.trace_id, role=role, skill=skill,
+    )
 
     return SendMessageResponse(
         chat_id=chat_id,
@@ -1242,7 +1261,10 @@ async def post_attach_image(req: AttachImageRequest, request: Request):
 
     delivered = []
     if not chat.running:
-        delivered = _deliver_attached_images_to_telegram(user_id, chat, target, added, vm_name=req.vm_name)
+        delivered = await asyncio.to_thread(
+            _deliver_attached_images_to_telegram, user_id, chat, target, added,
+            vm_name=req.vm_name,
+        )
         _append_delivered_images(target, delivered)
 
     from storage.repository import chat as chat_repo
@@ -1331,9 +1353,9 @@ async def post_chat_attention(req: AttentionRequest, request: Request):
         raise HTTPException(status_code=404, detail="chat not found")
 
     if req.clear:
-        chat_service.clear_chat_needs_attention(user_id, req.chat_id)
+        await asyncio.to_thread(chat_service.clear_chat_needs_attention, user_id, req.chat_id)
     else:
-        chat_service.mark_chat_needs_attention(user_id, req.chat_id)
+        await asyncio.to_thread(chat_service.mark_chat_needs_attention, user_id, req.chat_id)
 
     return {"ok": True, "needs_attention": not req.clear}
 
@@ -1344,20 +1366,22 @@ async def get_share_chat(share_id: str = Query(...), password: Optional[str] = Q
     from storage.repository import chat as chat_repo
     from storage import share_password as sp
 
-    default_user_id = get_default_user_id()
+    default_user_id = await asyncio.to_thread(get_default_user_id)
     chat = await chat_service.get_chat(default_user_id, share_id)
     if chat is None or not chat.origin_chat_id:
         raise HTTPException(status_code=404, detail="shared chat not found")
 
-    password_hash = chat_repo.get_share_password_hash(default_user_id, share_id)
+    password_hash = await asyncio.to_thread(
+        chat_repo.get_share_password_hash, default_user_id, share_id,
+    )
     if password_hash:
         if not password:
             raise HTTPException(status_code=401, detail={"password_required": True})
-        allowed, retry_after = sp.check_rate_limit(share_id)
+        allowed, retry_after = await asyncio.to_thread(sp.check_rate_limit, share_id)
         if not allowed:
             raise HTTPException(status_code=429, detail={"retry_after": retry_after})
-        if not sp.verify_password(password, password_hash):
-            sp.record_failure(share_id)
+        if not await asyncio.to_thread(sp.verify_password, password, password_hash):
+            await asyncio.to_thread(sp.record_failure, share_id)
             raise HTTPException(status_code=403, detail="Invalid password")
 
     return {
@@ -1402,7 +1426,10 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
     result = {
         "chat_id": chat.id,
     }
-    refusal = None if chat.running else chat_service.resume_gate.evaluate(user_id, chat)
+    refusal = (
+        None if chat.running
+        else await asyncio.to_thread(chat_service.resume_gate.evaluate, user_id, chat)
+    )
     if refusal:
         result["resume_gate"] = {"read_only": True, **refusal.detail()}
     if chat.work_dir:
@@ -1430,7 +1457,7 @@ async def get_chat_detail(chat_id: str = Query(...), request: Request = None):
         result["backend_version_launched"] = chat.backend_version_launched
     if chat.bot_name:
         result["bot_name"] = chat.bot_name
-    provider_route = _current_provider_route(user_id, chat)
+    provider_route = await asyncio.to_thread(_current_provider_route, user_id, chat)
     if provider_route:
         result["provider_route"] = provider_route
     if chat.tier:
@@ -1681,7 +1708,7 @@ async def post_create_chat_wakeup(req: CreateChatWakeupRequest, request: Request
 
 
 @router.get("/wakeup")
-async def get_list_chat_wakeups(
+def get_list_chat_wakeups(
     request: Request,
     trace_id: Optional[str] = Query(None),
     show_all: bool = Query(False, alias="all"),
@@ -1693,7 +1720,7 @@ async def get_list_chat_wakeups(
 
 
 @router.post("/wakeup/cancel")
-async def post_cancel_chat_wakeup(req: CancelChatWakeupRequest, request: Request):
+def post_cancel_chat_wakeup(req: CancelChatWakeupRequest, request: Request):
     user_id = _get_user_id(request)
     existing = wakeup_service.get_wakeup(user_id, req.wakeup_id)
     if existing is None:

@@ -196,7 +196,7 @@ def _resolve_link_time(
 
 
 @router.get("/list")
-async def list_links(
+def list_links(
     request: Request,
     query: Optional[str] = Query(None),
     limit: Optional[int] = Query(None),
@@ -305,7 +305,7 @@ async def list_links(
 
 
 @router.get("/analytics")
-async def link_analytics(
+def link_analytics(
     request: Request,
     from_: Optional[str] = Query(None, alias="from"),
     to: Optional[str] = Query(None),
@@ -386,14 +386,14 @@ async def generate_link_digest(req: DigestGenerateRequest, request: Request):
 
 
 @router.post("")
-async def create_link(req: CreateLinkRequest, request: Request):
+def create_link(req: CreateLinkRequest, request: Request):
     user_id = _get_user_id(request)
     link = link_service.add_link(user_id, req.url, title=req.title, timestamp=req.timestamp)
     return link.to_dict()
 
 
 @router.post("/visit")
-async def visit_link(req: VisitLinkRequest, request: Request):
+def visit_link(req: VisitLinkRequest, request: Request):
     """Record an interactive `y link fetch` visit (third visit channel, source='fetch')."""
     user_id = _get_user_id(request)
     import time
@@ -402,14 +402,14 @@ async def visit_link(req: VisitLinkRequest, request: Request):
 
 
 @router.post("/batch")
-async def batch_create_links(req: BatchCreateLinksRequest, request: Request):
+def batch_create_links(req: BatchCreateLinksRequest, request: Request):
     user_id = _get_user_id(request)
     count = link_service.add_links_batch(user_id, [link.model_dump() for link in req.links])
     return {"count": count}
 
 
 @router.post("/download")
-async def download_links(req: DownloadLinksRequest, request: Request):
+def download_links(req: DownloadLinksRequest, request: Request):
     user_id = _get_user_id(request)
     results = link_service.request_downloads(req.urls, user_id)
     if any(item['download_status'] == 'pending' for item in results):
@@ -442,7 +442,7 @@ def _done_fetch_payload(title, link_id, content_key, *, reused: bool = False) ->
 
 
 @router.post("/fetch")
-async def fetch_link(req: FetchLinkRequest, request: Request):
+def fetch_link(req: FetchLinkRequest, request: Request):
     """Create/reuse a link task for an interactive `y link fetch` request."""
     user_id = _get_user_id(request)
     url = _normalize_fetch_url(req.url)
@@ -533,7 +533,7 @@ async def fetch_link(req: FetchLinkRequest, request: Request):
 
 
 @router.get("/download/tasks")
-async def list_download_tasks(
+def list_download_tasks(
     request: Request,
     status: Optional[str] = Query(None),
     page: int = Query(1),
@@ -549,7 +549,7 @@ async def list_download_tasks(
 
 
 @router.get("/download/tasks/{task_id}")
-async def get_download_task(task_id: str, request: Request):
+def get_download_task(task_id: str, request: Request):
     user_id = _get_user_id(request)
     task = link_download_service.get_task(user_id, task_id)
     if task is None:
@@ -562,13 +562,13 @@ async def get_download_task(task_id: str, request: Request):
 
 
 @router.get("/cookies/pending")
-async def poll_cookie_request(request: Request):
+def poll_cookie_request(request: Request):
     user_id = _get_user_id(request)
     return {"request": link_cookie_service.poll_pending_request(user_id)}
 
 
 @router.post("/cookies/requests/{request_id}/result")
-async def submit_cookie_request_result(
+def submit_cookie_request_result(
     request_id: str, req: CookieResultRequest, request: Request,
 ):
     user_id = _get_user_id(request)
@@ -581,13 +581,13 @@ async def submit_cookie_request_result(
 
 
 @router.post("/download/tasks/clear")
-async def clear_download_tasks(request: Request):
+def clear_download_tasks(request: Request):
     user_id = _get_user_id(request)
     return {"deleted": link_download_service.clear_finished_tasks(user_id)}
 
 
 @router.post("/download/tasks/{task_id}/cancel")
-async def cancel_download_task(task_id: str, request: Request):
+def cancel_download_task(task_id: str, request: Request):
     user_id = _get_user_id(request)
     try:
         return link_download_service.cancel_task(user_id, task_id)
@@ -598,7 +598,7 @@ async def cancel_download_task(task_id: str, request: Request):
 
 
 @router.post("/download/tasks/{task_id}/retry")
-async def retry_download_task(task_id: str, request: Request):
+def retry_download_task(task_id: str, request: Request):
     user_id = _get_user_id(request)
     try:
         task = link_download_service.retry_task(user_id, task_id)
@@ -617,23 +617,29 @@ async def create_page_link(req: CreatePageLinkRequest, request: Request):
     url = f"page://{req.path}"
     title = req.title or req.path.rsplit("/", 1)[-1].removesuffix(".md")
     timestamp = int(time.time() * 1000)
-    link = link_service.add_link(user_id, url, title=title, timestamp=timestamp)
+    link = await asyncio.to_thread(
+        link_service.add_link, user_id, url, title=title, timestamp=timestamp,
+    )
     if req.content:
-        content_key = link_service.build_content_key(link.link_id, user_id=user_id)
+        content_key = await asyncio.to_thread(
+            link_service.build_content_key, link.link_id, user_id=user_id,
+        )
         await _put_link_object(content_key, req.content)
-        link_service.update_download_status(
+        await asyncio.to_thread(
+            link_service.update_download_status,
             link.link_id, "done", content_key=content_key, user_id=user_id,
         )
     else:
-        link_service.update_download_status(
+        await asyncio.to_thread(
+            link_service.update_download_status,
             link.link_id, "done", content_key=req.path, user_id=user_id,
         )
-    updated = link_service.get_link(user_id, link.activity_id)
+    updated = await asyncio.to_thread(link_service.get_link, user_id, link.activity_id)
     return updated.to_dict()
 
 
 @router.post("/content-meta")
-async def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
+def save_link_content_meta(req: LinkContentMetaRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         return link_content_service.save_content_meta(
@@ -664,7 +670,11 @@ async def generate_link_tldr(req: TldrRequest, request: Request):
     if bool(req.link_id) == bool(req.activity_id):
         raise HTTPException(status_code=400, detail="Exactly one of link_id or activity_id required")
 
-    link = link_service.get_link(user_id, req.activity_id) if req.activity_id else link_service.get_link_by_id(req.link_id or "")
+    link = (
+        await asyncio.to_thread(link_service.get_link, user_id, req.activity_id)
+        if req.activity_id
+        else await asyncio.to_thread(link_service.get_link_by_id, req.link_id or "")
+    )
     if not link:
         raise HTTPException(status_code=404, detail="Link not found")
 
@@ -695,11 +705,15 @@ async def generate_link_tldr(req: TldrRequest, request: Request):
     if req.activity_id:
         summary_key = link_service.build_summary_key(result["link_id"], req.activity_id, user_id=user_id)
         await _put_link_object(summary_key, summary)
-        link_service.update_summary_content_key(req.activity_id, summary_key, is_activity=True)
+        await asyncio.to_thread(
+            link_service.update_summary_content_key, req.activity_id, summary_key, is_activity=True,
+        )
     else:
         summary_key = link_service.build_summary_key(result["link_id"], user_id=user_id)
         await _put_link_object(summary_key, summary)
-        link_service.update_summary_content_key(result["link_id"], summary_key, is_activity=False)
+        await asyncio.to_thread(
+            link_service.update_summary_content_key, result["link_id"], summary_key, is_activity=False,
+        )
     return {
         "link_id": result.get("link_id"),
         "activity_id": req.activity_id,
@@ -717,9 +731,9 @@ async def get_link_content(
 ):
     user_id = _get_user_id(request)
     if activity_id:
-        link = link_service.get_link(user_id, activity_id)
+        link = await asyncio.to_thread(link_service.get_link, user_id, activity_id)
     elif link_id:
-        link = link_service.get_link_by_id(link_id)
+        link = await asyncio.to_thread(link_service.get_link_by_id, link_id)
     else:
         raise HTTPException(status_code=400, detail="activity_id or link_id required")
     if not link:
@@ -746,7 +760,7 @@ async def get_link_content(
 
 
 @router.get("/resolve")
-async def resolve_url(request: Request, url: str = Query(...)):
+def resolve_url(request: Request, url: str = Query(...)):
     user_id = _get_user_id(request)
     if not url:
         raise HTTPException(status_code=400, detail="url required")
@@ -754,7 +768,7 @@ async def resolve_url(request: Request, url: str = Query(...)):
 
 
 @router.get("/resolve-youtube")
-async def resolve_youtube_link(request: Request, video_id: str = Query(...)):
+def resolve_youtube_link(request: Request, video_id: str = Query(...)):
     user_id = _get_user_id(request)
     if not video_id:
         raise HTTPException(status_code=400, detail="video_id required")
@@ -799,7 +813,7 @@ async def _call_tldr_bot(user_id: int, content: str, title: Optional[str], url: 
 
 
 @router.post("/delete")
-async def delete_link(req: ActivityIdRequest, request: Request):
+def delete_link(req: ActivityIdRequest, request: Request):
     user_id = _get_user_id(request)
     success = link_service.delete_link(user_id, req.activity_id)
     if not success:

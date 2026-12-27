@@ -118,7 +118,7 @@ class FeedIdRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_feeds(
+def list_feeds(
     request: Request,
     tag: Optional[str] = Query(None),
     on: Optional[str] = Query(None),
@@ -143,7 +143,7 @@ async def list_feeds(
 
 
 @router.post("")
-async def create_feed(req: CreateFeedRequest, request: Request):
+def create_feed(req: CreateFeedRequest, request: Request):
     user_id = _get_user_id(request)
     url = req.url.strip()
     if not url:
@@ -163,7 +163,7 @@ async def create_feed(req: CreateFeedRequest, request: Request):
 
 
 @router.post("/update")
-async def update_feed(req: UpdateFeedRequest, request: Request):
+def update_feed(req: UpdateFeedRequest, request: Request):
     user_id = _get_user_id(request)
     fields = {k: v for k, v in req.model_dump(exclude={"rss_feed_id"}).items() if v is not None}
     if not fields:
@@ -185,7 +185,7 @@ async def update_feed(req: UpdateFeedRequest, request: Request):
 
 
 @router.post("/delete")
-async def delete_feed(req: FeedIdRequest, request: Request):
+def delete_feed(req: FeedIdRequest, request: Request):
     user_id = _get_user_id(request)
     ok = rss_feed_service.delete_feed(user_id, req.rss_feed_id)
     if not ok:
@@ -194,7 +194,7 @@ async def delete_feed(req: FeedIdRequest, request: Request):
 
 
 @router.post("/restore")
-async def restore_feed(req: FeedIdRequest, request: Request):
+def restore_feed(req: FeedIdRequest, request: Request):
     user_id = _get_user_id(request)
     ok = rss_feed_service.restore_feed(user_id, req.rss_feed_id)
     if not ok:
@@ -203,7 +203,7 @@ async def restore_feed(req: FeedIdRequest, request: Request):
 
 
 @router.get("/deleted")
-async def list_deleted_feeds(request: Request, limit: int = 50):
+def list_deleted_feeds(request: Request, limit: int = 50):
     user_id = _get_user_id(request)
     feeds = rss_feed_service.list_deleted_feeds(user_id, limit=limit)
     return [f.to_dict() for f in feeds]

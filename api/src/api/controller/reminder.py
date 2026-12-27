@@ -34,7 +34,7 @@ class ReminderIdRequest(BaseModel):
 
 
 @router.get("/list")
-async def list_reminders(
+def list_reminders(
     request: Request,
     status: Optional[str] = Query(None),
     limit: int = Query(50),
@@ -60,7 +60,7 @@ async def list_reminders(
 
 
 @router.get("/detail")
-async def get_reminder(request: Request, reminder_id: str = Query(...)):
+def get_reminder(request: Request, reminder_id: str = Query(...)):
     user_id = _get_user_id(request)
     reminder = reminder_service.get_reminder(user_id, reminder_id)
     if not reminder:
@@ -69,7 +69,7 @@ async def get_reminder(request: Request, reminder_id: str = Query(...)):
 
 
 @router.post("")
-async def create_reminder(req: CreateReminderRequest, request: Request):
+def create_reminder(req: CreateReminderRequest, request: Request):
     user_id = _get_user_id(request)
     try:
         reminder = reminder_service.add_reminder(
@@ -84,7 +84,7 @@ async def create_reminder(req: CreateReminderRequest, request: Request):
 
 
 @router.post("/update")
-async def update_reminder(req: UpdateReminderRequest, request: Request):
+def update_reminder(req: UpdateReminderRequest, request: Request):
     user_id = _get_user_id(request)
     fields = {k: v for k, v in req.model_dump(exclude={"reminder_id"}).items() if v is not None}
     if not fields:
@@ -99,7 +99,7 @@ async def update_reminder(req: UpdateReminderRequest, request: Request):
 
 
 @router.post("/delete")
-async def cancel_reminder(req: ReminderIdRequest, request: Request):
+def cancel_reminder(req: ReminderIdRequest, request: Request):
     user_id = _get_user_id(request)
     reminder = reminder_service.cancel_reminder(user_id, req.reminder_id)
     if not reminder:
