@@ -32,17 +32,25 @@ def bucket():
     return value
 
 
+def _aws_region():
+    return os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1"
+
+
 def s3_client():
     import boto3
     from botocore.config import Config
 
-    return boto3.client("s3", config=Config(signature_version="s3v4"))
+    return boto3.client("s3", region_name=_aws_region(), config=Config(signature_version="s3v4"))
+
+
+def sqs_client():
+    import boto3
+
+    return boto3.client("sqs", region_name=_aws_region())
 
 
 def enqueue(row):
-    import boto3
-
-    boto3.client("sqs").send_message(
+    sqs_client().send_message(
         QueueUrl=os.environ["Y_AGENT_UPLOAD_QUEUE_URL"],
         MessageBody=json.dumps({"upload_id": row["upload_id"], "staging_key": row["staging_key"]}),
         DelaySeconds=30 if row["attempts"] else 0,
