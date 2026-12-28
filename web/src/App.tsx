@@ -1848,9 +1848,11 @@ export default function App() {
 
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
-  // Last pointer-down refresh region (todo 5158) for Ctrl+R when focus is not
-  // inside a marked region.
-  const lastPointerRefreshRegionRef = useRef<RefreshRegion | null>(null);
+  // Most recent refresh region from a pointer press or focus change (todo
+  // 5158). Both update it in event order so clicking a region's blank area
+  // wins over a focus that stayed elsewhere (for example a chat input on
+  // Safari), while Tab focus still moves the current region.
+  const lastRefreshRegionRef = useRef<RefreshRegion | null>(null);
   // Full view hides both side panels. The header's maximize button, the Ctrl+F
   // shortcut and the persisted layout share this one toggle; the keydown
   // handler below outlives renders, so it reads the current layout from a ref.
@@ -1899,8 +1901,7 @@ export default function App() {
   }, [sidebarRefreshChrome, sidebarRefreshKey, refreshRightPanel, refreshCenterTab]);
 
   const refreshFocusedRegion = useCallback(() => {
-    const candidate = refreshRegionFromTarget(document.activeElement)
-      ?? lastPointerRefreshRegionRef.current;
+    const candidate = lastRefreshRegionRef.current;
     const mobile = window.innerWidth < 768;
     const available = (region: RefreshRegion): boolean => {
       switch (region) {
@@ -2057,14 +2058,22 @@ export default function App() {
     };
   }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode, refreshFocusedRegion]);
 
-  // Remember the most recent pointer-hit refresh region (todo 5158) for Ctrl+R
-  // when focus is not inside a marked region.
+  // Track the most recent pointer-pressed or focused refresh region (todo
+  // 5158) for Ctrl+R. Recording both in capture order keeps a blank-area
+  // click current even when focus remains in another region.
   useEffect(() => {
-    const handler = (e: PointerEvent) => {
-      lastPointerRefreshRegionRef.current = refreshRegionFromTarget(e.target);
+    const record = (target: EventTarget | null) => {
+      lastRefreshRegionRef.current = refreshRegionFromTarget(target);
     };
-    window.addEventListener("pointerdown", handler, true);
-    return () => window.removeEventListener("pointerdown", handler, true);
+    const onPointerDown = (e: PointerEvent) => record(e.target);
+    const onFocusIn = (e: FocusEvent) => record(e.target);
+    record(document.activeElement);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("focusin", onFocusIn, true);
+    };
   }, []);
 
   // Mouse back/forward buttons (button 3/4) step history instead of navigating

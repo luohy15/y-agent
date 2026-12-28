@@ -32,7 +32,7 @@ The authenticated web app is a multi-panel SPA whose centre tabs stay mounted wh
 ### Keyboard region refresh (todo 5158)
 
 - On Apple platforms (macOS/iOS), Ctrl+R refreshes the user's current region instead of reloading the page and is always consumed; Cmd+R remains the browser reload. Other platforms keep the browser's Ctrl+R.
-- Region resolution follows the focused element's nearest marked layout container (left sidebar, right sidebar, chat, centre tab), then the region of the most recent pointer press, and falls back to the visible centre surface when the candidate region is hidden or unavailable.
+- Region resolution follows the most recent pointer press or focus change to a marked layout container (left sidebar, right sidebar, chat, centre tab), so clicking a blank area of a region keeps that region current even when the previous focus stays elsewhere; it falls back to the visible centre surface when the candidate region is hidden or unavailable. The left activity rail belongs to the left-sidebar region.
 - The shortcut is equivalent to that region's refresh control: the left sidebar triggers its host panel refresh; the right sidebar triggers the right-panel host refresh; chat reloads the selected conversation through the same-reselection refresh intent; centre tabs refresh by kind. Ordinary file and link detail tabs receive a per-tab refresh counter that calls the module's own refresh and preserves unsaved edits; module and host special tabs use the generic two-stage tab refresh and its dirty-draft guard.
 - Per-module view-refresh buttons inside panels and module content domains are not bound to Ctrl+R individually; the sidebar shortcut always uses the host panel refresh.
 
