@@ -6,7 +6,7 @@ from .sla_text import sla_label
 from yagent.time_util import ms_to_local, utc_to_local
 from yagent.api_client import api_request
 from yagent.commands.todo.context import trace_context_text
-from yagent.commands.todo.wakeup_text import release_slot_label, wakeup_label
+from yagent.commands.todo.wakeup_text import release_slot_label, runtime_label, wakeup_label
 
 
 def leader_line(claim: dict) -> str:
@@ -119,6 +119,9 @@ def render_todo(todo: dict) -> str:
     release = release_slot_label(todo)
     if release:
         echo(f"Release:   {release}")
+    runtime = runtime_label(todo)
+    if runtime:
+        echo(f"Runtime:   {runtime}")
     echo(f"Tags:      {', '.join(todo['tags']) if todo.get('tags') else '-'}")
     if todo.get('handle_chat'):
         echo(f"Handle:    {todo['handle_chat']}")

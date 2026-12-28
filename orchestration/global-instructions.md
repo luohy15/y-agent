@@ -181,16 +181,18 @@ This applies to anything involving "today" or "right now": note and log filename
 The Bash tool has a timeout (600s max here), and a foreground process is killed when the turn ends. Long or interactive processes do not belong in a foreground Bash call.
 
 - **Plain foreground**: seconds to minutes, returns when done (build, test, typecheck, a single CLI call). The default; do not over-engineer.
-- **Non-interactive long-lived background service** (dev server, tunnel, tail): `nohup` plus a log file and a PID file.
+- **Non-interactive long-lived background service** (dev server, tunnel, tail): `nohup` plus a log file and a PID file. Under the dsh backend, `nohup` is killed with the rest of the bash tool's transient systemd scope when the turn ends, so use `tmux -L y-agent` for any job that must survive the turn.
 - **Interactive** (you must read output and respond mid-run: device-code login, a confirmation prompt, a passphrase) or **expected to run 10+ minutes** (a manual production deploy, a long CI watch, a remote restart chain): **tmux**.
 
 Only two tests: (1) does the running process need input or reading; (2) will it exceed the Bash tool's cap (raise the timeout explicitly for foreground). Either one -> tmux. Neither, but it must persist (a dev server) -> nohup. Otherwise plain foreground.
+
+**Socket on dsh (Linux):** the dsh bash tool runs each call in a transient user systemd scope; when the turn ends, dsh disposes the scope with SIGTERM to every process in it, so `setsid`, `nohup` and a default-socket `tmux` server cannot escape. Put long-running jobs on the harness socket outside that scope: `tmux -L y-agent new-session -d -s <purpose>-<todo_id> '...'` (or `tmux -L y-agent has-session -t <session>` / `send-keys` / `capture-pane` / `kill-session`). Keep the same `<purpose>-<todo_id>` naming, `remain-on-exit`, `EXIT=$?` output and completion callback; do not rely on the default socket or bare `nohup` under dsh. Do not expose `TMUX` to dsh: its `kill-server` would also kill harness `cc-*` sessions (todo 4068).
 
 **The name of the operation is not a reason.** "Migration" / "deploy" / "production" / "has side effects" do not justify tmux: a migration, schema upgrade, or single mutating CLI call that takes seconds or minutes runs in the foreground. The safety net for side effects is confirming the target before executing, not wrapping the command in tmux. When unsure of the duration, measure first (dry run, past timings) and default to foreground.
 
 Rules:
 
-- **Name it `<purpose>-<todo_id>`** so any successor session can find it from the todo.
+- **Name it `<purpose>-<todo_id>`** so any successor session can find it from the todo. On dsh use the `y-agent` socket (`tmux -L y-agent ...`) for every tmux command so the server lives outside the bash tool's scope.
 - **Carry the exit code out yourself**: sending keys returns no exit code, so append a command that prints the exit status and read it from the pane. Do not assign it to `status`: in zsh `status` is a read-only alias for `$?`, the assignment fails, and everything after it (the exit line, the wake-up) never runs.
 - **Never send secrets through send-keys**: the content lands in the pane's shell history, in capture output, and from there into notes and callbacks. Put secrets in a gitignored file and reference the file in the command.
 - **Never poll tmux**: no sleep-then-capture, no capture loops, no keeping a turn alive to wait, even for "just a moment". Set an async wake-up and end the turn.
