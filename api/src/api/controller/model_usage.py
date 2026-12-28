@@ -1,5 +1,5 @@
 import os
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -15,12 +15,6 @@ from storage.service.time_range import parse_time_range
 from storage.util import local_today
 
 router = APIRouter(prefix="/usage")
-
-
-def _local_now():
-    """Current local datetime in Y_AGENT_TIMEZONE (shared with local_today)."""
-    from storage.util import _time_filter_tz
-    return datetime.now(_time_filter_tz())
 
 
 def _resolve_time_filter(
@@ -97,12 +91,13 @@ def list_model_daily(
     is parsed server-side with the shared finance time grammar (specific dates,
     quarters, ranges, ytd/mtd/etc.); the parser's exclusive end boundary is converted
     to the repo's inclusive `<=` semantics via −1 day. `tz` (a client's browser
-    IANA timezone) resolves relative tokens / the no-range "today" default
-    against that timezone's current date instead of the configured
-    Y_AGENT_TIMEZONE, picking which pre-bucketed (Y_AGENT_TIMEZONE-stamped)
-    usage_date rows to fetch -- it does not re-bucket stored rows. `user` (a
-    public user_id) selects another user's rows for an admin caller (403 for a
-    non-admin, 404 for an unknown id)."""
+    IANA timezone; missing or unrecognized falls back to the configured
+    Y_AGENT_TIMEZONE) resolves relative tokens / the no-range "today" default
+    and labels the returned day rows in that timezone: deployment dates covered
+    by hour rows are re-bucketed from hours, gap dates fall back to stored day
+    rows, and a browser date receiving both carries `mixed: true` (todo 5155).
+    `user` (a public user_id) selects another user's rows for an admin caller
+    (403 for a non-admin, 404 for an unknown id)."""
     user_id = _resolve_usage_user(request.state.user_id, user)
     # `time` is authoritative; its parsed (possibly None) bounds pass straight
     # through, so `all` / `''` stay unbounded instead of collapsing back to the
@@ -115,6 +110,7 @@ def list_model_daily(
         from_date=from_date,
         to_date=to_date,
         limit=limit,
+        tz=tz,
     )
     return UnicodeJSONResponse(content=rows)
 
@@ -131,35 +127,24 @@ def list_model_hourly(
     user: Optional[str] = Query(None),
 ):
     """Per-model hourly usage rows. Defaults to every source and today's date
-    when no range is given (same raw-grain convention as model-daily), with
-    the same `tz`-overrides-default-today behavior and `subscription` flag.
-    Marks `partial: true` on
-    rows whose (usage_date, usage_hour) equals the server's current
-    configured-timezone hour; the browser clock never decides this (todo
-    3165) -- `tz` only affects which bucket dates are fetched, not the
-    partial-hour marker. `user` follows the admin target rule."""
+    in `tz` when no range is given, with the same `subscription` flag. `tz` (a
+    client's browser IANA timezone; missing or unrecognized falls back to the
+    configured Y_AGENT_TIMEZONE) resolves the range and labels rows in that
+    timezone. The window is capped at seven calendar days (168 hour buckets):
+    any wider or open range is clamped to its trailing seven days ending at the
+    resolved end, and every model/provider row in that window is returned.
+    `partial: true` marks the browser-tz hour bucket containing the server's
+    current instant. `user` follows the admin target rule."""
     user_id = _resolve_usage_user(request.state.user_id, user)
-    if time is not None:
-        from_date, to_date = _resolve_time_filter(time, tz)
-    else:
-        today = local_today(tz).isoformat()
-        from_date = from_date or today
-        to_date = to_date or today
-    rows = usage_service.list_payload_for(
+    from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
+    rows = usage_service.list_hourly_payload_for(
         user_id,
-        grain="hour",
         provider=provider,
         from_date=from_date,
         to_date=to_date,
         limit=limit,
+        tz=tz,
     )
-    now = _local_now()
-    partial_date = now.date().isoformat()
-    partial_hour = now.hour
-    for row in rows:
-        row["partial"] = (
-            row.get("usage_date") == partial_date and int(row.get("usage_hour", -1)) == partial_hour
-        )
     return UnicodeJSONResponse(content=rows)
 
 
@@ -174,12 +159,11 @@ def list_model_weekly(
     tz: Optional[str] = Query(None),
     user: Optional[str] = Query(None),
 ):
-    """Per-model weekly usage rows, folded server-side from the day windows
+    """Per-model weekly usage rows, folded server-side from browser-tz day rows
     (todo 5155). Same parameters, auth and `user` rule as `model-daily`. Each
-    row's `usage_date` is the local Monday (deployment timezone) and
-    `usage_hour` is null; counters, requests and cost sum, speed is the
-    output-token-weighted mean over timed rows. `tz` only resolves the range
-    default; weekly rows follow the deployment-timezone day bucketing."""
+    row's `usage_date` is the browser-tz Monday and `usage_hour` is null;
+    counters, requests and cost sum, speed is the output-token-weighted mean
+    over timed rows."""
     user_id = _resolve_usage_user(request.state.user_id, user)
     from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
     rows = usage_service.list_period_payload_for(
@@ -189,6 +173,7 @@ def list_model_weekly(
         from_date=from_date,
         to_date=to_date,
         limit=limit,
+        tz=tz,
     )
     return UnicodeJSONResponse(content=rows)
 
@@ -204,10 +189,10 @@ def list_model_monthly(
     tz: Optional[str] = Query(None),
     user: Optional[str] = Query(None),
 ):
-    """Per-model monthly usage rows, folded server-side from the day windows
-    (todo 5155). Same parameters, auth and `user` rule as `model-daily`. Each
-    row's `usage_date` is the first day of the local deployment-timezone month
-    and `usage_hour` is null; aggregation rules match `model-weekly`."""
+    """Per-model monthly usage rows, folded server-side from browser-tz day
+    rows (todo 5155). Same parameters, auth and `user` rule as `model-daily`.
+    Each row's `usage_date` is the first day of the browser-tz month and
+    `usage_hour` is null; aggregation rules match `model-weekly`."""
     user_id = _resolve_usage_user(request.state.user_id, user)
     from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
     rows = usage_service.list_period_payload_for(
@@ -217,6 +202,7 @@ def list_model_monthly(
         from_date=from_date,
         to_date=to_date,
         limit=limit,
+        tz=tz,
     )
     return UnicodeJSONResponse(content=rows)
 
@@ -238,18 +224,25 @@ def list_daily_totals(
     request: Request,
     provider: Optional[str] = Query(None),
     year: Optional[int] = Query(None),
+    tz: Optional[str] = Query(None),
     user: Optional[str] = Query(None),
 ):
     """Per-day usage totals (tokens / cost / requests) over the contribution
     heatmap's window, independent of the Live time-range filter. A specific
     4-digit `year` returns that calendar year's daily totals; otherwise the
-    rolling month-aligned past 12 months. Tokens/requests include all sources;
-    cost and cost_basis aggregate only non-subscription rows (a subscription-
-    only day is cost 0 with `unknown` basis, todo 4918). Used so the heatmap
-    always renders its full historical window regardless of the donut/table
-    time selection. `user` follows the admin target rule."""
+    rolling month-aligned past 12 months anchored to `tz` today. `tz` (a
+    client's browser IANA timezone; missing or unrecognized falls back to the
+    configured Y_AGENT_TIMEZONE) labels days and the hybrid seam marks dates
+    receiving both hour rows and gap day rows as `mixed: true` (todo 5155).
+    Tokens/requests include all sources; cost and cost_basis aggregate only
+    non-subscription rows (a subscription-only day is cost 0 with `unknown`
+    basis, todo 4918). Used so the heatmap always renders its full historical
+    window regardless of the donut/table time selection. `user` follows the
+    admin target rule."""
     user_id = _resolve_usage_user(request.state.user_id, user)
-    return usage_service.daily_totals(user_id, year=year, provider=provider)
+    return usage_service.daily_totals(
+        user_id, year=year, provider=provider, tz=tz,
+    )
 
 
 @router.get("/users")

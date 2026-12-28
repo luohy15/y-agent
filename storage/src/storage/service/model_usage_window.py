@@ -83,7 +83,7 @@ def _window_bounds(from_date: Optional[str] = None,
 def _sql_tz_name() -> Optional[str]:
     """Configured IANA zone name, or None when the database cannot resolve one.
 
-    `daily_totals` asks PostgreSQL to bucket rows by local date, so the name
+    The ledger rollup asks PostgreSQL to bucket rows by local date, so the name
     has to be one it knows. An unset or unrecognized Y_AGENT_TIMEZONE keeps the
     in-Python rollup, which matches the timezone resolution above.
     """
@@ -276,18 +276,402 @@ def list_for(user_id: int, grain: str = GRAIN_DAY, provider: Optional[str] = Non
     return [_entity_to_dto(row) for row in rows]
 
 
+def _in_range(label: Optional[str], from_date: Optional[str], to_date: Optional[str]) -> bool:
+    if label is None:
+        return False
+    if from_date and label < from_date:
+        return False
+    if to_date and label > to_date:
+        return False
+    return True
+
+
+def _row_instant(row: dict, deploy_tz) -> datetime:
+    """UTC instant of a deployment-labeled hour row (prefers `_window_start`)."""
+    raw = row.get("_window_start")
+    if raw is None:
+        raw = row.get("window_start")
+    if isinstance(raw, datetime):
+        return raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+    if isinstance(raw, str):
+        return _parse_iso(raw)
+    local_date = date.fromisoformat(str(row["usage_date"]))
+    hour = int(row.get("usage_hour") or 0)
+    return datetime.combine(local_date, time(hour), tzinfo=deploy_tz).astimezone(timezone.utc)
+
+
+def _row_group_key(row: dict) -> tuple:
+    """Aggregation identity: provider/model/backend/basis/cost_basis/timed."""
+    output_tokens = int(row.get("output_tokens") or 0)
+    tps = row.get("throughput_tps")
+    timed = tps is not None and output_tokens > 0
+    return (
+        str(row.get("provider") or ""),
+        str(row.get("model") or "*"),
+        str(row.get("backend") or ""),
+        str(row.get("basis") or "ledger_rollup"),
+        str(row.get("cost_basis") or "unknown"),
+        timed,
+    )
+
+
+def _empty_agg(key: tuple) -> dict:
+    provider, model, backend, basis, cost_basis, timed = key
+    return {
+        "provider": provider,
+        "model": model,
+        "backend": backend,
+        "basis": basis,
+        "cost_basis": cost_basis,
+        "timed": timed,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_create_tokens": 0,
+        "cache_read_tokens": 0,
+        "requests": 0,
+        "cost": 0.0,
+        "duration_ms": None,
+        "tps_weighted": 0.0,
+        "tps_weight": 0,
+        "subscription": False,
+        "synced_at": None,
+    }
+
+
+def _add_to_agg(agg: dict, row: dict) -> None:
+    output_tokens = int(row.get("output_tokens") or 0)
+    agg["input_tokens"] += int(row.get("input_tokens") or 0)
+    agg["output_tokens"] += output_tokens
+    agg["cache_create_tokens"] += int(row.get("cache_create_tokens") or 0)
+    agg["cache_read_tokens"] += int(row.get("cache_read_tokens") or 0)
+    agg["requests"] += int(row.get("requests") or 0)
+    agg["cost"] += float(row.get("cost") or 0.0)
+    duration = row.get("duration_ms")
+    if duration is not None:
+        agg["duration_ms"] = (agg["duration_ms"] or 0.0) + float(duration)
+    if agg["timed"]:
+        agg["tps_weighted"] += float(row.get("throughput_tps")) * output_tokens
+        agg["tps_weight"] += output_tokens
+    if row.get("subscription"):
+        agg["subscription"] = True
+    synced_at = row.get("synced_at")
+    if synced_at and (agg["synced_at"] is None or synced_at > agg["synced_at"]):
+        agg["synced_at"] = synced_at
+
+
+def _agg_to_payload(agg: dict, usage_date: str,
+                    usage_hour: Optional[int] = None) -> dict:
+    input_tokens = agg["input_tokens"]
+    output_tokens = agg["output_tokens"]
+    cache_create_tokens = agg["cache_create_tokens"]
+    cache_read_tokens = agg["cache_read_tokens"]
+    throughput = (
+        agg["tps_weighted"] / agg["tps_weight"]
+        if agg["timed"] and agg["tps_weight"] > 0 else None
+    )
+    return {
+        "usage_date": usage_date,
+        "usage_hour": usage_hour,
+        "provider": agg["provider"],
+        "backend": agg["backend"],
+        "basis": agg["basis"],
+        "model_vendor": derive_model_vendor(agg["model"]),
+        "model": agg["model"],
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_create_tokens": cache_create_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "all_tokens": (
+            input_tokens + output_tokens + cache_read_tokens + cache_create_tokens
+        ),
+        "requests": agg["requests"],
+        "duration_ms": agg["duration_ms"],
+        "throughput_tps": throughput,
+        "cost": agg["cost"],
+        "cost_basis": agg["cost_basis"],
+        "subscription": agg["subscription"],
+        "synced_at": agg["synced_at"] or get_utc_iso8601_timestamp(),
+        "source": agg["provider"],
+    }
+
+
+def clamp_hourly_range(from_date: Optional[str], to_date: Optional[str],
+                       today: date) -> tuple[str, str]:
+    """Clamp an inclusive hourly read window to at most seven calendar days.
+
+    The window ends at the resolved `to_date` (or `today` when open) and starts
+    at `from_date` only when that span is already seven days or less; wider or
+    open starts become the trailing seven days (`end - 6`). Returns inclusive
+    ISO dates.
+    """
+    end = date.fromisoformat(to_date) if to_date else today
+    start = date.fromisoformat(from_date) if from_date else None
+    if start is None or start > end or (end - start).days + 1 > 7:
+        start = end - timedelta(days=6)
+    return start.isoformat(), end.isoformat()
+
+
+def relabel_hourly_rows(hour_rows: list[dict], browser_tz, deploy_tz=None,
+                        from_date: Optional[str] = None,
+                        to_date: Optional[str] = None,
+                        now: Optional[datetime] = None) -> list[dict]:
+    """Re-label deployment-timezone hour rows into `browser_tz` buckets.
+
+    Each row's UTC instant (`_window_start` when present, otherwise rebuilt from
+    its deployment-tz `usage_date`/`usage_hour`) is converted to `browser_tz`;
+    rows whose browser-local date is outside `[from_date, to_date]` are dropped.
+    Rows landing in the same browser `(date, hour)` with the same
+    `(provider, model, backend, basis, cost_basis, timed)` group are summed with
+    output-token-weighted throughput (null for the untimed group). When `now`
+    is given, `partial` marks the browser hour bucket containing that instant.
+    """
+    deploy_tz = deploy_tz or _tz()
+    by_key: dict[tuple, dict] = {}
+    labels: dict[tuple, tuple[str, int]] = {}
+    for row in hour_rows:
+        local = _row_instant(row, deploy_tz).astimezone(browser_tz)
+        usage_date = local.date().isoformat()
+        if not _in_range(usage_date, from_date, to_date):
+            continue
+        usage_hour = local.hour
+        key = (usage_date, usage_hour) + _row_group_key(row)
+        agg = by_key.get(key)
+        if agg is None:
+            agg = _empty_agg(key[2:])
+            by_key[key] = agg
+            labels[key] = (usage_date, usage_hour)
+        _add_to_agg(agg, row)
+    partial_date = partial_hour = None
+    if now is not None:
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        local_now = now.astimezone(browser_tz)
+        partial_date = local_now.date().isoformat()
+        partial_hour = local_now.hour
+    out = []
+    for key, agg in by_key.items():
+        usage_date, usage_hour = labels[key]
+        row = _agg_to_payload(agg, usage_date, usage_hour)
+        if now is not None:
+            row["partial"] = (
+                usage_date == partial_date and usage_hour == partial_hour
+            )
+        out.append(row)
+    out.sort(key=lambda r: (
+        r["provider"], r["model"], r["backend"], r["basis"], r["cost_basis"],
+        r["throughput_tps"] is None,
+    ))
+    out.sort(key=lambda r: (r["usage_date"], r["usage_hour"]), reverse=True)
+    return out
+
+
+def fold_tz_days(day_rows: list[dict], hour_rows: list[dict], browser_tz,
+                 deploy_tz=None, from_date: Optional[str] = None,
+                 to_date: Optional[str] = None) -> list[dict]:
+    """Per-deployment-date hybrid day rows labeled in `browser_tz`.
+
+    `day_rows` and `hour_rows` are payload rows labeled in `deploy_tz`
+    (defaults to the configured deployment timezone). A deployment date with
+    any hour row in `hour_rows` is hourly-covered: its hours are re-bucketed to
+    browser `(date, hour)` and folded to browser-local day rows. A deployment
+    date without hour coverage falls back to its stored day rows verbatim under
+    its deployment-tz date label. A browser date that receives both a gap day
+    row and re-bucketed hour rows is marked `mixed: true` on its day rows.
+    Rows group by `(date, provider, model, backend, basis, cost_basis, timed)`
+    with summed counters/requests/cost and output-token-weighted throughput.
+    """
+    deploy_tz = deploy_tz or _tz()
+    covered = {str(row["usage_date"]) for row in hour_rows}
+    uncovered = []
+    for row in day_rows:
+        label = str(row["usage_date"])
+        if label in covered or not _in_range(label, from_date, to_date):
+            continue
+        copy = {k: v for k, v in row.items() if not k.startswith("_")}
+        copy["usage_hour"] = None
+        copy["mixed"] = False
+        uncovered.append(copy)
+
+    hourly = relabel_hourly_rows(
+        hour_rows, browser_tz, deploy_tz, from_date, to_date, now=None,
+    )
+    by_key: dict[tuple, dict] = {}
+    labels: dict[tuple, str] = {}
+    for row in hourly:
+        usage_date = str(row["usage_date"])
+        key = (usage_date,) + _row_group_key(row)
+        agg = by_key.get(key)
+        if agg is None:
+            agg = _empty_agg(key[1:])
+            by_key[key] = agg
+            labels[key] = usage_date
+        _add_to_agg(agg, row)
+    rebucketed = [
+        _agg_to_payload(agg, labels[key], None)
+        for key, agg in by_key.items()
+    ]
+
+    mixed_dates = (
+        {row["usage_date"] for row in uncovered}
+        & {row["usage_date"] for row in rebucketed}
+    )
+    out = []
+    for row in uncovered:
+        row["mixed"] = row["usage_date"] in mixed_dates
+        out.append(row)
+    for row in rebucketed:
+        row["mixed"] = row["usage_date"] in mixed_dates
+        out.append(row)
+    out.sort(key=lambda r: (
+        r["provider"], r["model"], r["backend"], r["basis"], r["cost_basis"],
+        r["throughput_tps"] is None,
+    ))
+    out.sort(key=lambda r: r["usage_date"], reverse=True)
+    return out
+
+
+def _resolve_tz(tz: Optional[str]):
+    return _time_filter_tz(tz)
+
+
+def _browser_window_bounds(from_date: Optional[str], to_date: Optional[str],
+                           browser_tz) -> tuple[datetime, datetime]:
+    """UTC [start, end) bounds of inclusive browser-tz calendar dates."""
+    if from_date:
+        start = datetime.combine(
+            date.fromisoformat(from_date), time.min, tzinfo=browser_tz,
+        ).astimezone(timezone.utc)
+    else:
+        start = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    if to_date:
+        end = datetime.combine(
+            date.fromisoformat(to_date) + timedelta(days=1), time.min,
+            tzinfo=browser_tz,
+        ).astimezone(timezone.utc)
+    else:
+        end = datetime(2100, 1, 1, tzinfo=timezone.utc)
+    return start, end
+
+
+def _deployment_bounds(start: datetime, end: datetime,
+                       deploy_tz) -> tuple[datetime, datetime]:
+    """Deployment-tz day bounds covering the UTC [start, end) window."""
+    first_day = start.astimezone(deploy_tz).date()
+    last_day = (end - timedelta(microseconds=1)).astimezone(deploy_tz).date()
+    dep_start = datetime.combine(
+        first_day, time.min, tzinfo=deploy_tz,
+    ).astimezone(timezone.utc)
+    dep_end = datetime.combine(
+        last_day + timedelta(days=1), time.min, tzinfo=deploy_tz,
+    ).astimezone(timezone.utc)
+    return dep_start, dep_end
+
+
+def _payload_with_instant(row, tz, subscription_sources) -> dict:
+    out = payload_row(row, tz, subscription_sources)
+    out["_window_start"] = row.window_start
+    return out
+
+
+def _hybrid_day_rows(public: str, user_id: int, provider: Optional[str],
+                     from_date: Optional[str], to_date: Optional[str],
+                     browser_tz) -> list[dict]:
+    deploy_tz = _tz()
+    start, end = _browser_window_bounds(from_date, to_date, browser_tz)
+    dep_start, dep_end = _deployment_bounds(start, end, deploy_tz)
+    subs = subscription_usage.subscription_sources(user_id)
+    hour_rows = [
+        _payload_with_instant(row, deploy_tz, subs)
+        for row in repo.list_columns_between(
+            public, dep_start, dep_end, provider=provider,
+            grain=GRAIN_HOUR, limit=None,
+        )
+    ]
+    day_rows = [
+        payload_row(row, deploy_tz, subs)
+        for row in repo.list_columns_between(
+            public, dep_start, dep_end, provider=provider,
+            grain=GRAIN_DAY, limit=None,
+        )
+    ]
+    return fold_tz_days(
+        day_rows, hour_rows, browser_tz, deploy_tz, from_date, to_date,
+    )
+
+
 def list_payload_for(user_id: int, grain: str = GRAIN_DAY, provider: Optional[str] = None,
                      from_date: Optional[str] = None, to_date: Optional[str] = None,
-                     limit: int = 100000) -> list[dict]:
-    """`list_for`'s window as API payload dicts, built without ORM entities."""
+                     limit: int = 100000, tz: Optional[str] = None) -> list[dict]:
+    """`list_for`'s window as API payload dicts, built without ORM entities.
+
+    `tz` is the caller's browser IANA timezone (missing/unrecognized falls back
+    to the deployment timezone). Day reads fold hour-covered deployment dates
+    from hour rows and gap dates from stored day rows into browser-tz day rows
+    (`fold_tz_days`); hour reads re-label rows into browser `(date, hour)`
+    buckets (`relabel_hourly_rows`).
+    """
     public = _public_user_id(user_id)
     if not public:
         return []
-    start, end = _window_bounds(from_date, to_date)
-    rows = repo.list_columns_between(public, start, end, provider=provider, grain=grain, limit=limit)
-    tz = _tz()
+    browser_tz = _resolve_tz(tz)
+    if grain == GRAIN_HOUR:
+        start, end = _browser_window_bounds(from_date, to_date, browser_tz)
+        deploy_tz = _tz()
+        dep_start, dep_end = _deployment_bounds(start, end, deploy_tz)
+        subs = subscription_usage.subscription_sources(user_id)
+        hour_rows = [
+            _payload_with_instant(row, deploy_tz, subs)
+            for row in repo.list_columns_between(
+                public, dep_start, dep_end, provider=provider,
+                grain=GRAIN_HOUR, limit=None,
+            )
+        ]
+        rows = relabel_hourly_rows(
+            hour_rows, browser_tz, deploy_tz, from_date, to_date,
+            now=datetime.now(timezone.utc),
+        )
+        return rows[:limit]
+    rows = _hybrid_day_rows(
+        public, user_id, provider, from_date, to_date, browser_tz,
+    )
+    return rows[:limit]
+
+
+def list_hourly_payload_for(user_id: int, provider: Optional[str] = None,
+                            from_date: Optional[str] = None,
+                            to_date: Optional[str] = None,
+                            limit: int = 100000, tz: Optional[str] = None,
+                            now: Optional[datetime] = None) -> list[dict]:
+    """Hourly read with the seven-calendar-day window cap enforced.
+
+    `from_date`/`to_date` are browser-tz inclusive dates; `clamp_hourly_range`
+    clamps any wider/open window to its trailing seven days before rows are
+    re-labeled into browser-tz hours. All model/provider rows inside the window
+    are returned (subject only to the caller's `limit`).
+    """
+    public = _public_user_id(user_id)
+    if not public:
+        return []
+    browser_tz = _resolve_tz(tz)
+    from_date, to_date = clamp_hourly_range(
+        from_date, to_date, local_today(tz),
+    )
+    start, end = _browser_window_bounds(from_date, to_date, browser_tz)
+    deploy_tz = _tz()
+    dep_start, dep_end = _deployment_bounds(start, end, deploy_tz)
     subs = subscription_usage.subscription_sources(user_id)
-    return [payload_row(row, tz, subs) for row in rows]
+    hour_rows = [
+        _payload_with_instant(row, deploy_tz, subs)
+        for row in repo.list_columns_between(
+            public, dep_start, dep_end, provider=provider,
+            grain=GRAIN_HOUR, limit=None,
+        )
+    ]
+    rows = relabel_hourly_rows(
+        hour_rows, browser_tz, deploy_tz, from_date, to_date,
+        now=now or datetime.now(timezone.utc),
+    )
+    return rows[:limit]
 
 
 def _period_start(local_date: date, granularity: str) -> date:
@@ -300,13 +684,12 @@ def _period_start(local_date: date, granularity: str) -> date:
 
 
 def rollup_period_rows(day_rows: list[dict], granularity: str) -> list[dict]:
-    """Fold day payload rows into local week/month payload rows (todo 5155).
+    """Fold browser-tz day payload rows into week/month payload rows (todo 5155).
 
-    The in-Python twin of `repository.period_payload_between`, used when the
-    database cannot resolve a configured timezone name. `day_rows` are payload
-    dicts shaped like `payload_row`; the result keeps that shape with
-    `usage_date` as the period start (Monday date or `YYYY-MM-01`) and
-    `usage_hour` null. Rows group by
+    `day_rows` are payload dicts shaped like `payload_row` (already labeled in
+    the browser timezone); the result keeps that shape with `usage_date` as the
+    period start (Monday date or `YYYY-MM-01`) and `usage_hour` null. Rows group
+    by
     `(period, provider, model, backend, basis, cost_basis, timed)` where
     `timed = (throughput_tps is not null and output_tokens > 0)`: counters,
     requests and cost sum; `duration_ms` is a nullable sum; `throughput_tps` is
@@ -409,78 +792,30 @@ def rollup_period_rows(day_rows: list[dict], granularity: str) -> list[dict]:
     return out
 
 
-def _period_payload_row(row, subscription_sources=frozenset()) -> dict:
-    """One SQL period rollup row as the model-daily payload dict shape."""
-    input_tokens = int(row.input_tokens or 0)
-    output_tokens = int(row.output_tokens or 0)
-    cache_create_tokens = int(row.cache_write_tokens or 0)
-    cache_read_tokens = int(row.cache_read_tokens or 0)
-    usage_date = row.usage_date
-    if hasattr(usage_date, "isoformat"):
-        usage_date = usage_date.isoformat()
-    return {
-        "usage_date": usage_date,
-        "usage_hour": None,
-        "provider": row.provider,
-        "backend": row.backend or "",
-        "basis": row.basis or "ledger_rollup",
-        "model_vendor": derive_model_vendor(row.model),
-        "model": row.model,
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "cache_create_tokens": cache_create_tokens,
-        "cache_read_tokens": cache_read_tokens,
-        "all_tokens": input_tokens + output_tokens + cache_read_tokens + cache_create_tokens,
-        "requests": int(row.requests or 0),
-        "duration_ms": (
-            float(row.duration_ms) if row.duration_ms is not None else None
-        ),
-        "throughput_tps": (
-            float(row.throughput_tps) if row.throughput_tps is not None else None
-        ),
-        "cost": float(row.cost or 0.0),
-        "cost_basis": row.cost_basis or "unknown",
-        "subscription": row.provider in (subscription_sources or ()),
-        "synced_at": _iso_z(row.synced_at) or get_utc_iso8601_timestamp(),
-        "source": row.provider,
-    }
-
-
 def list_period_payload_for(user_id: int, granularity: str,
                             provider: Optional[str] = None,
                             from_date: Optional[str] = None,
                             to_date: Optional[str] = None,
-                            limit: int = 100000) -> list[dict]:
-    """Week/month model usage payload rows folded from day windows (todo 5155).
+                            limit: int = 100000,
+                            tz: Optional[str] = None) -> list[dict]:
+    """Week/month model usage payload rows folded from browser-tz day rows.
 
-    Same window/provider semantics as `list_payload_for`, returning one row per
-    local period (Monday-start week or first-of-month in the deployment
-    timezone) grouped like `period_payload_between`. PostgreSQL folds the rows
-    in one query; an unresolvable configured timezone reads the window's day
-    rows (unbounded, never truncated by the caller's `limit`), folds them with
-    `rollup_period_rows` and slices the folded rows to `limit` like the SQL
-    query.
+    Same window/provider semantics as `list_payload_for`; `from_date`/`to_date`
+    are browser-tz inclusive dates. The hybrid browser-tz day rows (see
+    `fold_tz_days`) are folded to Monday-start weeks or first-of-month periods
+    by `rollup_period_rows`, then sliced to `limit` after folding so a period
+    is never cut from a partial day window.
     """
     if granularity not in PERIOD_GRANULARITIES:
         raise ValueError(f"unsupported period granularity: {granularity!r}")
     public = _public_user_id(user_id)
     if not public:
         return []
-    start, end = _window_bounds(from_date, to_date)
-    subs = subscription_usage.subscription_sources(user_id)
-    tz_name = _sql_tz_name()
-    if tz_name is None:
-        rows = repo.list_columns_between(
-            public, start, end, provider=provider, grain=GRAIN_DAY, limit=None,
-        )
-        tz = _tz()
-        return rollup_period_rows(
-            [payload_row(row, tz, subs) for row in rows], granularity,
-        )[:limit]
-    rows = repo.period_payload_between(
-        public, start, end, granularity, tz_name, provider=provider, limit=limit,
+    browser_tz = _resolve_tz(tz)
+    day_rows = _hybrid_day_rows(
+        public, user_id, provider, from_date, to_date, browser_tz,
     )
-    return [_period_payload_row(row, subs) for row in rows]
+    return rollup_period_rows(day_rows, granularity)[:limit]
 
 
 def count_for(user_id: int, grain: str, provider: Optional[str] = None,
@@ -609,11 +944,11 @@ def users_summary(caller_user_id: int, provider: str | None = None,
     return out
 
 
-def _heatmap_window(year: int | None) -> tuple[str, str]:
+def _heatmap_window(year: int | None, tz: Optional[str] = None) -> tuple[str, str]:
     """Contribution heatmap range, independent of the Live time filter."""
     if year is not None:
         return f"{year}-01-01", f"{year}-12-31"
-    today = local_today()
+    today = local_today(tz)
     y, m = today.year, today.month - 11
     while m <= 0:
         m += 12
@@ -621,49 +956,40 @@ def _heatmap_window(year: int | None) -> tuple[str, str]:
     return date(y, m, 1).isoformat(), today.isoformat()
 
 
-def daily_totals(user_id: int, year: int | None = None, provider: Optional[str] = None) -> list[dict]:
-    """Per-local-day totals over the heatmap window, folded in one SQL query."""
+def daily_totals(user_id: int, year: int | None = None,
+                 provider: Optional[str] = None,
+                 tz: Optional[str] = None) -> list[dict]:
+    """Per-browser-tz-day totals over the heatmap window (todo 5155).
+
+    Built from the same hybrid day rows as `list_payload_for`: hour-covered
+    deployment dates are re-bucketed to `tz`, gap dates keep their stored day
+    rows, and a date receiving both carries `mixed: true`. Tokens and requests
+    include every row; cost and cost_basis come only from paid rows
+    (`!subscription` and `cost_basis != "unknown"`), so an unknown-only or
+    subscription-only day has cost 0 with `unknown` basis (todo 4918).
+    """
     public = _public_user_id(user_id)
     if not public:
         return []
-    from_date, to_date = _heatmap_window(year)
-    start, end = _window_bounds(from_date, to_date)
-    subs = subscription_usage.subscription_sources(user_id)
-    tz_name = _sql_tz_name()
-    if tz_name is None:
-        rows = repo.list_between(public, start, end, provider=provider, grain=GRAIN_DAY, limit=1000000)
-        return _rollup_daily([_entity_to_dto(row) for row in rows], subs)
-    return [
-        {
-            "usage_date": usage_date.isoformat(),
-            "all_tokens": int(all_tokens or 0),
-            "cost": float(cost or 0.0),
-            "requests": int(requests or 0),
-            "cost_basis": cost_basis,
-        }
-        for usage_date, all_tokens, cost, requests, cost_basis
-        in repo.daily_totals_between(
-            public, start, end, tz_name, provider=provider, subscription_providers=subs,
-        )
-    ]
-
-
-def _rollup_daily(rows: list[ModelUsageWindow],
-                  subscription_sources=frozenset()) -> list[dict]:
-    """In-Python daily rollup, kept for a database with no resolvable zone name.
-
-    Tokens and requests include subscription rows; cost and cost_basis come
-    only from non-subscription rows (todo 4918).
-    """
-    subs = set(subscription_sources or ())
+    browser_tz = _resolve_tz(tz)
+    from_date, to_date = _heatmap_window(year, tz)
+    rows = _hybrid_day_rows(
+        public, user_id, provider, from_date, to_date, browser_tz,
+    )
     by_day: dict[str, dict] = {}
     for row in rows:
-        agg = by_day.setdefault(row.usage_date, {"all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set()})
-        agg["all_tokens"] += row.all_tokens or 0
-        agg["requests"] += row.requests or 0
-        if row.provider not in subs:
-            agg["cost"] += row.cost or 0.0
-            agg["bases"].add(row.cost_basis or "unknown")
+        agg = by_day.setdefault(row["usage_date"], {
+            "all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set(),
+            "mixed": False,
+        })
+        agg["all_tokens"] += int(row.get("all_tokens") or 0)
+        agg["requests"] += int(row.get("requests") or 0)
+        basis = row.get("cost_basis") or "unknown"
+        if not row.get("subscription") and basis != "unknown":
+            agg["cost"] += float(row.get("cost") or 0.0)
+            agg["bases"].add(basis)
+        if row.get("mixed"):
+            agg["mixed"] = True
     return [
         {
             "usage_date": day,
@@ -671,6 +997,7 @@ def _rollup_daily(rows: list[ModelUsageWindow],
             "cost": agg["cost"],
             "requests": agg["requests"],
             "cost_basis": rollup_basis(agg["bases"]),
+            "mixed": agg["mixed"],
         }
         for day, agg in sorted(by_day.items())
     ]
