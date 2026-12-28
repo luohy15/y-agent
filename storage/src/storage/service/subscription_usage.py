@@ -97,6 +97,30 @@ def _flat_fees(user_id: int, flat_subscriptions: dict | None = None) -> dict[str
     return fees
 
 
+def _flat_starts(flat_subscriptions: dict | None = None,
+                 user_id: int | None = None) -> dict[str, str]:
+    """Configured `started_at` local dates per flat subscription provider."""
+    if flat_subscriptions is None:
+        from storage.service import model_pricing
+
+        if user_id is None:
+            return {}
+        flat_subscriptions = model_pricing.load_overrides(user_id)["flat_subscriptions"]
+    starts: dict[str, str] = {}
+    for provider, entry in (flat_subscriptions or {}).items():
+        if not isinstance(provider, str) or not provider or not isinstance(entry, dict):
+            continue
+        start = entry.get("started_at")
+        if not isinstance(start, str) or len(start) != 10 or start[4] != "-" or start[7] != "-":
+            continue
+        try:
+            date.fromisoformat(start)
+        except ValueError:
+            continue
+        starts[provider] = start
+    return starts
+
+
 def _month_window_rows(user_id: int, period_start: date) -> list:
     from storage.service import model_usage_window as window_service
 
@@ -110,11 +134,19 @@ def _month_window_rows(user_id: int, period_start: date) -> list:
 
 def monthly_tokens(user_id: int, flat_subscriptions: dict | None = None) -> dict[str, int]:
     """Current local month's subscription tokens per provider from day windows."""
+    if flat_subscriptions is None:
+        from storage.service import model_pricing
+
+        flat_subscriptions = model_pricing.load_overrides(user_id)["flat_subscriptions"]
     period_start = current_period_start()
     subs = subscription_sources(user_id, flat_subscriptions)
+    starts = _flat_starts(flat_subscriptions)
     usage: dict[str, int] = {}
     for row in _month_window_rows(user_id, period_start):
         if row.provider not in subs:
+            continue
+        start = starts.get(row.provider)
+        if start is not None and str(row.usage_date) < start:
             continue
         usage[row.provider] = usage.get(row.provider, 0) + int(row.all_tokens or 0)
     return usage
@@ -123,9 +155,13 @@ def monthly_tokens(user_id: int, flat_subscriptions: dict | None = None) -> dict
 def list_records(user_id: int, provider: str | None = None,
                  month: str | None = None) -> list[dict]:
     """Window-derived monthly subscription usage records for the CLI."""
+    from storage.service import model_pricing
+
     period_start = parse_month(month) if month else current_period_start()
-    subs = subscription_sources(user_id)
-    fees = _flat_fees(user_id)
+    flat_subscriptions = model_pricing.load_overrides(user_id)["flat_subscriptions"]
+    subs = subscription_sources(user_id, flat_subscriptions)
+    fees = _flat_fees(user_id, flat_subscriptions)
+    starts = _flat_starts(flat_subscriptions)
     providers = sorted({provider} & subs if provider else subs)
     buckets: dict[str, dict] = {
         name: {
@@ -137,6 +173,9 @@ def list_records(user_id: int, provider: str | None = None,
     }
     for row in _month_window_rows(user_id, period_start):
         if row.provider not in buckets:
+            continue
+        start = starts.get(row.provider)
+        if start is not None and str(row.usage_date) < start:
             continue
         bucket = buckets[row.provider]
         bucket["input_tokens"] += int(row.input_tokens or 0)
@@ -158,6 +197,7 @@ def list_records(user_id: int, provider: str | None = None,
             "provider": name,
             "month": period_start.strftime("%Y-%m"),
             "period_start": period_start.isoformat(),
+            "started_at": starts.get(name),
             "monthly_fee_usd": fee,
             "input_tokens": bucket["input_tokens"],
             "output_tokens": bucket["output_tokens"],

@@ -424,6 +424,13 @@ model-activity panel route and the usage sync endpoint are retired, and the
 v54 `flat_subscription_monthly_usage` capability now folds the current month's
 day windows instead of the removed flat snapshot table. Deploy this host v68
 before publishing the Bot module that declares `min_backend_version: 68`.
+Todo 5162 bumps 68 to 69: `model_pricing.flat_subscriptions.<source>` gains
+optional `started_at` (`YYYY-MM-DD`, deployment-timezone local date); the v54
+`flat_subscription_monthly_usage` capability only folds day windows on or after
+that date, and new owner-bound `flat_subscription_starts` returns
+`{source: started_at}` for configured entries so the Provider page can prorate
+cost and filter speed rows. Deploy this host v69 before publishing the Bot
+module that declares `min_backend_version: 69`.
 """
 
 from __future__ import annotations
@@ -444,7 +451,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 68
+BACKEND_CONTRACT_VERSION = 69
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2510,6 +2517,42 @@ def flat_subscription_fees(user_id: int) -> dict[str, float]:
         if math.isfinite(fee_value) and fee_value >= 0:
             fees[source] = fee_value
     return fees
+
+
+def flat_subscription_starts(user_id: int) -> dict[str, str]:
+    """Owner-bound configured start dates for flat-fee subscription sources (v69, todo 5162).
+
+    Returns `{source: started_at}` (`YYYY-MM-DD` deployment-timezone local
+    date) from the owner's validated `model_pricing.flat_subscriptions`
+    preference, omitting sources without a configured `started_at`.
+    """
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"flat subscription starts for user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); start access is request-bound"
+        )
+    from datetime import date
+
+    from storage.service import model_pricing
+
+    overrides = model_pricing.load_overrides(user_id)
+    flat = overrides.get("flat_subscriptions") or {}
+    starts: dict[str, str] = {}
+    for source, entry in flat.items():
+        if not isinstance(source, str) or not isinstance(entry, dict):
+            continue
+        started_at = entry.get("started_at")
+        if not isinstance(started_at, str) or len(started_at) != 10:
+            continue
+        if started_at[4] != "-" or started_at[7] != "-":
+            continue
+        try:
+            date.fromisoformat(started_at)
+        except ValueError:
+            continue
+        starts[source] = started_at
+    return starts
 
 
 def flat_subscription_monthly_usage(user_id: int) -> dict[str, int]:

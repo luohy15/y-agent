@@ -25,7 +25,7 @@ CATALOG_TTL_SECONDS = 600
 PRICING_PREFERENCE_KEY = "model_pricing"
 _PRICE_KEYS = ("prompt", "completion", "cache_read", "cache_write")
 _OVERRIDE_KEYS = ("aliases", "provider_prices", "flat_subscriptions")
-_FLAT_ENTRY_KEYS = ("monthly_fee_usd",)
+_FLAT_ENTRY_KEYS = ("monthly_fee_usd", "started_at")
 _ALIAS_WINDOW_KEYS = ("from", "to", "model")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -289,9 +289,9 @@ def validate_overrides(value) -> dict:
             raise ValueError(
                 f"flat_subscriptions.{source} has unknown keys: "
                 f"{', '.join(sorted(unknown_flat))}")
-        if set(entry) != set(_FLAT_ENTRY_KEYS):
+        if "monthly_fee_usd" not in entry:
             raise ValueError(
-                f"flat_subscriptions.{source} must have exactly the key monthly_fee_usd")
+                f"flat_subscriptions.{source} must have the key monthly_fee_usd")
         fee = entry["monthly_fee_usd"]
         if isinstance(fee, bool) or not isinstance(fee, (int, float)):
             raise ValueError(
@@ -300,7 +300,19 @@ def validate_overrides(value) -> dict:
         if not math.isfinite(fee) or fee < 0:
             raise ValueError(
                 f"flat_subscriptions.{source}.monthly_fee_usd must be a finite non-negative number")
-        flat_subscriptions[source.strip()] = {"monthly_fee_usd": fee}
+        normalized = {"monthly_fee_usd": fee}
+        if "started_at" in entry:
+            started_at = entry["started_at"]
+            if not isinstance(started_at, str) or not _DATE_ONLY_RE.fullmatch(started_at):
+                raise ValueError(
+                    f"flat_subscriptions.{source}.started_at must be YYYY-MM-DD")
+            try:
+                date.fromisoformat(started_at)
+            except ValueError as exc:
+                raise ValueError(
+                    f"flat_subscriptions.{source}.started_at must be YYYY-MM-DD") from exc
+            normalized["started_at"] = started_at
+        flat_subscriptions[source.strip()] = normalized
     return {
         "aliases": aliases,
         "provider_prices": provider_prices,

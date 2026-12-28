@@ -50,13 +50,14 @@ def flat_rate_list(provider: str | None, month: str | None, as_json: bool):
         click.echo("no flat subscription usage recorded")
         return
     click.echo(
-        f"{'provider':<12} {'month':<8} {'fee_usd':>10} {'total_tokens':>16} "
-        f"{'usd_per_1m':>12} {'usd_per_token':>18} updated_at"
+        f"{'provider':<12} {'month':<8} {'started_at':<12} {'fee_usd':>10} "
+        f"{'total_tokens':>16} {'usd_per_1m':>12} {'usd_per_token':>18} updated_at"
     )
     for record in records:
         unit = record["unit_price_usd_per_token"]
         click.echo(
             f"{record['provider']:<12} {record['month']:<8} "
+            f"{record['started_at'] or '-':<12} "
             f"{_fee(record['monthly_fee_usd']):>10} {record['total_tokens']:>16} "
             f"{_price(unit, 1_000_000):>12} {_price(unit, 1):>18} "
             f"{record['updated_at'] or '-'}"
