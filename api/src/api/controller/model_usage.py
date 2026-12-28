@@ -11,7 +11,7 @@ from storage.service import chat_request_usage as request_usage_service
 from storage.service import model_usage_window as usage_service
 from storage.service import model_usage_limit_history as limit_history_service
 from storage.service import user as user_service
-from storage.service.time_range import describe_time_range, parse_time_range
+from storage.service.time_range import parse_time_range
 from storage.util import local_today
 
 router = APIRouter(prefix="/usage")
@@ -231,20 +231,6 @@ def rate(request: Request, user: Optional[str] = Query(None)):
     docs/prd/bot-usage.md "Realtime run rate". `user` follows the admin target
     rule."""
     return usage_service.read_rate(_resolve_usage_user(request.state.user_id, user))
-
-
-@router.get("/range")
-def get_range(
-    time: Optional[str] = Query(None),
-    tz: Optional[str] = Query(None),
-):
-    """Resolve the shared time grammar to inclusive display bounds without
-    fetching any rows. Additive superset of `{from_date, to_date}` (todo 3580):
-    also `input` and `recognized`. Same exclusive-end -> inclusive
-    conversion as `model-daily`/`model-hourly`. A malformed literal date that
-    used to 500 is `recognized=false` with null bounds. Null/unbounded tokens
-    like `all` stay recognized with null bounds."""
-    return describe_time_range(time, tz=tz)
 
 
 @router.get("/daily-totals")
