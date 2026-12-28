@@ -149,6 +149,7 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
     <div
       ref={ref}
       data-content-drawer="left"
+      data-refresh-region="left-sidebar"
       className={[
         "fixed top-0 bottom-[var(--y-mobile-fullscreen-bar-offset,0px)] left-0 z-30 flex flex-col transform transition-transform duration-200 md:relative md:z-auto md:h-full shrink-0 border-r border-sol-base02 bg-sol-base03 overflow-hidden",
         CONTENT_DRAWER_CLASS,
@@ -206,6 +207,7 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
     <div
       ref={ref}
       data-content-drawer="right"
+      data-refresh-region="right-sidebar"
       className={[
         "fixed top-0 bottom-[var(--y-mobile-fullscreen-bar-offset,0px)] right-0 z-30 transform transition-transform duration-200 md:hidden shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden flex flex-col",
         CONTENT_DRAWER_CLASS,

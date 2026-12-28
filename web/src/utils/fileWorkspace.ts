@@ -514,6 +514,7 @@ export function fileDetailContext(
   tab: OrdinaryFileTab,
   active: boolean,
   focus?: FocusRequest,
+  refresh?: { nonce: number },
 ): {
   tabId: string;
   path: string;
@@ -521,6 +522,7 @@ export function fileDetailContext(
   workDir: string | null;
   active: boolean;
   focus?: FocusRequest;
+  refresh?: { nonce: number };
 } {
   return {
     tabId: tab.id,
@@ -529,6 +531,7 @@ export function fileDetailContext(
     workDir: tab.workDir,
     active,
     ...(focus ? { focus } : {}),
+    ...(refresh ? { refresh } : {}),
   };
 }
 

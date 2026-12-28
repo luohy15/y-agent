@@ -50,6 +50,9 @@ interface FileViewerProps {
   linkTabMeta?: Record<string, LinkTabMeta>;
   fileDirty?: Record<string, boolean>;
   fileFocus?: Record<string, FocusRequest>;
+  // Per-tab manual refresh counters (todo 5158): Ctrl+R bumps the active tab's
+  // counter and the detail context forwards it to the file/link module detail.
+  detailRefreshNonces?: Record<string, number>;
   uiArtifacts?: MountableModule[];
   uiArtifactsLoaded?: boolean;
   onUiArtifactRolledBack?: () => void;
@@ -219,7 +222,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, visible = true, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, detailRefreshNonces = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, visible = true, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
@@ -280,7 +283,12 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       const todoId = parseTodoTab(filePath);
       const isActive = visible && filePath === activeFile;
       if (ordinaryTab) {
-        contexts[filePath] = fileDetailContext(ordinaryTab, isActive, fileFocus[ordinaryTab.id]);
+        contexts[filePath] = fileDetailContext(
+          ordinaryTab,
+          isActive,
+          fileFocus[ordinaryTab.id],
+          { nonce: detailRefreshNonces[filePath] ?? 0 },
+        );
       } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && linkId) {
         contexts[filePath] = {
           active: isActive,
@@ -289,6 +297,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
           contentKey: linkMeta?.contentKey ?? null,
           title: linkMeta?.title ?? null,
           url: linkMeta?.url ?? null,
+          refreshNonce: detailRefreshNonces[filePath] ?? 0,
         };
       } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && todoId) {
         contexts[filePath] = { todoId, active: isActive };
@@ -302,7 +311,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       }
     }
     return contexts;
-  }, [openFiles, fileTabs, activeFile, visible, fileFocus, linkTabMeta, vmName, workDir, defaultWorkDir]);
+  }, [openFiles, fileTabs, activeFile, visible, fileFocus, linkTabMeta, detailRefreshNonces, vmName, workDir, defaultWorkDir]);
 
   if (mode === "public") {
     return (

@@ -14,6 +14,7 @@ import { buildChatPanelItem, buildFilePanelItem, buildLinkPanelItem, buildNotePa
 import DesktopHeaderBar from "./components/shell/DesktopHeaderBar";
 import CentreModeTabs from "./components/shell/CentreModeTabs";
 import { useTabRefreshChrome, useTabDirtySnapshot } from "./components/shell/useTabRefreshChrome";
+import { tabRefreshVisible } from "./components/shell/tabRefreshState";
 import { LazyActivity } from "./components/shell/LazyActivity";
 import SidebarModuleHeader from "./components/SidebarModuleHeader";
 import CommandPalette, { CommandAction } from "./components/CommandPalette";
@@ -72,7 +73,7 @@ import {
   publishFileReveal,
   usePublishFileContext,
 } from "./utils/fileHost";
-import { isSharedItemTabKey, parseOpenSharedItem } from "./utils/sharedItemTabs";
+import { isSharedItemTabKey, parseOpenSharedItem, parseSharedItemTab } from "./utils/sharedItemTabs";
 import {
   diffTabKey,
   isDiffTab,
@@ -172,6 +173,19 @@ function catalogFromModules(modules: readonly Module[]): ModuleCatalogRow[] {
       carriers: Array.isArray(types) ? types.filter((type): type is string => typeof type === "string") : [],
     };
   });
+}
+
+const REFRESH_REGIONS = ["left-sidebar", "right-sidebar", "chat", "center-tab"] as const;
+type RefreshRegion = typeof REFRESH_REGIONS[number];
+
+function isRefreshRegion(value: string | undefined): value is RefreshRegion {
+  return value === "left-sidebar" || value === "right-sidebar" || value === "chat" || value === "center-tab";
+}
+
+function refreshRegionFromTarget(target: EventTarget | null): RefreshRegion | null {
+  if (!(target instanceof Element)) return null;
+  const region = target.closest<HTMLElement>("[data-refresh-region]")?.dataset.refreshRegion;
+  return isRefreshRegion(region) ? region : null;
 }
 
 interface VmConfigItem {
@@ -453,6 +467,10 @@ export default function App() {
     return window.confirm("Discard unsaved changes?");
   }, [fileTabRegistryFor]);
   const [fileFocus, setFileFocus] = useState<Record<string, FocusRequest>>({});
+  // Per-tab manual refresh counters for ordinary file and link detail tabs
+  // (todo 5158): Ctrl+R bumps the active tab's counter; FileViewer forwards it
+  // through detailContext so the module calls its own refresh() (keeps edits).
+  const [detailRefreshNonces, setDetailRefreshNonces] = useState<Record<string, number>>({});
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [fileSearchContext, setFileSearchContext] = useState<{ vmName: string | null; workDir: string | null }>({
     vmName: null,
@@ -605,6 +623,15 @@ export default function App() {
   // rightPanelRefreshKey; Files still publishes its own intent refresh.
   const rightPanelRefreshChrome = useTabRefreshChrome(["right-panel"]);
   const [rightPanelSpinning, setRightPanelSpinning] = useState(false);
+  const refreshRightPanel = useCallback(() => {
+    setRightPanelRefreshKey((k) => k + 1);
+    // Module Files and Notes panels read top-level intent.nonce; Git uses refreshKey.
+    // The right mount's SWR list is revalidated, then remounted, by the generic chrome.
+    publishFileRefresh();
+    rightPanelRefreshChrome.triggerScoped("right-panel");
+    setRightPanelSpinning(true);
+    setTimeout(() => setRightPanelSpinning(false), 600);
+  }, [rightPanelRefreshChrome]);
   const defaultWorkDir = vmList.find(v => v.name === "default")?.work_dir;
   const effectiveWorkDir = (selectedChatId && chatWorkDir) ? chatWorkDir : defaultWorkDir;
   const [chatListTraceId, setChatListTraceId] = useState<string | null>(() => initialViewSelection.traceId);
@@ -1821,6 +1848,9 @@ export default function App() {
 
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
+  // Last pointer-down refresh region (todo 5158) for Ctrl+R when focus is not
+  // inside a marked region.
+  const lastPointerRefreshRegionRef = useRef<RefreshRegion | null>(null);
   // Full view hides both side panels. The header's maximize button, the Ctrl+F
   // shortcut and the persisted layout share this one toggle; the keydown
   // handler below outlives renders, so it reads the current layout from a ref.
@@ -1832,6 +1862,67 @@ export default function App() {
     setRightPanelCollapsed(!restorePanels);
   }, []);
 
+  // Mac Ctrl+R refreshes the focused region (todo 5158): ordinary file and
+  // link tabs bump their per-tab counter so the detail module calls its own
+  // refresh() (keeps edits); module and host special tabs use the generic
+  // two-stage tab refresh with its draft guard.
+  const refreshCenterTab = useCallback(() => {
+    const tabKey = activeFileRef.current;
+    if (!tabKey) return;
+    if (fileTabs[tabKey] || parseLinkTab(tabKey)) {
+      setDetailRefreshNonces((prev) => ({ ...prev, [tabKey]: (prev[tabKey] ?? 0) + 1 }));
+      return;
+    }
+    const isUiArtifact = tabKey.startsWith("ui:");
+    const isSharedItem = !!parseSharedItemTab(tabKey);
+    const isTodoTab = parseTodoTab(tabKey) != null;
+    const hostRefreshable = !isUiArtifact && !isSharedItem && !isTodoTab && !fileTabs[tabKey];
+    if (!tabRefreshVisible(hostRefreshable, isUiArtifact || isTodoTab)) return;
+    fileTabRefreshChrome.triggerScoped(tabKey);
+  }, [fileTabs, fileTabRefreshChrome]);
+
+  const runRefreshRegion = useCallback((region: RefreshRegion) => {
+    switch (region) {
+      case "left-sidebar":
+        sidebarRefreshChrome.triggerScoped(sidebarRefreshKey);
+        break;
+      case "right-sidebar":
+        refreshRightPanel();
+        break;
+      case "chat":
+        setChatRefreshKey((k) => k + 1);
+        break;
+      case "center-tab":
+        refreshCenterTab();
+        break;
+    }
+  }, [sidebarRefreshChrome, sidebarRefreshKey, refreshRightPanel, refreshCenterTab]);
+
+  const refreshFocusedRegion = useCallback(() => {
+    const candidate = refreshRegionFromTarget(document.activeElement)
+      ?? lastPointerRefreshRegionRef.current;
+    const mobile = window.innerWidth < 768;
+    const available = (region: RefreshRegion): boolean => {
+      switch (region) {
+        case "left-sidebar":
+          return mobile ? sidebarOpen : desktopSidebarOpen;
+        case "right-sidebar":
+          return mobile ? chatListOpen : !rightPanelCollapsed;
+        case "chat":
+          return !chatHide && !chatNavGateActive;
+        case "center-tab":
+          return workspaceActive;
+      }
+    };
+    if (candidate && available(candidate)) {
+      runRefreshRegion(candidate);
+      return;
+    }
+    // A hidden or unavailable region falls back to the visible centre surface.
+    if (available("chat")) runRefreshRegion("chat");
+    else if (available("center-tab")) runRefreshRegion("center-tab");
+  }, [runRefreshRegion, sidebarOpen, desktopSidebarOpen, chatListOpen, rightPanelCollapsed, chatHide, chatNavGateActive, workspaceActive]);
+
   const openFileSearch = useCallback(() => {
     setFileSearchContext({ vmName: null, workDir: effectiveWorkDir ?? null });
     setFileSearchOpen(true);
@@ -1839,6 +1930,22 @@ export default function App() {
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
+      // Mac Ctrl+R refreshes the focused region (todo 5158) and never reloads
+      // the page; Cmd+R remains the browser reload.
+      if (
+        isApplePlatform()
+        && e.ctrlKey
+        && !e.metaKey
+        && !e.altKey
+        && !e.shiftKey
+        && e.key.toLowerCase() === "r"
+        && !e.repeat
+        && !e.defaultPrevented
+      ) {
+        e.preventDefault();
+        refreshFocusedRegion();
+        return;
+      }
       if (e.ctrlKey && e.key === "`") {
         e.preventDefault();
         toggleCentreMode();
@@ -1948,7 +2055,17 @@ export default function App() {
       window.removeEventListener("keydown", handler);
       window.removeEventListener("message", onPreviewKeydown);
     };
-  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode]);
+  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode, refreshFocusedRegion]);
+
+  // Remember the most recent pointer-hit refresh region (todo 5158) for Ctrl+R
+  // when focus is not inside a marked region.
+  useEffect(() => {
+    const handler = (e: PointerEvent) => {
+      lastPointerRefreshRegionRef.current = refreshRegionFromTarget(e.target);
+    };
+    window.addEventListener("pointerdown", handler, true);
+    return () => window.removeEventListener("pointerdown", handler, true);
+  }, []);
 
   // Mouse back/forward buttons (button 3/4) step history instead of navigating
   // the browser out of the SPA (todo 3288 S5), routed by the visible centre
@@ -2161,16 +2278,6 @@ export default function App() {
   const handleLogout = useCallback(() => {
     auth.logout();
   }, [auth]);
-
-  const refreshRightPanel = useCallback(() => {
-    setRightPanelRefreshKey((k) => k + 1);
-    // Module Files and Notes panels read top-level intent.nonce; Git uses refreshKey.
-    // The right mount's SWR list is revalidated, then remounted, by the generic chrome.
-    publishFileRefresh();
-    rightPanelRefreshChrome.triggerScoped("right-panel");
-    setRightPanelSpinning(true);
-    setTimeout(() => setRightPanelSpinning(false), 600);
-  }, [rightPanelRefreshChrome]);
 
   const closeTabShortcut = useMemo(() => closeTabShortcutLabel(), []);
   const commandActions: CommandAction[] = useMemo(() => [
@@ -2479,15 +2586,15 @@ export default function App() {
               })() : null}
               {/* FileViewer (shown when chat hidden and no target gate paints) */}
               <LazyActivity active={workspaceActive}>
-                <div className="absolute inset-0">
+                <div className="absolute inset-0" data-refresh-region="center-tab">
                   <ErrorBoundary label={t("shell.panel")}>
-                    <FileViewer visible={workspaceActive} openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
+                    <FileViewer visible={workspaceActive} openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} detailRefreshNonces={detailRefreshNonces} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
                   </ErrorBoundary>
                 </div>
               </LazyActivity>
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
-              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
+              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-refresh-region="chat" data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
                     {t("shell.loadingChatSurface")}
@@ -2553,6 +2660,7 @@ export default function App() {
           <div
             data-drawer-background=""
             data-desktop-right-pane=""
+            data-refresh-region="right-sidebar"
             className={`${rightSurfaces.desktopPaneActive ? "hidden md:flex" : "hidden"} shrink-0 border-l border-sol-base02 bg-sol-base03 overflow-hidden relative flex-col`}
             style={{ width: rightPanelWidth }}
           >
