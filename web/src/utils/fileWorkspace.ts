@@ -241,7 +241,7 @@ export function openOrdinaryWorkspaceTab(
   }
   const files = { ...state.files, [tab.id]: tab };
   // Drop descriptor for a replaced preview tab.
-  if (preview && state.preview && state.preview !== tab.id && !openTabs.includes(state.preview)) {
+  if (!exists && preview && state.preview && state.preview !== tab.id && !openTabs.includes(state.preview)) {
     const nextFiles = { ...files };
     delete nextFiles[state.preview];
     return {
@@ -254,7 +254,9 @@ export function openOrdinaryWorkspaceTab(
   return {
     openTabs,
     active: tab.id,
-    preview: preview ? tab.id : state.preview === tab.id ? null : state.preview,
+    // Reopening an already-open pinned tab just activates it; it must not
+    // enter the preview slot or evict the current preview (todo 5148).
+    preview: exists && preview ? state.preview : preview ? tab.id : state.preview === tab.id ? null : state.preview,
     files,
   };
 }
