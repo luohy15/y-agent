@@ -25,6 +25,7 @@ from storage.util import _time_filter_tz, get_utc_iso8601_timestamp, local_today
 
 GRAIN_DAY = "day"
 GRAIN_HOUR = "hour"
+PERIOD_GRANULARITIES = ("week", "month")
 
 PROVIDER_OPENROUTER = "openrouter"
 PROVIDER_DEEPSEEK = "deepseek"
@@ -287,6 +288,199 @@ def list_payload_for(user_id: int, grain: str = GRAIN_DAY, provider: Optional[st
     tz = _tz()
     subs = subscription_usage.subscription_sources(user_id)
     return [payload_row(row, tz, subs) for row in rows]
+
+
+def _period_start(local_date: date, granularity: str) -> date:
+    """Start of the local week (Monday) or month containing `local_date`."""
+    if granularity == "week":
+        return local_date - timedelta(days=local_date.weekday())
+    if granularity == "month":
+        return local_date.replace(day=1)
+    raise ValueError(f"unsupported period granularity: {granularity!r}")
+
+
+def rollup_period_rows(day_rows: list[dict], granularity: str) -> list[dict]:
+    """Fold day payload rows into local week/month payload rows (todo 5155).
+
+    The in-Python twin of `repository.period_payload_between`, used when the
+    database cannot resolve a configured timezone name. `day_rows` are payload
+    dicts shaped like `payload_row`; the result keeps that shape with
+    `usage_date` as the period start (Monday date or `YYYY-MM-01`) and
+    `usage_hour` null. Rows group by
+    `(period, provider, model, backend, basis, cost_basis, timed)` where
+    `timed = (throughput_tps is not null and output_tokens > 0)`: counters,
+    requests and cost sum; `duration_ms` is a nullable sum; `throughput_tps` is
+    the output-token-weighted mean over the group's timed rows and null for the
+    untimed group.
+    """
+    if granularity not in PERIOD_GRANULARITIES:
+        raise ValueError(f"unsupported period granularity: {granularity!r}")
+    by_key: dict[tuple, dict] = {}
+    for row in day_rows:
+        period = _period_start(
+            date.fromisoformat(str(row["usage_date"])), granularity,
+        ).isoformat()
+        provider = row.get("provider") or ""
+        model = row.get("model") or "*"
+        backend = row.get("backend") or ""
+        basis = row.get("basis") or "ledger_rollup"
+        cost_basis = row.get("cost_basis") or "unknown"
+        output_tokens = int(row.get("output_tokens") or 0)
+        tps = row.get("throughput_tps")
+        timed = tps is not None and output_tokens > 0
+        key = (period, provider, model, backend, basis, cost_basis, timed)
+        agg = by_key.get(key)
+        if agg is None:
+            agg = {
+                "usage_date": period,
+                "provider": provider,
+                "model": model,
+                "backend": backend,
+                "basis": basis,
+                "cost_basis": cost_basis,
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_create_tokens": 0,
+                "cache_read_tokens": 0,
+                "requests": 0,
+                "cost": 0.0,
+                "duration_ms": None,
+                "tps_weighted": 0.0,
+                "tps_weight": 0,
+                "subscription": False,
+                "synced_at": None,
+            }
+            by_key[key] = agg
+        agg["input_tokens"] += int(row.get("input_tokens") or 0)
+        agg["output_tokens"] += output_tokens
+        agg["cache_create_tokens"] += int(row.get("cache_create_tokens") or 0)
+        agg["cache_read_tokens"] += int(row.get("cache_read_tokens") or 0)
+        agg["requests"] += int(row.get("requests") or 0)
+        agg["cost"] += float(row.get("cost") or 0.0)
+        duration = row.get("duration_ms")
+        if duration is not None:
+            agg["duration_ms"] = (agg["duration_ms"] or 0.0) + float(duration)
+        if timed:
+            agg["tps_weighted"] += float(tps) * output_tokens
+            agg["tps_weight"] += output_tokens
+        if row.get("subscription"):
+            agg["subscription"] = True
+        synced_at = row.get("synced_at")
+        if synced_at and (agg["synced_at"] is None or synced_at > agg["synced_at"]):
+            agg["synced_at"] = synced_at
+    out = []
+    for agg in by_key.values():
+        input_tokens = agg["input_tokens"]
+        output_tokens = agg["output_tokens"]
+        cache_create_tokens = agg["cache_create_tokens"]
+        cache_read_tokens = agg["cache_read_tokens"]
+        out.append({
+            "usage_date": agg["usage_date"],
+            "usage_hour": None,
+            "provider": agg["provider"],
+            "backend": agg["backend"],
+            "basis": agg["basis"],
+            "model_vendor": derive_model_vendor(agg["model"]),
+            "model": agg["model"],
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cache_create_tokens": cache_create_tokens,
+            "cache_read_tokens": cache_read_tokens,
+            "all_tokens": (
+                input_tokens + output_tokens + cache_read_tokens + cache_create_tokens
+            ),
+            "requests": agg["requests"],
+            "duration_ms": agg["duration_ms"],
+            "throughput_tps": (
+                agg["tps_weighted"] / agg["tps_weight"]
+                if agg["tps_weight"] > 0 else None
+            ),
+            "cost": agg["cost"],
+            "cost_basis": agg["cost_basis"],
+            "subscription": agg["subscription"],
+            "synced_at": agg["synced_at"] or get_utc_iso8601_timestamp(),
+            "source": agg["provider"],
+        })
+    out.sort(key=lambda r: (
+        r["provider"], r["model"], r["backend"], r["basis"], r["cost_basis"],
+        r["throughput_tps"] is None,
+    ))
+    out.sort(key=lambda r: r["usage_date"], reverse=True)
+    return out
+
+
+def _period_payload_row(row, subscription_sources=frozenset()) -> dict:
+    """One SQL period rollup row as the model-daily payload dict shape."""
+    input_tokens = int(row.input_tokens or 0)
+    output_tokens = int(row.output_tokens or 0)
+    cache_create_tokens = int(row.cache_write_tokens or 0)
+    cache_read_tokens = int(row.cache_read_tokens or 0)
+    usage_date = row.usage_date
+    if hasattr(usage_date, "isoformat"):
+        usage_date = usage_date.isoformat()
+    return {
+        "usage_date": usage_date,
+        "usage_hour": None,
+        "provider": row.provider,
+        "backend": row.backend or "",
+        "basis": row.basis or "ledger_rollup",
+        "model_vendor": derive_model_vendor(row.model),
+        "model": row.model,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cache_create_tokens": cache_create_tokens,
+        "cache_read_tokens": cache_read_tokens,
+        "all_tokens": input_tokens + output_tokens + cache_read_tokens + cache_create_tokens,
+        "requests": int(row.requests or 0),
+        "duration_ms": (
+            float(row.duration_ms) if row.duration_ms is not None else None
+        ),
+        "throughput_tps": (
+            float(row.throughput_tps) if row.throughput_tps is not None else None
+        ),
+        "cost": float(row.cost or 0.0),
+        "cost_basis": row.cost_basis or "unknown",
+        "subscription": row.provider in (subscription_sources or ()),
+        "synced_at": _iso_z(row.synced_at) or get_utc_iso8601_timestamp(),
+        "source": row.provider,
+    }
+
+
+def list_period_payload_for(user_id: int, granularity: str,
+                            provider: Optional[str] = None,
+                            from_date: Optional[str] = None,
+                            to_date: Optional[str] = None,
+                            limit: int = 100000) -> list[dict]:
+    """Week/month model usage payload rows folded from day windows (todo 5155).
+
+    Same window/provider semantics as `list_payload_for`, returning one row per
+    local period (Monday-start week or first-of-month in the deployment
+    timezone) grouped like `period_payload_between`. PostgreSQL folds the rows
+    in one query; an unresolvable configured timezone reads the window's day
+    rows (unbounded, never truncated by the caller's `limit`), folds them with
+    `rollup_period_rows` and slices the folded rows to `limit` like the SQL
+    query.
+    """
+    if granularity not in PERIOD_GRANULARITIES:
+        raise ValueError(f"unsupported period granularity: {granularity!r}")
+    public = _public_user_id(user_id)
+    if not public:
+        return []
+    start, end = _window_bounds(from_date, to_date)
+    subs = subscription_usage.subscription_sources(user_id)
+    tz_name = _sql_tz_name()
+    if tz_name is None:
+        rows = repo.list_columns_between(
+            public, start, end, provider=provider, grain=GRAIN_DAY, limit=None,
+        )
+        tz = _tz()
+        return rollup_period_rows(
+            [payload_row(row, tz, subs) for row in rows], granularity,
+        )[:limit]
+    rows = repo.period_payload_between(
+        public, start, end, granularity, tz_name, provider=provider, limit=limit,
+    )
+    return [_period_payload_row(row, subs) for row in rows]
 
 
 def count_for(user_id: int, grain: str, provider: Optional[str] = None,

@@ -2,10 +2,13 @@
 
 from datetime import datetime
 
-from sqlalchemy import Date
+from sqlalchemy import Date, Float
+from sqlalchemy import and_ as sa_and
 from sqlalchemy import case as sa_case
+from sqlalchemy import cast as sa_cast
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import func as sa_func
+from sqlalchemy import null as sa_null
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -166,11 +169,11 @@ def list_between(user_id: str, start: datetime, end: datetime, provider: str | N
 
 def list_columns_between(user_id: str, start: datetime, end: datetime,
                          provider: str | None = None, grain: str | None = None,
-                         limit: int = 100000):
+                         limit: int | None = 100000):
     """Same window and order as `list_between`, but payload columns only.
 
     Returns plain rows instead of ORM entities, so a large read never pays for
-    entity hydration (todo 4674).
+    entity hydration (todo 4674). `limit=None` reads the whole window.
     """
     with get_db() as session:
         query = select(*_PAYLOAD_COLUMNS).where(
@@ -187,7 +190,9 @@ def list_columns_between(user_id: str, start: datetime, end: datetime,
             ModelUsageWindowEntity.provider.asc(),
             ModelUsageWindowEntity.model.asc(),
             ModelUsageWindowEntity.backend.asc(),
-        ).limit(limit)
+        )
+        if limit is not None:
+            query = query.limit(limit)
         return list(session.execute(query).all())
 
 
@@ -261,6 +266,107 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
         .where(*clauses)
         .group_by(local_day)
         .order_by(local_day)
+    )
+    with get_db() as session:
+        return list(session.execute(query).all())
+
+
+def period_payload_between(user_id: str, start: datetime, end: datetime,
+                           granularity: str, tz_name: str,
+                           provider: str | None = None,
+                           limit: int = 100000):
+    """Per-local-week/month model usage sums over the day grain (todo 5155).
+
+    Folds stored day rows into one row per
+    `(local period, provider, model, backend, basis, cost_basis, timed)` in one
+    PostgreSQL query, where
+    `timed = (throughput_tps IS NOT NULL AND output_tokens > 0)`. The local
+    period is `date_trunc(granularity, timezone(tz_name, window_start))` cast to
+    a date: weeks start on Monday, months on the first day. Counters, requests
+    and cost sum; speed is the output-token-weighted mean over timed rows, null
+    for the untimed group; `duration_ms` sums the non-null timings. `cost_basis`,
+    `basis` and `timed` stay group keys so paid/unknown cost, timing bases and
+    timed/untimed volume never merge.
+    """
+    if granularity not in ("week", "month"):
+        raise ValueError(f"unsupported period granularity: {granularity!r}")
+    local = sa_func.timezone(tz_name, ModelUsageWindowEntity.window_start)
+    local_period = sa_func.cast(sa_func.date_trunc(granularity, local), Date)
+    backend = sa_func.coalesce(ModelUsageWindowEntity.backend, "")
+    basis = sa_func.coalesce(
+        sa_func.nullif(ModelUsageWindowEntity.basis, ""), "ledger_rollup",
+    )
+    cost_basis = sa_func.coalesce(
+        sa_func.nullif(ModelUsageWindowEntity.cost_basis, ""), "unknown",
+    )
+    timed = sa_and(
+        ModelUsageWindowEntity.throughput_tps.isnot(None),
+        ModelUsageWindowEntity.output_tokens > 0,
+    )
+    timed_output = sa_case(
+        (timed, sa_func.cast(ModelUsageWindowEntity.output_tokens, Float)),
+        else_=0.0,
+    )
+    timed_weighted = sa_case(
+        (
+            timed,
+            ModelUsageWindowEntity.throughput_tps
+            * sa_func.cast(ModelUsageWindowEntity.output_tokens, Float),
+        ),
+        else_=0.0,
+    )
+    timed_weight_sum = sa_cast(sa_func.sum(timed_weighted), Float)
+    timed_output_sum = sa_cast(sa_func.sum(timed_output), Float)
+    throughput = sa_case(
+        (timed_output_sum > 0.0, timed_weight_sum / timed_output_sum),
+        else_=sa_cast(sa_null(), Float),
+    )
+    clauses = [
+        ModelUsageWindowEntity.user_id == user_id,
+        ModelUsageWindowEntity.window_start >= start,
+        ModelUsageWindowEntity.window_start < end,
+        ModelUsageWindowEntity.grain == "day",
+    ]
+    if provider:
+        clauses.append(ModelUsageWindowEntity.provider == provider)
+    query = (
+        select(
+            local_period.label("usage_date"),
+            ModelUsageWindowEntity.provider.label("provider"),
+            backend.label("backend"),
+            basis.label("basis"),
+            ModelUsageWindowEntity.model.label("model"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.input_tokens), 0).label("input_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.output_tokens), 0).label("output_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cache_read_tokens), 0).label("cache_read_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cache_write_tokens), 0).label("cache_write_tokens"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.requests), 0).label("requests"),
+            sa_func.sum(ModelUsageWindowEntity.duration_ms).label("duration_ms"),
+            throughput.label("throughput_tps"),
+            sa_func.coalesce(sa_func.sum(ModelUsageWindowEntity.cost), 0.0).label("cost"),
+            cost_basis.label("cost_basis"),
+            sa_func.max(ModelUsageWindowEntity.updated_at).label("synced_at"),
+        )
+        .where(*clauses)
+        .group_by(
+            local_period,
+            ModelUsageWindowEntity.provider,
+            ModelUsageWindowEntity.model,
+            backend,
+            basis,
+            cost_basis,
+            timed,
+        )
+        .order_by(
+            local_period.desc(),
+            ModelUsageWindowEntity.provider.asc(),
+            ModelUsageWindowEntity.model.asc(),
+            backend.asc(),
+            basis.asc(),
+            cost_basis.asc(),
+            timed.desc(),
+        )
+        .limit(limit)
     )
     with get_db() as session:
         return list(session.execute(query).all())

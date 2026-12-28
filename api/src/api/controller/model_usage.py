@@ -67,6 +67,17 @@ def _resolve_usage_user(own_user_id: int, user: Optional[str], *,
     return target
 
 
+def _resolve_model_range(
+    time: Optional[str], from_date: Optional[str], to_date: Optional[str],
+    tz: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Resolve a model usage row read's inclusive date bounds, like model-daily."""
+    if time is not None:
+        return _resolve_time_filter(time, tz)
+    today = local_today(tz).isoformat()
+    return from_date or today, to_date or today
+
+
 @router.get("/model-daily")
 def list_model_daily(
     request: Request,
@@ -93,15 +104,10 @@ def list_model_daily(
     public user_id) selects another user's rows for an admin caller (403 for a
     non-admin, 404 for an unknown id)."""
     user_id = _resolve_usage_user(request.state.user_id, user)
-    if time is not None:
-        # `time` is authoritative; its parsed (possibly None) bounds pass
-        # straight through, so `all` / `''` stay unbounded instead of
-        # collapsing back to the today-default below.
-        from_date, to_date = _resolve_time_filter(time, tz)
-    else:
-        today = local_today(tz).isoformat()
-        from_date = from_date or today
-        to_date = to_date or today
+    # `time` is authoritative; its parsed (possibly None) bounds pass straight
+    # through, so `all` / `''` stay unbounded instead of collapsing back to the
+    # today-default below.
+    from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
     rows = usage_service.list_payload_for(
         user_id,
         grain="day",
@@ -154,6 +160,64 @@ def list_model_hourly(
         row["partial"] = (
             row.get("usage_date") == partial_date and int(row.get("usage_hour", -1)) == partial_hour
         )
+    return UnicodeJSONResponse(content=rows)
+
+
+@router.get("/model-weekly")
+def list_model_weekly(
+    request: Request,
+    provider: Optional[str] = Query(None),
+    time: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    limit: int = Query(100000),
+    tz: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
+):
+    """Per-model weekly usage rows, folded server-side from the day windows
+    (todo 5155). Same parameters, auth and `user` rule as `model-daily`. Each
+    row's `usage_date` is the local Monday (deployment timezone) and
+    `usage_hour` is null; counters, requests and cost sum, speed is the
+    output-token-weighted mean over timed rows. `tz` only resolves the range
+    default; weekly rows follow the deployment-timezone day bucketing."""
+    user_id = _resolve_usage_user(request.state.user_id, user)
+    from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
+    rows = usage_service.list_period_payload_for(
+        user_id,
+        granularity="week",
+        provider=provider,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+    )
+    return UnicodeJSONResponse(content=rows)
+
+
+@router.get("/model-monthly")
+def list_model_monthly(
+    request: Request,
+    provider: Optional[str] = Query(None),
+    time: Optional[str] = Query(None),
+    from_date: Optional[str] = Query(None),
+    to_date: Optional[str] = Query(None),
+    limit: int = Query(100000),
+    tz: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
+):
+    """Per-model monthly usage rows, folded server-side from the day windows
+    (todo 5155). Same parameters, auth and `user` rule as `model-daily`. Each
+    row's `usage_date` is the first day of the local deployment-timezone month
+    and `usage_hour` is null; aggregation rules match `model-weekly`."""
+    user_id = _resolve_usage_user(request.state.user_id, user)
+    from_date, to_date = _resolve_model_range(time, from_date, to_date, tz)
+    rows = usage_service.list_period_payload_for(
+        user_id,
+        granularity="month",
+        provider=provider,
+        from_date=from_date,
+        to_date=to_date,
+        limit=limit,
+    )
     return UnicodeJSONResponse(content=rows)
 
 
