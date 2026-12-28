@@ -1478,11 +1478,20 @@ def _build_chat_detail(user_id: int, chat: Chat) -> dict:
     if chat.tier:
         result["tier"] = chat.tier
     result.update(execution_target_detail(chat))
-    if chat.context_window is not None:
+    from storage.service import chat_model_activity as activity_service
+
+    latest = activity_service.latest_for_chat(user_id, chat.id)
+    if latest is not None and latest.get("latest_observed_at") is not None:
+        result["input_tokens"] = latest.get("latest_input_tokens")
+        result["output_tokens"] = latest.get("latest_output_tokens")
+        result["cache_read_input_tokens"] = latest.get("latest_cache_read_tokens")
+        result["cache_creation_input_tokens"] = latest.get("latest_cache_write_tokens")
+    elif chat.context_window is not None:
         result["input_tokens"] = chat.input_tokens
         result["output_tokens"] = chat.output_tokens
         result["cache_read_input_tokens"] = chat.cache_read_input_tokens
         result["cache_creation_input_tokens"] = chat.cache_creation_input_tokens
+    if chat.context_window is not None:
         result["context_window"] = chat.context_window
     # Session spend. Absent on chats completed before cumulative usage was
     # recorded, and independent of the live context fields above.

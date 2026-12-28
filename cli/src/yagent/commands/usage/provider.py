@@ -1,6 +1,6 @@
-"""`y usage provider` (todo 4758): read-time provider cache performance.
+"""`y usage provider` (todo 4758, 5146): read-time upstream provider cache performance.
 
-Reads the request ledger's observed upstream provider, folds it per local hour
+Reads the request ledger's observed upstream provider (`upstream_provider`), folds it per local hour
 (one row per provider) and, with `--review`, adds the exclusion counterfactual
 the routing decision needs.
 """
@@ -41,7 +41,7 @@ def _print_hourly(payload: dict) -> None:
         )
     for row in payload["rows"]:
         click.echo(
-            f"{row['usage_date']} {row['usage_hour']:02d}h  {row['provider']:<14} "
+            f"{row['usage_date']} {row['usage_hour']:02d}h  {row['upstream_provider']:<14} "
             f"req={row['requests']:>6}  share={_pct(row['cache_share']):>6}  "
             f"prompt={row['prompt_tokens']}"
         )
@@ -63,7 +63,7 @@ def _print_chat(payload: dict) -> None:
     )
     for row in payload["rows"]:
         click.echo(
-            f"  {row['provider']:<14} req={row['requests']:>6}  "
+            f"  {row['upstream_provider']:<14} req={row['requests']:>6}  "
             f"share={_pct(row['cache_share']):>6}  prompt={row['prompt_tokens']}"
         )
     if not payload["rows"]:
@@ -78,7 +78,7 @@ def _print_review(payload: dict) -> None:
         f"share={_pct(overall['cache_share'])}  "
         f"dsh coverage={_pct(coverage['dsh_coverage'])}"
     )
-    click.echo(f"  {'provider':<14} {'req':>6}  {'share':>6}  {'without':>7}  {'gain':>7}")
+    click.echo(f"  {'upstream_provider':<18} {'req':>6}  {'share':>6}  {'without':>7}  {'gain':>7}")
     for row in payload["providers"]:
         gain = None
         if isinstance(row["without_share"], (int, float)) and isinstance(
@@ -86,12 +86,12 @@ def _print_review(payload: dict) -> None:
             gain = (row["without_share"] - overall["cache_share"]) * 100
         gain_str = f"{gain:+.2f}pp" if gain is not None else "-"
         click.echo(
-            f"  {row['provider']:<14} {row['requests']:>6}  "
+            f"  {row['upstream_provider']:<18} {row['requests']:>6}  "
             f"{_pct(row['cache_share']):>6}  {_pct(row['without_share']):>7}  {gain_str:>7}"
         )
     recommended = payload["recommended"]
     exclude = ", ".join(
-        f"{row['provider']} ({row['gain_pp']:+.2f}pp)" for row in recommended["exclude"]
+        f"{row['upstream_provider']} ({row['gain_pp']:+.2f}pp)" for row in recommended["exclude"]
     ) or "none"
     click.echo(
         f"recommended exclude (floor {recommended['floor']}, "

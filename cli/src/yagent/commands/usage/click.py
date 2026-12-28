@@ -1,7 +1,6 @@
 import click
 
 from .backfill import backfill
-from .activity_backfill import backfill_activity
 from .credentials_cmd import credentials
 from .flat_rate import flat_rate_group
 from .limit_history import limit_history
@@ -22,7 +21,6 @@ def usage_group():
 
 usage_group.add_command(sync)
 usage_group.add_command(backfill)
-usage_group.add_command(backfill_activity)
 usage_group.add_command(credentials)
 usage_group.add_command(limits)
 usage_group.add_command(limit_history)

@@ -20,40 +20,34 @@ from loguru import logger
 
 from storage.dto.model_usage_window import ModelUsageWindow
 from storage.repository import model_usage_window as repo
-from storage.service import model_flat_usage as flat_usage
-from storage.service import user_preference as user_pref_service
+from storage.service import subscription_usage
 from storage.util import _time_filter_tz, get_utc_iso8601_timestamp, local_today
 
 GRAIN_DAY = "day"
 GRAIN_HOUR = "hour"
 
-SOURCE_OPENROUTER = "openrouter"
-SOURCE_DEEPSEEK = "deepseek"
-SOURCE_AGY = "agy"
-SOURCE_INLINE = "inline"
-SOURCE_RELAY = "relay"
-SOURCE_BASETEN = "baseten"
-SOURCE_FIREWORKS = "fireworks"
-SOURCE_OPENCODE = "opencode"
-SOURCE_AIPING = "aiping"
-SOURCE_UNKNOWN = "unknown"
+PROVIDER_OPENROUTER = "openrouter"
+PROVIDER_DEEPSEEK = "deepseek"
+PROVIDER_AGY = "agy"
+PROVIDER_INLINE = "inline"
+PROVIDER_RELAY = "relay"
+PROVIDER_BASETEN = "baseten"
+PROVIDER_FIREWORKS = "fireworks"
+PROVIDER_OPENCODE = "opencode"
+PROVIDER_AIPING = "aiping"
+PROVIDER_UNKNOWN = "unknown"
 
 # Sources rolled up from the request ledger. Every source is per-user now,
 # including `openrouter` (todo 5126): the account-level analytics pull is
 # read-only and never feeds any user's window.
-LEDGER_ROLLUP_SOURCES = (
-    SOURCE_OPENROUTER, SOURCE_DEEPSEEK, SOURCE_AGY, SOURCE_INLINE, SOURCE_RELAY,
-    SOURCE_BASETEN, SOURCE_FIREWORKS, SOURCE_OPENCODE, SOURCE_AIPING, SOURCE_UNKNOWN,
+LEDGER_ROLLUP_PROVIDERS = (
+    PROVIDER_OPENROUTER, PROVIDER_DEEPSEEK, PROVIDER_AGY, PROVIDER_INLINE, PROVIDER_RELAY,
+    PROVIDER_BASETEN, PROVIDER_FIREWORKS, PROVIDER_OPENCODE, PROVIDER_AIPING, PROVIDER_UNKNOWN,
 )
 
 # Go-forward window: yesterday + today, so the previous day's final hours are
 # repaired after midnight. A backfill may widen it.
 FORWARD_DAYS = 2
-
-# Persisted marker of the last sync pass (mirrors the old CRS cooldown, todo
-# 4465). Every sync pass records that it ran.
-SYNC_STATE_KEY = "model_usage_sync"
-
 
 # --- date / bucket helpers --------------------------------------------------
 
@@ -115,7 +109,7 @@ def _public_user_id(user_id: int) -> str | None:
     return get_live_public_user_id(user_id)
 
 
-def derive_provider(model: str) -> str:
+def derive_model_vendor(model: str) -> str:
     """Map a model id to its vendor ('' when unknown or the '*' aggregate)."""
     if not model or model == "*":
         return ""
@@ -174,9 +168,10 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
         user_id=entity.user_id,
         usage_date=local_date.isoformat(),
         usage_hour=local_hour if entity.grain == GRAIN_HOUR else None,
-        source=entity.source,
+        provider=entity.provider,
+        backend=entity.backend or "",
         basis=entity.basis or "ledger_rollup",
-        provider=derive_provider(entity.model),
+        model_vendor=derive_model_vendor(entity.model),
         model=entity.model,
         input_tokens=int(entity.input_tokens or 0),
         output_tokens=int(entity.output_tokens or 0),
@@ -193,6 +188,7 @@ def _entity_to_dto(entity) -> ModelUsageWindow:
         cost=float(entity.cost or 0.0),
         cost_basis=entity.cost_basis or "unknown",
         synced_at=_iso_z(entity.updated_at) or get_utc_iso8601_timestamp(),
+        source=entity.provider,
     )
 
 
@@ -214,9 +210,10 @@ def payload_row(row, tz=None, subscription_sources=frozenset()) -> dict:
     return {
         "usage_date": local.date().isoformat(),
         "usage_hour": local.hour if row.grain == GRAIN_HOUR else None,
-        "source": row.source,
+        "provider": row.provider,
+        "backend": row.backend or "",
         "basis": row.basis or "ledger_rollup",
-        "provider": derive_provider(row.model),
+        "model_vendor": derive_model_vendor(row.model),
         "model": row.model,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
@@ -232,8 +229,10 @@ def payload_row(row, tz=None, subscription_sources=frozenset()) -> dict:
         ),
         "cost": float(row.cost or 0.0),
         "cost_basis": row.cost_basis or "unknown",
-        "subscription": row.source in (subscription_sources or ()),
+        "subscription": row.provider in (subscription_sources or ()),
         "synced_at": _iso_z(row.updated_at) or get_utc_iso8601_timestamp(),
+        # Transitional alias for the Bot module published before v68.
+        "source": row.provider,
     }
 
 
@@ -247,12 +246,12 @@ def upsert_rows(user_id: int, rows: list[dict], synced_at: str | None = None) ->
     return repo.upsert_rows(public, rows, updated_at)
 
 
-def delete_window(user_id: int, source: str, start: datetime, end: datetime,
+def delete_window(user_id: int, provider: str, start: datetime, end: datetime,
                   grain: Optional[str] = None) -> int:
     public = _public_user_id(user_id)
     if not public:
         return 0
-    return repo.delete_window(public, source, start, end, grain)
+    return repo.delete_window(public, provider, start, end, grain)
 
 
 def _parse_iso(value) -> datetime:
@@ -265,18 +264,18 @@ def _parse_iso(value) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def list_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str] = None,
+def list_for(user_id: int, grain: str = GRAIN_DAY, provider: Optional[str] = None,
              from_date: Optional[str] = None, to_date: Optional[str] = None,
              limit: int = 100000) -> list[ModelUsageWindow]:
     public = _public_user_id(user_id)
     if not public:
         return []
     start, end = _window_bounds(from_date, to_date)
-    rows = repo.list_between(public, start, end, source=source, grain=grain, limit=limit)
+    rows = repo.list_between(public, start, end, provider=provider, grain=grain, limit=limit)
     return [_entity_to_dto(row) for row in rows]
 
 
-def list_payload_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str] = None,
+def list_payload_for(user_id: int, grain: str = GRAIN_DAY, provider: Optional[str] = None,
                      from_date: Optional[str] = None, to_date: Optional[str] = None,
                      limit: int = 100000) -> list[dict]:
     """`list_for`'s window as API payload dicts, built without ORM entities."""
@@ -284,19 +283,19 @@ def list_payload_for(user_id: int, grain: str = GRAIN_DAY, source: Optional[str]
     if not public:
         return []
     start, end = _window_bounds(from_date, to_date)
-    rows = repo.list_columns_between(public, start, end, source=source, grain=grain, limit=limit)
+    rows = repo.list_columns_between(public, start, end, provider=provider, grain=grain, limit=limit)
     tz = _tz()
-    subs = flat_usage.subscription_sources(user_id)
+    subs = subscription_usage.subscription_sources(user_id)
     return [payload_row(row, tz, subs) for row in rows]
 
 
-def count_for(user_id: int, grain: str, source: Optional[str] = None,
+def count_for(user_id: int, grain: str, provider: Optional[str] = None,
               from_date: Optional[str] = None, to_date: Optional[str] = None) -> int:
     public = _public_user_id(user_id)
     if not public:
         return 0
     start, end = _window_bounds(from_date, to_date)
-    return repo.count_between(public, start, end, source=source, grain=grain)
+    return repo.count_between(public, start, end, provider=provider, grain=grain)
 
 
 # --- realtime run rate ------------------------------------------------------
@@ -390,7 +389,7 @@ def _fold_user_usage(rows) -> list[dict]:
     return out
 
 
-def users_summary(caller_user_id: int, source: str | None = None,
+def users_summary(caller_user_id: int, provider: str | None = None,
                   from_date: str | None = None, to_date: str | None = None) -> list[dict]:
     """Per-user token/request/paid-cost totals for an admin caller (todo 5126).
 
@@ -402,7 +401,7 @@ def users_summary(caller_user_id: int, source: str | None = None,
     if not is_admin(caller_user_id):
         raise PermissionError("admin access required")
     start, end = _window_bounds(from_date, to_date)
-    rows = repo.aggregate_users_between(start, end, source=source)
+    rows = repo.aggregate_users_between(start, end, provider=provider)
     emails = {
         user.user_id: user.email
         for user in list_users()
@@ -428,17 +427,17 @@ def _heatmap_window(year: int | None) -> tuple[str, str]:
     return date(y, m, 1).isoformat(), today.isoformat()
 
 
-def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = None) -> list[dict]:
+def daily_totals(user_id: int, year: int | None = None, provider: Optional[str] = None) -> list[dict]:
     """Per-local-day totals over the heatmap window, folded in one SQL query."""
     public = _public_user_id(user_id)
     if not public:
         return []
     from_date, to_date = _heatmap_window(year)
     start, end = _window_bounds(from_date, to_date)
-    subs = flat_usage.subscription_sources(user_id)
+    subs = subscription_usage.subscription_sources(user_id)
     tz_name = _sql_tz_name()
     if tz_name is None:
-        rows = repo.list_between(public, start, end, source=source, grain=GRAIN_DAY, limit=1000000)
+        rows = repo.list_between(public, start, end, provider=provider, grain=GRAIN_DAY, limit=1000000)
         return _rollup_daily([_entity_to_dto(row) for row in rows], subs)
     return [
         {
@@ -450,7 +449,7 @@ def daily_totals(user_id: int, year: int | None = None, source: Optional[str] = 
         }
         for usage_date, all_tokens, cost, requests, cost_basis
         in repo.daily_totals_between(
-            public, start, end, tz_name, source=source, subscription_sources=subs,
+            public, start, end, tz_name, provider=provider, subscription_providers=subs,
         )
     ]
 
@@ -468,7 +467,7 @@ def _rollup_daily(rows: list[ModelUsageWindow],
         agg = by_day.setdefault(row.usage_date, {"all_tokens": 0, "cost": 0.0, "requests": 0, "bases": set()})
         agg["all_tokens"] += row.all_tokens or 0
         agg["requests"] += row.requests or 0
-        if row.source not in subs:
+        if row.provider not in subs:
             agg["cost"] += row.cost or 0.0
             agg["bases"].add(row.cost_basis or "unknown")
     return [
@@ -483,81 +482,15 @@ def _rollup_daily(rows: list[ModelUsageWindow],
     ]
 
 
-# --- cooldown ---------------------------------------------------------------
-
-def _stored_last_synced_at(user_id: int, preferences: dict | None = None) -> str | None:
-    pref = (
-        preferences.get(SYNC_STATE_KEY)
-        if preferences is not None else user_pref_service.get_preference(user_id, SYNC_STATE_KEY)
-    )
-    value = pref.value if pref and isinstance(pref.value, dict) else None
-    stored = value.get("last_synced_at") if isinstance(value, dict) else None
-    return stored if isinstance(stored, str) and stored else None
-
-
-def is_within_cooldown(last_synced_at: str | None, if_stale_seconds: int | None,
-                       *, now: datetime | None = None) -> bool:
-    if if_stale_seconds is None or if_stale_seconds <= 0 or last_synced_at is None:
-        return False
-    try:
-        last = datetime.fromisoformat(last_synced_at.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if last.tzinfo is None:
-        last = last.replace(tzinfo=timezone.utc)
-    current = now or datetime.now(timezone.utc)
-    if current.tzinfo is None:
-        current = current.replace(tzinfo=timezone.utc)
-    age = (current.astimezone(timezone.utc) - last).total_seconds()
-    return 0 <= age < if_stale_seconds
-
-
-def fresh_sync_marker(source: str | None, if_stale_seconds: int | None,
-                      preferences: dict | None = None, *,
-                      user_id: int | None = None,
-                      now: datetime | None = None) -> str | None:
-    """Stored sync marker when a panel auto-sync should skip every writer.
-
-    Only a full sync (`source is None`) with an `if_stale_seconds` window and a
-    marker inside it short-circuits; worker, CLI, source-scoped and
-    unparameterized calls keep the full path.
-    """
-    if source is not None:
-        return None
-    if if_stale_seconds is None or if_stale_seconds <= 0:
-        return None
-    if preferences is None and user_id is None:
-        return None
-    stored = _stored_last_synced_at(user_id, preferences)
-    if is_within_cooldown(stored, if_stale_seconds, now=now):
-        return stored
-    return None
-
-
-def skipped_sync_envelope(last_synced_at: str | None) -> dict:
-    """Compatible response for a fresh panel sync that skipped all writers."""
-    return {
-        "status": "ok",
-        "results": [
-            {"source": "activity", "status": "skipped"},
-            {"source": "ledger", "status": "skipped"},
-        ],
-        "last_synced_at": last_synced_at,
-        "activity": {"status": "skipped"},
-    }
-
-
 # --- orchestration ----------------------------------------------------------
 
-def sync(user_id: int, source: str | None = None,
+def sync(user_id: int, provider: str | None = None,
          *, provider_aliases: dict | None = None,
-         flat_subscriptions: dict | None = None,
-         preferences: dict | None = None) -> dict:
+         flat_subscriptions: dict | None = None) -> dict:
     """Roll the per-user request ledger into the usage windows.
 
-    Every source, including `openrouter`, is a ledger rollup (todo 5126).
-    The per-user sync marker is stamped on every pass. Cooldown skipping is
-    decided by the panel's `fresh_sync_marker` check before this runs.
+    Every provider, including `openrouter`, is a ledger rollup (todo 5126).
+    Only the worker's scheduled sync and explicit CLI commands call this.
     """
     if provider_aliases is None or flat_subscriptions is None:
         from storage.service import model_pricing
@@ -568,34 +501,31 @@ def sync(user_id: int, source: str | None = None,
         if flat_subscriptions is None:
             flat_subscriptions = overrides["flat_subscriptions"]
     synced_at = get_utc_iso8601_timestamp()
-    user_pref_service.upsert_preference(
-        user_id, SYNC_STATE_KEY, {"last_synced_at": synced_at},
-    )
     last_synced_at = synced_at
     results: list[dict] = []
 
-    rollup_sources: list[str] = []
-    if source is None:
-        rollup_sources = list(LEDGER_ROLLUP_SOURCES)
-        for sub_source in sorted(flat_usage.subscription_sources(user_id, flat_subscriptions)):
-            if sub_source not in rollup_sources:
-                rollup_sources.append(sub_source)
+    rollup_providers: list[str] = []
+    if provider is None:
+        rollup_providers = list(LEDGER_ROLLUP_PROVIDERS)
+        for sub_provider in sorted(subscription_usage.subscription_sources(user_id, flat_subscriptions)):
+            if sub_provider not in rollup_providers:
+                rollup_providers.append(sub_provider)
     else:
-        rollup_sources = [source]
+        rollup_providers = [provider]
 
-    if rollup_sources:
+    if rollup_providers:
         from storage.service import model_usage_backend
 
         try:
             results.append(model_usage_backend.sync_backend(
-                user_id, sources=rollup_sources, synced_at=synced_at,
+                user_id, providers=rollup_providers, synced_at=synced_at,
                 flat_subscriptions=flat_subscriptions,
             ))
         except Exception as exc:  # noqa: BLE001 - isolate the rollup failure
             logger.opt(exception=exc).error(
                 "usage sync: ledger rollup failed for user {}: {}", user_id, exc,
             )
-            results.append({"source": "ledger", "status": "error",
+            results.append({"provider": "ledger", "status": "error",
                             "reason": type(exc).__name__, "rows": 0})
 
     return {"status": "ok", "results": results, "last_synced_at": last_synced_at}

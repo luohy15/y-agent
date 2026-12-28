@@ -1,6 +1,6 @@
 """Read-time provider aggregation over the request ledger (todo 4758).
 
-`model_request_usage.provider` is observed on the request itself, so this
+`model_request_usage.upstream_provider` is observed on the request itself, so this
 module only reads it: one `(provider, local hour)` fold for the hourly view,
 one fold per chat, and an exclusion review whose counterfactual is computed
 from the same rows. Nothing here writes.
@@ -31,7 +31,7 @@ MIN_GAIN_PP = 0.5
 BACKEND_DSH = "dsh"
 
 
-def canonical_provider(value: str | None) -> Optional[str]:
+def canonical_upstream_provider(value: str | None) -> Optional[str]:
     """The provider a stored endpoint tag belongs to, or None.
 
     A row stores the OpenRouter endpoint tag when the response metadata
@@ -65,10 +65,10 @@ def _prompt(total: dict) -> int:
     return total["input_tokens"] + total["cache_read_tokens"] + total["cache_write_tokens"]
 
 
-def _payload(provider: Optional[str], total: dict) -> dict:
+def _payload(upstream_provider: Optional[str], total: dict) -> dict:
     prompt = _prompt(total)
     return {
-        "provider": provider,
+        "upstream_provider": upstream_provider,
         "requests": total["requests"],
         "input_tokens": total["input_tokens"],
         "cache_read_tokens": total["cache_read_tokens"],
@@ -81,9 +81,9 @@ def _payload(provider: Optional[str], total: dict) -> dict:
 def _coverage(rows: list) -> dict:
     """How much of the read traffic carries a provider observation."""
     total = len(rows)
-    annotated = sum(1 for row in rows if canonical_provider(row[5]) is not None)
+    annotated = sum(1 for row in rows if canonical_upstream_provider(row[5]) is not None)
     dsh = [row for row in rows if row[3] == BACKEND_DSH]
-    dsh_annotated = sum(1 for row in dsh if canonical_provider(row[5]) is not None)
+    dsh_annotated = sum(1 for row in dsh if canonical_upstream_provider(row[5]) is not None)
     return {
         "requests": total,
         "annotated_requests": annotated,
@@ -129,7 +129,7 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
     if not public:
         return {"window": label, "rows": [], "totals": {}, "coverage": _coverage([])}
     try:
-        raw = ledger_repo.list_provider_columns(public, start, end, chat_id=chat_id)
+        raw = ledger_repo.list_upstream_columns(public, start, end, chat_id=chat_id)
     except Exception as exc:  # noqa: BLE001 - a read failure is reported, not raised
         logger.warning("provider aggregation failed: error={}", type(exc).__name__)
         return {"window": label, "rows": [], "totals": {},
@@ -138,7 +138,7 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
     buckets: dict[tuple, dict] = {}
     overall = _totals()
     for row in raw:
-        occurred_at, _chat_id, _source, _backend, _model, provider = row[:6]
+        occurred_at, _chat_id, _routing_provider, _backend, _model, upstream_provider = row[:6]
         counters = row[6:]
         if occurred_at is None:
             continue
@@ -146,7 +146,7 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
         overall["input_tokens"] += _int(counters[0])
         overall["cache_read_tokens"] += _int(counters[1])
         overall["cache_write_tokens"] += _int(counters[2])
-        canonical = canonical_provider(provider)
+        canonical = canonical_upstream_provider(upstream_provider)
         if canonical is None:
             continue
         local_date, local_hour = _local_hour(occurred_at)
@@ -160,8 +160,8 @@ def provider_rows(user_id: int, days: int = 1, day: Optional[str] = None,
         bucket["cache_write_tokens"] += _int(counters[2])
 
     rows = []
-    for (local_date, local_hour, provider), total in sorted(buckets.items()):
-        payload = _payload(provider, total)
+    for (local_date, local_hour, upstream_provider), total in sorted(buckets.items()):
+        payload = _payload(upstream_provider, total)
         payload["usage_date"] = local_date.isoformat()
         payload["usage_hour"] = local_hour
         rows.append(payload)
@@ -179,14 +179,14 @@ def provider_for_chat(user_id: int, chat_id: str) -> dict:
     if not public:
         return {"chat_id": chat_id, "rows": [], "coverage": _coverage([])}
     try:
-        raw = ledger_repo.list_provider_columns(public, chat_id=chat_id)
+        raw = ledger_repo.list_upstream_columns(public, chat_id=chat_id)
     except Exception as exc:  # noqa: BLE001 - a read failure is reported, not raised
         logger.warning("provider chat read failed: error={}", type(exc).__name__)
         return {"chat_id": chat_id, "rows": [], "coverage": _coverage([]),
                 "error": type(exc).__name__}
     buckets: dict[str, dict] = {}
     for row in raw:
-        canonical = canonical_provider(row[5])
+        canonical = canonical_upstream_provider(row[5])
         if canonical is None:
             continue
         bucket = buckets.setdefault(canonical, _totals())
@@ -194,7 +194,7 @@ def provider_for_chat(user_id: int, chat_id: str) -> dict:
         bucket["input_tokens"] += _int(row[6])
         bucket["cache_read_tokens"] += _int(row[7])
         bucket["cache_write_tokens"] += _int(row[8])
-    rows = [_payload(provider, total) for provider, total in sorted(buckets.items())]
+    rows = [_payload(upstream_provider, total) for upstream_provider, total in sorted(buckets.items())]
     rows.sort(key=lambda item: item["requests"], reverse=True)
     return {"chat_id": chat_id, "rows": rows, "coverage": _coverage(raw)}
 
@@ -227,7 +227,7 @@ def _review_candidates(providers: list[dict], overall: dict) -> dict:
         if gain < MIN_GAIN_PP:
             break
         excluded.append({
-            "provider": worst["provider"],
+            "upstream_provider": worst["upstream_provider"],
             "requests": worst["requests"],
             "cache_share": worst["cache_share"],
             "gain_pp": gain,
@@ -237,7 +237,7 @@ def _review_candidates(providers: list[dict], overall: dict) -> dict:
         prompt, cache_read, base = kept_prompt, kept_cache, candidate
     return {"floor": PROVIDER_FLOOR, "min_requests": MIN_REVIEW_REQUESTS,
             "exclude": excluded,
-            "kept": [row["provider"] for row in available]}
+            "kept": [row["upstream_provider"] for row in available]}
 
 
 def _totals_from_buckets(buckets: dict[str, dict]) -> dict:
@@ -259,13 +259,13 @@ def provider_totals(user_id: int, days: int = 1, day: Optional[str] = None) -> d
     result = provider_rows(user_id, days=days, day=day)
     buckets: dict[str, dict] = {}
     for row in result["rows"]:
-        bucket = buckets.setdefault(row["provider"], _totals())
+        bucket = buckets.setdefault(row["upstream_provider"], _totals())
         bucket["requests"] += row["requests"]
         bucket["input_tokens"] += row["input_tokens"]
         bucket["cache_read_tokens"] += row["cache_read_tokens"]
         bucket["cache_write_tokens"] += row["cache_write_tokens"]
     overall = _payload(None, _totals_from_buckets(buckets))
-    providers = [_payload(provider, total) for provider, total in sorted(buckets.items())]
+    providers = [_payload(upstream_provider, total) for upstream_provider, total in sorted(buckets.items())]
     providers.sort(key=lambda row: (row["cache_share"] if row["cache_share"] is not None
                                     else 1.0, -row["requests"]))
     return {

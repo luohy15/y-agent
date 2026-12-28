@@ -85,7 +85,6 @@ class Measurement:
 
 UNKNOWN = Measurement(None, "unknown")
 _BOUNDARY_UNKNOWN = object()
-_PROMPT_COUNTERS = ("input_tokens", "cache_read_tokens", "cache_creation_tokens")
 # Agentic backends resume a session handle and can be gated. Inline backends
 # and fresh chats never reach the gate.
 AGENTIC_BACKENDS = frozenset({"claude_code", "codex", "pi", "dsh"})
@@ -241,35 +240,31 @@ def _message_floor(chat: Chat, pending_input_ids, boundary_reliable: bool):
         return _BOUNDARY_UNKNOWN
 
 
-def _row_measurement(rows, floor, now, session_id: str, chat_id: str):
-    """Validate the newest row only. The second row exists to detect a tie."""
+def _activity_measurement(row, floor, now, session_id: str, chat_id: str):
+    """Validate one activity session row's latest observed request."""
     from storage.service.chat_request_usage import REQUESTED_AT_FUTURE, _counter
 
-    if not rows:
+    if row is None:
         return UNKNOWN
-    parsed = [_parse_requested_at(getattr(row, "requested_at", None)) for row in rows]
-    if any(item is None for item in parsed) or (len(parsed) > 1 and parsed[0] == parsed[1]):
+    if getattr(row, "session_id", None) != session_id or getattr(row, "chat_id", None) != chat_id:
         return UNKNOWN
-    newest = rows[0]
-    if getattr(newest, "session_id", None) != session_id or getattr(newest, "chat_id", None) != chat_id:
+    observed = getattr(row, "latest_observed_at", None)
+    when = observed.astimezone(timezone.utc) if isinstance(observed, datetime) and observed.tzinfo \
+        else (_parse_requested_at(observed) if isinstance(observed, str) else None)
+    if when is None:
         return UNKNOWN
-    when = parsed[0]
     if when > now + REQUESTED_AT_FUTURE or floor is _BOUNDARY_UNKNOWN or (floor is not None and when < floor):
         return UNKNOWN
-    if getattr(newest, "usage_state", None) != "observed":
-        return UNKNOWN
     counters = []
-    for name in _PROMPT_COUNTERS:
-        value = _counter(getattr(newest, name, None))
+    for name in ("latest_input_tokens", "latest_cache_read_tokens", "latest_cache_write_tokens"):
+        value = _counter(getattr(row, name, None))
         if value is None:
             return UNKNOWN
         counters.append(value)
-    request_id = getattr(newest, "request_id", None)
+    request_id = getattr(row, "latest_request_id", None)
     if not isinstance(request_id, str) or not request_id:
         return UNKNOWN
     if floor is not None and when == floor:
-        from loguru import logger
-
         logger.info("resume_gate freshness boundary equal at stored timestamp precision")
     return Measurement(sum(counters), "request_usage", request_id, session_id, when.isoformat())
 
@@ -302,12 +297,14 @@ def resolve_measurement(user_id: int, chat: Chat, *, session=None, pending_input
     floor = _message_floor(chat, pending_input_ids, boundary_reliable)
     if floor is _BOUNDARY_UNKNOWN:
         return UNKNOWN
-    from storage.repository import chat_request_usage as usage_repo
+    from storage.service import chat_model_activity as activity_service
 
-    rows = usage_repo.latest_session_rows(user_id, chat.id, chat.external_id, session=session)
-    if rows is None:
+    row = activity_service.latest_session_for_gate(
+        user_id, chat.id, chat.external_id, session=session,
+    )
+    if row is None:
         return UNKNOWN
-    return _row_measurement(rows, floor, now or datetime.now(timezone.utc), chat.external_id, chat.id)
+    return _activity_measurement(row, floor, now or datetime.now(timezone.utc), chat.external_id, chat.id)
 
 
 def policy_refusal(user_id: int, chat: Chat, measurement, current_limit, pending_limit, now=None):

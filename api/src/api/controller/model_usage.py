@@ -3,18 +3,14 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from loguru import logger
 
 from agent import usage_limits as limits_service
 from api.responses import UnicodeJSONResponse
 from storage.service import chat_context as context_service
 from storage.service import chat_request_usage as request_usage_service
-from storage.service import chat_model_activity as activity_service
 from storage.service import model_usage_window as usage_service
-from storage.service.model_usage_window import fresh_sync_marker, skipped_sync_envelope
 from storage.service import model_usage_limit_history as limit_history_service
 from storage.service import user as user_service
-from storage.service import user_preference as user_pref_service
 from storage.service.time_range import describe_time_range, parse_time_range
 from storage.util import local_today
 
@@ -74,7 +70,7 @@ def _resolve_usage_user(own_user_id: int, user: Optional[str], *,
 @router.get("/model-daily")
 def list_model_daily(
     request: Request,
-    source: Optional[str] = Query(None),
+    provider: Optional[str] = Query(None),
     time: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -82,7 +78,7 @@ def list_model_daily(
     tz: Optional[str] = Query(None),
     user: Optional[str] = Query(None),
 ):
-    """Per-model daily usage rows. Defaults to every source (`openrouter`,
+    """Per-model daily usage rows. Defaults to every provider (`openrouter`,
     `deepseek`, `agy`, `inline`, and imported legacy `relay` rows) and today's
     date when no range is given. Rows carry a boolean `subscription` flag
     (owner subscription sources are token-only and excluded from spend); when
@@ -109,7 +105,7 @@ def list_model_daily(
     rows = usage_service.list_payload_for(
         user_id,
         grain="day",
-        source=source,
+        provider=provider,
         from_date=from_date,
         to_date=to_date,
         limit=limit,
@@ -117,49 +113,10 @@ def list_model_daily(
     return UnicodeJSONResponse(content=rows)
 
 
-@router.get("/model-activity")
-def get_model_activity(
-    request: Request,
-    time: Optional[str] = Query(None),
-    from_date: Optional[str] = Query(None),
-    to_date: Optional[str] = Query(None),
-    tz: Optional[str] = Query(None),
-    user: Optional[str] = Query(None),
-):
-    """Distinct y-agent chat sessions and answered turns by assistant model.
-
-    The response uses the same inclusive, optionally unbounded date-window
-    mapping as model-daily. `coverage_from` is null until an explicit historical
-    backfill creates facts; callers must treat a later coverage date than a
-    non-null `from_date` as partial. `user` follows the admin target rule.
-    """
-    user_id = _resolve_usage_user(request.state.user_id, user)
-    if time is not None:
-        from_date, to_date = _resolve_time_filter(time, tz)
-    else:
-        today = local_today(tz).isoformat()
-        from_date = from_date or today
-        to_date = to_date or today
-
-    try:
-        start_date = datetime.fromisoformat(from_date).date() if from_date else None
-        end_date = datetime.fromisoformat(to_date).date() if to_date else None
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail="invalid model activity date range") from exc
-    if start_date is not None and end_date is not None and end_date < start_date:
-        raise HTTPException(status_code=422, detail="to_date must be on or after from_date")
-    result = activity_service.aggregate(user_id, start_date, end_date)
-    return {
-        "from_date": from_date,
-        "to_date": to_date,
-        **result,
-    }
-
-
 @router.get("/model-hourly")
 def list_model_hourly(
     request: Request,
-    source: Optional[str] = Query(None),
+    provider: Optional[str] = Query(None),
     time: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -185,7 +142,7 @@ def list_model_hourly(
     rows = usage_service.list_payload_for(
         user_id,
         grain="hour",
-        source=source,
+        provider=provider,
         from_date=from_date,
         to_date=to_date,
         limit=limit,
@@ -229,7 +186,7 @@ def get_range(
 @router.get("/daily-totals")
 def list_daily_totals(
     request: Request,
-    source: Optional[str] = Query(None),
+    provider: Optional[str] = Query(None),
     year: Optional[int] = Query(None),
     user: Optional[str] = Query(None),
 ):
@@ -242,13 +199,13 @@ def list_daily_totals(
     always renders its full historical window regardless of the donut/table
     time selection. `user` follows the admin target rule."""
     user_id = _resolve_usage_user(request.state.user_id, user)
-    return usage_service.daily_totals(user_id, year=year, source=source)
+    return usage_service.daily_totals(user_id, year=year, provider=provider)
 
 
 @router.get("/users")
 def list_usage_users(
     request: Request,
-    source: Optional[str] = Query(None),
+    provider: Optional[str] = Query(None),
     time: Optional[str] = Query(None),
     from_date: Optional[str] = Query(None),
     to_date: Optional[str] = Query(None),
@@ -271,65 +228,8 @@ def list_usage_users(
         from_date = from_date or today
         to_date = to_date or today
     rows = usage_service.users_summary(
-        user_id, source=source, from_date=from_date, to_date=to_date)
+        user_id, provider=provider, from_date=from_date, to_date=to_date)
     return UnicodeJSONResponse(content=rows)
-
-
-@router.post("/sync")
-def sync(
-    request: Request,
-    source: Optional[str] = Query(None),
-    if_stale_seconds: Optional[int] = Query(None, ge=0),
-):
-    """Trigger this caller's usage rollup and chat-activity sync.
-
-    Activity runs first so the model-activity panel is current; it does not
-    feed the usage rollup, which reads the request ledger directly. Every
-    source, including `openrouter`, is a per-user ledger rollup (todo 5126);
-    sync never targets another user. A failure in either writer is isolated in
-    its own result entry.
-
-    `if_stale_seconds` (todos 4465, 5113) lets the Live panel fire a
-    non-blocking refresh on open without repeating work: for a full sync
-    (`source is None`) when this user's last sync is younger than the window,
-    the whole pass is skipped (no overrides read, no activity or ledger
-    rollup) and the compatible envelope leaves `last_synced_at` unchanged.
-    Worker, CLI, source-scoped and unparameterized calls always run the full
-    path. Every envelope carries `last_synced_at`.
-    """
-    user_id = request.state.user_id
-    preferences = user_pref_service.get_preferences(
-        user_id,
-        [activity_service.WATERMARK_KEY, activity_service.FACT_VERSION_KEY,
-         usage_service.SYNC_STATE_KEY],
-    )
-    fresh_marker = fresh_sync_marker(source, if_stale_seconds, preferences)
-    if fresh_marker is not None:
-        return skipped_sync_envelope(fresh_marker)
-
-    from storage.service import model_pricing
-
-    overrides = model_pricing.load_overrides(user_id)
-    provider_aliases = overrides["aliases"]
-    flat_subscriptions = overrides["flat_subscriptions"]
-    try:
-        activity = activity_service.sync(
-            user_id, provider_aliases=provider_aliases,
-            sweep_orphans=False, preferences=preferences,
-        )
-    except Exception as exc:
-        logger.opt(exception=exc).error(
-            "usage sync: chat activity sync failed for user {}: {}",
-            user_id,
-            exc,
-        )
-        activity = {"status": "error", "rows": 0}
-    envelope = usage_service.sync(
-        user_id, source=source, provider_aliases=provider_aliases,
-        flat_subscriptions=flat_subscriptions, preferences=preferences,
-    )
-    envelope["activity"] = activity
-    return envelope
 
 
 @router.get("/limit-history")

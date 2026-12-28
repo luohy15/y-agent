@@ -576,7 +576,7 @@ def _usage_for(user_id: int, start: date, end: date) -> list[dict]:
         raise RangeTooLarge()
     grouped: dict[tuple, dict] = {}
     for row in rows:
-        provider = _USAGE_PROVIDER.get(row.provider, row.provider)
+        provider = _USAGE_PROVIDER.get(row.model_vendor, row.model_vendor)
         key = (row.usage_date, row.usage_hour, provider)
         bucket = grouped.setdefault(key, {
             "usage_date": row.usage_date,

@@ -15,8 +15,8 @@ def backfill(days: int, user_id: int | None, as_json: bool):
     """One-shot historical ledger rollup into both usage window grains.
 
     Rewrites this user's last `days` local days from the request ledger
-    (`model_request_usage`): every source, including `openrouter`, is per-user
-    ledger rollup (todo 5126). This is manual; the recurring worker only spans
+    (`model_request_usage`): every provider, including `openrouter`, is a
+    per-user ledger rollup. This is manual; the recurring worker only spans
     yesterday + today.
     """
     target_user_id = user_id or get_cli_user_id()

@@ -545,16 +545,14 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 if backend_type == "agy":
                     agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result, proc, terminal_at)
                     _record_agy_turn_usage(user_id, fresh, agy_turn)
-                    if agy_turn:
-                        _rollup_agy_usage(user_id, chat_id)
                 elif backend_type == "dsh":
                     dsh_turn = _prepare_dsh_turn_usage(user_id, chat_id, result, proc, client)
                     _record_dsh_turn_usage(user_id, fresh, dsh_turn)
-                    if dsh_turn:
-                        _rollup_dsh_usage(user_id, chat_id)
                 elif backend_type == "pi":
                     pi_turn = _prepare_pi_turn_usage(user_id, chat_id, result, proc, terminal_at)
                     _record_pi_turn_usage(user_id, fresh, pi_turn)
+                elif backend_type == "claude_code":
+                    _record_claude_turn_activity(user_id, fresh, result, proc)
                 await deliver_death(chat_id, proc, "error", (result.get("result_data") or {}).get("result"))
             _cleanup_attempt_artifacts(client, chat_id, terminal_at)
             return
@@ -616,14 +614,12 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 _record_codex_turn_usage(user_id, fresh, codex_turn)
             elif backend_type == "agy":
                 _record_agy_turn_usage(user_id, fresh, agy_turn)
-                if agy_turn:
-                    _rollup_agy_usage(user_id, chat_id)
             elif backend_type == "dsh":
                 _record_dsh_turn_usage(user_id, fresh, dsh_turn)
-                if dsh_turn:
-                    _rollup_dsh_usage(user_id, chat_id)
             elif backend_type == "pi":
                 _record_pi_turn_usage(user_id, fresh, pi_turn)
+            elif backend_type == "claude_code":
+                _record_claude_turn_activity(user_id, fresh, result, proc)
 
             # The SQL receipt keeps this reservation and input subset durable.
             # Queue delivery may be retried; run claiming admits one backend.
@@ -759,7 +755,7 @@ def _prepare_codex_turn_usage(user_id: int, chat_id: str, result: dict, proc: di
     try:
         from datetime import datetime, timezone
         from agent.codex import normalize_usage, read_codex_rollout
-        from storage.service import chat_request_usage
+        from storage.service import chat_model_activity, chat_request_usage
 
         session_id = result.get("thread_id") or result.get("session_id") or proc.get("session_id")
         started_at = proc.get("started_at")
@@ -769,7 +765,7 @@ def _prepare_codex_turn_usage(user_id: int, chat_id: str, result: dict, proc: di
         current = normalize_usage(data.get("usage"))
         counters = {name: current.get(name) for name in chat_request_usage.COUNTERS}
         request_id = f"codex-{chat_id}-{started_at}"
-        anchor = chat_request_usage.previous_anchor(user_id, chat_id, session_id, request_id)
+        anchor = chat_model_activity.cumulative_anchor(user_id, chat_id, session_id)
         delta, reason = chat_request_usage.turn_delta(counters, anchor)
         if reason == "regression":
             logger.warning("codex usage regression: chat_id={}", chat_id)
@@ -799,28 +795,45 @@ def _prepare_codex_turn_usage(user_id: int, chat_id: str, result: dict, proc: di
 
 
 def _record_codex_turn_usage(user_id: int, chat, codex_turn):
-    """Write the prepared delta. Does not recompute usage from the turn event."""
+    """Write the prepared delta to the ledger and activity."""
     if not codex_turn:
         return
     if not codex_turn.get("session_id") or not codex_turn.get("model"):
         logger.warning("codex usage missing identity: chat_id={}", chat.id)
         return
     try:
-        from storage.service import chat_request_usage
+        from storage.service import chat_model_activity as activity
+        from storage.service import model_request_usage as ledger
 
-        outcome = chat_request_usage.record_backend_turn(
-            user_id=user_id,
-            chat_id=chat.id,
+        delta = codex_turn["delta"]
+        ledger.record_turn(
+            user_id, chat.id, "codex", codex_turn["model"],
+            codex_turn["requested_at"], codex_turn["request_id"],
+            {**delta, "usage_state": codex_turn["usage_state"]},
             session_id=codex_turn["session_id"],
-            model=codex_turn["model"],
-            requested_at=codex_turn["requested_at"],
-            request_id=codex_turn["request_id"],
-            usage={**codex_turn["delta"], "usage_state": codex_turn["usage_state"]},
-            cumulative=codex_turn["cumulative"],
-            backend="codex",
         )
-        if any(outcome["conflicts"].values()):
-            logger.warning("codex usage identity conflict: chat_id={}", chat.id)
+        request_usage = codex_turn.get("request_usage")
+        observed = request_usage if request_usage is not None else (
+            delta if any(value is not None for value in delta.values()) else None
+        )
+        latest_at = (
+            codex_turn.get("usage_at")
+            if request_usage is not None and codex_turn.get("usage_at")
+            else codex_turn["requested_at"]
+        )
+        prompt = activity.prompt_of(delta)
+        if prompt is None and request_usage is not None:
+            prompt = activity.prompt_of(request_usage)
+        activity.record_turn(
+            user_id, chat.id, codex_turn["session_id"],
+            turns=1,
+            cumulative_total=codex_turn.get("cumulative"),
+            prompts=[prompt] if prompt is not None else None,
+            latest=observed,
+            latest_observed_at=latest_at,
+            latest_request_id=codex_turn["request_id"],
+        )
+        activity.sync_request_aggregates(user_id, chat.id, codex_turn["session_id"])
     except Exception as exc:
         logger.warning("codex usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
 
@@ -855,7 +868,7 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
     try:
         from datetime import datetime, timezone
         from agent.agy import normalize_usage, successful_result
-        from storage.service import bot_config, chat_request_usage
+        from storage.service import bot_config, chat_model_activity, chat_request_usage
 
         session_id = (result.get("conversation_id") or result.get("session_id")
                       or proc.get("session_id"))
@@ -883,7 +896,7 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
         if inner is not None:
             current = normalize_usage(inner.get("usage"))
             counters = {name: current.get(name) for name in chat_request_usage.COUNTERS}
-            anchor = chat_request_usage.previous_anchor(user_id, chat_id, session_id, request_id)
+            anchor = chat_model_activity.cumulative_anchor(user_id, chat_id, session_id)
             delta, reason = chat_request_usage.turn_delta(counters, anchor)
             if reason == "regression":
                 logger.warning("agy usage regression: chat_id={}", chat_id)
@@ -910,45 +923,45 @@ def _prepare_agy_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
 
 
 def _record_agy_turn_usage(user_id: int, chat, agy_turn):
-    """Write the prepared delta. Does not recompute usage from the result event."""
+    """Write the prepared delta to the ledger and activity."""
     if not agy_turn:
         return
     try:
-        from storage.service import chat_request_usage
+        from storage.service import chat_model_activity as activity
+        from storage.service import model_request_usage as ledger
 
-        outcome = chat_request_usage.record_backend_turn(
-            user_id=user_id,
-            chat_id=chat.id,
-            session_id=agy_turn["session_id"],
-            model=agy_turn["model"],
-            requested_at=agy_turn["requested_at"],
-            request_id=agy_turn["request_id"],
-            usage={**agy_turn["delta"], "usage_state": agy_turn["usage_state"]},
-            cumulative=agy_turn["cumulative"],
-            backend="agy",
+        delta = agy_turn["delta"]
+        ledger.record_turn(
+            user_id, chat.id, "agy", agy_turn["model"],
+            agy_turn["requested_at"], agy_turn["request_id"],
+            {**delta, "usage_state": agy_turn["usage_state"]},
             duration_ms=agy_turn.get("duration_ms"),
+            session_id=agy_turn["session_id"],
         )
-        if any(outcome["conflicts"].values()):
-            logger.warning("agy usage identity conflict: chat_id={}", chat.id)
+        request_usage = agy_turn.get("request_usage")
+        observed = request_usage if request_usage is not None else (
+            delta if any(value is not None for value in delta.values()) else None
+        )
+        latest_at = (
+            request_usage.get("observed_at")
+            if request_usage is not None and request_usage.get("observed_at")
+            else agy_turn["requested_at"]
+        )
+        prompt = activity.prompt_of(delta)
+        if prompt is None and request_usage is not None:
+            prompt = activity.prompt_of(request_usage)
+        activity.record_turn(
+            user_id, chat.id, agy_turn["session_id"],
+            turns=1,
+            cumulative_total=agy_turn.get("cumulative"),
+            prompts=[prompt] if prompt is not None else None,
+            latest=observed,
+            latest_observed_at=latest_at,
+            latest_request_id=agy_turn["request_id"],
+        )
+        activity.sync_request_aggregates(user_id, chat.id, agy_turn["session_id"])
     except Exception as exc:
         logger.warning("agy usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
-
-
-def _rollup_agy_usage(user_id: int, chat_id: str) -> None:
-    """Recompute this owner's `source='agy'` model_usage rows after a turn.
-
-    `sync_backend` syncs chat activity first, so the finished turn's assistant
-    messages are part of the request count it aggregates (todo 4483).
-    Best-effort and isolated: the 5-minute scheduled sync is the backstop, so a
-    failure here must not affect closeout. Makes a fresh agy turn visible in Bot
-    Usage Live immediately, even while the relay is unreachable (todo 4465).
-    """
-    try:
-        from storage.service import model_usage_backend
-
-        model_usage_backend.sync_backend(user_id, "agy")
-    except Exception as exc:
-        logger.warning("agy usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
 def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict, client):
@@ -1037,48 +1050,55 @@ def _prepare_dsh_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict
 
 
 def _record_dsh_turn_usage(user_id: int, chat, dsh_turn):
-    """Write the turn delta, then one ledger row per step (never a turn row)."""
+    """Write one ledger row per step and update the session activity."""
     if not dsh_turn:
         return
     try:
-        from storage.service import chat_request_usage, model_request_usage
+        from storage.service import chat_model_activity as activity
+        from storage.service import model_request_usage as ledger
 
-        outcome = chat_request_usage.record_backend_turn(
-            user_id=user_id,
-            chat_id=chat.id,
-            session_id=dsh_turn["session_id"],
-            model=dsh_turn["model"],
-            requested_at=dsh_turn["requested_at"],
-            request_id=dsh_turn["request_id"],
-            usage={**dsh_turn["delta"], "usage_state": dsh_turn["usage_state"]},
-            backend="dsh",
-            ledger=False,
-        )
-        if any(outcome["conflicts"].values()):
-            logger.warning("dsh usage identity conflict: chat_id={}", chat.id)
-        model_request_usage.record_steps(
+        steps = dsh_turn.get("step_usages") if isinstance(dsh_turn.get("step_usages"), list) else []
+        ledger.record_steps(
             user_id, chat.id, "dsh", dsh_turn["model"],
-            dsh_turn["requested_at"], dsh_turn["started_at"], dsh_turn["step_usages"],
+            dsh_turn["requested_at"], dsh_turn["started_at"], steps,
             reported_cost_usd=dsh_turn.get("reported_cost_usd"),
             step_providers=dsh_turn.get("step_providers"),
+            session_id=dsh_turn["session_id"],
         )
+        valid_steps = [step for step in steps if isinstance(step, dict)]
+        prompts = []
+        for step in valid_steps:
+            usage = step.get("usage") if isinstance(step.get("usage"), dict) else {}
+            prompt = activity.prompt_of(usage)
+            if prompt is not None:
+                prompts.append(prompt)
+        delta = dsh_turn["delta"]
+        request_usage = dsh_turn.get("request_usage")
+        observed = request_usage if request_usage is not None else (
+            delta if any(value is not None for value in delta.values()) else None
+        )
+        latest_at = (
+            request_usage.get("observed_at")
+            if request_usage is not None and isinstance(request_usage.get("observed_at"), str)
+            and request_usage.get("observed_at")
+            else dsh_turn["requested_at"]
+        )
+        latest_request_id = (
+            ledger.step_request_id("dsh", chat.id, dsh_turn["started_at"], valid_steps[-1])
+            if valid_steps else dsh_turn["request_id"]
+        )
+        activity.record_turn(
+            user_id, chat.id, dsh_turn["session_id"],
+            turns=1,
+            cumulative_delta=delta,
+            prompts=prompts or None,
+            latest=observed,
+            latest_observed_at=latest_at,
+            latest_request_id=latest_request_id,
+        )
+        activity.sync_request_aggregates(user_id, chat.id, dsh_turn["session_id"])
     except Exception as exc:
         logger.warning("dsh usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
-
-
-def _rollup_dsh_usage(user_id: int, chat_id: str) -> None:
-    """Recompute this owner's deepseek ledger rollup after a dsh turn.
-
-    `model_usage_window` is the merged rollup the Bot Usage views read; the
-    five-minute scheduled sync is the backstop, so a failure here must not
-    affect closeout.
-    """
-    try:
-        from storage.service import model_usage_backend
-
-        model_usage_backend.sync_backend(user_id, ["deepseek"])
-    except Exception as exc:
-        logger.warning("dsh usage rollup failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
 def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
@@ -1136,10 +1156,14 @@ def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
         delta = {name: usage.get(name) for name in chat_request_usage.COUNTERS}
         if not any(value is not None for value in delta.values()):
             return None
+        context_usage = result.get("context_usage")
+        if not isinstance(context_usage, dict) or context_usage.get("usage_state") != "observed":
+            context_usage = None
         return {
             "delta": delta,
             "usage_state": "observed",
             "responses": responses,
+            "context_usage": context_usage,
             "started_at": started_at,
             "session_id": session_id,
             "model": model,
@@ -1152,31 +1176,102 @@ def _prepare_pi_turn_usage(user_id: int, chat_id: str, result: dict, proc: dict,
 
 
 def _record_pi_turn_usage(user_id: int, chat, pi_turn):
-    """Write the prepared pi turn row, then one ledger row per response."""
+    """Write one ledger row per response and update the session activity."""
     if not pi_turn:
         return
     try:
-        from storage.service import chat_request_usage, model_request_usage
+        from storage.service import chat_model_activity as activity
+        from storage.service import model_request_usage as ledger
 
-        outcome = chat_request_usage.record_backend_turn(
-            user_id=user_id,
-            chat_id=chat.id,
-            session_id=pi_turn["session_id"],
-            model=pi_turn["model"],
-            requested_at=pi_turn["requested_at"],
-            request_id=pi_turn["request_id"],
-            usage={**pi_turn["delta"], "usage_state": pi_turn["usage_state"]},
-            backend="pi",
-            ledger=False,
-        )
-        if any(outcome["conflicts"].values()):
-            logger.warning("pi usage identity conflict: chat_id={}", chat.id)
-        model_request_usage.record_pi_responses(
+        raw_responses = pi_turn.get("responses") if isinstance(pi_turn.get("responses"), list) else []
+        ledger.record_pi_responses(
             user_id, chat.id, pi_turn["model"], pi_turn["requested_at"],
-            pi_turn["started_at"], pi_turn["responses"],
+            pi_turn["started_at"], raw_responses,
+            session_id=pi_turn["session_id"],
         )
+        prompts = []
+        latest = None
+        latest_at = pi_turn["requested_at"]
+        latest_request_id = pi_turn["request_id"]
+        for index, response in enumerate(raw_responses):
+            if not isinstance(response, dict) or response.get("usage_state") != "observed":
+                continue
+            prompt = activity.prompt_of(response)
+            if prompt is not None:
+                prompts.append(prompt)
+            latest = response
+            latest_at = response.get("observed_at") or response.get("occurred_at") or pi_turn["requested_at"]
+            latest_request_id = f"pi-{chat.id}-{pi_turn['started_at']}-{index}"
+        if latest is None and pi_turn.get("context_usage"):
+            latest = pi_turn["context_usage"]
+            latest_at = latest.get("observed_at") or latest.get("occurred_at") or pi_turn["requested_at"]
+        activity.record_turn(
+            user_id, chat.id, pi_turn["session_id"],
+            turns=1,
+            cumulative_delta=pi_turn["delta"],
+            prompts=prompts or None,
+            latest=latest,
+            latest_observed_at=latest_at,
+            latest_request_id=latest_request_id,
+        )
+        activity.sync_request_aggregates(user_id, chat.id, pi_turn["session_id"])
     except Exception as exc:
         logger.warning("pi usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
+
+
+def _claude_counters(value):
+    if not isinstance(value, dict):
+        return None
+    return {
+        "input_tokens": value.get("input_tokens"),
+        "output_tokens": value.get("output_tokens"),
+        "cache_read_tokens": value.get("cache_read_input_tokens"),
+        "cache_creation_tokens": value.get("cache_creation_input_tokens"),
+    }
+
+
+def _record_claude_turn_activity(user_id: int, chat, result: dict, proc: dict):
+    """Record a claude_code turn's activity fields; request rows come from transcripts."""
+    if not (result.get("has_usable_output") or proc.get("has_usable_output")):
+        return
+    try:
+        from storage.service import chat_model_activity as activity
+
+        result_data = result.get("result_data") if isinstance(result.get("result_data"), dict) else {}
+        session_id = (
+            chat.external_id or result.get("session_id")
+            or result_data.get("session_id") or proc.get("session_id") or ""
+        )
+        delta = _claude_counters(result_data.get("usage"))
+        iterations = _usage_iterations(result_data)
+        prompts = []
+        for entry in iterations:
+            prompt = activity.prompt_of(_claude_counters(entry))
+            if prompt is not None:
+                prompts.append(prompt)
+        observed_usage = result.get("context_usage")
+        if not prompts:
+            prompt = activity.prompt_of(_claude_counters(observed_usage))
+            if prompt is not None:
+                prompts.append(prompt)
+        latest = _latest_complete_request(result_data, observed_usage) if result_data else None
+        latest_counters = _claude_counters(latest)
+        latest_at = _selected_usage_stamp(iterations, observed_usage) if result_data else None
+        if latest_at is None:
+            latest_counters = None
+        activity.record_turn(
+            user_id, chat.id, session_id,
+            turns=1,
+            cumulative_delta=delta,
+            prompts=prompts or None,
+            latest=latest_counters,
+            latest_observed_at=latest_at,
+            latest_request_id=None,
+        )
+        activity.sync_request_aggregates(user_id, chat.id, session_id)
+        activity.update_latest_request_id_from_ledger(user_id, chat.id, session_id)
+    except Exception as exc:
+        logger.warning("claude usage write failed: chat_id={} error={}", chat.id, type(exc).__name__)
 
 
 async def _trigger_context_ingest(node, backend_type: str, session_id):
@@ -2191,15 +2286,13 @@ async def _handle_timeout(chat_id: str, proc: dict, ssh_pool=None, result: dict 
         if proc.get("backend_type") == "agy":
             agy_turn = _prepare_agy_turn_usage(user_id, chat_id, result or {}, proc, terminal_at)
             _record_agy_turn_usage(user_id, fresh, agy_turn)
-            if agy_turn:
-                _rollup_agy_usage(user_id, chat_id)
         elif proc.get("backend_type") == "dsh":
             _record_dsh_turn_usage(user_id, fresh, dsh_turn)
-            if dsh_turn:
-                _rollup_dsh_usage(user_id, chat_id)
         elif proc.get("backend_type") == "pi":
             pi_turn = _prepare_pi_turn_usage(user_id, chat_id, result or {}, proc, terminal_at)
             _record_pi_turn_usage(user_id, fresh, pi_turn)
+        elif proc.get("backend_type") == "claude_code":
+            _record_claude_turn_activity(user_id, fresh, result or {}, proc)
         await deliver_death(chat_id, proc, "timeout", timeout_text)
 
     logger.info("hard timeout: completed handling for chat_id={}", chat_id)

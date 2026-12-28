@@ -18,7 +18,10 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from storage.repository import chat_context as repo
+from storage.repository import model_request_usage as ledger_repo
 from storage.service import chat_request_usage as usage_service
+from storage.service import chat_model_activity as activity_service
+from storage.service import user as user_service
 
 
 CATEGORIES = (
@@ -531,19 +534,37 @@ def _owned_chat(user_id: int, chat_id: str):
         ).first()
 
 
-def _usage_only(body: dict, rows: list, offset: int, limit: int) -> dict:
-    rows = sorted(rows, key=lambda row: (row.requested_at, row.id))
-    summary = summarize(rows)
-    read = summary.pop("cumulative_cache_read_tokens")
-    summary["cache_reuse"] = _ratio(read, summary["cumulative_input_tokens"])
+def _iso_requested_at(value) -> str | None:
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc).isoformat()
+    return value if isinstance(value, str) and value else None
+
+
+def _usage_only(body: dict, user_id: int, chat_id: str, offset: int, limit: int) -> dict:
+    summary = activity_service.chat_summary(user_id, chat_id) or {}
+    summary.pop("cumulative_cache_read_tokens", None)
+    public = user_service.get_live_public_user_id(user_id)
+    if public:
+        total, rows = ledger_repo.chat_request_page(public, chat_id, offset, limit)
+    else:
+        total, rows = 0, []
     items = []
-    for index, row in enumerate(rows[offset:offset + limit], start=offset):
-        prompt = _prompt(row)
+    for index, row in enumerate(rows, start=offset):
+        usage = {
+            "input_tokens": row.input_tokens,
+            "output_tokens": row.output_tokens,
+            "cache_creation_tokens": row.cache_write_tokens,
+            "cache_read_tokens": row.cache_read_tokens,
+        }
+        prompt = _prompt(usage)
         items.append({
-            "request_id": row.request_id, "session_id": row.session_id,
+            "request_id": row.request_id,
+            "session_id": row.session_id or "",
             "sequence": index + 1, "epoch": 0, "model": row.model,
-            "requested_at": row.requested_at,
-            "usage": {name: getattr(row, name) for name in COUNTERS},
+            "requested_at": _iso_requested_at(row.occurred_at),
+            "usage": usage,
             "prompt_tokens": prompt, "growth": None,
             "cache_reuse": _ratio(row.cache_read_tokens, prompt),
             "categories": {}, "unknown_tokens_estimate": None,
@@ -554,8 +575,8 @@ def _usage_only(body: dict, rows: list, offset: int, limit: int) -> dict:
         **body, "state": "usage_only", "reason": "usage_only_backend",
         "token_method": "provider_turn_usage_v1", "summary": summary,
         "requests": {
-            "items": items, "offset": offset, "limit": limit, "total": len(rows),
-            "next_offset": offset + limit if offset + limit < len(rows) else None,
+            "items": items, "offset": offset, "limit": limit, "total": total,
+            "next_offset": offset + limit if offset + limit < total else None,
         },
     }
 
@@ -588,15 +609,14 @@ def read_chat(user_id: int, chat_id: str, offset: int = 0, limit: int = 50,
         "historical_completeness": "unknown",
     }
     if (chat.backend or "") != "claude_code":
-        rows = usage_service.repo.rows_for_chats(user_id, [chat_id])
-        if rows:
-            return _usage_only(body, rows, offset, limit)
+        if activity_service.chat_has_usage(user_id, chat_id):
+            return _usage_only(body, user_id, chat_id, offset, limit)
         return {**body, "state": "pending" if body["chat_running"] else "unsupported",
                 "reason": "backend_not_claude_code"}
 
     units = repo.units_for_chat(user_id, chat_id)
     if not units:
-        pending = body["chat_running"] or repo.chat_has_usage(user_id, chat_id)
+        pending = body["chat_running"] or activity_service.chat_has_usage(user_id, chat_id)
         return {**body, "state": "pending" if pending else "none"}
 
     live = [u.session_id for u in units if u.analyzed_at_unix >= cutoff]

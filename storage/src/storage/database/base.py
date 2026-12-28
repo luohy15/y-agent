@@ -119,13 +119,11 @@ def init_tables():
     import storage.entity.english_word  # noqa: F401
     import storage.entity.english_word_capture  # noqa: F401
     import storage.entity.model_request_usage  # noqa: F401
-    import storage.entity.model_flat_usage  # noqa: F401
     import storage.entity.model_usage_window  # noqa: F401
     import storage.entity.subscription_limit_attempt  # noqa: F401
     import storage.entity.subscription_limit_observation  # noqa: F401
     import storage.entity.model_context_window  # noqa: F401
     import storage.entity.chat_model_activity  # noqa: F401
-    import storage.entity.chat_request_usage  # noqa: F401
     import storage.entity.chat_context  # noqa: F401
     import storage.entity.api_latency_event  # noqa: F401
     import storage.entity.api_latency_rollup  # noqa: F401

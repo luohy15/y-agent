@@ -9,13 +9,12 @@ not record: cost is unavailable, and historical completeness is unknown.
 import re
 from datetime import datetime, timedelta, timezone
 
-from storage.repository import chat_request_usage as repo
 from storage.service import user_preference as user_pref_service
 
 
 INGEST_KEY = "chat_request_usage_ingest"
 
-COUNTERS = repo.COUNTERS
+COUNTERS = ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens")
 MAX_ROWS = 500
 MAX_BYTES = 512 * 1024
 MAX_COUNTER = 10_000_000
@@ -193,7 +192,7 @@ def validate_row(row: dict, index: int, now: datetime | None = None):
         "requested_at": requested_at,
         "attribution": attribution,
         "trace_id": trace_id if attribution == "hint" else None,
-        "applied_effort": _applied_effort(row.get("applied_effort")),
+        "effort": _applied_effort(row.get("applied_effort")),
         "duration_ms": duration_ms,
         # Only the Claude Code transcript scanner uploads here, so the backend
         # is stamped server-side rather than trusted from the payload.
@@ -359,11 +358,12 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
             kept.append(row)
         else:
             checked["rejected"].append(_reason(row["index"], "chat_not_resolved"))
+    from storage.service import chat_model_activity as activity_service
     from storage.service import model_pricing
     from storage.service import model_request_usage as ledger
 
     # One catalog lookup and one model_pricing read per upload, reused for the
-    # stored rows and the ledger.
+    # ledger and activity writes.
     aliases = ledger.used_aliases()
     overrides = model_pricing.load_overrides(user_id)
     provider_aliases = overrides["aliases"]
@@ -374,17 +374,17 @@ def store_rows(user_id: int, rows: list[dict]) -> dict:
             row.pop(key, None)
         row["model"] = model_pricing.canonical_usage_model(
             row["model"], aliases, provider_aliases, at=row.get("requested_at"))
-    stored = repo.upsert_rows(user_id, kept)
-    # Write-through the durable request ledger (todo 4570). A ledger failure is
-    # logged inside the service and never fails the upload.
     ledger.record_transcript_rows(
         user_id, kept, aliases=aliases,
         provider_aliases=provider_aliases, provider_prices=provider_prices,
         flat_subscriptions=overrides["flat_subscriptions"])
+    for chat_id, session_id in sorted({(row["chat_id"], row["session_id"]) for row in kept}):
+        activity_service.sync_request_aggregates(user_id, chat_id, session_id)
+        activity_service.update_latest_request_id_from_ledger(user_id, chat_id, session_id)
     return {
-        "accepted": stored["accepted"],
+        "accepted": len(kept),
         "rejected": checked["rejected"],
-        "conflicts": stored["conflicts"],
+        "conflicts": {"session": 0, "chat": 0, "model": 0},
     }
 
 
@@ -409,75 +409,6 @@ def turn_delta(current: dict, previous: dict | None) -> tuple[dict, str]:
             return counters, "regression"
         deltas[name] = cur - prev
     return deltas, "delta"
-
-
-def previous_anchor(user_id: int, chat_id: str, session_id: str, exclude_request_id: str):
-    """Anchor counters for the latest other row of this thread.
-
-    A cumulative column wins when it is present. A legacy row (cumulative NULL)
-    anchors with the stored counter. No row means this is the first turn.
-    """
-    row = repo.latest_usage_row(user_id, chat_id, session_id, exclude_request_id)
-    if row is None:
-        return None
-    return {
-        name: row.get(name) if row.get(f"cumulative_{name}") is None else row[f"cumulative_{name}"]
-        for name in COUNTERS
-    }
-
-
-def record_backend_turn(user_id: int, chat_id: str, session_id: str, model: str,
-                        requested_at: str, request_id: str, usage: dict,
-                        cumulative=None, backend=None, ledger: bool = True,
-                        duration_ms: int | None = None) -> dict:
-    """Persist trusted worker turn usage, not a transcript-upload attribution.
-
-    The worker supplies the owned chat and normalized counters. Uploads keep
-    their separate Claude-only attribution checks. `cumulative`, when given, is
-    this turn's thread total and is stored beside the delta counters. `backend`
-    names the agent backend (`codex` / `agy` / `dsh` / `pi`) for the non-Claude usage
-    source. `ledger=False` suppresses the turn-level request-ledger row when the
-    caller writes its own per-step rows (dsh), so one turn is never counted
-    twice. `duration_ms`, when given, is the turn's wall-clock span and is
-    written to the request ledger only; the chat request usage row keeps its
-    transcript-derived bounded duration. `model` is canonicalized with the
-    owner aliases before storage, the same way `store_rows` and the request
-    ledger record it.
-    """
-    from storage.service import model_pricing
-    from storage.service import model_request_usage as ledger_service
-
-    aliases = ledger_service.used_aliases()
-    provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
-    model = model_pricing.canonical_usage_model(
-        model, aliases, provider_aliases, at=requested_at)
-    counters = {name: usage.get(name) for name in COUNTERS}
-    state = usage.get("usage_state")
-    if state not in ("observed", "missing"):
-        state = "observed" if any(value is not None for value in counters.values()) else "missing"
-    row = {
-        "chat_id": chat_id,
-        "session_id": session_id,
-        "model": model,
-        "requested_at": requested_at,
-        "request_id": request_id,
-        "usage_state": state,
-        "backend": backend,
-        **counters,
-    }
-    if cumulative is not None:
-        row.update({f"cumulative_{name}": cumulative.get(name) for name in COUNTERS})
-    outcome = repo.upsert_rows(user_id, [row])
-    # Write-through the durable request ledger (todo 4570). Only codex / agy /
-    # pi use the turn-level row; dsh passes ledger=False and writes one row per
-    # step instead. A ledger failure is logged inside the service and never
-    # fails the turn.
-    if ledger:
-        ledger_service.record_turn(
-            user_id, chat_id, backend or "", model, requested_at, request_id, counters,
-            duration_ms=duration_ms,
-        )
-    return outcome
 
 
 def _nonneg_int(value, field: str) -> int:
@@ -572,32 +503,6 @@ def latest_run(user_id: int) -> dict | None:
     return max(finished, key=lambda pair: pair[0])[1]
 
 
-def _sum(rows: list, counter: str) -> tuple[int, int]:
-    """(sum of present values, count of rows whose value is NULL)."""
-    present = [getattr(row, counter) for row in rows if getattr(row, counter) is not None]
-    return sum(present), len(rows) - len(present)
-
-
-def _counter_block(rows: list) -> dict:
-    """Counters over these requests, plus their derived total duration.
-
-    `duration_ms` is a locally derived per-request value (todo 4577); the block
-    sums it over the rows that have one. It is a payload value, never a stored
-    rollup column.
-    """
-    timed = [row for row in rows if row.duration_ms is not None]
-    block = {
-        "requests_observed": len(rows),
-        "missing_requests": {},
-        "duration_ms": sum(row.duration_ms for row in timed),
-    }
-    for counter in COUNTERS:
-        total, missing = _sum(rows, counter)
-        block[counter] = total
-        block["missing_requests"][counter] = missing
-    return block
-
-
 def _inbound(json_content: str) -> int:
     """User-role messages in a chat body. A body that does not parse counts 0."""
     import json
@@ -612,21 +517,52 @@ def _inbound(json_content: str) -> int:
     return sum(1 for message in messages if isinstance(message, dict) and message.get("role") == "user")
 
 
+def _activity_tokens(counts: dict | None) -> dict:
+    counts = counts or {}
+    return {
+        "input_tokens": int(counts.get("input_tokens") or 0),
+        "output_tokens": int(counts.get("output_tokens") or 0),
+        "cache_creation_tokens": int(counts.get("cache_write_tokens") or 0),
+        "cache_read_tokens": int(counts.get("cache_read_tokens") or 0),
+        "missing_requests": {
+            "input_tokens": int(counts.get("missing_input_tokens") or 0),
+            "output_tokens": int(counts.get("missing_output_tokens") or 0),
+            "cache_creation_tokens": int(counts.get("missing_cache_write_tokens") or 0),
+            "cache_read_tokens": int(counts.get("missing_cache_read_tokens") or 0),
+        },
+        "duration_ms": int(counts.get("duration_ms") or 0),
+    }
+
+
+def _fold_trace_activity(entries) -> dict:
+    totals = {
+        "turns": 0, "requests": 0,
+        "input_tokens": 0, "output_tokens": 0,
+        "cache_write_tokens": 0, "cache_read_tokens": 0,
+        "missing_input_tokens": 0, "missing_output_tokens": 0,
+        "missing_cache_write_tokens": 0, "missing_cache_read_tokens": 0,
+        "duration_ms": 0,
+    }
+    for entry in entries:
+        for name in totals:
+            totals[name] += int(entry.get(name) or 0)
+    return totals
+
+
 def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None) -> dict:
     """Totals, per model and per chat for one trace, plus scan freshness.
 
-    `sessions` counts chats associated with the trace. `transcripts` counts distinct session
-    ids in the uploaded rows. `turns` comes from the derived activity table and
-    `inbound` from the chat body. Claude Code requests stay uploaded-record
-    counts; an agy Request is one attributed assistant message from the
-    activity table (`usage_granularity='assistant_message'`, todo 4483). Other
-    non-Claude chats with worker usage rows are collected at turn granularity;
-    those without rows remain uncollected. The `tokens` block keeps its
-    uploaded-row observations for its missing-counter counts. No provider cost
-    overlay is reported.
+    Chat/session summaries and request counters read `chat_model_activity`;
+    the per-model section aggregates the request ledger over the trace chats.
+    `sessions` counts chats associated with the trace. `transcripts` counts
+    distinct non-empty activity session ids with requests. `inbound` reads the
+    chat body. Collection metadata comes from the ingest preference.
     """
     from storage.database.base import get_db
     from storage.entity.chat import ChatEntity
+    from storage.repository import model_request_usage as ledger_repo
+    from storage.service import chat_model_activity as activity_service
+    from storage.service import user as user_service
 
     now = now or _now()
     with get_db() as session:
@@ -636,20 +572,17 @@ def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None
         ).order_by(ChatEntity.created_at_unix.asc()).all()
 
     chat_ids = [chat.chat_id for chat in chats]
-    backend_by_chat = {chat.chat_id: chat.backend or "" for chat in chats}
-    agy_chat_ids = [chat.chat_id for chat in chats if (chat.backend or "") == "agy"]
-    rows = repo.rows_for_chats(user_id, chat_ids)
-    activity = repo.activity_for_chats(user_id, chat_ids)
-    agy_activity_by_model = repo.activity_by_model(user_id, agy_chat_ids)
-    by_chat: dict[str, list] = {}
-    for row in rows:
-        by_chat.setdefault(row.chat_id, []).append(row)
+    activity = activity_service.activity_for_chats(user_id, chat_ids)
+    public = user_service.get_live_public_user_id(user_id)
+    model_rows = ledger_repo.model_totals_for_chats(public, chat_ids) if public else []
 
     per_chat = []
+    session_ids: set[str] = set()
     total_requests = 0
     for chat in chats:
         backend = chat.backend or ""
-        counts = activity.get(chat.chat_id, {"turns": 0, "requests": 0})
+        counts = activity.get(chat.chat_id)
+        requests_observed = int(counts["requests"]) if counts else 0
         entry = {
             "chat_id": chat.chat_id,
             "skill": chat.skill or "",
@@ -657,56 +590,57 @@ def aggregate_for_trace(user_id: int, trace_id: str, now: datetime | None = None
             "tier": chat.tier or "",
             "backend": backend,
             "created_at_unix": chat.created_at_unix or 0,
-            "turns": counts["turns"],
+            "turns": int(counts["turns"]) if counts else 0,
             "inbound": _inbound(chat.json_content),
         }
-        chat_rows = by_chat.get(chat.chat_id, [])
-        if backend == "agy":
-            entry["collected"] = True
-            entry["usage_granularity"] = "assistant_message"
-            entry.update(_counter_block(chat_rows))
-            entry["requests_observed"] = counts["requests"]
-        elif backend == "claude_code":
+        if backend == "claude_code":
             entry["collected"] = True
             entry["usage_granularity"] = "request"
-            entry.update(_counter_block(chat_rows))
-        elif not chat_rows:
+            entry["requests_observed"] = requests_observed
+            entry.update(_activity_tokens(counts))
+        elif requests_observed > 0:
+            entry["collected"] = True
+            entry["usage_granularity"] = "turn"
+            entry["requests_observed"] = requests_observed
+            entry.update(_activity_tokens(counts))
+        else:
             entry["collected"] = False
             entry["reason"] = "backend_not_claude_code"
             entry["requests_observed"] = 0
-        else:
-            entry["collected"] = True
-            entry["usage_granularity"] = "turn"
-            entry.update(_counter_block(chat_rows))
+        if counts:
+            session_ids.update(counts.get("session_ids") or set())
         total_requests += entry["requests_observed"]
         per_chat.append(entry)
 
-    by_model: dict[str, list] = {}
-    for row in rows:
-        by_model.setdefault(row.model, []).append(row)
     per_model = []
-    for model in sorted(set(by_model) | set(agy_activity_by_model)):
-        model_rows = by_model.get(model, [])
-        block = _counter_block(model_rows)
-        # Row counts are the request count only for non-agy backends; an agy
-        # chat is counted by its attributed assistant messages, so its launch
-        # rows never add a request (todo 4483).
-        non_agy_rows = [
-            row for row in model_rows if backend_by_chat.get(row.chat_id) != "agy"
-        ]
-        block["requests_observed"] = (
-            len(non_agy_rows) + agy_activity_by_model.get(model, {}).get("requests", 0)
-        )
-        per_model.append({"model": model, **block})
+    for row in model_rows:
+        per_model.append({
+            "model": row["model"],
+            "requests_observed": int(row["requests"]),
+            "input_tokens": int(row["input_tokens"]),
+            "output_tokens": int(row["output_tokens"]),
+            "cache_creation_tokens": int(row["cache_write_tokens"]),
+            "cache_read_tokens": int(row["cache_read_tokens"]),
+            "missing_requests": {
+                "input_tokens": int(row["missing_input_tokens"]),
+                "output_tokens": int(row["missing_output_tokens"]),
+                "cache_creation_tokens": int(row["missing_cache_write_tokens"]),
+                "cache_read_tokens": int(row["missing_cache_read_tokens"]),
+            },
+            "duration_ms": int(row["duration_ms"]),
+        })
 
+    total = _fold_trace_activity(activity.values())
+    tokens = _activity_tokens(total)
+    tokens["requests_observed"] = total_requests
     return {
         "trace_id": trace_id,
         "sessions": len(chats),
-        "transcripts": len({row.session_id for row in rows}),
+        "transcripts": len(session_ids),
         "requests": total_requests,
         "turns": sum(entry["turns"] for entry in per_chat),
         "inbound": sum(entry["inbound"] for entry in per_chat),
-        "tokens": _counter_block(rows),
+        "tokens": tokens,
         "models": per_model,
         "chats": per_chat,
         "collection": _collection(user_id, now),

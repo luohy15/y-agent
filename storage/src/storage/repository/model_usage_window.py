@@ -26,7 +26,8 @@ _COUNTERS = (
 _PAYLOAD_COLUMNS = (
     ModelUsageWindowEntity.window_start,
     ModelUsageWindowEntity.grain,
-    ModelUsageWindowEntity.source,
+    ModelUsageWindowEntity.provider,
+    ModelUsageWindowEntity.backend,
     ModelUsageWindowEntity.basis,
     ModelUsageWindowEntity.model,
     ModelUsageWindowEntity.input_tokens,
@@ -64,7 +65,8 @@ def _values(user_id: str, row: dict, updated_at: datetime) -> dict:
         user_id=user_id,
         grain=row["grain"],
         window_start=row["window_start"],
-        source=row["source"],
+        provider=row["provider"],
+        backend=row.get("backend") or "",
         basis=row.get("basis") or "ledger_rollup",
         model=row.get("model") or "*",
         input_tokens=int(row.get("input_tokens") or 0),
@@ -90,7 +92,7 @@ def _upsert_rows_in_session(session, user_id: str, rows: list[dict],
             _values(user_id, row, updated_at) for row in batch
         ])
         stmt = stmt.on_conflict_do_update(
-            index_elements=["user_id", "grain", "window_start", "source", "model"],
+            index_elements=["user_id", "grain", "window_start", "provider", "model", "backend"],
             set_={name: getattr(stmt.excluded, name) for name in _UPDATE_FIELDS},
         )
         session.execute(stmt)
@@ -105,13 +107,13 @@ def upsert_rows(user_id: str, rows: list[dict], updated_at: datetime) -> int:
         return _upsert_rows_in_session(session, user_id, rows, updated_at)
 
 
-def delete_window(user_id: str, source: str, start: datetime, end: datetime,
+def delete_window(user_id: str, provider: str, start: datetime, end: datetime,
                   grain: str | None = None) -> int:
-    """Delete one source's rows in [start, end), optionally one grain."""
+    """Delete one provider's rows in [start, end), optionally one grain."""
     with get_db() as session:
         query = sa_delete(ModelUsageWindowEntity).where(
             ModelUsageWindowEntity.user_id == user_id,
-            ModelUsageWindowEntity.source == source,
+            ModelUsageWindowEntity.provider == provider,
             ModelUsageWindowEntity.window_start >= start,
             ModelUsageWindowEntity.window_start < end,
         )
@@ -120,14 +122,14 @@ def delete_window(user_id: str, source: str, start: datetime, end: datetime,
         return int(session.execute(query).rowcount or 0)
 
 
-def replace_window(user_id: str, source: str, start: datetime, end: datetime,
+def replace_window(user_id: str, provider: str, start: datetime, end: datetime,
                    rows: list[dict], updated_at: datetime,
                    grain: str | None = None) -> int:
-    """Delete one source window and upsert its replacement rows atomically."""
+    """Delete one provider window and upsert its replacement rows atomically."""
     with get_db() as session:
         query = sa_delete(ModelUsageWindowEntity).where(
             ModelUsageWindowEntity.user_id == user_id,
-            ModelUsageWindowEntity.source == source,
+            ModelUsageWindowEntity.provider == provider,
             ModelUsageWindowEntity.window_start >= start,
             ModelUsageWindowEntity.window_start < end,
         )
@@ -139,7 +141,7 @@ def replace_window(user_id: str, source: str, start: datetime, end: datetime,
         return len(rows)
 
 
-def list_between(user_id: str, start: datetime, end: datetime, source: str | None = None,
+def list_between(user_id: str, start: datetime, end: datetime, provider: str | None = None,
                  grain: str | None = None, limit: int = 100000) -> list[ModelUsageWindowEntity]:
     with get_db() as session:
         query = select(ModelUsageWindowEntity).where(
@@ -147,14 +149,15 @@ def list_between(user_id: str, start: datetime, end: datetime, source: str | Non
             ModelUsageWindowEntity.window_start >= start,
             ModelUsageWindowEntity.window_start < end,
         )
-        if source:
-            query = query.where(ModelUsageWindowEntity.source == source)
+        if provider:
+            query = query.where(ModelUsageWindowEntity.provider == provider)
         if grain:
             query = query.where(ModelUsageWindowEntity.grain == grain)
         query = query.order_by(
             ModelUsageWindowEntity.window_start.desc(),
-            ModelUsageWindowEntity.source.asc(),
+            ModelUsageWindowEntity.provider.asc(),
             ModelUsageWindowEntity.model.asc(),
+            ModelUsageWindowEntity.backend.asc(),
         ).limit(limit)
         rows = session.execute(query).scalars().all()
         session.expunge_all()
@@ -162,7 +165,7 @@ def list_between(user_id: str, start: datetime, end: datetime, source: str | Non
 
 
 def list_columns_between(user_id: str, start: datetime, end: datetime,
-                         source: str | None = None, grain: str | None = None,
+                         provider: str | None = None, grain: str | None = None,
                          limit: int = 100000):
     """Same window and order as `list_between`, but payload columns only.
 
@@ -175,21 +178,22 @@ def list_columns_between(user_id: str, start: datetime, end: datetime,
             ModelUsageWindowEntity.window_start >= start,
             ModelUsageWindowEntity.window_start < end,
         )
-        if source:
-            query = query.where(ModelUsageWindowEntity.source == source)
+        if provider:
+            query = query.where(ModelUsageWindowEntity.provider == provider)
         if grain:
             query = query.where(ModelUsageWindowEntity.grain == grain)
         query = query.order_by(
             ModelUsageWindowEntity.window_start.desc(),
-            ModelUsageWindowEntity.source.asc(),
+            ModelUsageWindowEntity.provider.asc(),
             ModelUsageWindowEntity.model.asc(),
+            ModelUsageWindowEntity.backend.asc(),
         ).limit(limit)
         return list(session.execute(query).all())
 
 
 def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: str,
-                         source: str | None = None,
-                         subscription_sources=None):
+                         provider: str | None = None,
+                         subscription_providers=None):
     """Per-local-day token / cost / request sums for the day grain.
 
     The local date comes from PostgreSQL (`timezone(tz_name, window_start)`),
@@ -197,7 +201,7 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
     `cost_basis` follows the same rule as `rollup_basis`: `unknown` wins, then
     `estimated` when any contribution is estimated (a real + estimated mix is
     `estimated`, never `real`), and only an all-real day is `real`. Tokens and
-    requests include every source; cost and `cost_basis` aggregate only
+    requests include every provider; cost and `cost_basis` aggregate only
     non-subscription rows (todo 4918), so a subscription-only day is cost 0
     with `unknown` basis.
     """
@@ -216,11 +220,11 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
         ModelUsageWindowEntity.window_start < end,
         ModelUsageWindowEntity.grain == "day",
     ]
-    if source:
-        clauses.append(ModelUsageWindowEntity.source == source)
-    subs = [name for name in (subscription_sources or ()) if isinstance(name, str)]
+    if provider:
+        clauses.append(ModelUsageWindowEntity.provider == provider)
+    subs = [name for name in (subscription_providers or ()) if isinstance(name, str)]
     if subs:
-        non_subscription = ModelUsageWindowEntity.source.notin_(subs)
+        non_subscription = ModelUsageWindowEntity.provider.notin_(subs)
         cost_sum = sa_func.sum(sa_case(
             (non_subscription, sa_func.coalesce(ModelUsageWindowEntity.cost, 0.0)),
             else_=0.0,
@@ -263,15 +267,15 @@ def daily_totals_between(user_id: str, start: datetime, end: datetime, tz_name: 
 
 
 def count_between(user_id: str, start: datetime, end: datetime,
-                  source: str | None = None, grain: str | None = None) -> int:
+                  provider: str | None = None, grain: str | None = None) -> int:
     with get_db() as session:
         query = select(sa_func.count()).select_from(ModelUsageWindowEntity).where(
             ModelUsageWindowEntity.user_id == user_id,
             ModelUsageWindowEntity.window_start >= start,
             ModelUsageWindowEntity.window_start < end,
         )
-        if source:
-            query = query.where(ModelUsageWindowEntity.source == source)
+        if provider:
+            query = query.where(ModelUsageWindowEntity.provider == provider)
         if grain:
             query = query.where(ModelUsageWindowEntity.grain == grain)
         return int(session.execute(query).scalar_one())
@@ -287,7 +291,7 @@ def latest_updated(user_id: str):
 
 
 def aggregate_users_between(start: datetime, end: datetime,
-                            source: str | None = None):
+                            provider: str | None = None):
     """Per-(user, cost_basis) day-grain totals for the admin summary (todo 5126).
 
     Rows are `(user_id, cost_basis, all_tokens, requests, cost)`. The service
@@ -308,8 +312,8 @@ def aggregate_users_between(start: datetime, end: datetime,
         ModelUsageWindowEntity.window_start < end,
         ModelUsageWindowEntity.grain == "day",
     ]
-    if source:
-        clauses.append(ModelUsageWindowEntity.source == source)
+    if provider:
+        clauses.append(ModelUsageWindowEntity.provider == provider)
     query = (
         select(
             ModelUsageWindowEntity.user_id.label("user_id"),

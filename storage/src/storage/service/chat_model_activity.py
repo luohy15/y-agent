@@ -1,335 +1,252 @@
-"""Derived y-agent chat sessions and answered turns by assistant model."""
+"""Per-chat, per-session usage activity (todo 5146).
 
-import json
-from datetime import date, datetime, timedelta, timezone
+`chat_model_activity` carries chat/session-level state: request aggregates
+recomputed from the ledger (idempotent), plus turn, latest-request and
+cumulative counters written by closeout/inline completion. The old message
+parsing, watermark, fact-version and backfill paths are retired.
+"""
 
-from loguru import logger
+from datetime import datetime, timezone
 
 from storage.repository import chat_model_activity as repo
-from storage.service import model_pricing
-from storage.service import user_preference as user_pref_service
-from storage.util import _time_filter_tz, get_unix_timestamp, local_today
+from storage.repository import model_request_usage as ledger_repo
+from storage.service import user as user_service
 
 
-CHAT_MODEL_ALIASES = {
-    "grok-4.6": "grok-4.6-build",
-    "grok-4.7": "grok-4.7-build",
-}
-WATERMARK_KEY = "chat_model_activity_watermark"
-COVERAGE_KEY = "chat_model_activity_coverage"
-FACT_VERSION_KEY = "chat_model_activity_fact_version"
-# Bumped when the folded fact shape changes. The first sync after a bump
-# rebuilds every agy chat from its messages once, then stamps this version.
-# Version 2 adds `requests` and the hourly bucket (todo 4483).
-FACT_VERSION = 2
-SYNC_OVERLAP_MS = 5 * 60 * 1000
+COUNTER_KEYS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+ACTIVITY_COUNTERS = COUNTER_KEYS
 
 
-def usage_model_id(chat_model: str, aliases: dict | None = None,
-                   provider_aliases: dict | None = None, at=None) -> str:
-    """The usage model id: static chat aliases, then the catalog canonicalizer."""
-    resolved = CHAT_MODEL_ALIASES.get(chat_model, chat_model)
-    return model_pricing.canonical_usage_model(
-        resolved, aliases, provider_aliases, at=at)
+def _public_user_id(user_id: int) -> str | None:
+    return user_service.get_live_public_user_id(user_id)
 
 
-def _message_time(message: dict, tz_name: str | None = None) -> datetime | None:
-    """The message's local-timezone aware timestamp, or None when unusable."""
-    local = None
-    unix_timestamp = message.get("unix_timestamp")
-    if unix_timestamp is not None:
-        try:
-            local = datetime.fromtimestamp(int(unix_timestamp) / 1000, _time_filter_tz(tz_name))
-        except (TypeError, ValueError, OSError, OverflowError):
-            local = None
-    if local is None:
-        timestamp = message.get("timestamp")
-        if not isinstance(timestamp, str) or not timestamp:
-            return None
-        try:
-            local = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        except ValueError:
-            return None
-        if local.tzinfo is None:
-            local = local.replace(tzinfo=timezone.utc)
-        local = local.astimezone(_time_filter_tz(tz_name))
-    return local
+def _as_utc(value) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.astimezone(timezone.utc)
+    return parsed.replace(tzinfo=timezone.utc)
 
 
-def attribute_messages(messages: list[dict], tz_name: str | None = None,
-                       aliases: dict | None = None,
-                       provider_aliases: dict | None = None) -> list[dict]:
-    """Fold one transcript into `(usage_date, usage_hour, model)` fact rows.
+def activity_counters(counters: dict | None) -> dict:
+    """Normalize worker/ledger counter keys to activity's cache_write naming."""
+    counters = counters if isinstance(counters, dict) else {}
+    cache_write = counters.get("cache_write_tokens")
+    if cache_write is None:
+        cache_write = counters.get("cache_creation_tokens")
+    return {
+        "input_tokens": counters.get("input_tokens"),
+        "output_tokens": counters.get("output_tokens"),
+        "cache_read_tokens": counters.get("cache_read_tokens"),
+        "cache_write_tokens": cache_write,
+    }
 
-    Every attributed assistant message is one observed Request on its local
-    output hour, whether it carries text or a tool call. A maximal run of
-    consecutive user messages opens one pending prompt group; the first later
-    attributed assistant message counts that group as one Turn. Tool and
-    unattributed assistant messages neither open nor close the group. Because a
-    Turn always coincides with one of its Requests, Requests >= Turns holds
-    structurally (todo 4483).
-    """
-    facts: dict[tuple[date, int, str], dict] = {}
-    pending_prompt = False
-    in_user_run = False
 
-    for message in messages:
-        role = message.get("role")
-        if role == "user":
-            if not in_user_run:
-                pending_prompt = True
-                in_user_run = True
-            continue
+def prompt_of(counters: dict | None) -> int | None:
+    """P = input + cache_write + cache_read, only when all three are known."""
+    values = activity_counters(counters)
+    parts = [values["input_tokens"], values["cache_write_tokens"], values["cache_read_tokens"]]
+    if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in parts):
+        return sum(parts)
+    return None
 
-        if role != "assistant":
-            continue
 
-        model = message.get("model")
-        attributed = isinstance(model, str) and bool(model.strip()) and model != "<synthetic>"
-        if not attributed:
-            continue
-        when = _message_time(message, tz_name)
-        if when is None:
-            continue
-        usage_date, usage_hour = when.date(), when.hour
-
-        key = (usage_date, usage_hour,
-               usage_model_id(model.strip(), aliases, provider_aliases, at=when))
-        fact = facts.setdefault(key, {"turns": 0, "requests": 0})
-        fact["requests"] += 1
-        if pending_prompt:
-            fact["turns"] += 1
-            pending_prompt = False
-        in_user_run = False
-
-    return [
-        {
-            "usage_date": usage_date,
-            "usage_hour": usage_hour,
-            "model": model,
-            "turns": fact["turns"],
-            "requests": fact["requests"],
-        }
-        for (usage_date, usage_hour, model), fact in sorted(facts.items())
+def _latest_prompt(row: dict) -> int | None:
+    parts = [
+        row.get("latest_input_tokens"),
+        row.get("latest_cache_write_tokens"),
+        row.get("latest_cache_read_tokens"),
     ]
+    if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in parts):
+        return sum(parts)
+    return None
 
 
-def _messages(json_content: str) -> list[dict]:
-    try:
-        payload = json.loads(json_content)
-    except (TypeError, json.JSONDecodeError) as exc:
-        raise ValueError("invalid chat json_content") from exc
-    if not isinstance(payload, dict) or not isinstance(payload.get("messages"), list):
-        raise ValueError("chat json_content has no messages list")
-    return payload["messages"]
+def _has_observation(counters: dict) -> bool:
+    return any(value is not None for value in counters.values())
 
 
-def recompute_for_chat(
-    user_id: int,
-    chat_id: str,
-    json_content: str,
-    *,
-    tz_name: str | None = None,
-    aliases: dict | None = None,
-    provider_aliases: dict | None = None,
-) -> int:
-    rows = attribute_messages(_messages(json_content), tz_name, aliases, provider_aliases)
-    return repo.recompute_for_chat(user_id, chat_id, rows)
+def sync_request_aggregates(user_id: int, chat_id: str, session_id: str | None) -> None:
+    """Recompute the request-level activity columns from the ledger."""
+    public = _public_user_id(user_id)
+    if not public:
+        return
+    session = session_id or ""
+    agg = ledger_repo.session_request_aggregates(public, chat_id, session)
+    repo.upsert_request_aggregates(user_id, chat_id, session, agg)
 
 
-def _watermark(user_id: int, preferences: dict | None = None) -> int:
-    preference = (
-        preferences.get(WATERMARK_KEY)
-        if preferences is not None else user_pref_service.get_preference(user_id, WATERMARK_KEY)
+def _cumulative_values(counters: dict | None) -> dict:
+    mapped = activity_counters(counters)
+    return {
+        "cumulative_input_tokens": mapped["input_tokens"],
+        "cumulative_output_tokens": mapped["output_tokens"],
+        "cumulative_cache_read_tokens": mapped["cache_read_tokens"],
+        "cumulative_cache_write_tokens": mapped["cache_write_tokens"],
+    }
+
+
+def _latest_values(counters: dict | None) -> dict:
+    mapped = activity_counters(counters)
+    return {
+        "latest_input_tokens": mapped["input_tokens"],
+        "latest_output_tokens": mapped["output_tokens"],
+        "latest_cache_read_tokens": mapped["cache_read_tokens"],
+        "latest_cache_write_tokens": mapped["cache_write_tokens"],
+    }
+
+
+def update_latest_request_id_from_ledger(user_id: int, chat_id: str,
+                                         session_id: str | None) -> str | None:
+    """Fill claude_code's latest_request_id from the session's latest ledger row."""
+    public = _public_user_id(user_id)
+    if not public:
+        return None
+    session = session_id or ""
+    request_id = ledger_repo.latest_request_id_for_session(public, chat_id, session)
+    if request_id:
+        repo.set_latest_request_id(user_id, chat_id, session, request_id)
+    return request_id
+
+
+def record_turn(user_id: int, chat_id: str, session_id: str | None, *,
+                turns: int = 0,
+                cumulative_total: dict | None = None,
+                cumulative_delta: dict | None = None,
+                prompts: list[int] | None = None,
+                latest: dict | None = None,
+                latest_observed_at=None,
+                latest_request_id: str | None = None) -> None:
+    """Write turn/latest/cumulative columns without touching request aggregates."""
+    session = session_id or ""
+    total = None
+    if cumulative_total is not None:
+        mapped = activity_counters(cumulative_total)
+        if _has_observation(mapped):
+            total = _cumulative_values(cumulative_total)
+    delta = None
+    if cumulative_delta is not None:
+        mapped = activity_counters(cumulative_delta)
+        if _has_observation(mapped):
+            delta = _cumulative_values(cumulative_delta)
+    latest_map = activity_counters(latest) if latest is not None else None
+    has_latest = bool(latest_map and _has_observation(latest_map))
+    repo.upsert_turn(
+        user_id, chat_id, session,
+        turns=turns,
+        cumulative_total=total,
+        cumulative_delta=delta,
+        prompts=prompts,
+        has_latest=has_latest,
+        latest=_latest_values(latest) if has_latest else None,
+        latest_observed_at=_as_utc(latest_observed_at),
+        latest_request_id=latest_request_id if has_latest else None,
     )
-    value = preference.value if preference else None
-    return int(value.get("updated_at_unix") or 0) if isinstance(value, dict) else 0
 
 
-def _stored_fact_version(user_id: int, preferences: dict | None = None) -> int:
-    preference = (
-        preferences.get(FACT_VERSION_KEY)
-        if preferences is not None else user_pref_service.get_preference(user_id, FACT_VERSION_KEY)
-    )
-    value = preference.value if preference else None
-    return int(value.get("version") or 0) if isinstance(value, dict) else 0
+def cumulative_anchor(user_id: int, chat_id: str, session_id: str | None) -> dict | None:
+    """The session row's cumulative counters in worker counter naming."""
+    row = repo.get_session(user_id, chat_id, session_id or "")
+    if row is None:
+        return None
+    anchor = {
+        "input_tokens": row.get("cumulative_input_tokens"),
+        "output_tokens": row.get("cumulative_output_tokens"),
+        "cache_creation_tokens": row.get("cumulative_cache_write_tokens"),
+        "cache_read_tokens": row.get("cumulative_cache_read_tokens"),
+    }
+    if all(value is None for value in anchor.values()):
+        return None
+    return anchor
 
 
-def _aliases_getter(aliases: dict | None):
-    """Resolve the catalog alias map on first use, not on every sync."""
-    if aliases is not None:
-        return lambda: aliases
-    resolved: dict | None = None
-
-    def get_aliases() -> dict:
-        nonlocal resolved
-        if resolved is None:
-            from storage.service import model_request_usage
-
-            resolved = model_request_usage.used_aliases()
-        return resolved
-
-    return get_aliases
+def latest_for_chat(user_id: int, chat_id: str) -> dict | None:
+    return repo.latest_for_chat(user_id, chat_id)
 
 
-def _recompute_if_stale(user_id: int, tz_name: str | None,
-                        aliases_getter,
-                        provider_aliases: dict | None,
-                        *,
-                        preferences: dict | None = None) -> dict:
-    """Rebuild the agy chats once after a fact-shape change, then stamp it.
-
-    Derived from stored messages, so the pass is idempotent; the version stamp
-    keeps it to one bounded recompute per owner per bump (todo 4483).
-    """
-    stored = _stored_fact_version(user_id, preferences)
-    if stored >= FACT_VERSION:
-        return {"status": "current", "version": stored, "chats": 0, "rows": 0}
-    result = repo.recompute_backend_chats(
-        user_id,
-        "agy",
-        lambda json_content: attribute_messages(
-            _messages(json_content), tz_name, aliases_getter(), provider_aliases),
-    )
-    user_pref_service.upsert_preference(
-        user_id, FACT_VERSION_KEY, {"version": FACT_VERSION},
-    )
-    logger.info(
-        "chat_model_activity: fact version {} -> {} recomputed {} agy chats",
-        stored, FACT_VERSION, result["chats"],
-    )
-    return {"status": "recomputed", "version": FACT_VERSION, **result}
+def chat_has_usage(user_id: int, chat_id: str) -> bool:
+    return repo.chat_has_usage(user_id, chat_id)
 
 
-def sync(user_id: int, since_unix: int | None = None, tz_name: str | None = None,
-         aliases: dict | None = None,
-         provider_aliases: dict | None = None, *,
-         sweep_orphans: bool = True,
-         preferences: dict | None = None) -> dict:
-    """Incrementally recompute changed chats, then sweep deleted-chat facts.
+def latest_session_for_gate(user_id: int, chat_id: str, session_id: str, session=None):
+    return repo.latest_session_for_gate(user_id, chat_id, session_id, session=session)
 
-    A new installation starts from the current revision rather than treating an
-    incidental oldest chat as complete history. Historical coverage is created
-    only by the explicit backfill command. The HTTP path disables the orphan
-    sweep because the scheduled worker owns it.
-    """
-    if provider_aliases is None:
-        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
-    get_aliases = _aliases_getter(aliases)
-    fact_recompute = _recompute_if_stale(
-        user_id, tz_name, get_aliases, provider_aliases,
-        preferences=preferences,
-    )
-    through_unix = get_unix_timestamp()
-    stored_watermark = _watermark(user_id, preferences)
-    initialized = stored_watermark > 0 or since_unix is not None
-    if since_unix is not None:
-        scan_from = max(0, since_unix)
-    elif stored_watermark:
-        scan_from = max(0, stored_watermark - SYNC_OVERLAP_MS)
+
+def _sum_non_null(rows: list[dict], key: str):
+    values = [row.get(key) for row in rows if row.get(key) is not None]
+    return sum(values) if values else None
+
+
+def chat_summary(user_id: int, chat_id: str) -> dict | None:
+    """Chat-level activity folded across its session rows, or None without rows."""
+    rows = repo.get_chat_rows(user_id, chat_id)
+    if not rows:
+        return None
+    ordered = sorted(rows, key=lambda row: (row.get("created_at_unix") or 0, row.get("id") or 0))
+    startups = [row["startup_prompt_tokens"] for row in ordered
+                if row.get("startup_prompt_tokens") is not None]
+    peaks = [row["peak_prompt_tokens"] for row in rows if row.get("peak_prompt_tokens") is not None]
+    latest_rows = [row for row in rows if row.get("latest_observed_at") is not None]
+    if latest_rows:
+        latest_row = max(latest_rows, key=lambda row: (row["latest_observed_at"], row.get("id") or 0))
     else:
-        scan_from = max(0, through_unix - SYNC_OVERLAP_MS)
-
-    try:
-        result = repo.recompute_updated_chats(
-            user_id,
-            scan_from,
-            through_unix,
-            lambda json_content: attribute_messages(
-                _messages(json_content), tz_name, get_aliases(), provider_aliases),
-            sweep_orphans=sweep_orphans,
-        )
-    except Exception as exc:
-        logger.warning("chat_model_activity: incremental sync failed: {}", exc)
-        raise
-
+        with_latest = [row for row in rows if row.get("latest_input_tokens") is not None
+                       or row.get("latest_output_tokens") is not None
+                       or row.get("latest_cache_read_tokens") is not None
+                       or row.get("latest_cache_write_tokens") is not None]
+        latest_row = with_latest[-1] if with_latest else None
+    latest_prompt = _latest_prompt(latest_row) if latest_row is not None else None
+    cum_input = _sum_non_null(rows, "cumulative_input_tokens")
+    cum_cache_read = _sum_non_null(rows, "cumulative_cache_read_tokens")
+    cum_cache_write = _sum_non_null(rows, "cumulative_cache_write_tokens")
+    cumulative_prompt = (
+        cum_input + (cum_cache_write or 0) + (cum_cache_read or 0)
+        if cum_input is not None else None
+    )
     return {
-        "status": "ok",
-        **result,
-        "fact_recompute": fact_recompute,
-        "initialized": initialized,
-        "through_unix": through_unix,
+        "requests": sum(row["requests"] for row in rows),
+        "requests_with_prompt": sum(row["requests_with_prompt"] for row in rows),
+        "startup_prompt_tokens": startups[0] if startups else None,
+        "peak_prompt_tokens": max(peaks) if peaks else None,
+        "latest_prompt_tokens": latest_prompt,
+        "cumulative_input_tokens": cumulative_prompt,
+        "cumulative_cache_read_tokens": cum_cache_read,
+        "cache_reuse": (
+            cum_cache_read / cumulative_prompt
+            if cum_cache_read is not None and cumulative_prompt else None
+        ),
     }
 
 
-def backfill(
-    user_id: int,
-    from_date: date,
-    to_date: date,
-    *,
-    tz_name: str | None = None,
-    aliases: dict | None = None,
-    provider_aliases: dict | None = None,
-) -> dict:
-    """Recompute every chat, retaining only facts in an inclusive date window."""
-    if to_date < from_date:
-        raise ValueError("to_date must be on or after from_date")
-    if provider_aliases is None:
-        provider_aliases = model_pricing.load_overrides(user_id)["aliases"]
-    chats = 0
-    rows = 0
-    after_id = 0
-    while batch := repo.list_chat_batch(user_id, after_id):
-        for row_id, chat_id, json_content in batch:
-            activity = [
-                row for row in attribute_messages(
-                    _messages(json_content), tz_name, aliases, provider_aliases)
-                if from_date <= row["usage_date"] <= to_date
-            ]
-            rows += repo.recompute_for_chat(
-                user_id,
-                chat_id,
-                activity,
-                from_date=from_date,
-                to_date=to_date,
-            )
-            chats += 1
-            after_id = row_id
-    deleted = repo.sweep_orphans(user_id)
-    coverage_preference = user_pref_service.get_preference(user_id, COVERAGE_KEY)
-    coverage_value = coverage_preference.value if coverage_preference else None
-    existing_from = coverage_value.get("from_date") if isinstance(coverage_value, dict) else None
-    coverage_from = min(existing_from, from_date.isoformat()) if existing_from else from_date.isoformat()
-    user_pref_service.upsert_preference(
-        user_id,
-        COVERAGE_KEY,
-        {"from_date": coverage_from},
-    )
-    return {
-        "status": "ok",
-        "from_date": from_date.isoformat(),
-        "to_date": to_date.isoformat(),
-        "chats": chats,
-        "rows": rows,
-        "deleted": deleted,
-    }
-
-
-def backfill_days(user_id: int, days: int, *, tz_name: str | None = None,
-                  aliases: dict | None = None,
-                  provider_aliases: dict | None = None) -> dict:
-    if days < 1:
-        raise ValueError("days must be at least 1")
-    to_date = local_today(tz_name)
-    return backfill(
-        user_id,
-        to_date - timedelta(days=days - 1),
-        to_date,
-        tz_name=tz_name,
-        aliases=aliases,
-        provider_aliases=provider_aliases,
-    )
-
-
-def aggregate(
-    user_id: int,
-    from_date: date | None,
-    to_date: date | None,
-) -> dict:
-    if from_date is not None and to_date is not None and to_date < from_date:
-        raise ValueError("to_date must be on or after from_date")
-    result = repo.aggregate(user_id, from_date, to_date)
-    coverage_preference = user_pref_service.get_preference(user_id, COVERAGE_KEY)
-    coverage_value = coverage_preference.value if coverage_preference else None
-    coverage_from = coverage_value.get("from_date") if isinstance(coverage_value, dict) else None
-    return {**result, "coverage_from": coverage_from}
+def activity_for_chats(user_id: int, chat_ids: list[str]) -> dict[str, dict]:
+    """Fold activity rows per chat for trace usage."""
+    grouped: dict[str, dict] = {}
+    for row in repo.rows_for_chats(user_id, chat_ids):
+        entry = grouped.setdefault(row["chat_id"], {
+            "turns": 0, "requests": 0, "requests_with_prompt": 0,
+            "input_tokens": 0, "output_tokens": 0,
+            "cache_read_tokens": 0, "cache_write_tokens": 0,
+            "missing_input_tokens": 0, "missing_output_tokens": 0,
+            "missing_cache_read_tokens": 0, "missing_cache_write_tokens": 0,
+            "duration_ms": 0, "session_ids": set(),
+        })
+        for name in (
+            "turns", "requests", "requests_with_prompt",
+            "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens",
+            "missing_input_tokens", "missing_output_tokens",
+            "missing_cache_read_tokens", "missing_cache_write_tokens", "duration_ms",
+        ):
+            entry[name] += row[name]
+        session_id = row.get("session_id") or ""
+        if session_id and row["requests"] > 0:
+            entry["session_ids"].add(session_id)
+    return grouped

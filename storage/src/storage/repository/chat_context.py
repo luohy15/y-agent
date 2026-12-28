@@ -7,7 +7,7 @@ Expired detail (units analysed before the cutoff) is purged in the same
 transaction; the unit's session row stays.
 """
 
-from sqlalchemy import case, delete, exists, func, select, text, tuple_
+from sqlalchemy import case, delete, func, select, text, tuple_
 from sqlalchemy.exc import IntegrityError
 
 from storage.database.base import get_db
@@ -16,7 +16,6 @@ from storage.entity.chat_context import (
     ChatContextRequestEntity,
     ChatContextSessionEntity,
 )
-from storage.entity.chat_request_usage import ChatRequestUsageEntity
 
 
 Session = ChatContextSessionEntity
@@ -157,12 +156,3 @@ def top_contributors(user_id: int, chat_id: str, live_sessions: list[str], by: s
                       Contributor.occurrence_id)
             .limit(limit)
         ).all())
-
-
-def chat_has_usage(user_id: int, chat_id: str) -> bool:
-    """Whether 3729 usage rows exist for the chat (it ran, analysis not yet in)."""
-    with get_db() as session:
-        return bool(session.scalar(select(exists().where(
-            ChatRequestUsageEntity.user_id == user_id,
-            ChatRequestUsageEntity.chat_id == chat_id,
-        ))))

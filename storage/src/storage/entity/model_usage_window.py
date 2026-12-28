@@ -10,12 +10,14 @@ def _now() -> datetime:
 
 
 class ModelUsageWindowEntity(Base):
-    """Merged hour/day LLM usage rollup (todo 4570).
+    """Merged hour/day LLM usage rollup (todo 4570, 5146).
 
-    Replaces model_usage_daily + model_usage_hourly. `grain` is `hour` or
-    `day`; `window_start` is the local bucket start stored in UTC. One writer
-    per source. `cost_basis` is real | estimated | unknown. `all_tokens` is not
-    stored; the payload computes it.
+    `grain` is `hour` or `day`; `window_start` is the local bucket start stored
+    in UTC. `provider` is the routing provider (the former `source`); `backend`
+    is the request backend (`''` for rows written before todo 5146 and for
+    aggregates with no backend). One writer per provider. `cost_basis` is
+    real | estimated | unknown. `all_tokens` is not stored; the payload
+    computes it.
     """
 
     __tablename__ = "model_usage_window"
@@ -24,7 +26,8 @@ class ModelUsageWindowEntity(Base):
     user_id = Column(String, nullable=False)
     grain = Column(String, nullable=False)
     window_start = Column(DateTime(timezone=True), nullable=False)
-    source = Column(String, nullable=False)
+    provider = Column(String, nullable=False)
+    backend = Column(String, nullable=False, default="")
     basis = Column(String, nullable=False)
     model = Column(String, nullable=False, default="*")
     input_tokens = Column(BigInteger, nullable=False, default=0)
@@ -40,10 +43,10 @@ class ModelUsageWindowEntity(Base):
 
     __table_args__ = (
         UniqueConstraint(
-            "user_id", "grain", "window_start", "source", "model",
+            "user_id", "grain", "window_start", "provider", "model", "backend",
             name="uq_model_usage_window",
         ),
         CheckConstraint("grain IN ('hour', 'day')", name="ck_model_usage_window_grain"),
         Index("ix_model_usage_window_user_start", "user_id", "window_start"),
-        Index("ix_model_usage_window_source_start", "source", "window_start"),
+        Index("ix_model_usage_window_provider_start", "provider", "window_start"),
     )

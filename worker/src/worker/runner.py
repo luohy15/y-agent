@@ -568,15 +568,35 @@ def _record_inline_ledger(user_id: int, chat_id: str, backend: str, bot_config,
     start (epoch seconds), which becomes the row's `occurred_at`.
     """
     try:
+        import uuid
+
+        from storage.service import chat_model_activity as activity
         from storage.service import model_request_usage as ledger
+
         usage = result.get("usage") if isinstance(result, dict) else None
+        usage = usage if isinstance(usage, dict) else {}
+        model = _inline_model(backend, bot_config)
+        request_id = f"inline-{chat_id}-{uuid.uuid4().hex}"
         ledger.record_inline(
-            user_id, chat_id, backend, _inline_model(backend, bot_config),
-            usage if isinstance(usage, dict) else {}, duration_ms,
-            started_at=started_at,
+            user_id, chat_id, backend, model, usage, duration_ms,
+            request_id=request_id, started_at=started_at,
         )
+        counters = ledger.inline_counters(usage)
+        prompt = activity.prompt_of(counters)
+        observed = any(value is not None for value in counters.values())
+        occurred = ledger.inline_occurred_at(started_at)
+        activity.record_turn(
+            user_id, chat_id, "",
+            turns=1,
+            cumulative_delta=counters,
+            prompts=[prompt] if prompt is not None else None,
+            latest=counters if observed else None,
+            latest_observed_at=occurred,
+            latest_request_id=request_id,
+        )
+        activity.sync_request_aggregates(user_id, chat_id, "")
     except Exception as exc:  # noqa: BLE001 - usage must not fail the turn
-        logger.warning("inline ledger write failed: chat_id={} error={}", chat_id, type(exc).__name__)
+        logger.warning("inline usage write failed: chat_id={} error={}", chat_id, type(exc).__name__)
 
 
 async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str,

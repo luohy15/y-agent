@@ -295,11 +295,13 @@ request owner's validated `model_pricing.flat_subscriptions` source→monthly fe
 reading host preferences. Deploy this host v53 before publishing the Bot module
 that declares `min_backend_version: 53`.
 Todo 4918 bumps 53 to 54: owner-bound `flat_subscription_monthly_usage` returns
-the current deployment-timezone calendar month's `model_flat_usage` snapshot as
-`source → total_tokens`, omitting sources with no snapshot, so modules can show
-subscription monthly usage beside the configured fee. Deploy this host v54
-before publishing the Bot module that declares `min_backend_version: 54`; the
-bot bundle publishes after the host (todo 4918).
+the current deployment-timezone calendar month's subscription usage as
+`provider → total_tokens`, omitting providers with no usage row, so modules can
+show subscription monthly usage beside the configured fee. Todo 5146 keeps the
+same capability shape but derives it from `model_usage_window` day rows instead
+of the removed flat snapshot table. Deploy this host v54 before publishing the
+Bot module that declares `min_backend_version: 54`; the bot bundle publishes
+after the host (todo 4918).
 Todo 4610 bumps 54 to 55: owner-bound `gateway_send` sends one owner-bound
 gateway message with `message_type="checkin"` forced on the delivery ledger,
 and `gateway_delivery_status` reads the owner's delivery row by id so the
@@ -414,6 +416,14 @@ snapshot alone and verify references asynchronously through the batched
 existence route. Deploy this host v67 before publishing the chat module that
 declares `min_backend_version: 67`; roll that module back before lowering the
 host below v67.
+Todo 5146 bumps 67 to 68: the `/api/usage/*` window payload replaces the
+derived `provider` (model vendor) with `provider` (routing provider) and
+`model_vendor` (derived model vendor), adds `backend`, and keeps `source` as a
+transitional alias of `provider` until the Bot module v68 is published; the
+model-activity panel route and the usage sync endpoint are retired, and the
+v54 `flat_subscription_monthly_usage` capability now folds the current month's
+day windows instead of the removed flat snapshot table. Deploy this host v68
+before publishing the Bot module that declares `min_backend_version: 68`.
 """
 
 from __future__ import annotations
@@ -434,7 +444,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 67
+BACKEND_CONTRACT_VERSION = 68
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2503,11 +2513,12 @@ def flat_subscription_fees(user_id: int) -> dict[str, float]:
 
 
 def flat_subscription_monthly_usage(user_id: int) -> dict[str, int]:
-    """Owner-bound current-month subscription usage per source (v54, todo 4918).
+    """Owner-bound current-month subscription usage per provider (v54, todos 4918, 5146).
 
-    Returns `{source: total_tokens}` from the `model_flat_usage` snapshots for
-    the current deployment-timezone calendar month (all four token counters
-    summed). A source without a snapshot for this month is absent, never 0.
+    Returns `{provider: total_tokens}` from the current deployment-timezone
+    calendar month's day windows for subscription providers (all four token
+    counters summed). A provider with no window row for this month is absent,
+    never 0.
     """
     owner = _request_owner.get()
     if owner is None or owner != user_id:
@@ -2516,16 +2527,9 @@ def flat_subscription_monthly_usage(user_id: int) -> dict[str, int]:
             f"match the authenticated request owner (bound={owner}); usage "
             "access is request-bound"
         )
-    from storage.service import model_flat_usage as flat_service
+    from storage.service import subscription_usage as subscription_service
 
-    usage: dict[str, int] = {}
-    for record in flat_service.list_records(user_id):
-        source = record.get("source")
-        if not isinstance(source, str) or not source:
-            continue
-        total = record.get("total_tokens")
-        usage[source] = int(total) if isinstance(total, (int, float)) else 0
-    return usage
+    return subscription_service.monthly_tokens(user_id)
 
 
 # ---------------------------------------------------------------------------

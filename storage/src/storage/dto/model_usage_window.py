@@ -4,19 +4,21 @@ from typing import Optional
 
 @dataclass
 class ModelUsageWindow:
-    """One window row in the legacy API payload shape.
+    """One window row in the API payload shape (todo 4570, 5146).
 
-    The storage row is provider-neutral; this DTO keeps the exact keys the Bot
-    Usage UI already reads (`usage_date`, `usage_hour`, computed `all_tokens`).
+    `provider` is the routing provider stored on the row; `model_vendor` is
+    derived from `model` at read time. `source` is kept as a transitional
+    alias of `provider` for the Bot module published before v68.
     """
 
     id: Optional[int]
     user_id: str
     usage_date: str
     usage_hour: Optional[int]
-    source: str
-    basis: str
     provider: str
+    backend: str
+    basis: str
+    model_vendor: str
     model: str
     input_tokens: int
     output_tokens: int
@@ -29,6 +31,7 @@ class ModelUsageWindow:
     cost: float
     cost_basis: str
     synced_at: str
+    source: str
 
     def to_dict(self):
         return self.__dict__.copy()
