@@ -189,6 +189,34 @@ function refreshRegionFromTarget(target: EventTarget | null): RefreshRegion | nu
   return isRefreshRegion(region) ? region : null;
 }
 
+// Sidebar selection outline (todo 5158) marks a sidebar only when its blank or
+// non-interactive area is pressed/focused. Clicking an item that opens a todo,
+// chat, note, or other record, or any control, is navigation, not selection.
+const REFRESH_SELECTION_INTERACTIVE_SELECTOR = [
+  "button",
+  "a",
+  "input",
+  "select",
+  "textarea",
+  "summary",
+  "label",
+  "[role='button']",
+  "[role='link']",
+  "[role='tab']",
+  "[role='menuitem']",
+  "[role='option']",
+  "[contenteditable='true']",
+  "[data-record-row]",
+].join(", ");
+
+function refreshSelectionFromTarget(target: EventTarget | null, region: RefreshRegion | null): RefreshRegion | null {
+  if (region !== "left-sidebar" && region !== "right-sidebar") return null;
+  if (!(target instanceof Element)) return null;
+  if (target.closest("[data-refresh-selection-exclude]")) return null;
+  if (target.closest(REFRESH_SELECTION_INTERACTIVE_SELECTOR)) return null;
+  return region;
+}
+
 interface RefreshRegionAvailability {
   mobile: boolean;
   sidebarOpen: boolean;
@@ -1878,9 +1906,10 @@ export default function App() {
   // wins over a focus that stayed elsewhere (for example a chat input on
   // Safari), while Tab focus still moves the current region.
   const lastRefreshRegionRef = useRef<RefreshRegion | null>(null);
-  // Rendered selection for the left/right sidebar, driven by the same region
-  // source so the outline always matches what Ctrl+R will refresh.
-  const [refreshRegion, setRefreshRegion] = useState<RefreshRegion | null>(null);
+  // Rendered selection outline for the left/right sidebar content area. It
+  // follows blank-area presses/focuses only; interactive item clicks keep the
+  // Ctrl+R target above but do not draw the outline (todo 5158 feedback).
+  const [selectedRefreshRegion, setSelectedRefreshRegion] = useState<RefreshRegion | null>(null);
   // Full view hides both side panels. The header's maximize button, the Ctrl+F
   // shortcut and the persisted layout share this one toggle; the keydown
   // handler below outlives renders, so it reads the current layout from a ref.
@@ -2085,12 +2114,15 @@ export default function App() {
 
   // Track the most recent pointer-pressed or focused refresh region (todo
   // 5158) for Ctrl+R. Recording both in capture order keeps a blank-area
-  // click current even when focus remains in another region.
+  // click current even when focus remains in another region. The selection
+  // outline updates from the same events but excludes the activity rail and
+  // interactive items (todo 5158 feedback).
   useEffect(() => {
     const record = (target: EventTarget | null) => {
       const region = refreshRegionFromTarget(target);
       lastRefreshRegionRef.current = region;
-      setRefreshRegion((previous) => (previous === region ? previous : region));
+      const selected = refreshSelectionFromTarget(target, region);
+      setSelectedRefreshRegion((previous) => (previous === selected ? previous : selected));
     };
     const onPointerDown = (e: PointerEvent) => record(e.target);
     const onFocusIn = (e: FocusEvent) => record(e.target);
@@ -2395,8 +2427,8 @@ export default function App() {
     chatNavGateActive,
     workspaceActive,
   };
-  const leftSidebarRefreshSelected = refreshRegion === "left-sidebar" && refreshRegionAvailable("left-sidebar", refreshAvailability);
-  const rightSidebarRefreshSelected = refreshRegion === "right-sidebar" && refreshRegionAvailable("right-sidebar", refreshAvailability);
+  const leftSidebarRefreshSelected = selectedRefreshRegion === "left-sidebar" && refreshRegionAvailable("left-sidebar", refreshAvailability);
+  const rightSidebarRefreshSelected = selectedRefreshRegion === "right-sidebar" && refreshRegionAvailable("right-sidebar", refreshAvailability);
 
   return (
     <ErrorBoundary className="h-dvh">
@@ -2454,7 +2486,6 @@ export default function App() {
           pinnedSlugs={activityBarVisibility.pinnedSlugs}
           modulesAvailable={uiArtifactBySlug.has("module")}
           onOpenModules={openModulesPanel}
-          refreshSelected={leftSidebarRefreshSelected}
         />
         {/* Mobile overlay backdrop (sidebar or activity bar) */}
         {activityBarOpen && (
@@ -2486,7 +2517,6 @@ export default function App() {
             pinnedSlugs={activityBarVisibility.pinnedSlugs}
             modulesAvailable={uiArtifactBySlug.has("module")}
             onOpenModules={openModulesPanel}
-            refreshSelected={leftSidebarRefreshSelected}
           />
         </div>
         {/* Left: Sidebar (global views) */}
