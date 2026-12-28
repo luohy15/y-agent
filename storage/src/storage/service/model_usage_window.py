@@ -3,9 +3,7 @@
 Replaces the old model_usage_daily + model_usage_hourly pair with one
 `model_usage_window` table (grain = hour | day, `window_start` timestamptz).
 Every `source`, including `openrouter`, is a per-user ledger rollup over
-`model_request_usage` (todo 5126): OpenRouter Analytics is read-only (trace
-session overlay and provider reconciliation) and its account-level aggregate is
-never written into a user's window. Cost comes from the ledger rows' stored
+`model_request_usage` (todo 5126). Cost comes from the ledger rows' stored
 `cost_usd` / `cost_basis` (real, estimated or unknown).
 
 The API payload keeps the legacy shape (`usage_date`, `usage_hour`, a computed
@@ -544,7 +542,6 @@ def skipped_sync_envelope(last_synced_at: str | None) -> dict:
             {"source": "activity", "status": "skipped"},
             {"source": "ledger", "status": "skipped"},
         ],
-        "analytics_skipped": True,
         "last_synced_at": last_synced_at,
         "activity": {"status": "skipped"},
     }
@@ -553,21 +550,15 @@ def skipped_sync_envelope(last_synced_at: str | None) -> dict:
 # --- orchestration ----------------------------------------------------------
 
 def sync(user_id: int, source: str | None = None,
-         if_stale_seconds: int | None = None,
-         *, activity_synced: bool = False,
-         provider_aliases: dict | None = None,
+         *, provider_aliases: dict | None = None,
          flat_subscriptions: dict | None = None,
          preferences: dict | None = None) -> dict:
     """Roll the per-user request ledger into the usage windows.
 
-    Every source, including `openrouter`, is a ledger rollup (todo 5126);
-    OpenRouter Analytics is read-only and never writes an account aggregate
-    into a user's window. The per-user sync marker is stamped on every pass.
-    `if_stale_seconds` cooldown skipping is decided by the panel's
-    `fresh_sync_marker` check before this runs; the parameter stays accepted
-    for callers.
+    Every source, including `openrouter`, is a ledger rollup (todo 5126).
+    The per-user sync marker is stamped on every pass. Cooldown skipping is
+    decided by the panel's `fresh_sync_marker` check before this runs.
     """
-    del activity_synced
     if provider_aliases is None or flat_subscriptions is None:
         from storage.service import model_pricing
 

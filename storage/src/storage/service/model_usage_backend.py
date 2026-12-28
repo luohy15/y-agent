@@ -1,8 +1,8 @@
 """Ledger rollup into hour/day usage windows (todo 4570).
 
 The request-detail ledger (`model_request_usage`) is the single measured fact
-for every source without a provider analytics endpoint: `deepseek`, `agy`,
-`inline`, and a legacy `relay` pipe still in a bot config. This service folds
+for every source: `deepseek`, `agy`, `inline`, and a legacy `relay` pipe still
+in a bot config. This service folds
 those rows into `model_usage_window` rows at both grains over a two-day local
 window, deleting and rewriting its own window so a re-run is a pure function
 of the ledger.
@@ -184,7 +184,6 @@ def _rewrite_subscription_period(public: str, source: str, period_start,
 
 
 def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
-                 refresh_activity: bool = True,
                  flat_subscriptions: dict | None = None,
                  days: int | None = None) -> dict:
     """Rewrite the ledger-rollup windows for `sources`.
@@ -195,10 +194,7 @@ def sync_backend(user_id: int, sources=None, synced_at: str | None = None, *,
     backends) gets a monthly token snapshot recomputed and its whole
     current-month windows rewritten token-only; any earlier unfinalized month
     is finalized from its stored fee snapshot and rewritten too.
-    `refresh_activity` is accepted for callers from the old agy recompute and
-    ignored: the rollup reads the ledger directly, not the activity table.
     """
-    del refresh_activity
     synced_at = synced_at or get_utc_iso8601_timestamp()
     public = windows._public_user_id(user_id)
     if not public:

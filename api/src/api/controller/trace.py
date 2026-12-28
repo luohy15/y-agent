@@ -61,7 +61,7 @@ def list_traces(request: Request, trace_id: str = Query(None), offset: int = Que
 def get_trace_usage(request: Request, trace_id: str = Query(...)):
     """Per-trace usage: chats, turns, requests and token counters (todo 3729).
 
-    Cost is reported unavailable and historical completeness is always unknown.
+    Cost is not reported and historical completeness is always unknown.
     A trace with no chats returns zeros rather than 404, so a fresh todo and a
     todo with no recorded usage read the same way.
     """

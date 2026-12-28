@@ -293,10 +293,9 @@ def sync(
     non-blocking refresh on open without repeating work: for a full sync
     (`source is None`) when this user's last sync is younger than the window,
     the whole pass is skipped (no overrides read, no activity or ledger
-    rollup, no analytics pull) and the compatible envelope reports
-    `analytics_skipped` with `last_synced_at` unchanged. Worker, CLI,
-    source-scoped and unparameterized calls always run the full path. Every
-    envelope carries `last_synced_at`.
+    rollup) and the compatible envelope leaves `last_synced_at` unchanged.
+    Worker, CLI, source-scoped and unparameterized calls always run the full
+    path. Every envelope carries `last_synced_at`.
     """
     user_id = request.state.user_id
     preferences = user_pref_service.get_preferences(
@@ -318,7 +317,6 @@ def sync(
             user_id, provider_aliases=provider_aliases,
             sweep_orphans=False, preferences=preferences,
         )
-        activity_ok = True
     except Exception as exc:
         logger.opt(exception=exc).error(
             "usage sync: chat activity sync failed for user {}: {}",
@@ -326,10 +324,8 @@ def sync(
             exc,
         )
         activity = {"status": "error", "rows": 0}
-        activity_ok = False
     envelope = usage_service.sync(
-        user_id, source=source, if_stale_seconds=if_stale_seconds,
-        activity_synced=activity_ok, provider_aliases=provider_aliases,
+        user_id, source=source, provider_aliases=provider_aliases,
         flat_subscriptions=flat_subscriptions, preferences=preferences,
     )
     envelope["activity"] = activity

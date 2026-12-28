@@ -3,9 +3,7 @@
 `model_request_usage.provider` is observed on the request itself, so this
 module only reads it: one `(provider, local hour)` fold for the hourly view,
 one fold per chat, and an exclusion review whose counterfactual is computed
-from the same rows. Nothing here writes. The OpenRouter Analytics provider
-dimension is a second, independent reading used only to reconcile a day
-(`analytics_day`); it is never written to `model_usage_window`.
+from the same rows. Nothing here writes.
 
 Share is the cache-share-monitor metric: `cache_read / (input + cache_read +
 cache_write)`, where `input` is fresh (uncached) prompt tokens.
@@ -297,15 +295,3 @@ def review(user_id: int, days: int = 1, day: Optional[str] = None) -> dict:
     result["providers"] = providers
     result["recommended"] = _review_candidates(providers, overall)
     return result
-
-
-def analytics_day(day: str) -> dict:
-    """One read-only OpenRouter Analytics provider-dimension pull for a local day.
-
-    Used only to reconcile the ledger against the provider's own attribution
-    (plan check C4). No window row is written; a missing key or a failed call
-    degrades to a bounded status.
-    """
-    from storage.service import model_usage_analytics as analytics
-
-    return analytics.provider_dimension_totals(days=1, day=day)

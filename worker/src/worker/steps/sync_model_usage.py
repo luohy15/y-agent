@@ -91,7 +91,6 @@ async def handle_sync_model_usage() -> dict:
                 activity = activity_service.sync(
                     user.id, provider_aliases=provider_aliases,
                     preferences=preferences)
-                activity_ok = True
             except Exception as exc:
                 logger.opt(exception=exc).error(
                     "sync_model_usage: chat activity sync failed for user {}: {}",
@@ -99,11 +98,9 @@ async def handle_sync_model_usage() -> dict:
                     exc,
                 )
                 activity = {"status": "error", "rows": 0}
-                activity_ok = False
             # Full sync envelope: daily + hourly results.
             envelope = usage_service.sync(
-                user.id, activity_synced=activity_ok,
-                provider_aliases=provider_aliases,
+                user.id, provider_aliases=provider_aliases,
                 flat_subscriptions=flat_subscriptions,
                 preferences=preferences)
             envelope["activity"] = activity
