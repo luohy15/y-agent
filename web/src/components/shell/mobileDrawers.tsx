@@ -2,6 +2,7 @@ import { forwardRef, useEffect, useRef, useState, type PointerEvent as ReactPoin
 import { useI18n } from "../../i18n";
 import { drawerMode, rightPanelSurfaces } from "./mobileSurface";
 import { LazyActivity } from "./LazyActivity";
+import RefreshRegionSelection from "./RefreshRegionSelection";
 
 export const CONTENT_DRAWER_CLASS = "y-content-drawer";
 export const CONTENT_DRAWER_BODY_CLASS = "y-content-drawer-body";
@@ -137,11 +138,12 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
     onClose: () => void;
     onBackToModules: () => void;
     onResizePointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+    refreshSelected?: boolean;
     children: ReactNode;
   },
   ref: Ref<HTMLDivElement>,
 ) {
-  const { open, desktopOpen, width, onClose, onBackToModules, onResizePointerDown, children } = props;
+  const { open, desktopOpen, width, onClose, onBackToModules, onResizePointerDown, refreshSelected = false, children } = props;
   const { t } = useI18n();
   const viewportWidth = useViewportWidth();
   const visible = viewportWidth < 768 ? open : desktopOpen;
@@ -188,6 +190,7 @@ export const LeftContentDrawer = forwardRef(function LeftContentDrawer(
         >
           <div className="absolute top-0 right-2 lg:right-0 w-1 h-full hover:bg-sol-blue/40 active:bg-sol-blue/60" />
         </div>
+        <RefreshRegionSelection visible={refreshSelected} />
       </LazyActivity>
     </div>
   );
@@ -197,6 +200,7 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
   props: {
     open: boolean;
     width: number;
+    refreshSelected?: boolean;
     children: ReactNode;
   },
   ref: Ref<HTMLDivElement>,
@@ -218,6 +222,7 @@ export const RightContentDrawer = forwardRef(function RightContentDrawer(
       {surfaces.mobileDrawerMounted ? (
         <LazyActivity active={surfaces.mobileDrawerActive}>{props.children}</LazyActivity>
       ) : null}
+      <RefreshRegionSelection visible={props.refreshSelected ?? false} />
     </div>
   );
 });

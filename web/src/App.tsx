@@ -154,6 +154,7 @@ import { useActivityBarVisibility } from "./hooks/useActivityBarVisibility";
 import { deriveHiddenSlugs } from "./utils/activityBarVisibility";
 import { applyHostWorkspaceOpen, applyModuleOpenView, mergeModuleOpenViewIntent, resolveModuleOpenView } from "./utils/moduleOpenView";
 import { CONTENT_DRAWER_BODY_CLASS, LeftContentDrawer, mobileContentSurface, RightContentDrawer, useContentDrawerLifecycle, useViewportWidth } from "./components/shell/mobileDrawers";
+import RefreshRegionSelection from "./components/shell/RefreshRegionSelection";
 import { desktopRightBlocked, reconcileMobileSurfaces, rightPanelSurfaces, surfaceActionForHostNavigation, type MobileSurfaceAction, type MobileSurfaces } from "./components/shell/mobileSurface";
 import { startPanelResize } from "./components/shell/panelResize";
 
@@ -186,6 +187,30 @@ function refreshRegionFromTarget(target: EventTarget | null): RefreshRegion | nu
   if (!(target instanceof Element)) return null;
   const region = target.closest<HTMLElement>("[data-refresh-region]")?.dataset.refreshRegion;
   return isRefreshRegion(region) ? region : null;
+}
+
+interface RefreshRegionAvailability {
+  mobile: boolean;
+  sidebarOpen: boolean;
+  desktopSidebarOpen: boolean;
+  chatListOpen: boolean;
+  rightPanelCollapsed: boolean;
+  chatHide: boolean;
+  chatNavGateActive: boolean;
+  workspaceActive: boolean;
+}
+
+function refreshRegionAvailable(region: RefreshRegion, state: RefreshRegionAvailability): boolean {
+  switch (region) {
+    case "left-sidebar":
+      return state.mobile ? state.sidebarOpen : state.desktopSidebarOpen;
+    case "right-sidebar":
+      return state.mobile ? state.chatListOpen : !state.rightPanelCollapsed;
+    case "chat":
+      return !state.chatHide && !state.chatNavGateActive;
+    case "center-tab":
+      return state.workspaceActive;
+  }
 }
 
 interface VmConfigItem {
@@ -1853,6 +1878,9 @@ export default function App() {
   // wins over a focus that stayed elsewhere (for example a chat input on
   // Safari), while Tab focus still moves the current region.
   const lastRefreshRegionRef = useRef<RefreshRegion | null>(null);
+  // Rendered selection for the left/right sidebar, driven by the same region
+  // source so the outline always matches what Ctrl+R will refresh.
+  const [refreshRegion, setRefreshRegion] = useState<RefreshRegion | null>(null);
   // Full view hides both side panels. The header's maximize button, the Ctrl+F
   // shortcut and the persisted layout share this one toggle; the keydown
   // handler below outlives renders, so it reads the current layout from a ref.
@@ -1902,26 +1930,23 @@ export default function App() {
 
   const refreshFocusedRegion = useCallback(() => {
     const candidate = lastRefreshRegionRef.current;
-    const mobile = window.innerWidth < 768;
-    const available = (region: RefreshRegion): boolean => {
-      switch (region) {
-        case "left-sidebar":
-          return mobile ? sidebarOpen : desktopSidebarOpen;
-        case "right-sidebar":
-          return mobile ? chatListOpen : !rightPanelCollapsed;
-        case "chat":
-          return !chatHide && !chatNavGateActive;
-        case "center-tab":
-          return workspaceActive;
-      }
+    const availability: RefreshRegionAvailability = {
+      mobile: window.innerWidth < 768,
+      sidebarOpen,
+      desktopSidebarOpen,
+      chatListOpen,
+      rightPanelCollapsed,
+      chatHide,
+      chatNavGateActive,
+      workspaceActive,
     };
-    if (candidate && available(candidate)) {
+    if (candidate && refreshRegionAvailable(candidate, availability)) {
       runRefreshRegion(candidate);
       return;
     }
     // A hidden or unavailable region falls back to the visible centre surface.
-    if (available("chat")) runRefreshRegion("chat");
-    else if (available("center-tab")) runRefreshRegion("center-tab");
+    if (refreshRegionAvailable("chat", availability)) runRefreshRegion("chat");
+    else if (refreshRegionAvailable("center-tab", availability)) runRefreshRegion("center-tab");
   }, [runRefreshRegion, sidebarOpen, desktopSidebarOpen, chatListOpen, rightPanelCollapsed, chatHide, chatNavGateActive, workspaceActive]);
 
   const openFileSearch = useCallback(() => {
@@ -2063,7 +2088,9 @@ export default function App() {
   // click current even when focus remains in another region.
   useEffect(() => {
     const record = (target: EventTarget | null) => {
-      lastRefreshRegionRef.current = refreshRegionFromTarget(target);
+      const region = refreshRegionFromTarget(target);
+      lastRefreshRegionRef.current = region;
+      setRefreshRegion((previous) => (previous === region ? previous : region));
     };
     const onPointerDown = (e: PointerEvent) => record(e.target);
     const onFocusIn = (e: FocusEvent) => record(e.target);
@@ -2358,6 +2385,18 @@ export default function App() {
     onClose: closeMobileContent,
   });
   const rightSurfaces = rightPanelSurfaces(viewportWidth, rightPanelCollapsed, chatListOpen);
+  const refreshAvailability: RefreshRegionAvailability = {
+    mobile: isMobileViewport,
+    sidebarOpen,
+    desktopSidebarOpen,
+    chatListOpen,
+    rightPanelCollapsed,
+    chatHide,
+    chatNavGateActive,
+    workspaceActive,
+  };
+  const leftSidebarRefreshSelected = refreshRegion === "left-sidebar" && refreshRegionAvailable("left-sidebar", refreshAvailability);
+  const rightSidebarRefreshSelected = refreshRegion === "right-sidebar" && refreshRegionAvailable("right-sidebar", refreshAvailability);
 
   return (
     <ErrorBoundary className="h-dvh">
@@ -2415,6 +2454,7 @@ export default function App() {
           pinnedSlugs={activityBarVisibility.pinnedSlugs}
           modulesAvailable={uiArtifactBySlug.has("module")}
           onOpenModules={openModulesPanel}
+          refreshSelected={leftSidebarRefreshSelected}
         />
         {/* Mobile overlay backdrop (sidebar or activity bar) */}
         {activityBarOpen && (
@@ -2446,6 +2486,7 @@ export default function App() {
             pinnedSlugs={activityBarVisibility.pinnedSlugs}
             modulesAvailable={uiArtifactBySlug.has("module")}
             onOpenModules={openModulesPanel}
+            refreshSelected={leftSidebarRefreshSelected}
           />
         </div>
         {/* Left: Sidebar (global views) */}
@@ -2456,6 +2497,7 @@ export default function App() {
           onClose={() => applySurface({ type: "close", surface: "left" })}
           onBackToModules={() => applySurface({ type: "open", surface: "activity" })}
           onResizePointerDown={handleResizeStart}
+          refreshSelected={leftSidebarRefreshSelected}
         >
           {(() => {
             // Every module panel gets the unified header row (todo 4959); the
@@ -2694,8 +2736,9 @@ export default function App() {
                 </div>
               </LazyActivity>
             )}
+            <RefreshRegionSelection visible={rightSidebarRefreshSelected} />
           </div>
-          <RightContentDrawer open={chatListOpen} width={rightPanelWidth}>
+          <RightContentDrawer open={chatListOpen} width={rightPanelWidth} refreshSelected={rightSidebarRefreshSelected}>
             <RightActivityBar
               items={rightPanelItems}
               activePanel={rightPanel}
