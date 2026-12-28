@@ -204,7 +204,7 @@ def list_provider_columns(user_id: str, start: datetime | None = None,
     """Bounded column rows for read-time provider aggregation (todo 4758).
 
     `start` / `end` are optional so one chat can be read across the whole
-    retention window; every windowed caller passes both.
+    ledger; every windowed caller passes both.
     """
     with get_db() as session:
         query = select(*_PROVIDER_COLUMNS).where(

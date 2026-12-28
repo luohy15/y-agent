@@ -1,11 +1,12 @@
 """Bounded retention for host-owned operational tables (todo 4571).
 
-This module rolls off only B-class surfaces: per-request detail, delivery
-receipts, and transient state whose long-term value is already folded into a
-durable rollup (`model_usage_window` day grain, `chat_model_activity`,
-`api_latency_rollup`, the todo/note/decision record, ...). A-class stores and
-module-owned tables are never touched here, and the frozen pre-4570 usage
-copies are not a target. The retention contract lives in
+This module rolls off only bounded B-class surfaces: chat transcript request
+detail, delivery receipts, and transient state whose long-term value is already
+folded into a durable rollup (`model_usage_window` day grain,
+`chat_model_activity`, `api_latency_rollup`, the todo/note/decision record, ...).
+The durable `model_request_usage` ledger is retained permanently (todo 5144).
+A-class stores and module-owned tables are never touched here, and the frozen
+pre-4570 usage copies are not a target. The retention contract lives in
 `pages/feature-y-agent-data-retention.md`.
 
 `run()` is the whole job. It is safe to repeat: each table is swept in bounded
@@ -27,7 +28,6 @@ BATCH_SIZE = 2000
 MAX_BATCHES = 100
 
 CHAT_REQUEST_USAGE = timedelta(days=90)
-MODEL_REQUEST_USAGE = timedelta(days=180)
 MODEL_USAGE_HOURS = timedelta(days=90)
 SUBSCRIPTION_LIMIT_ATTEMPTS = timedelta(days=90)
 SUBSCRIPTION_LIMIT_OBSERVATIONS = timedelta(days=366)
@@ -65,11 +65,6 @@ def _specs(now: datetime) -> list[tuple[str, Any, Callable[..., int]]]:
             "chat_request_usage",
             format_utc_iso8601(now - CHAT_REQUEST_USAGE),
             repo.sweep_chat_request_usage,
-        ),
-        (
-            "model_request_usage",
-            now - MODEL_REQUEST_USAGE,
-            repo.sweep_model_request_usage,
         ),
         (
             "model_usage_window_hour",

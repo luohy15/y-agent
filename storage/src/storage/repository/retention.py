@@ -21,7 +21,6 @@ from storage.entity.chat_model_activity import ChatModelActivityEntity
 from storage.entity.chat_request_usage import ChatRequestUsageEntity
 from storage.entity.chat_wakeup import ChatWakeupEntity
 from storage.entity.dev_release_waiter import DevReleaseWaiterEntity
-from storage.entity.model_request_usage import ModelRequestUsageEntity
 from storage.entity.model_usage_window import ModelUsageWindowEntity
 from storage.entity.pipeline_lock import PipelineLockEntity
 from storage.entity.subscription_limit_attempt import SubscriptionLimitAttemptEntity
@@ -75,16 +74,6 @@ def sweep_chat_request_usage(cutoff: str, *, batch_size: int, dry_run: bool) -> 
     return _sweep(
         ChatRequestUsageEntity,
         ChatRequestUsageEntity.requested_at < cutoff,
-        batch_size=batch_size,
-        dry_run=dry_run,
-    )
-
-
-def sweep_model_request_usage(cutoff: datetime, *, batch_size: int, dry_run: bool) -> int:
-    """Per-request ledger rows; day-grain `model_usage_window` keeps the series."""
-    return _sweep(
-        ModelRequestUsageEntity,
-        ModelRequestUsageEntity.occurred_at < cutoff,
         batch_size=batch_size,
         dry_run=dry_run,
     )

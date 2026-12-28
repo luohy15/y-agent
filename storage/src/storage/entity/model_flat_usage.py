@@ -15,8 +15,8 @@ class ModelFlatUsageEntity(Base):
     A flat subscription has a fixed monthly fee, so the effective unit price is
     `monthly_fee_usd / total_tokens`: the more tokens used, the lower the price
     per token. Both the fee and the derived unit price are snapshotted because
-    the fee is mutable config and the ledger is retained for only 180 days, so
-    historical prices cannot be recomputed later. `period_start` is the first
+    the fee is mutable config, so historical prices cannot be recomputed from
+    the permanently retained ledger alone. `period_start` is the first
     local calendar day of the period in the deployment timezone; the current
     month is recomputed on every sync (`finalized=false`) and a closed month is
     finalized from its stored fee snapshot. A zero-usage month has NULL unit
