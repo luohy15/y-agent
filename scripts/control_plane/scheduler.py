@@ -42,7 +42,7 @@ class ScheduledAction:
 
 
 SCHEDULED_ACTIONS = (
-    # Worker schedules (14)
+    # Worker schedules (13)
     ScheduledAction("recover_upload_jobs", "worker", "rate(5 minutes)"),
     ScheduledAction("recover_release_grants", "worker", "rate(2 minutes)"),
     ScheduledAction("fetch_rss_links", "worker", "rate(15 minutes)"),
@@ -51,7 +51,6 @@ SCHEDULED_ACTIONS = (
     ScheduledAction("generate_link_digest", "worker", "cron(30 0 * * ? *)"),
     ScheduledAction("sync_model_usage", "worker", "rate(5 minutes)"),
     ScheduledAction("rollup_api_latency", "worker", "rate(10 minutes)"),
-    ScheduledAction("retention_maintenance", "worker", "cron(0 19 * * ? *)"),
     ScheduledAction("idle_stop_nodes", "worker", "rate(5 minutes)"),
     ScheduledAction("node_health_check", "worker", "rate(5 minutes)"),
     ScheduledAction("refresh_usage_limits", "worker", "rate(30 minutes)"),
