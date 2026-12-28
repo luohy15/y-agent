@@ -142,7 +142,7 @@ def list_records(user_id: int, provider: str | None = None,
         bucket["input_tokens"] += int(row.input_tokens or 0)
         bucket["output_tokens"] += int(row.output_tokens or 0)
         bucket["cache_read_tokens"] += int(row.cache_read_tokens or 0)
-        bucket["cache_write_tokens"] += int(row.cache_write_tokens or 0)
+        bucket["cache_write_tokens"] += int(row.cache_create_tokens or 0)
         stamp = row.synced_at
         if stamp and (bucket["updated_at"] is None or stamp > bucket["updated_at"]):
             bucket["updated_at"] = stamp
