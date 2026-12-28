@@ -1901,11 +1901,14 @@ export default function App() {
 
   const chatHideRef = useRef(chatHide);
   chatHideRef.current = chatHide;
-  // Most recent refresh region from a pointer press or focus change (todo
-  // 5158). Both update it in event order so clicking a region's blank area
-  // wins over a focus that stayed elsewhere (for example a chat input on
-  // Safari), while Tab focus still moves the current region.
+  // Most recent refresh region from a pointer press or keyboard focus change
+  // (todo 5158). A pointer press wins over focus changes until the next
+  // keyboard focus change: clicking a sidebar item can mount a centre surface
+  // whose autofocus (for example the chat composer) fires focusin elsewhere,
+  // and that must not steal Ctrl+R from the pressed sidebar. Keyboard focus
+  // (Tab, arrow keys) still moves the current region.
   const lastRefreshRegionRef = useRef<RefreshRegion | null>(null);
+  const pointerFocusSuppressedRef = useRef(false);
   // Rendered selection outline for the left/right sidebar content area. It
   // follows blank-area presses/focuses only; interactive item clicks keep the
   // Ctrl+R target above but do not draw the outline (todo 5158 feedback).
@@ -2112,10 +2115,12 @@ export default function App() {
     };
   }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode, refreshFocusedRegion]);
 
-  // Track the most recent pointer-pressed or focused refresh region (todo
-  // 5158) for Ctrl+R. Recording both in capture order keeps a blank-area
-  // click current even when focus remains in another region. The selection
-  // outline updates from the same events but excludes the activity rail and
+  // Track the most recent pointer-pressed or keyboard-focused refresh region
+  // (todo 5158) for Ctrl+R. Recording both in capture order keeps a blank-area
+  // click current even when focus remains in another region. Focus changes
+  // caused by a pointer gesture (including autofocus mounted by the click) are
+  // ignored so they cannot steal the pressed region. The selection outline
+  // updates from the same events but excludes the activity rail and
   // interactive items (todo 5158 feedback).
   useEffect(() => {
     const record = (target: EventTarget | null) => {
@@ -2124,14 +2129,25 @@ export default function App() {
       const selected = refreshSelectionFromTarget(target, region);
       setSelectedRefreshRegion((previous) => (previous === selected ? previous : selected));
     };
-    const onPointerDown = (e: PointerEvent) => record(e.target);
-    const onFocusIn = (e: FocusEvent) => record(e.target);
+    const onPointerDown = (e: PointerEvent) => {
+      pointerFocusSuppressedRef.current = true;
+      record(e.target);
+    };
+    const onFocusIn = (e: FocusEvent) => {
+      if (pointerFocusSuppressedRef.current) return;
+      record(e.target);
+    };
+    const onKeyDown = () => {
+      pointerFocusSuppressedRef.current = false;
+    };
     record(document.activeElement);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("focusin", onFocusIn, true);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("focusin", onFocusIn, true);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, []);
 
