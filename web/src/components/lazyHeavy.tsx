@@ -12,7 +12,7 @@ const LazyHtmlPreviewInner = lazy(() => import("./HtmlPreview"));
 const LazyImageLightboxInner = lazy(() => import("./ImageLightbox"));
 const LazyPatchDiffInner = lazy(() =>
   import("@pierre/diffs/react").then((m) => ({
-    default: m.PatchDiff as ComponentType<PatchDiffProps<any>>,
+    default: m.PatchDiff as ComponentType<PatchDiffProps<any, any>>,
   })),
 );
 const LazyTraceViewInner = lazy(() => import("./TraceView"));
@@ -54,10 +54,10 @@ export function LazyImageLightbox(props: ComponentProps<typeof ImageLightbox>) {
   );
 }
 
-export function LazyPatchDiff<LAnnotation = undefined>(props: PatchDiffProps<LAnnotation>) {
+export function LazyPatchDiff<LAnnotation = undefined>(props: PatchDiffProps<LAnnotation, undefined>) {
   return (
     <Suspense fallback={null}>
-      <LazyPatchDiffInner {...(props as PatchDiffProps<any>)} />
+      <LazyPatchDiffInner {...(props as PatchDiffProps<any, any>)} />
     </Suspense>
   );
 }

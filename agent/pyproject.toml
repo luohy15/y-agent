@@ -11,7 +11,7 @@ dependencies = [
     "y-agent-storage",
     "pyyaml",
     "httpx>=0.26.0",
-    "paramiko>=4.0.0",
+    "paramiko>=5.0.0",
     "boto3>=1.34.0",
 ]
 

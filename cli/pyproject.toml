@@ -19,9 +19,9 @@ dependencies = [
     "wcwidth>=0.2.13",
     "pyperclip>=1.9.0",
     "loguru>=0.7.3",
-    "python-dotenv>=1.0.0",
+    "python-dotenv>=1.2.2",
     "python-dateutil>=2.8.0",
-    "Pillow>=10.0.0",
+    "Pillow>=12.3.0",
     "numpy>=1.24.0",
     "beancount>=2.3.0",
     # The finance module's beancount CLI still uses parse_date, removed in 1.31.
