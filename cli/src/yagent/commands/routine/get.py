@@ -28,8 +28,7 @@ def routine_get(routine_id):
             click.echo(f"Skill:     {r['target_skill']}")
         if r.get('work_dir'):
             click.echo(f"Work Dir:  {r['work_dir']}")
-        if r.get('backend'):
-            click.echo(f"Backend:   {r['backend']}")
+        click.echo(f"Bot:       {r.get('bot_name') or '(default)'}")
         click.echo(f"Message:   {r['message']}")
     if r.get('guard'):
         click.echo(f"Guard:     {r['guard']}")

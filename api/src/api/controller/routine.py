@@ -40,7 +40,7 @@ class CreateRoutineRequest(RoutineRoleRequest):
     target_role: Optional[str] = None
     target_skill: Optional[str] = None
     work_dir: Optional[str] = None
-    backend: Optional[str] = None
+    bot_name: Optional[str] = None
     guard: Optional[str] = None
     enabled: bool = True
     action: str = "chat"
@@ -58,7 +58,7 @@ class UpdateRoutineRequest(RoutineRoleRequest):
     target_role: Optional[str] = None
     target_skill: Optional[str] = None
     work_dir: Optional[str] = None
-    backend: Optional[str] = None
+    bot_name: Optional[str] = None
     guard: Optional[str] = None
     action: Optional[str] = None
     command: Optional[List[str]] = None
@@ -119,7 +119,7 @@ def create_routine(req: CreateRoutineRequest, request: Request):
             target_topic=req.target_topic if legacy_topic_to_role(req.target_topic) is None else None,
             target_skill=req.target_skill,
             work_dir=req.work_dir,
-            backend=req.backend,
+            bot_name=req.bot_name,
             guard=req.guard,
             enabled=req.enabled,
             action=req.action,
@@ -138,6 +138,8 @@ def update_routine(req: UpdateRoutineRequest, request: Request):
     fields = {k: v for k, v in req.model_dump(exclude={"routine_id", "target_topic"}).items() if v is not None}
     if "target_role" in req.model_fields_set:
         fields["target_role"] = req.target_role
+    if "bot_name" in req.model_fields_set:
+        fields["bot_name"] = req.bot_name
     if not fields:
         raise HTTPException(status_code=400, detail="No fields to update")
     try:

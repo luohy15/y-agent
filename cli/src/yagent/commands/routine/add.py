@@ -18,11 +18,11 @@ from storage.role import legacy_topic_to_role
 @click.option('--target-topic', '--topic', 'target_topic', default=None, hidden=True)
 @click.option('--skill', 'target_skill', default=None, help='Target skill (anonymous dispatch)')
 @click.option('--work-dir', default=None, help='Working directory for the dispatched chat')
-@click.option('--backend', default=None, type=click.Choice(['claude_code']), help='Agent backend')
+@click.option('--bot', 'bot_name', default=None, help='Bot name for the dispatched chat (default: slow)')
 @click.option('--desc', 'description', default=None, help='Description')
 @click.option('--guard', default=None, help='Pre-fire guard (module:func dotted path)')
 @click.option('--disabled', is_flag=True, default=False, help='Create in disabled state')
-def routine_add(name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, backend, description, guard, disabled):
+def routine_add(name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, bot_name, description, guard, disabled):
     """Add a new routine."""
     action = action.replace('-', '_')
     if action == 'chat' and not message:
@@ -60,8 +60,8 @@ def routine_add(name, schedule, action, message, command, vm_name, wake_vm, targ
         body["target_skill"] = target_skill
     if work_dir is not None:
         body["work_dir"] = work_dir
-    if backend is not None:
-        body["backend"] = backend
+    if bot_name is not None:
+        body["bot_name"] = bot_name
 
     resp = api_request("POST", "/api/routine", json=body)
     r = resp.json()

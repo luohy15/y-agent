@@ -25,7 +25,7 @@ class RoutineEntity(Base, BaseEntity):
     target_skill = Column(String, nullable=True)
     message = Column(Text, nullable=False)
     work_dir = Column(String, nullable=True)
-    backend = Column(String, nullable=True)
+    bot_name = Column(String, nullable=True)
 
     # vm_command payload — argv list (never a shell string; see run_vm_command)
     command = Column(JSON().with_variant(JSONB, "postgresql"), nullable=True)

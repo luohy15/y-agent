@@ -91,7 +91,7 @@ def add_routine(
     target_topic: Optional[str] = None,
     target_skill: Optional[str] = None,
     work_dir: Optional[str] = None,
-    backend: Optional[str] = None,
+    bot_name: Optional[str] = None,
     guard: Optional[str] = None,
     enabled: bool = True,
     action: str = "chat",
@@ -101,6 +101,7 @@ def add_routine(
 ) -> Routine:
     validate_role(target_role)
     _validate_routine_payload(action, message, command)
+    bot_name = bot_name or None
     routine = Routine(
         routine_id=generate_id(),
         name=name,
@@ -111,7 +112,7 @@ def add_routine(
         target_topic=target_topic,
         target_skill=target_skill,
         work_dir=work_dir,
-        backend=backend,
+        bot_name=bot_name,
         guard=guard,
         enabled=enabled,
         action=action,
@@ -128,6 +129,8 @@ def update_routine(user_id: int, routine_id: str, **fields) -> Optional[Routine]
         return None
     if fields.get("guard") == "":
         fields["guard"] = None  # `--guard ''` is the way to detach a guard
+    if "bot_name" in fields:
+        fields["bot_name"] = fields["bot_name"] or None  # `--bot ''` clears to default
     for key, value in fields.items():
         if hasattr(routine, key):
             setattr(routine, key, value)
@@ -400,7 +403,6 @@ def fire_routine(user_id: int, routine_id: str) -> str:
             role=routine.target_role,
             manager_identity="general" if routine.target_role == "manager" else None,
             skill=routine.target_skill or ("leader" if routine.target_role == "leader" else None),
-            backend=routine.backend,
             work_dir=routine.work_dir,
             routine_id=routine.routine_id,
             running=True,
@@ -417,7 +419,7 @@ def fire_routine(user_id: int, routine_id: str) -> str:
     try:
         chat_service.send_chat_message(
             chat_id,
-            bot_name=routine_bot_name(user_id),
+            bot_name=routine_bot_name(user_id, routine.bot_name),
             user_id=user_id,
             work_dir=routine.work_dir,
             role=routine.target_role,

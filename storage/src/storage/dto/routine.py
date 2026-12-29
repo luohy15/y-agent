@@ -13,7 +13,7 @@ class Routine:
     target_role: Optional[str] = None
     target_skill: Optional[str] = None
     work_dir: Optional[str] = None
-    backend: Optional[str] = None
+    bot_name: Optional[str] = None
     guard: Optional[str] = None
     enabled: bool = True
     action: str = "chat"
@@ -40,7 +40,7 @@ class Routine:
             target_role=data.get('target_role'),
             target_skill=data.get('target_skill'),
             work_dir=data.get('work_dir'),
-            backend=data.get('backend'),
+            bot_name=data.get('bot_name'),
             guard=data.get('guard'),
             enabled=data.get('enabled', True),
             action=data.get('action', 'chat'),
@@ -76,8 +76,8 @@ class Routine:
             result['target_skill'] = self.target_skill
         if self.work_dir is not None:
             result['work_dir'] = self.work_dir
-        if self.backend is not None:
-            result['backend'] = self.backend
+        if self.bot_name is not None:
+            result['bot_name'] = self.bot_name
         if self.guard is not None:
             result['guard'] = self.guard
         if self.command is not None:

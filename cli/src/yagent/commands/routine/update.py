@@ -20,10 +20,10 @@ from storage.role import legacy_topic_to_role
 @click.option('--target-topic', '--topic', 'target_topic', default=None, hidden=True)
 @click.option('--skill', 'target_skill', default=None, help='New target skill')
 @click.option('--work-dir', default=None, help='New work_dir')
-@click.option('--backend', default=None, type=click.Choice(['claude_code']), help='New agent backend')
+@click.option('--bot', 'bot_name', default=None, help="Bot name for the dispatched chat; pass '' to use the default")
 @click.option('--desc', 'description', default=None, help='New description')
 @click.option('--guard', default=None, help="Pre-fire guard (module:func dotted path); pass '' to detach")
-def routine_update(routine_id, name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, backend, description, guard):
+def routine_update(routine_id, name, schedule, action, message, command, vm_name, wake_vm, target_role, target_topic, target_skill, work_dir, bot_name, description, guard):
     """Update a routine."""
     body = {"routine_id": routine_id}
     if name is not None:
@@ -53,8 +53,8 @@ def routine_update(routine_id, name, schedule, action, message, command, vm_name
         body["target_skill"] = target_skill
     if work_dir is not None:
         body["work_dir"] = work_dir
-    if backend is not None:
-        body["backend"] = backend
+    if bot_name is not None:
+        body["bot_name"] = bot_name
     if description is not None:
         body["description"] = description
     if guard is not None:

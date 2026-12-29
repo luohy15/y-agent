@@ -133,8 +133,14 @@ def load_policy(user_id: int) -> Optional[Dict[str, str]]:
 ROUTINE_BOT_NAME = "slow"
 
 
-def routine_bot_name(user_id: int) -> str:
-    """The bot name a routine's directly triggered chat is dispatched with."""
+def routine_bot_name(user_id: int, bot_name: Optional[str] = None) -> str:
+    """The bot name a routine's directly triggered chat is dispatched with.
+
+    A non-empty per-routine bot name wins (todo 5165); otherwise the policy
+    ``slow`` bot, or the literal bot name when the policy is off.
+    """
+    if bot_name:
+        return bot_name
     policy = load_policy(user_id)
     if policy is None:
         return ROUTINE_BOT_NAME
