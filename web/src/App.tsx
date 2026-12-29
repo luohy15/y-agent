@@ -707,10 +707,15 @@ export default function App() {
   // the switched centre opens unobstructed (todo 5090), but leaves the desktop
   // panes alone: collapsing both of them is the explicit full-view state, so a
   // desktop mode switch must never enter fullscreen by itself (todo 5074).
-  // Clicking the already-active mode keeps the current layout.
+  // On mobile, clicking the already-active mode still closes the open
+  // drawers, which cover the centre (todo 5171). On desktop it keeps the
+  // current layout.
   const switchCentreMode = useCallback((hideChat: boolean) => {
     markViewSelectionLocal("centre");
-    if (chatHide === hideChat) return;
+    if (chatHide === hideChat) {
+      if (window.innerWidth < 768) applySurface({ type: "close-all" });
+      return;
+    }
     setChatHide(hideChat);
     applySurface({ type: "close-all" });
   }, [chatHide, markViewSelectionLocal, applySurface]);
