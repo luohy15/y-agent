@@ -49,17 +49,13 @@ def derive_runtime(roles, snapshot, todo_id: str, now_ms: int,
     """One active todo's runtime evidence.
 
     `roles` is `(chat_count, running_role, running_roleless, role_chats)`.
-    A running role chat is the session; a running role-less chat is a child
-    when the trace also has a role chat, otherwise it is the session itself.
-    With no running chat, only a valid, fresh snapshot can say `tmux` or
-    `ended`; everything else is `unknown`.
+    A valid, fresh snapshot with a live tmux job for this todo wins over chat
+    state, so a running session or child cannot hide a live tmux job. Without
+    a tmux job, a running role chat is the session; a running role-less chat
+    is a child when the trace also has a role chat, otherwise it is the
+    session itself. With no running chat, only a valid, fresh snapshot can say
+    `tmux` or `ended`; everything else is `unknown`.
     """
-    _chat_count, running_role, running_roleless, role_chats = roles or (0, 0, 0, 0)
-    if running_role > 0:
-        return _payload("session")
-    if running_roleless > 0:
-        return _payload("child" if role_chats > 0 else "session")
-
     snap = snapshot if isinstance(snapshot, dict) else {}
     observed = snap.get("observed_at_unix")
     if not _valid_observed(observed) or observed > now_ms:
@@ -75,6 +71,12 @@ def derive_runtime(roles, snapshot, todo_id: str, now_ms: int,
     )
     if fresh and jobs.get(todo_id):
         return _payload("tmux", sorted(jobs[todo_id]), observed, observed + RUNTIME_FRESH_MS)
+
+    _chat_count, running_role, running_roleless, role_chats = roles or (0, 0, 0, 0)
+    if running_role > 0:
+        return _payload("session")
+    if running_roleless > 0:
+        return _payload("child" if role_chats > 0 else "session")
     if machine_wait_live(machine_wait, now_ms):
         return {"state": "wait", "on": machine_wait["on"], "until_unix": machine_wait["until"]}
     if not fresh:

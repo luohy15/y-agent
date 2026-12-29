@@ -338,7 +338,7 @@
   "todo.runtime.childRunning": "Session ended · child session running",
   "todo.runtime.unknown": "Session ended · job state unknown",
   "todo.runtime.ended": "Session ended",
-  "todo.runtime.tmux": "Session ended · tmux {jobs} running · seen {when}",
+  "todo.runtime.tmux": "tmux {jobs} running · seen {when}",
   "todo.runtime.waiting": "Waiting on {on} · until {when}",
   "todo.shared.field.sla": "SLA",
   "todo.shared.field.sharedBy": "Shared by",

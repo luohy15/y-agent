@@ -338,7 +338,7 @@
   "todo.runtime.childRunning": "会话已结束 · 子会话运行中",
   "todo.runtime.unknown": "会话已结束 · 作业状态未知",
   "todo.runtime.ended": "会话已结束",
-  "todo.runtime.tmux": "会话已结束 · tmux {jobs} 运行中 · 最近 {when}",
+  "todo.runtime.tmux": "tmux {jobs} 运行中 · 最近 {when}",
   "todo.runtime.waiting": "等待 {on} · 至 {when}",
   "todo.shared.field.sla": "SLA",
   "todo.shared.field.sharedBy": "共享者",

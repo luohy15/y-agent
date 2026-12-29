@@ -15,8 +15,7 @@ from agent.ec2_wake import is_vm_asleep
 from agent.vm_command import execute_vm_command
 from storage.database.base import get_db
 from storage.entity.todo import TodoEntity
-from storage.repository.trace_runtime import (trace_runtime_roles,
-                                              upsert_snapshot)
+from storage.repository.trace_runtime import upsert_snapshot
 from storage.service import vm_config as vm_service
 from storage.util import get_unix_timestamp
 
@@ -28,43 +27,25 @@ PROBE_SCRIPT = (
 )
 
 
-def _live_pane(cur, pane_pid, tree) -> bool:
-    if cur and cur.rsplit("/", 1)[-1] not in {"sh", "bash", "zsh", "fish", "dash", "sleep"}:
-        return True
-    pending, seen = [pane_pid], set()
-    while pending:
-        pid = pending.pop()
-        if pid in seen:
-            continue
-        seen.add(pid)
-        for child, command in tree.get(pid, []):
-            if command.rsplit("/", 1)[-1] != "sleep":
-                return True
-            pending.append(child)
-    return False
-
-
 def parse_probe(text: str) -> Optional[Dict[str, list]]:
-    """A complete process snapshot distinguishes idle prompts from shell jobs.
+    """Any live pane named for a todo proves its tmux session is alive.
 
     Pane lines are merged from the harness `y-agent` socket, the data-plane
     `y-agent-work` socket and the legacy `default` socket; an absent socket
-    contributes no lines. Returns
-    `{todo_id: [session names]}` for live panes, or None when the snapshot
-    itself is unknown (missing marker, no parseable ps rows, or a tmux section
-    whose lines do not match the four colon-separated fields).
+    contributes no lines. Harness `cc-*` sessions and dead panes are excluded.
+    Returns `{todo_id: [session names]}` for live panes, or None when the
+    snapshot itself is unknown (missing marker, no parseable ps rows, or a tmux
+    section whose lines do not match the four colon-separated fields).
     """
     panes, marker, processes = text.partition("@@PS@@\n")
     if not marker:
         return None
-    tree, pids = {}, set()
+    pids = set()
     for line in processes.splitlines():
         fields = line.split(None, 2)
         if len(fields) != 3 or not fields[0].isdigit() or not fields[1].isdigit():
             continue
-        pid, parent, command = fields
-        pids.add(pid)
-        tree.setdefault(parent, []).append((pid, command))
+        pids.add(fields[0])
     if not pids:
         return None
     live: Dict[str, Set[str]] = {}
@@ -78,12 +59,11 @@ def parse_probe(text: str) -> Optional[Dict[str, list]]:
         if len(fields) != 4:
             continue
         parsed_pane = True
-        name, dead, pane_pid, command = fields
+        name, dead, _pane_pid, _command = fields
         purpose, separator, todo_id = name.rpartition("-")
         if dead != "0" or not separator or not purpose or not todo_id or name.startswith("cc-"):
             continue
-        if _live_pane(command, pane_pid, tree if pane_pid in pids else {}):
-            live.setdefault(todo_id, set()).add(name)
+        live.setdefault(todo_id, set()).add(name)
     if saw_pane_line and not parsed_pane:
         return None
     return {todo_id: sorted(names) for todo_id, names in live.items()}
@@ -106,18 +86,15 @@ async def probe_owner(user_id: int) -> Optional[Dict[str, list]]:
 
 
 def _candidate_owners() -> Set[int]:
-    """Every owner with an active todo whose trace has no SQL-running chat.
+    """Every owner with an active todo.
 
-    A running chat is already evidence, so that trace needs no probe.
+    A running chat no longer subsumes a live tmux job, so those owners still
+    need a fresh probe.
     """
     with get_db() as session:
-        rows = (session.query(TodoEntity.user_id, TodoEntity.todo_id)
+        rows = (session.query(TodoEntity.user_id)
                 .filter(TodoEntity.status == "active").distinct().all())
-        roles = trace_runtime_roles(session, {row[0] for row in rows}, {row[1] for row in rows})
-    return {
-        user_id for user_id, trace_id in rows
-        if (roles.get((user_id, trace_id)) or (0, 0, 0, 0))[1:3] == (0, 0)
-    }
+    return {row[0] for row in rows}
 
 
 async def refresh_trace_runtime(now_ms: Optional[int] = None) -> dict:

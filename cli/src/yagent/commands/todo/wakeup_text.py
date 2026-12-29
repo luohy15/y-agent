@@ -87,4 +87,4 @@ def runtime_label(todo: dict, now_ms: Optional[int] = None) -> Optional[str]:
     seen = _runtime_time(observed)
     if seen is None:
         return "Session ended · job state unknown"
-    return f"Session ended · tmux {', '.join(jobs)} running · seen {seen}"
+    return f"tmux {', '.join(jobs)} running · seen {seen}"
