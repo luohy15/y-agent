@@ -10,6 +10,7 @@ from storage import todo_list_timing
 from storage.service import todo as todo_service
 from storage.service import leader_claim as leader_claim_service
 from storage.service.leader_claim import LeaderClaimError, LeaderClaimInvalid
+from api.runtime_evidence import refresh_runtime_evidence
 
 router = APIRouter(prefix="/todo")
 
@@ -99,6 +100,8 @@ def list_todos(
         with todo_list_timing.stage("enrich"):
             todo_service.attach_next_wakeup(user_id, todos)
             todo_service.attach_pending_release_waiter(user_id, todos)
+            if any(t.status == "active" for t in todos):
+                refresh_runtime_evidence(user_id)
             todo_service.attach_runtime_evidence(user_id, todos)
         with todo_list_timing.stage("to_dict"):
             result = [t.to_dict() for t in todos]
@@ -138,6 +141,8 @@ def list_todos(
 def _detail_payload_sync(user_id: int, todo, *, claim_view: Optional[dict] = None):
     todo_service.attach_next_wakeup(user_id, [todo])
     todo_service.attach_pending_release_waiter(user_id, [todo])
+    if todo.status == "active":
+        refresh_runtime_evidence(user_id)
     todo_service.attach_runtime_evidence(user_id, [todo])
     todo_service.attach_language(user_id, [todo])
     result = todo.to_dict()

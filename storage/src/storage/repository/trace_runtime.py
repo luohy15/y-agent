@@ -1,8 +1,9 @@
 """Owner-scoped runtime evidence (todo 4070, todo 4077).
 
-`trace_runtime_snapshot` is worker-written. Reads serve the todo list and the
-claim decision; the writers are the scheduled `refresh_trace_runtime` and the
-session-end reconcile's per-owner probe (todo 4077).
+`trace_runtime_snapshot` is probe-written. Reads serve the todo list and the
+claim decision; the writers are the scheduled `refresh_trace_runtime`, the
+session-end reconcile's per-owner probe (todo 4077), and the API read-through
+probe for active todo reads (todo 5166).
 """
 
 from typing import Dict, Iterable, Tuple

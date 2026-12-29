@@ -185,6 +185,9 @@ def _load_trace_chats_sync(user_id: int, trace_id: str) -> dict:
         )
         attach_next_wakeup(user_id, [todo])
         attach_pending_release_waiter(user_id, [todo])
+        if todo.status == "active":
+            from api.runtime_evidence import refresh_runtime_evidence
+            refresh_runtime_evidence(user_id)
         attach_runtime_evidence(user_id, [todo])
         attach_language(user_id, [todo])
         open_chat = resolve_open_chat(
