@@ -2,7 +2,16 @@ import { Fragment, useState, useEffect, useRef, useCallback } from "react";
 import { API, authFetch } from "../api";
 import { runHostCommand } from "../host/commands";
 import { useI18n } from "../i18n";
-import { buildPaletteEntries, type PaletteEntry, type PaletteModule, type PaletteTabMeta } from "../utils/paletteEntries";
+import {
+  buildBackendResultEntries,
+  buildPaletteEntries,
+  highlightSegments,
+  splitFilePath,
+  type PaletteEntry,
+  type PaletteGroup,
+  type PaletteModule,
+  type PaletteTabMeta,
+} from "../utils/paletteEntries";
 import { moduleChatShortcutLabel } from "../utils/platform";
 
 interface FileSearchDialogProps {
@@ -12,6 +21,7 @@ interface FileSearchDialogProps {
   vmName?: string | null;
   workDir?: string;
   openFiles?: string[];
+  recentFiles?: string[];
   modules?: PaletteModule[];
   tabMeta?: Record<string, PaletteTabMeta>;
   onOpenModuleChat?: (slug: string) => void;
@@ -21,7 +31,24 @@ interface FileSearchDialogProps {
   onCloseFile?: (path: string) => void;
 }
 
-export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, workDir, openFiles = [], modules = [], tabMeta = {}, onOpenModuleChat, onPrefetchModuleChat, openingModuleChat = false, onCloseAll, onCloseFile }: FileSearchDialogProps) {
+const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
+
+export default function FileSearchDialog({
+  open,
+  onClose,
+  onSelectFile,
+  vmName,
+  workDir,
+  openFiles = [],
+  recentFiles = [],
+  modules = [],
+  tabMeta = {},
+  onOpenModuleChat,
+  onPrefetchModuleChat,
+  openingModuleChat = false,
+  onCloseAll,
+  onCloseFile,
+}: FileSearchDialogProps) {
   const { t } = useI18n();
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
@@ -45,6 +72,16 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
       searchAbortRef.current = null;
     }
   }, [open]);
+
+  // Escape closes the dialog from any focus inside or outside it.
+  useEffect(() => {
+    if (!open) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [open, onClose]);
 
   const doSearch = useCallback(async (q: string) => {
     if (!q.trim()) {
@@ -101,15 +138,29 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
   };
 
   const displayList: PaletteEntry[] = searched
-    ? results.map((path) => ({ kind: "tab", path, label: path }))
-    : buildPaletteEntries(openFiles, modules, query, tabMeta);
+    ? buildBackendResultEntries(results, recentFiles, modules, query, tabMeta, openFiles)
+    : buildPaletteEntries(openFiles, modules, query, tabMeta, recentFiles);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
+  const showGroups = !searched && !query.trim();
 
-  // Open-tab rows (not search results or unopened modules) get a dim close
-  // control. Its click is stopped so it never selects or opens the row.
-  const renderCloseButton = (entry: PaletteEntry) => {
-    if (searched || entry.kind !== "tab" || !onCloseFile) return null;
+  const renderHighlighted = (text: string, selected: boolean) =>
+    highlightSegments(text, query).map((segment, index) => {
+      if (!segment.match) return <Fragment key={index}>{segment.text}</Fragment>;
+      return (
+        <span
+          key={index}
+          className={`rounded-[2px] py-px ${selected ? "bg-sol-cyan/[0.32] text-sol-base2" : "bg-sol-cyan/20 text-sol-base1"}`}
+        >
+          {segment.text}
+        </span>
+      );
+    });
+
+  // Open-tab rows get a close control; its click is stopped so it never
+  // selects or opens the row. Query-state rows are never closable.
+  const renderCloseButton = (entry: PaletteEntry, selected: boolean) => {
+    if (!entry.closable || entry.kind !== "tab" || !onCloseFile) return null;
     const label = t("tab.close", { label: entry.label });
     return (
       <button
@@ -117,10 +168,120 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
         onClick={(e) => { e.stopPropagation(); onCloseFile(entry.path); }}
         aria-label={label}
         title={label}
-        className="-ml-1.5 flex shrink-0 items-center justify-center px-1.5 py-0.5 text-sm text-sol-base01 hover:text-sol-base1 leading-none cursor-pointer"
+        className={`shrink-0 inline-flex items-center justify-center w-[18px] h-[18px] p-0 rounded-[3px] border-0 bg-transparent text-sm leading-none cursor-pointer text-sol-base01 hover:bg-sol-base01/20 hover:text-sol-base1 ${
+          selected ? "opacity-100 text-sol-base0" : "opacity-55 group-hover:opacity-100"
+        }`}
       >
         &times;
       </button>
+    );
+  };
+
+  const renderGroupLabel = (group: PaletteGroup, first: boolean) => {
+    const label = group === "open-tabs"
+      ? "Open tabs"
+      : group === "recent"
+        ? t("palette.recentlyOpened")
+        : "Modules";
+    return (
+      <div
+        className={`flex items-center gap-2 px-3.5 pb-1 text-[10px] uppercase tracking-[0.06em] text-sol-base01 select-none ${
+          first ? "pt-1" : "mt-1 border-t border-sol-base01/20 pt-2"
+        }`}
+      >
+        <span>{label}</span>
+        {group === "open-tabs" && onCloseAll && (
+          <button
+            type="button"
+            onClick={() => { onCloseAll(); onClose(); }}
+            className="ml-auto text-[10px] normal-case tracking-normal text-sol-base01 hover:text-sol-base1 cursor-pointer"
+            title="Close all open files"
+          >
+            Close all
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const renderRow = (entry: PaletteEntry, i: number) => {
+    const selected = i === activeIndex;
+    const slug = moduleSlugOf(entry);
+    const rowClass = `relative flex items-center gap-[9px] h-[31px] px-3.5 text-[12.5px] leading-none cursor-pointer whitespace-nowrap group ${
+      selected
+        ? "bg-sol-base02 text-sol-base1 before:absolute before:left-0 before:top-[5px] before:bottom-[5px] before:w-[2px] before:rounded-r-[2px] before:bg-sol-cyan"
+        : "text-sol-base0 hover:bg-sol-base02/60"
+    }`;
+    if (slug) {
+      return (
+        <div
+          key={`tab:${entry.kind === "tab" ? entry.path : entry.slug}`}
+          data-module-slug={slug}
+          onClick={() => handleSelect(entry)}
+          className={rowClass}
+        >
+          <svg className="shrink-0 w-3.5 h-3.5 text-sol-cyan opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
+            <rect x="2.2" y="2.2" width="4.8" height="4.8" />
+            <rect x="9" y="2.2" width="4.8" height="4.8" />
+            <rect x="2.2" y="9" width="4.8" height="4.8" />
+            <rect x="9" y="9" width="4.8" height="4.8" />
+          </svg>
+          <span className="shrink-0 max-w-[48%] truncate">
+            {renderHighlighted(entry.label, selected)}
+          </span>
+          <span className={`flex-1 min-w-0 truncate text-[11.5px] ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
+            {renderHighlighted(entry.kind === "module" ? entry.slug : entry.moduleSlug ?? "", selected)}
+          </span>
+          <div className="inline-flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); handleOpenModuleFullView(entry, slug); }}
+              onFocus={() => setSelectedIndex(i)}
+              title={t("shell.openFullView", { label: entry.label })}
+              className="shrink-0 cursor-pointer rounded-[3px] border border-sol-base01/30 bg-sol-base02/45 px-1.5 py-0.5 text-[10px] leading-[1.4] whitespace-nowrap text-sol-base0 hover:text-sol-base1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+            >
+              {t("module.fullViewButton")}
+            </button>
+            {onOpenModuleChat && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); handleOpenModuleChat(slug); }}
+                onPointerEnter={() => onPrefetchModuleChat?.(slug)}
+                onFocus={() => { setSelectedIndex(i); onPrefetchModuleChat?.(slug); }}
+                disabled={openingModuleChat}
+                title={t("module.managerButtonShortcut", { shortcut: chatShortcut })}
+                aria-keyshortcuts="Meta+Enter Control+Enter"
+                className="shrink-0 cursor-pointer rounded-[3px] border border-sol-blue/45 bg-sol-blue/15 px-1.5 py-0.5 text-[10px] leading-[1.4] whitespace-nowrap text-sol-blue hover:bg-sol-blue/25 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+              >
+                {t("module.managerButton")}
+              </button>
+            )}
+          </div>
+          {renderCloseButton(entry, selected)}
+        </div>
+      );
+    }
+    const ordinaryFile = entry.kind === "tab" && entry.label === entry.path;
+    const parts = entry.kind === "tab"
+      ? ordinaryFile ? splitFilePath(entry.path) : { name: entry.label, dir: "" }
+      : { name: entry.label, dir: entry.slug };
+    return (
+      <div
+        key={`tab:${entry.kind === "tab" ? entry.path : entry.slug}`}
+        onClick={() => handleSelect(entry)}
+        className={rowClass}
+      >
+        <svg className="shrink-0 w-3.5 h-3.5 text-sol-yellow opacity-90" viewBox="0 0 16 16" aria-hidden="true">
+          <path d={FILE_ICON_PATH} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        <span className="shrink-0 max-w-[62%] truncate">
+          {renderHighlighted(parts.name, selected)}
+        </span>
+        <span className={`flex-1 min-w-0 truncate text-[11.5px] ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
+          {renderHighlighted(parts.dir, selected)}
+        </span>
+        {renderCloseButton(entry, selected)}
+      </div>
     );
   };
 
@@ -145,10 +306,6 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
   };
 
   const handleDialogKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Escape") {
-      onClose();
-      return;
-    }
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.repeat) return;
     // Resolve the row that owns the keyboard focus (a row's action button) so
     // the shortcut always targets the row the user is focused on; fall back to
@@ -166,11 +323,11 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]" onClick={onClose}>
       <div
-        className="w-full max-w-lg bg-sol-base03 border border-sol-base01 rounded shadow-float overflow-hidden"
+        className="w-full max-w-lg bg-sol-base03 border border-sol-base01/55 rounded shadow-float overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleDialogKeyDown}
       >
-        <div className="flex items-center px-3 py-2 border-b border-sol-base02">
+        <div className="flex items-center gap-3 h-11 px-3.5 border-b border-sol-base01/30 bg-sol-base02/[0.42]">
           <input
             ref={inputRef}
             type="text"
@@ -185,91 +342,44 @@ export default function FileSearchDialog({ open, onClose, onSelectFile, vmName, 
             }}
             onKeyDown={handleKeyDown}
             placeholder="Search tabs, modules, or files..."
-            className="flex-1 bg-transparent text-sm text-sol-base1 outline-none placeholder:text-sol-base01"
+            className="flex-1 min-w-0 bg-transparent text-[13px] text-sol-base1 outline-none placeholder:text-sol-base01"
           />
-          {loading && <span className="text-sol-base01 text-xs ml-2">...</span>}
-          <button
-            onClick={() => doSearch(query)}
-            className="text-sol-base01 hover:text-sol-base1 cursor-pointer ml-2 shrink-0"
-            title="Search"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85zm-5.242.156a5 5 0 1 1 0-10 5 5 0 0 1 0 10z" />
-            </svg>
-          </button>
+          {loading && <span className="text-sol-base01 text-xs shrink-0">...</span>}
+          <span className="shrink-0 text-[11px] text-sol-base01 whitespace-nowrap select-none max-[560px]:hidden">
+            {t("palette.recentlyOpenedHint")}
+          </span>
         </div>
         {displayList.length > 0 && (
-          <div className="max-h-64 overflow-y-auto py-1">
-            {displayList.map((entry, i) => (
-              <Fragment key={entry.kind === "tab" ? `tab:${entry.path}` : `module:${entry.slug}`}>
-                {!searched && (i === 0 || displayList[i - 1].kind !== entry.kind) && (
-                  <div className="flex items-center justify-between px-3 py-1">
-                    <span className="text-xs text-sol-base01">{entry.kind === "tab" ? "Open tabs" : "Modules"}</span>
-                    {entry.kind === "tab" && onCloseAll && (
-                      <button
-                        onClick={() => { onCloseAll(); onClose(); }}
-                        className="text-xs text-sol-base01 hover:text-sol-base1 cursor-pointer"
-                        title="Close all open files"
-                      >
-                        Close all
-                      </button>
-                    )}
-                  </div>
-                )}
-                {moduleSlugOf(entry) ? (
-                  <div
-                    data-module-slug={moduleSlugOf(entry)}
-                    onClick={() => handleSelect(entry)}
-                    className={`px-3 py-1 text-xs cursor-pointer flex items-center gap-2 ${
-                      i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
-                    }`}
-                  >
-                    {renderCloseButton(entry)}
-                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); handleOpenModuleFullView(entry, moduleSlugOf(entry)!); }}
-                        onFocus={() => setSelectedIndex(i)}
-                        title={t("shell.openFullView", { label: entry.label })}
-                        className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-base02/50 text-sol-base1 hover:bg-sol-base01/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
-                      >
-                        {t("module.fullViewButton")}
-                      </button>
-                      {onOpenModuleChat && (
-                        <button
-                          type="button"
-                          onClick={(e) => { e.stopPropagation(); handleOpenModuleChat(moduleSlugOf(entry)!); }}
-                          onPointerEnter={() => onPrefetchModuleChat?.(moduleSlugOf(entry)!)}
-                          onFocus={() => { setSelectedIndex(i); onPrefetchModuleChat?.(moduleSlugOf(entry)!); }}
-                          disabled={openingModuleChat}
-                          title={t("module.managerButtonShortcut", { shortcut: chatShortcut })}
-                          aria-keyshortcuts="Meta+Enter Control+Enter"
-                          className="shrink-0 cursor-pointer rounded px-1.5 py-0.5 text-xs bg-sol-blue/20 text-sol-blue hover:bg-sol-blue/30 disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
-                        >
-                          {t("module.managerButton")}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div
-                    onClick={() => handleSelect(entry)}
-                    className={`px-3 py-1 text-xs cursor-pointer flex items-center gap-2 ${
-                      i === activeIndex ? "bg-sol-base02 text-sol-base1" : "text-sol-base0 hover:bg-sol-base02"
-                    }`}
-                  >
-                    {renderCloseButton(entry)}
-                    <span className="flex-1 min-w-0 truncate">{entry.label}</span>
-                  </div>
-                )}
-              </Fragment>
-            ))}
+          <div className="max-h-[380px] overflow-y-auto py-[5px] [scrollbar-width:thin]">
+            {displayList.map((entry, i) => {
+              const showLabel = showGroups && (i === 0 || displayList[i - 1].group !== entry.group);
+              return (
+                <Fragment key={entry.kind === "tab" ? `tab:${entry.path}` : `module:${entry.slug}`}>
+                  {showLabel && renderGroupLabel(entry.group, i === 0)}
+                  {renderRow(entry, i)}
+                </Fragment>
+              );
+            })}
           </div>
         )}
         {searched && query && !loading && results.length === 0 && (
-          <div className="px-3 py-3 text-xs text-sol-base01 italic">No files found</div>
+          <div className="px-3.5 py-3 text-xs text-sol-base01 italic">No files found</div>
         )}
+        <div className="flex items-center gap-3.5 px-3.5 py-[7px] border-t border-sol-base01/25 text-[10.5px] text-sol-base01">
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] text-sol-base0 text-[10px] leading-none">↑</span>
+            <span className="inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] text-sol-base0 text-[10px] leading-none">↓</span>
+            {t("palette.footerSelect")}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] text-sol-base0 text-[10px] leading-none">↵</span>
+            {t("palette.footerOpen")}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center justify-center min-w-[17px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] text-sol-base0 text-[10px] leading-none">esc</span>
+            {t("palette.footerClose")}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -94,8 +94,13 @@ import {
   persistHostWorkspace,
   readHostWorkspaceOwner,
   readStoredDescriptors,
+  readStoredRecentFiles,
+  recentFilesFromPayload,
   reconcileFileWorkspace,
+  recordRecentFile,
+  remapRecentFiles,
   remapTabHistory,
+  removeRecentFiles,
   serializeFileWorkspace,
   remapOrdinaryTabs,
   removeOrdinaryTabs,
@@ -103,6 +108,7 @@ import {
   stepTabHistory,
   tabHasUnsavedChanges,
   writeHostWorkspaceOwner,
+  writeStoredRecentFiles,
   type FocusRequest,
   type OrdinaryFileTab,
   type TabHistoryMap,
@@ -449,7 +455,12 @@ export default function App() {
       isPersistableTab,
     );
   }, []);
+  const initialRecentFiles = useMemo(
+    () => (initialWorkspaceOwnerMatches ? readStoredRecentFiles(localStorage) : []),
+    [],
+  );
   const [openFiles, setOpenFiles] = useState<string[]>(() => initialWorkspace.openTabs);
+  const [recentFiles, setRecentFiles] = useState<string[]>(() => initialRecentFiles);
   const [activeFile, setActiveFile] = useState<string | null>(() => initialWorkspace.active);
   const [previewFile, setPreviewFile] = useState<string | null>(() => initialWorkspace.preview);
   const [fileTabs, setFileTabs] = useState<Record<string, OrdinaryFileTab>>(() => initialWorkspace.files);
@@ -749,6 +760,9 @@ export default function App() {
       localStorage.setItem("host.fileDescriptors.v1", JSON.stringify(Object.values(fileTabs)));
     } catch { /* quota — leave prior descriptors */ }
   }, [fileTabs]);
+  useEffect(() => {
+    writeStoredRecentFiles(localStorage, recentFiles);
+  }, [recentFiles]);
   // Mirror the link-tab metadata beside the workspace cache so a reload paints
   // titles before the server workspace GET; only open tabs are written.
   useEffect(() => {
@@ -774,6 +788,8 @@ export default function App() {
   activeFileRef.current = activeFile;
   const fileTabsRef = useRef(fileTabs);
   fileTabsRef.current = fileTabs;
+  const recentFilesRef = useRef(recentFiles);
+  recentFilesRef.current = recentFiles;
   const workspaceTouchedRef = useRef(false);
   const workspaceReconciledRef = useRef(false);
   // A same-account workspace cache is real content: paint it immediately rather
@@ -811,6 +827,7 @@ export default function App() {
         setActiveFile(null);
         setPreviewFile(null);
         setFileTabs({});
+        setRecentFiles([]);
         setLinkTabMeta({});
         setDiffWorkDirs({});
         setViewSelectionReady(true);
@@ -863,11 +880,15 @@ export default function App() {
     const meta = capLinkTabMeta({ ...(result.source === "server"
       ? linkTabMetaFromPayload(fileWorkspacePref.serverValue)
       : linkTabMeta) });
+    const recent = result.source === "server"
+      ? recentFilesFromPayload(fileWorkspacePref.serverValue)
+      : recentFilesRef.current;
     const payload = serializeFileWorkspace(
       snapshot,
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
       isPersistableTab,
       serializeLinkTabMeta(meta, snapshot.openTabs),
+      recent,
     );
     lastWorkspacePayloadRef.current = JSON.stringify(payload);
     if (result.source === "server") {
@@ -876,6 +897,7 @@ export default function App() {
       setActiveFile(snapshot.active);
       setPreviewFile(snapshot.preview);
       setFileTabs(snapshot.files);
+      setRecentFiles(recent);
       setLinkTabMeta(meta);
     } else if (result.shouldPersist) {
       fileWorkspacePref.setValue(payload);
@@ -898,12 +920,13 @@ export default function App() {
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
       isPersistableTab,
       serializeLinkTabMeta(linkTabMeta, openFiles),
+      recentFiles,
     );
     const serialized = JSON.stringify(payload);
     if (serialized === lastWorkspacePayloadRef.current) return;
     lastWorkspacePayloadRef.current = serialized;
     fileWorkspacePref.setValue(payload);
-  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, linkTabMeta, fileWorkspacePref.setValue]);
+  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, linkTabMeta, recentFiles, fileWorkspacePref.setValue]);
 
   // A restored `ui:<slug>` tab whose module is disabled or no longer listed is
   // dropped instead of rendering "unavailable": fall back to the next valid
@@ -985,6 +1008,9 @@ export default function App() {
       && !!currentPreview
       && openFilesRef.current.includes(currentPreview);
     if (replacingPreview && !confirmDiscardTab(currentPreview)) return;
+    const nextRecent = recordRecentFile(recentFilesRef.current, tab.path);
+    recentFilesRef.current = nextRecent;
+    setRecentFiles(nextRecent);
     const { snapshot: next, history: nextHistory } = openOrdinaryWorkspaceTabWithHistory(
       {
         openTabs: openFilesRef.current,
@@ -1468,6 +1494,9 @@ export default function App() {
     setActiveFile(next.active);
     setPreviewFile(next.preview);
     setFileTabs(next.files);
+    const nextRecent = remapRecentFiles(recentFilesRef.current, oldPath, newPath);
+    recentFilesRef.current = nextRecent;
+    setRecentFiles(nextRecent);
     if (next.idMap.size > 0) {
       setFileHistory((prev) => remapTabHistory(prev, next.idMap));
       setFileDirty((prev) => {
@@ -1506,6 +1535,9 @@ export default function App() {
     setActiveFile(next.active);
     setPreviewFile(next.preview);
     setFileTabs(next.files);
+    const nextRecent = removeRecentFiles(recentFilesRef.current, path);
+    recentFilesRef.current = nextRecent;
+    setRecentFiles(nextRecent);
     const removedIds = Object.keys(prevFiles).filter((id) => !(id in next.files));
     setFileHistory((prev) => dropTabHistory(prev, removedIds));
     setFileDirty((prev) => {
@@ -2896,6 +2928,7 @@ export default function App() {
         vmName={fileSearchContext.vmName}
         workDir={fileSearchContext.workDir ?? undefined}
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}
+        recentFiles={recentFiles}
         modules={paletteModules}
         tabMeta={paletteTabMeta}
         onOpenModuleChat={(slug) => void openModuleManagerChat(slug)}

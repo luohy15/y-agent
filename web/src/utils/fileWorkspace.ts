@@ -15,6 +15,12 @@ export const HOST_FILE_DESCRIPTORS_KEY = "host.fileDescriptors.v1";
  */
 export const HOST_WORKSPACE_OWNER_KEY = "hostWorkspaceOwner";
 
+/** Browser-local cache of recently opened ordinary files (todo 5176). */
+export const HOST_RECENT_FILES_KEY = "host.recentFiles.v1";
+
+/** Cap on the recently opened ordinary-file list. */
+export const RECENT_FILES_LIMIT = 20;
+
 export function readHostWorkspaceOwner(storage: Pick<Storage, "getItem">): string | null {
   try {
     return storage.getItem(HOST_WORKSPACE_OWNER_KEY);
@@ -61,6 +67,9 @@ export interface FileWorkspacePayload {
    * Link module detail needs. Optional so a payload written before the field
    * existed still restores. */
   linkTabs?: LinkTabMeta[];
+  /** Recently opened ordinary file paths, most recent first (todo 5176).
+   * Optional so a payload written before the field existed restores as []. */
+  recentFiles?: string[];
 }
 
 export interface FileWorkspaceReconciliation {
@@ -106,11 +115,85 @@ export function filesFromTabs(tabs: OrdinaryFileTab[]): Record<string, OrdinaryF
   return Object.fromEntries(tabs.map((tab) => [tab.id, tab]));
 }
 
+function normalizeRecentPath(path: string): string {
+  return path.replace(/^\.\//, "");
+}
+
+/** Sanitize a persisted recently-opened list: ordinary paths only, deduped,
+ * most recent first, capped at RECENT_FILES_LIMIT. */
+export function recentFilesFromUnknown(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const path = normalizeRecentPath(item);
+    if (!isOrdinaryFilePath(path) || out.includes(path)) continue;
+    out.push(path);
+    if (out.length >= RECENT_FILES_LIMIT) break;
+  }
+  return out;
+}
+
+/** Parse the optional `recentFiles` field of a workspace payload. */
+export function recentFilesFromPayload(payload: unknown): string[] {
+  if (!payload || typeof payload !== "object") return [];
+  return recentFilesFromUnknown((payload as { recentFiles?: unknown }).recentFiles);
+}
+
+/** Record an ordinary file open: move it to the front, dedupe, cap at 20. */
+export function recordRecentFile(recent: readonly string[], path: string): string[] {
+  const normalized = normalizeRecentPath(path);
+  if (!isOrdinaryFilePath(normalized)) return recentFilesFromUnknown(recent);
+  return [normalized, ...recent.filter((item) => item !== normalized)].slice(0, RECENT_FILES_LIMIT);
+}
+
+/** Rename/remap recent ordinary file paths (file or directory prefix). */
+export function remapRecentFiles(recent: readonly string[], oldPath: string, newPath: string): string[] {
+  const normOld = normalizeRecentPath(oldPath);
+  const normNew = normalizeRecentPath(newPath);
+  const out: string[] = [];
+  for (const item of recent) {
+    const next = pathMatches(item, normOld) ? `${normNew}${item.slice(normOld.length)}` : item;
+    if (!out.includes(next)) out.push(next);
+  }
+  return out;
+}
+
+/** Drop removed recent ordinary file paths (file or directory prefix). */
+export function removeRecentFiles(recent: readonly string[], path: string): string[] {
+  const norm = normalizeRecentPath(path);
+  return recent.filter((item) => !pathMatches(item, norm));
+}
+
+export function readStoredRecentFiles(storage: Pick<Storage, "getItem">): string[] {
+  try {
+    const raw = storage.getItem(HOST_RECENT_FILES_KEY);
+    if (!raw) return [];
+    return recentFilesFromUnknown(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export function writeStoredRecentFiles(
+  storage: Pick<Storage, "setItem" | "removeItem">,
+  recent: readonly string[],
+): void {
+  try {
+    const cleaned = recentFilesFromUnknown(recent);
+    if (cleaned.length === 0) storage.removeItem(HOST_RECENT_FILES_KEY);
+    else storage.setItem(HOST_RECENT_FILES_KEY, JSON.stringify(cleaned));
+  } catch {
+    // Private mode or quota: the server workspace payload still carries them.
+  }
+}
+
 export function serializeFileWorkspace(
   snapshot: HostWorkspaceSnapshot,
   isHostSpecialTab?: (path: string) => boolean,
   isPersistable?: (path: string) => boolean,
   linkTabs?: LinkTabMeta[],
+  recentFiles?: readonly string[],
 ): FileWorkspacePayload {
   const normalized = isHostSpecialTab && isPersistable
     ? restoreHostWorkspace(
@@ -122,6 +205,7 @@ export function serializeFileWorkspace(
       isPersistable,
     )
     : snapshot;
+  const recent = recentFiles ? recentFilesFromUnknown(recentFiles) : [];
   return {
     version: 1,
     openTabs: normalized.openTabs,
@@ -129,6 +213,7 @@ export function serializeFileWorkspace(
     preview: normalized.preview,
     files: Object.values(normalized.files),
     ...(linkTabs && linkTabs.length > 0 ? { linkTabs } : {}),
+    ...(recent.length > 0 ? { recentFiles: recent } : {}),
   };
 }
 

@@ -5,6 +5,7 @@
 
 import {
   HOST_FILE_DESCRIPTORS_KEY,
+  HOST_RECENT_FILES_KEY,
   HOST_WORKSPACE_OWNER_KEY,
 } from "./fileWorkspace";
 import { DIFF_WORKDIRS_KEY } from "./diffTab";
@@ -17,6 +18,7 @@ export const WORKSPACE_CACHE_KEYS = [
   "previewFile",
   HOST_FILE_DESCRIPTORS_KEY,
   HOST_WORKSPACE_OWNER_KEY,
+  HOST_RECENT_FILES_KEY,
   // Absolute paths + worktrees of the open diff tabs (todo 4701), same owner
   // rule as the workspace it accompanies.
   DIFF_WORKDIRS_KEY,
