@@ -94,10 +94,10 @@ import {
   persistHostWorkspace,
   readHostWorkspaceOwner,
   readStoredDescriptors,
-  readStoredRecentFiles,
-  recentFilesFromPayload,
+  readStoredRecentOpened,
+  recentOpenedFromPayload,
   reconcileFileWorkspace,
-  recordRecentFile,
+  recordRecentOpened,
   remapRecentFiles,
   remapTabHistory,
   removeRecentFiles,
@@ -108,9 +108,10 @@ import {
   stepTabHistory,
   tabHasUnsavedChanges,
   writeHostWorkspaceOwner,
-  writeStoredRecentFiles,
+  writeStoredRecentOpened,
   type FocusRequest,
   type OrdinaryFileTab,
+  type RecentOpenedEntry,
   type TabHistoryMap,
 } from "./utils/fileWorkspace";
 import { fileTabWorkDir } from "./utils/localFileLinks";
@@ -418,7 +419,7 @@ export default function App() {
     uiArtifactsLoading,
     hasShellClaimant: !!shellArtifact,
   });
-  const { opening: openingModuleManager, open: openModuleManagerChat, prefetch: prefetchModuleManagerChat } = useOpenModuleManagerChat();
+  const { opening: openingModuleManager, open: openModuleManagerChatRaw, prefetch: prefetchModuleManagerChat } = useOpenModuleManagerChat();
   const [sidebarOpen, setSidebarOpen] = useState(false); // mobile overlay
   const [activityBarOpen, setActivityBarOpen] = useState(false); // mobile activity bar drawer
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(() => localStorage.getItem("desktopSidebarOpen") !== "false");
@@ -455,12 +456,12 @@ export default function App() {
       isPersistableTab,
     );
   }, []);
-  const initialRecentFiles = useMemo(
-    () => (initialWorkspaceOwnerMatches ? readStoredRecentFiles(localStorage) : []),
+  const initialRecentOpened = useMemo(
+    () => (initialWorkspaceOwnerMatches ? readStoredRecentOpened(localStorage) : []),
     [],
   );
   const [openFiles, setOpenFiles] = useState<string[]>(() => initialWorkspace.openTabs);
-  const [recentFiles, setRecentFiles] = useState<string[]>(() => initialRecentFiles);
+  const [recentOpened, setRecentOpened] = useState<RecentOpenedEntry[]>(() => initialRecentOpened);
   const [activeFile, setActiveFile] = useState<string | null>(() => initialWorkspace.active);
   const [previewFile, setPreviewFile] = useState<string | null>(() => initialWorkspace.preview);
   const [fileTabs, setFileTabs] = useState<Record<string, OrdinaryFileTab>>(() => initialWorkspace.files);
@@ -761,8 +762,8 @@ export default function App() {
     } catch { /* quota — leave prior descriptors */ }
   }, [fileTabs]);
   useEffect(() => {
-    writeStoredRecentFiles(localStorage, recentFiles);
-  }, [recentFiles]);
+    writeStoredRecentOpened(localStorage, recentOpened);
+  }, [recentOpened]);
   // Mirror the link-tab metadata beside the workspace cache so a reload paints
   // titles before the server workspace GET; only open tabs are written.
   useEffect(() => {
@@ -788,8 +789,27 @@ export default function App() {
   activeFileRef.current = activeFile;
   const fileTabsRef = useRef(fileTabs);
   fileTabsRef.current = fileTabs;
-  const recentFilesRef = useRef(recentFiles);
-  recentFilesRef.current = recentFiles;
+  const recentOpenedRef = useRef(recentOpened);
+  recentOpenedRef.current = recentOpened;
+  const recordRecentOpenedEntry = useCallback((entry: RecentOpenedEntry) => {
+    const next = recordRecentOpened(recentOpenedRef.current, entry);
+    recentOpenedRef.current = next;
+    setRecentOpened(next);
+  }, []);
+  const recordModuleRecent = useCallback((slug: string) => {
+    const trimmed = slug.trim();
+    if (!trimmed) return;
+    recordRecentOpenedEntry({ kind: "module", slug: trimmed });
+  }, [recordRecentOpenedEntry]);
+  const recordPanelModule = useCallback((panel: string) => {
+    const slug = artifactSlugFromPanel(panel);
+    if (!slug || slug === "chat" || slug === "module") return;
+    recordModuleRecent(slug);
+  }, [recordModuleRecent]);
+  const openModuleManagerChat = useCallback(async (slug: string) => {
+    const opened = await openModuleManagerChatRaw(slug);
+    if (opened) recordModuleRecent(slug);
+  }, [openModuleManagerChatRaw, recordModuleRecent]);
   const workspaceTouchedRef = useRef(false);
   const workspaceReconciledRef = useRef(false);
   // A same-account workspace cache is real content: paint it immediately rather
@@ -827,7 +847,7 @@ export default function App() {
         setActiveFile(null);
         setPreviewFile(null);
         setFileTabs({});
-        setRecentFiles([]);
+        setRecentOpened([]);
         setLinkTabMeta({});
         setDiffWorkDirs({});
         setViewSelectionReady(true);
@@ -881,8 +901,8 @@ export default function App() {
       ? linkTabMetaFromPayload(fileWorkspacePref.serverValue)
       : linkTabMeta) });
     const recent = result.source === "server"
-      ? recentFilesFromPayload(fileWorkspacePref.serverValue)
-      : recentFilesRef.current;
+      ? recentOpenedFromPayload(fileWorkspacePref.serverValue)
+      : recentOpenedRef.current;
     const payload = serializeFileWorkspace(
       snapshot,
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
@@ -897,7 +917,7 @@ export default function App() {
       setActiveFile(snapshot.active);
       setPreviewFile(snapshot.preview);
       setFileTabs(snapshot.files);
-      setRecentFiles(recent);
+      setRecentOpened(recent);
       setLinkTabMeta(meta);
     } else if (result.shouldPersist) {
       fileWorkspacePref.setValue(payload);
@@ -920,13 +940,13 @@ export default function App() {
       (path) => isHostWorkspaceTab(path) && !RETIRED_TABS.has(path),
       isPersistableTab,
       serializeLinkTabMeta(linkTabMeta, openFiles),
-      recentFiles,
+      recentOpened,
     );
     const serialized = JSON.stringify(payload);
     if (serialized === lastWorkspacePayloadRef.current) return;
     lastWorkspacePayloadRef.current = serialized;
     fileWorkspacePref.setValue(payload);
-  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, linkTabMeta, recentFiles, fileWorkspacePref.setValue]);
+  }, [auth.isLoggedIn, openFiles, activeFile, previewFile, fileTabs, linkTabMeta, recentOpened, fileWorkspacePref.setValue]);
 
   // A restored `ui:<slug>` tab whose module is disabled or no longer listed is
   // dropped instead of rendering "unavailable": fall back to the next valid
@@ -961,6 +981,10 @@ export default function App() {
     const p = path.replace(/^\.\//, "");
     // Ordinary files are host tabs; the aggregate ui:file tab is never opened.
     if (p === FILE_AGGREGATE_TAB) return;
+    const moduleSlug = artifactSlugFromTab(p);
+    if (moduleSlug && moduleSlug !== "module" && moduleSlug !== "file") {
+      recordModuleRecent(moduleSlug);
+    }
     // Todo 4774 D3 / todo 4797: `ui:link` is the unified link browser list.
     // Every generic entry point (sidebar icon, Modules row, "open full view",
     // mobile bar) reaches it here. An existing `link-list` intent keeps its
@@ -978,7 +1002,7 @@ export default function App() {
     setPreviewFile((current) => current === p ? null : current);
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("file-preview"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface]);
+  }, [touchWorkspace, markViewSelectionLocal, applySurface, recordModuleRecent]);
 
   const applyOrdinaryOpen = useCallback((
     path: string,
@@ -1008,9 +1032,7 @@ export default function App() {
       && !!currentPreview
       && openFilesRef.current.includes(currentPreview);
     if (replacingPreview && !confirmDiscardTab(currentPreview)) return;
-    const nextRecent = recordRecentFile(recentFilesRef.current, tab.path);
-    recentFilesRef.current = nextRecent;
-    setRecentFiles(nextRecent);
+    recordRecentOpenedEntry({ kind: "file", path: tab.path });
     const { snapshot: next, history: nextHistory } = openOrdinaryWorkspaceTabWithHistory(
       {
         openTabs: openFilesRef.current,
@@ -1032,7 +1054,7 @@ export default function App() {
     }
     setChatHide(true);
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("ordinary-file"));
-  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir, confirmDiscardTab]);
+  }, [touchWorkspace, markViewSelectionLocal, applySurface, effectiveWorkDir, defaultWorkDir, confirmDiscardTab, recordRecentOpenedEntry]);
 
   const openOrdinaryFile = useCallback((
     path: string,
@@ -1160,6 +1182,7 @@ export default function App() {
         listLoaded: catalog.loaded,
         hiddenSlugs: activityBarVisibilityRef.current.hiddenSlugs,
       });
+      if (decision.kind === "view") recordModuleRecent(decision.slug);
       applyModuleOpenView(decision, window.innerWidth < 768 ? "mobile" : "desktop", {
         openTab: handleOpenFile,
         setSidebarPanel,
@@ -1175,7 +1198,7 @@ export default function App() {
         },
       });
     });
-  }, [handleOpenFile]);
+  }, [handleOpenFile, recordModuleRecent]);
 
   useEffect(() => {
     return registerHostCommand("module.openRecord", (payload) => {
@@ -1494,9 +1517,9 @@ export default function App() {
     setActiveFile(next.active);
     setPreviewFile(next.preview);
     setFileTabs(next.files);
-    const nextRecent = remapRecentFiles(recentFilesRef.current, oldPath, newPath);
-    recentFilesRef.current = nextRecent;
-    setRecentFiles(nextRecent);
+    const nextRecent = remapRecentFiles(recentOpenedRef.current, oldPath, newPath);
+    recentOpenedRef.current = nextRecent;
+    setRecentOpened(nextRecent);
     if (next.idMap.size > 0) {
       setFileHistory((prev) => remapTabHistory(prev, next.idMap));
       setFileDirty((prev) => {
@@ -1535,9 +1558,9 @@ export default function App() {
     setActiveFile(next.active);
     setPreviewFile(next.preview);
     setFileTabs(next.files);
-    const nextRecent = removeRecentFiles(recentFilesRef.current, path);
-    recentFilesRef.current = nextRecent;
-    setRecentFiles(nextRecent);
+    const nextRecent = removeRecentFiles(recentOpenedRef.current, path);
+    recentOpenedRef.current = nextRecent;
+    setRecentOpened(nextRecent);
     const removedIds = Object.keys(prevFiles).filter((id) => !(id in next.files));
     setFileHistory((prev) => dropTabHistory(prev, removedIds));
     setFileDirty((prev) => {
@@ -2542,7 +2565,7 @@ export default function App() {
             else setDesktopSidebarOpen((v) => !v);
           }}
           activePanel={sidebarPanel}
-          onSelectPanel={setSidebarPanel}
+          onSelectPanel={(panel) => { setSidebarPanel(panel); recordPanelModule(panel); }}
           onOpenDetail={(slug) => handleOpenFile(artifactTabKey(slug))}
           email={auth.email}
           gsiReady={auth.gsiReady}
@@ -2573,7 +2596,7 @@ export default function App() {
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => applySurface({ type: "toggle", surface: "left" })}
             activePanel={sidebarPanel}
-            onSelectPanel={(panel) => { setSidebarPanel(panel); applySurface({ type: "open", surface: "left" }); }}
+            onSelectPanel={(panel) => { setSidebarPanel(panel); recordPanelModule(panel); applySurface({ type: "open", surface: "left" }); }}
             onOpenDetail={(slug) => { handleOpenFile(artifactTabKey(slug)); applySurface({ type: "close", surface: "activity" }); }}
             email={auth.email}
             gsiReady={auth.gsiReady}
@@ -2820,7 +2843,7 @@ export default function App() {
                 <RightActivityBar
                   items={rightPanelItems}
                   activePanel={rightPanel}
-                  onSelectPanel={setRightPanel}
+                  onSelectPanel={(panel) => { setRightPanel(panel); recordPanelModule(panel); }}
                   onRefresh={refreshRightPanel}
                   onClose={() => setRightPanelCollapsed(true)}
                   refreshing={rightPanelSpinning}
@@ -2836,7 +2859,7 @@ export default function App() {
             <RightActivityBar
               items={rightPanelItems}
               activePanel={rightPanel}
-              onSelectPanel={setRightPanel}
+              onSelectPanel={(panel) => { setRightPanel(panel); recordPanelModule(panel); }}
               onRefresh={refreshRightPanel}
               onClose={() => applySurface({ type: "close", surface: "right" })}
               refreshing={rightPanelSpinning}
@@ -2928,7 +2951,7 @@ export default function App() {
         vmName={fileSearchContext.vmName}
         workDir={fileSearchContext.workDir ?? undefined}
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}
-        recentFiles={recentFiles}
+        recentOpened={recentOpened}
         modules={paletteModules}
         tabMeta={paletteTabMeta}
         onOpenModuleChat={(slug) => void openModuleManagerChat(slug)}

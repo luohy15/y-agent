@@ -13,6 +13,7 @@ import {
   type PaletteTabMeta,
 } from "../utils/paletteEntries";
 import { moduleChatShortcutLabel } from "../utils/platform";
+import type { RecentOpenedEntry } from "../utils/fileWorkspace";
 
 interface FileSearchDialogProps {
   open: boolean;
@@ -21,7 +22,7 @@ interface FileSearchDialogProps {
   vmName?: string | null;
   workDir?: string;
   openFiles?: string[];
-  recentFiles?: string[];
+  recentOpened?: RecentOpenedEntry[];
   modules?: PaletteModule[];
   tabMeta?: Record<string, PaletteTabMeta>;
   onOpenModuleChat?: (slug: string) => void;
@@ -40,7 +41,7 @@ export default function FileSearchDialog({
   vmName,
   workDir,
   openFiles = [],
-  recentFiles = [],
+  recentOpened = [],
   modules = [],
   tabMeta = {},
   onOpenModuleChat,
@@ -138,8 +139,8 @@ export default function FileSearchDialog({
   };
 
   const displayList: PaletteEntry[] = searched
-    ? buildBackendResultEntries(results, recentFiles, modules, query, tabMeta, openFiles)
-    : buildPaletteEntries(openFiles, modules, query, tabMeta, recentFiles);
+    ? buildBackendResultEntries(results, recentOpened, modules, query, tabMeta, openFiles)
+    : buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
   const showGroups = !searched && !query.trim();

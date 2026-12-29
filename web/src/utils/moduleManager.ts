@@ -23,7 +23,7 @@ async function ensureManagerChat(tag: string): Promise<string | null> {
 
 export function useOpenModuleManagerChat(): {
   opening: boolean;
-  open: (slug: string) => Promise<void>;
+  open: (slug: string) => Promise<boolean>;
   prefetch: (slug: string) => void;
 } {
   const [opening, setOpening] = useState(false);
@@ -46,15 +46,17 @@ export function useOpenModuleManagerChat(): {
       if (prefetchRef.current.get(tag) === tracked) prefetchRef.current.delete(tag);
     }, 15000);
   }, []);
-  const open = useCallback(async (tag: string) => {
-    if (!tag || openingRef.current) return;
+  const open = useCallback(async (tag: string): Promise<boolean> => {
+    if (!tag || openingRef.current) return false;
     openingRef.current = true;
     setOpening(true);
     try {
       const pending = prefetchRef.current.get(tag);
       prefetchRef.current.delete(tag);
       const chatId = await (pending ?? ensureManagerChat(tag));
-      if (chatId) runHostCommand("chat.open", { chatId });
+      if (!chatId) return false;
+      runHostCommand("chat.open", { chatId });
+      return true;
     } finally {
       openingRef.current = false;
       setOpening(false);

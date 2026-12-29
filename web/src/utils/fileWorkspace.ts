@@ -15,11 +15,20 @@ export const HOST_FILE_DESCRIPTORS_KEY = "host.fileDescriptors.v1";
  */
 export const HOST_WORKSPACE_OWNER_KEY = "hostWorkspaceOwner";
 
-/** Browser-local cache of recently opened ordinary files (todo 5176). */
+/** Unified recently opened entry: an ordinary file path or a module slug
+ * (todo 5176). Files and modules share one most-recent-first order. */
+export type RecentOpenedEntry =
+  | { kind: "file"; path: string }
+  | { kind: "module"; slug: string };
+
+/** Browser-local cache of recently opened files and modules (todo 5176). */
+export const HOST_RECENT_OPENED_KEY = "host.recentOpened.v1";
+
+/** Legacy browser-local cache of recently opened ordinary files (todo 5176). */
 export const HOST_RECENT_FILES_KEY = "host.recentFiles.v1";
 
-/** Cap on the recently opened ordinary-file list. */
-export const RECENT_FILES_LIMIT = 20;
+/** Cap on the combined recently opened list (files and modules). */
+export const RECENT_OPENED_LIMIT = 20;
 
 export function readHostWorkspaceOwner(storage: Pick<Storage, "getItem">): string | null {
   try {
@@ -67,8 +76,12 @@ export interface FileWorkspacePayload {
    * Link module detail needs. Optional so a payload written before the field
    * existed still restores. */
   linkTabs?: LinkTabMeta[];
-  /** Recently opened ordinary file paths, most recent first (todo 5176).
-   * Optional so a payload written before the field existed restores as []. */
+  /** Unified recently opened files and modules, most recent first (todo 5176).
+   * Optional so a payload written before the field existed restores from the
+   * legacy `recentFiles` field or as []. */
+  recentOpened?: RecentOpenedEntry[];
+  /** Legacy ordinary-file subset of `recentOpened`, still written for older
+   * clients. Optional so an older payload still restores. */
   recentFiles?: string[];
 }
 
@@ -119,9 +132,25 @@ function normalizeRecentPath(path: string): string {
   return path.replace(/^\.\//, "");
 }
 
-/** Sanitize a persisted recently-opened list: ordinary paths only, deduped,
- * most recent first, capped at RECENT_FILES_LIMIT. */
-export function recentFilesFromUnknown(value: unknown): string[] {
+function normalizeRecentEntry(value: unknown): RecentOpenedEntry | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as { kind?: unknown; path?: unknown; slug?: unknown };
+  if (raw.kind === "file" && typeof raw.path === "string") {
+    const path = normalizeRecentPath(raw.path);
+    return isOrdinaryFilePath(path) ? { kind: "file", path } : null;
+  }
+  if (raw.kind === "module" && typeof raw.slug === "string") {
+    const slug = raw.slug.trim();
+    return slug ? { kind: "module", slug } : null;
+  }
+  return null;
+}
+
+function recentOpenedKey(entry: RecentOpenedEntry): string {
+  return entry.kind === "file" ? `file:${entry.path}` : `module:${entry.slug}`;
+}
+
+function recentFilesFromUnknown(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const out: string[] = [];
   for (const item of value) {
@@ -129,60 +158,111 @@ export function recentFilesFromUnknown(value: unknown): string[] {
     const path = normalizeRecentPath(item);
     if (!isOrdinaryFilePath(path) || out.includes(path)) continue;
     out.push(path);
-    if (out.length >= RECENT_FILES_LIMIT) break;
+    if (out.length >= RECENT_OPENED_LIMIT) break;
   }
   return out;
 }
 
-/** Parse the optional `recentFiles` field of a workspace payload. */
-export function recentFilesFromPayload(payload: unknown): string[] {
+/** Sanitize a persisted unified recently-opened list: valid entries only,
+ * deduped by kind plus identifier, most recent first, capped at
+ * RECENT_OPENED_LIMIT. */
+export function recentOpenedFromUnknown(value: unknown): RecentOpenedEntry[] {
+  if (!Array.isArray(value)) return [];
+  const out: RecentOpenedEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const entry = normalizeRecentEntry(item);
+    if (!entry) continue;
+    const key = recentOpenedKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+    if (out.length >= RECENT_OPENED_LIMIT) break;
+  }
+  return out;
+}
+
+/** Parse the recent list of a workspace payload: prefer `recentOpened`, and
+ * migrate a legacy payload's `recentFiles` to file entries when it is absent. */
+export function recentOpenedFromPayload(payload: unknown): RecentOpenedEntry[] {
   if (!payload || typeof payload !== "object") return [];
-  return recentFilesFromUnknown((payload as { recentFiles?: unknown }).recentFiles);
+  const raw = payload as { recentOpened?: unknown; recentFiles?: unknown };
+  if (Array.isArray(raw.recentOpened)) return recentOpenedFromUnknown(raw.recentOpened);
+  return recentFilesFromUnknown(raw.recentFiles).map((path) => ({ kind: "file", path }));
 }
 
-/** Record an ordinary file open: move it to the front, dedupe, cap at 20. */
-export function recordRecentFile(recent: readonly string[], path: string): string[] {
-  const normalized = normalizeRecentPath(path);
-  if (!isOrdinaryFilePath(normalized)) return recentFilesFromUnknown(recent);
-  return [normalized, ...recent.filter((item) => item !== normalized)].slice(0, RECENT_FILES_LIMIT);
+/** Record an open: move the entry to the front, dedupe by kind plus
+ * identifier, cap at RECENT_OPENED_LIMIT. */
+export function recordRecentOpened(
+  recent: readonly RecentOpenedEntry[],
+  entry: RecentOpenedEntry,
+): RecentOpenedEntry[] {
+  const base = recentOpenedFromUnknown(recent);
+  const normalized = normalizeRecentEntry(entry);
+  if (!normalized) return base;
+  const key = recentOpenedKey(normalized);
+  return [normalized, ...base.filter((item) => recentOpenedKey(item) !== key)].slice(0, RECENT_OPENED_LIMIT);
 }
 
-/** Rename/remap recent ordinary file paths (file or directory prefix). */
-export function remapRecentFiles(recent: readonly string[], oldPath: string, newPath: string): string[] {
+/** Rename/remap recent ordinary file paths (file or directory prefix); module
+ * entries are untouched. */
+export function remapRecentFiles(
+  recent: readonly RecentOpenedEntry[],
+  oldPath: string,
+  newPath: string,
+): RecentOpenedEntry[] {
   const normOld = normalizeRecentPath(oldPath);
   const normNew = normalizeRecentPath(newPath);
-  const out: string[] = [];
-  for (const item of recent) {
-    const next = pathMatches(item, normOld) ? `${normNew}${item.slice(normOld.length)}` : item;
-    if (!out.includes(next)) out.push(next);
+  const out: RecentOpenedEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of recentOpenedFromUnknown(recent)) {
+    const next: RecentOpenedEntry = item.kind === "file"
+      ? {
+          kind: "file",
+          path: pathMatches(item.path, normOld) ? `${normNew}${item.path.slice(normOld.length)}` : item.path,
+        }
+      : item;
+    const key = recentOpenedKey(next);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(next);
   }
   return out;
 }
 
-/** Drop removed recent ordinary file paths (file or directory prefix). */
-export function removeRecentFiles(recent: readonly string[], path: string): string[] {
+/** Drop removed recent ordinary file paths (file or directory prefix); module
+ * entries are untouched. */
+export function removeRecentFiles(
+  recent: readonly RecentOpenedEntry[],
+  path: string,
+): RecentOpenedEntry[] {
   const norm = normalizeRecentPath(path);
-  return recent.filter((item) => !pathMatches(item, norm));
+  return recentOpenedFromUnknown(recent).filter((item) => item.kind !== "file" || !pathMatches(item.path, norm));
 }
 
-export function readStoredRecentFiles(storage: Pick<Storage, "getItem">): string[] {
+export function readStoredRecentOpened(storage: Pick<Storage, "getItem">): RecentOpenedEntry[] {
   try {
-    const raw = storage.getItem(HOST_RECENT_FILES_KEY);
-    if (!raw) return [];
-    return recentFilesFromUnknown(JSON.parse(raw));
+    const raw = storage.getItem(HOST_RECENT_OPENED_KEY);
+    if (raw) return recentOpenedFromUnknown(JSON.parse(raw));
+    const legacy = storage.getItem(HOST_RECENT_FILES_KEY);
+    if (!legacy) return [];
+    return recentFilesFromUnknown(JSON.parse(legacy)).map((path) => ({ kind: "file", path }));
   } catch {
     return [];
   }
 }
 
-export function writeStoredRecentFiles(
+export function writeStoredRecentOpened(
   storage: Pick<Storage, "setItem" | "removeItem">,
-  recent: readonly string[],
+  recent: readonly RecentOpenedEntry[],
 ): void {
   try {
-    const cleaned = recentFilesFromUnknown(recent);
-    if (cleaned.length === 0) storage.removeItem(HOST_RECENT_FILES_KEY);
-    else storage.setItem(HOST_RECENT_FILES_KEY, JSON.stringify(cleaned));
+    const cleaned = recentOpenedFromUnknown(recent);
+    if (cleaned.length === 0) storage.removeItem(HOST_RECENT_OPENED_KEY);
+    else storage.setItem(HOST_RECENT_OPENED_KEY, JSON.stringify(cleaned));
+    // Once this client owns the unified key, drop the legacy file-only cache so
+    // an empty unified list can never fall back to resurrecting old paths.
+    storage.removeItem(HOST_RECENT_FILES_KEY);
   } catch {
     // Private mode or quota: the server workspace payload still carries them.
   }
@@ -193,7 +273,7 @@ export function serializeFileWorkspace(
   isHostSpecialTab?: (path: string) => boolean,
   isPersistable?: (path: string) => boolean,
   linkTabs?: LinkTabMeta[],
-  recentFiles?: readonly string[],
+  recentOpened?: readonly RecentOpenedEntry[],
 ): FileWorkspacePayload {
   const normalized = isHostSpecialTab && isPersistable
     ? restoreHostWorkspace(
@@ -205,7 +285,10 @@ export function serializeFileWorkspace(
       isPersistable,
     )
     : snapshot;
-  const recent = recentFiles ? recentFilesFromUnknown(recentFiles) : [];
+  const recent = recentOpened ? recentOpenedFromUnknown(recentOpened) : [];
+  const recentFiles = recent
+    .filter((entry): entry is { kind: "file"; path: string } => entry.kind === "file")
+    .map((entry) => entry.path);
   return {
     version: 1,
     openTabs: normalized.openTabs,
@@ -213,7 +296,8 @@ export function serializeFileWorkspace(
     preview: normalized.preview,
     files: Object.values(normalized.files),
     ...(linkTabs && linkTabs.length > 0 ? { linkTabs } : {}),
-    ...(recent.length > 0 ? { recentFiles: recent } : {}),
+    ...(recent.length > 0 ? { recentOpened: recent } : {}),
+    ...(recentFiles.length > 0 ? { recentFiles } : {}),
   };
 }
 
