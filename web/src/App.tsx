@@ -130,6 +130,7 @@ import {
 import { clearUserViewCaches } from "./utils/userViewCache";
 import { closeTabShortcutLabel, isApplePlatform } from "./utils/platform";
 import { isHtmlPreviewFindShortcut, openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
+import { setPreviewShortcutState } from "./utils/previewShortcutPolicy";
 import FileSearchDialog from "./components/FileSearchDialog";
 import { publishNoteIntent, todoIdFromPayload, usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
@@ -2036,6 +2037,13 @@ export default function App() {
     setFileSearchContext({ vmName: null, workDir: effectiveWorkDir ?? null });
     setFileSearchOpen(true);
   }, [effectiveWorkDir]);
+
+  // Keep the preview keyboard bridge's dynamic shortcut state in sync with the
+  // workspace (todo 5187): Ctrl+1-9 switches tabs only in file mode with more
+  // than one open tab, mirroring the handler below.
+  useEffect(() => {
+    setPreviewShortcutState({ numberTabs: chatHide && openFiles.length > 1 });
+  }, [chatHide, openFiles.length]);
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {

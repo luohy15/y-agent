@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { isHtmlPreviewIframeRendered as isRendered, registerHtmlPreviewFindTarget } from "../utils/htmlPreviewFindTargets";
 import { preparePreviewHtml, withPreviewFindBridge, withPreviewKbdBridge, withPreviewScrollBridge, withPreviewThemeBridge, type PreviewTheme } from "../utils/previewHtml";
+import { getPreviewShortcutState, subscribePreviewShortcutState, type PreviewShortcutState } from "../utils/previewShortcutPolicy";
 
 function readPreviewTheme(): PreviewTheme {
   return document.documentElement.dataset.theme === "solarized-dark" ? "solarized-dark" : "solarized-light";
@@ -52,6 +53,7 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
   );
 
   const [previewTheme, setPreviewTheme] = useState<PreviewTheme>(readPreviewTheme);
+  const [shortcutState, setShortcutState] = useState<PreviewShortcutState>(getPreviewShortcutState);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -62,6 +64,8 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
     return () => observer.disconnect();
   }, []);
 
+  useEffect(() => subscribePreviewShortcutState(setShortcutState), []);
+
   const sendPreviewTheme = useCallback((theme: PreviewTheme) => {
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
@@ -71,6 +75,17 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
   useEffect(() => {
     sendPreviewTheme(previewTheme);
   }, [previewTheme, sendPreviewTheme]);
+
+  const sendShortcutState = useCallback((state: PreviewShortcutState) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage({ __yPreviewShortcutState: { numberTabs: state.numberTabs } }, "*");
+  }, []);
+
+  useEffect(() => {
+    if (!keyboardBridge) return;
+    sendShortcutState(shortcutState);
+  }, [keyboardBridge, shortcutState, sendShortcutState]);
 
   const postFindMessage = useCallback((message: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -287,7 +302,10 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
       srcDoc={srcDoc}
       title={title}
       className={className ?? "w-full h-full border-0 bg-white"}
-      onLoad={() => sendPreviewTheme(previewTheme)}
+      onLoad={() => {
+        sendPreviewTheme(previewTheme);
+        if (keyboardBridge) sendShortcutState(shortcutState);
+      }}
     />
   );
   if (!keyboardBridge) return iframe;

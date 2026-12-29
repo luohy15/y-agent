@@ -98,24 +98,25 @@ export function withPreviewThemeBridge(html: string): string {
 }
 
 // Sandboxed (origin-null) preview iframes swallow keydown when focused, so the
-// parent window's global shortcuts (Ctrl+`, Ctrl+F, Ctrl+1-9, Cmd/Ctrl+P,
-// Cmd/Ctrl+Shift+P, Cmd/Ctrl+W, Cmd+[ / ]) stop firing. This bridge forwards
-// Ctrl/Cmd-modified keydowns via postMessage; the host's global keydown handler
-// in App.tsx owns those shortcuts and replays each forwarded combination as a
-// synthetic window keydown.
+// parent window's global shortcuts stop firing. This bridge forwards only the
+// combinations the host's global keydown handler in App.tsx actually consumes,
+// replaying each as a synthetic window keydown; every other key (Cmd+1-9,
+// Cmd+T/N/L/S/R, clipboard/editing keys, etc.) is left untouched for the
+// browser and OS (todo 5187, superseding the 4780 deny-list).
 //
-// Clipboard and editing combinations (c v x a z) are exempt and never reach
-// preventDefault or postMessage here: preventDefault would cancel the
-// browser's own copy / paste / cut / select-all / undo, and the parent replay
-// does not perform them either, so Cmd+C inside the preview copied nothing
-// (todo 4780). Leaving them to the iframe keeps native copy working. This is
-// deliberately a small deny-list, not an allow-list of the shortcuts the host
-// handles: an allow-list would suddenly release keys the bridge has always
-// swallowed (Cmd+R reloads the preview, Cmd+S opens a save dialog).
+// The whitelist mirrors App.tsx and isApplePlatform() per platform:
+// - Apple: Ctrl+R (!repeat), Ctrl+`, Cmd+F, Ctrl+F, Cmd/Ctrl+Shift+P,
+//   Cmd/Ctrl+P, Cmd/Ctrl+W, Cmd+[ / ], Ctrl+1-9. Cmd+1-9 is never intercepted.
+// - Non-Apple: Ctrl+`, Ctrl+F, Ctrl+Shift+P, Ctrl+P, Alt+W, Alt+ArrowLeft/Right,
+//   Ctrl+1-9. Ctrl+R stays with the browser.
+// Ctrl+1-9 is dynamic: the host posts the current availability through
+// __yPreviewShortcutState (file mode with more than one open tab); until then
+// it is passed through. The forwarded payload carries code and repeat so the
+// host's e.code and !repeat checks match a real keydown.
 //
 // Only the in-app File preview enables the bridge: public shares have no
 // application keyboard shortcuts to forward.
-export const PREVIEW_KBD_BRIDGE = `<script>(function(){var NATIVE_EDIT_KEYS='cvxaz';window.addEventListener('keydown',function(e){if(!e.ctrlKey&&!e.metaKey)return;if(NATIVE_EDIT_KEYS.indexOf(e.key.toLowerCase())!==-1)return;e.preventDefault();parent.postMessage({__yPreviewKeydown:{key:e.key,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey}},'*');});})();<\/script>`;
+export const PREVIEW_KBD_BRIDGE = `<script>(function(){var IS_APPLE=/Mac|iPhone|iPad|iPod/i.test(navigator.platform)||/Mac OS X|iPhone|iPad|iPod/i.test(navigator.userAgent);var numberTabs=false;function isHostShortcut(e){var k=e.key,c=e.ctrlKey,m=e.metaKey,s=e.shiftKey,a=e.altKey;if(c&&k==='\`')return true;if(IS_APPLE){if(c&&!m&&!a&&!s&&k.toLowerCase()==='r'&&!e.repeat)return true;if(m&&!c&&!a&&!s&&k.toLowerCase()==='f')return true;if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if((m||c)&&k==='w')return true;if(m&&!c&&!a&&(k==='['||k===']'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if(a&&!c&&!m&&!s&&e.code==='KeyW')return true;if(a&&!c&&!m&&!s&&(e.code==='ArrowLeft'||e.code==='ArrowRight'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}window.addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||!d.__yPreviewShortcutState)return;numberTabs=!!d.__yPreviewShortcutState.numberTabs;});window.addEventListener('keydown',function(e){if(!isHostShortcut(e))return;e.preventDefault();parent.postMessage({__yPreviewKeydown:{key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},'*');});})();<\/script>`;
 
 export function withPreviewKbdBridge(html: string): string {
   return PREVIEW_KBD_BRIDGE + preparePreviewHtml(html);
