@@ -103,7 +103,7 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
       <button
         type="button"
         aria-label="Close"
-        className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+        className="absolute z-10 top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
         onClick={(e) => {
           e.stopPropagation();
           onClose();
@@ -116,7 +116,7 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
         <button
           type="button"
           aria-label="Previous image"
-          className="absolute left-2 sm:left-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+          className="absolute z-10 left-2 sm:left-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
           onClick={(e) => {
             e.stopPropagation();
             onPrev();
@@ -158,7 +158,7 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
         <button
           type="button"
           aria-label="Next image"
-          className="absolute right-2 sm:right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+          className="absolute z-10 right-2 sm:right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
           onClick={(e) => {
             e.stopPropagation();
             onNext();
@@ -169,7 +169,7 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
       )}
 
       {hasMultiple && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/10 text-white text-sm">
+        <div className="absolute z-10 bottom-4 left-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-white/10 text-white text-sm">
           {index + 1} / {images.length}
         </div>
       )}
