@@ -106,18 +106,28 @@ def live_pane_pids(procs=None):
     enumerated = 0
     missing = False
     # This standalone source is shipped without agent imports. Keep y-agent in
-    # sync with detach.TMUX_SOCKET; default covers pre-deploy wrappers.
-    for socket in ("y-agent", "default"):
+    # sync with detach.TMUX_SOCKET; y-agent-work is the data-plane socket and
+    # default covers pre-deploy wrappers.
+    for socket in ("y-agent", "y-agent-work", "default"):
         try:
             out = subprocess.run(
                 ["tmux", "-L", socket, "list-panes", "-a", "-F", "#{pane_pid}"],
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10,
             )
         except (OSError, subprocess.SubprocessError):
             return None
         if out.returncode != 0:
-            missing = True
-            continue
+            stderr_text = out.stderr.decode("utf-8", "replace")
+            if _socket_absent(stderr_text):
+                missing = True
+                continue
+            # A live server with no sessions still has no panes to report;
+            # count it as enumerated so a persistent empty data server does
+            # not look like an unaccounted server.
+            if "no current target" in stderr_text.lower() or "no sessions" in stderr_text.lower():
+                enumerated += 1
+                continue
+            return None
         try:
             panes.update(int(line) for line in out.stdout.decode().split())
         except ValueError:
@@ -141,9 +151,9 @@ def _socket_absent(stderr_text):
 
 
 def live_session_names():
-    """Chat session names on both sockets, or None when the live set is untrustworthy."""
+    """Chat session names on all sockets, or None when the live set is untrustworthy."""
     names = set()
-    for socket in ("y-agent", "default"):
+    for socket in ("y-agent", "y-agent-work", "default"):
         try:
             out = subprocess.run(
                 ["tmux", "-L", socket, "list-sessions", "-F", "#{session_name}"],

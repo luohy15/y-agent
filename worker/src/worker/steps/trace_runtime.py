@@ -22,6 +22,7 @@ from storage.util import get_unix_timestamp
 
 PROBE_SCRIPT = (
     "tmux -L y-agent list-panes -a -F '#{session_name}:#{pane_dead}:#{pane_pid}:#{pane_current_command}' 2>/dev/null; "
+    "tmux -L y-agent-work list-panes -a -F '#{session_name}:#{pane_dead}:#{pane_pid}:#{pane_current_command}' 2>/dev/null; "
     "tmux -L default list-panes -a -F '#{session_name}:#{pane_dead}:#{pane_pid}:#{pane_current_command}' 2>/dev/null; "
     "echo @@PS@@; ps -e -o pid=,ppid=,comm="
 )
@@ -46,8 +47,9 @@ def _live_pane(cur, pane_pid, tree) -> bool:
 def parse_probe(text: str) -> Optional[Dict[str, list]]:
     """A complete process snapshot distinguishes idle prompts from shell jobs.
 
-    Pane lines are merged from both the harness `y-agent` socket and the legacy
-    `default` socket; an absent socket contributes no lines. Returns
+    Pane lines are merged from the harness `y-agent` socket, the data-plane
+    `y-agent-work` socket and the legacy `default` socket; an absent socket
+    contributes no lines. Returns
     `{todo_id: [session names]}` for live panes, or None when the snapshot
     itself is unknown (missing marker, no parseable ps rows, or a tmux section
     whose lines do not match the four colon-separated fields).

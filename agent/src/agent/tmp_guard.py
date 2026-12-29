@@ -8,7 +8,7 @@ Three duties:
 
 * `gc` deletes old attempt groups that no tmux session can still be using,
   oldest first, until the harness-owned total is back under its budget. A live
-  `cc-<chat_id>` session (either tmux socket) and any group younger than
+  `cc-<chat_id>` session (any enumerated tmux socket) and any group younger than
   `--min-age` are never touched, and a group is deleted as a whole. A chat's
   staged MCP directories travel with its group; an MCP directory that maps to
   no chat group is only removed after a day. Each chat's check and removal run
@@ -118,15 +118,20 @@ def _socket_absent(stderr_text):
     return "no server running" in text or "no such file or directory" in text
 
 
-def live_session_names(tmux_binary="tmux"):
-    """Session names on both sockets, or None when the live set is untrustworthy.
+TMUX_SOCKETS = ("y-agent", "y-agent-work", "default")
 
-    A socket tmux confirms has no server contributes an empty set; any other
-    tmux failure makes the whole answer unknown, and None is the fail-closed
-    result: without a trustworthy live set nothing may be deleted.
+
+def live_session_names(tmux_binary="tmux"):
+    """Session names on all sockets, or None when the live set is untrustworthy.
+
+    The harness `y-agent` socket, the data-plane `y-agent-work` socket and the
+    legacy `default` socket are all enumerated. A socket tmux confirms has no
+    server contributes an empty set; any other tmux failure makes the whole
+    answer unknown, and None is the fail-closed result: without a trustworthy
+    live set nothing may be deleted.
     """
     names = set()
-    for socket in ("y-agent", "default"):
+    for socket in TMUX_SOCKETS:
         try:
             out = subprocess.run(
                 [tmux_binary, "-L", socket, "list-sessions", "-F", "#{session_name}"],

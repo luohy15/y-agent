@@ -73,11 +73,16 @@ TMUX_SHIM_DIR_SUFFIX = ".dsh-bin"
 MAX_COUNTER = 2_147_483_647
 
 # Staged as `/tmp/cc-<chat_id>.dsh-bin/tmux` and put first on PATH for the dsh
-# process (todo 5166). A bare `tmux` would start its server inside the dsh bash
-# tool's transient systemd scope, which is SIGTERMed when the turn ends, so the
-# shim routes bare calls to the harness socket `y-agent` and refuses
-# `kill-server` for the default/harness socket to protect harness `cc-*`
-# sessions. Explicit `-L`/`-S` pass through unchanged.
+# process (todo 5166). The dsh bash tool runs each call in a transient systemd
+# scope that is SIGTERMed when the turn ends, so tmux servers cannot live there.
+# Harness `cc-*` sessions stay on the `y-agent` socket; data-plane long-running
+# jobs use `y-agent-work`, whose server the shim starts under the transient user
+# unit `y-agent-tmux-data` (with `exit-empty off`) so it outlives the turn. A
+# bare `tmux` call routes to `y-agent-work`, an explicit `-L y-agent-work` also
+# bootstraps the server before passing through, and explicit `-L y-agent` or
+# other `-L`/`-S` pass through unchanged. `kill-server` on `y-agent` is refused,
+# as is a bare `kill-server` (it would kill the data server); nodes without
+# systemd (mac) skip the keepalive and pass through directly.
 TMUX_SHIM_SCRIPT = """#!/bin/sh
 # y-agent dsh tmux shim (todo 5166). Staged per chat and prepended to PATH.
 real=""
@@ -131,16 +136,48 @@ for arg in "$@"; do
 done
 
 if [ "$cmd" = "kill-server" ]; then
-  if [ "$has_socket" = 0 ] || { [ "$socket_kind" = "-L" ] && [ "$socket_val" = "y-agent" ]; }; then
-    echo "tmux shim: refusing kill-server: it would kill the y-agent harness server and its cc-* sessions; use 'tmux -L y-agent kill-session -t <session>' instead" >&2
+  if [ "$has_socket" = 0 ]; then
+    echo "tmux shim: refusing bare kill-server: it would kill the y-agent-work data server; use 'tmux -L y-agent-work kill-session -t <session>' or explicit 'tmux -L y-agent-work kill-server'" >&2
+    exit 1
+  fi
+  if [ "$socket_kind" = "-L" ] && [ "$socket_val" = "y-agent" ]; then
+    echo "tmux shim: refusing kill-server on the y-agent harness socket; use 'tmux -L y-agent kill-session -t <session>' instead" >&2
     exit 1
   fi
   exec "$real" "$@"
 fi
-if [ "$has_socket" = 1 ]; then
+
+use_work=0
+if [ "$has_socket" = 0 ]; then
+  use_work=1
+elif [ "$socket_kind" = "-L" ] && [ "$socket_val" = "y-agent-work" ]; then
+  use_work=1
+fi
+
+if [ "$use_work" = 1 ]; then
+  if ! "$real" -L y-agent-work list-sessions >/dev/null 2>&1; then
+    if ! command -v systemd-run >/dev/null 2>&1; then
+      if [ "$has_socket" = 0 ]; then
+        exec "$real" -L y-agent-work "$@"
+      fi
+      exec "$real" "$@"
+    fi
+    shim_dir=${0%/*}
+    [ "$shim_dir" != "$0" ] || shim_dir=.
+    data_conf="$shim_dir/tmux-data.conf"
+    systemctl --user reset-failed y-agent-tmux-data.service >/dev/null 2>&1 || true
+    if ! systemd-run --user --unit=y-agent-tmux-data --service-type=forking \
+        "$real" -L y-agent-work -f "$data_conf" start-server >/dev/null; then
+      echo "tmux shim: failed to start the y-agent-work tmux server under systemd-run (unit y-agent-tmux-data)" >&2
+      exit 1
+    fi
+  fi
+  if [ "$has_socket" = 0 ]; then
+    exec "$real" -L y-agent-work "$@"
+  fi
   exec "$real" "$@"
 fi
-exec "$real" -L y-agent "$@"
+exec "$real" "$@"
 """
 
 # Versioned dsh installs on the execution node (todo 4974). A pinned chat
@@ -200,8 +237,16 @@ def tmux_shim_path(chat_id: str) -> str:
     return f"{tmux_shim_dir(chat_id)}/tmux"
 
 
+TMUX_DATA_CONF_NAME = "tmux-data.conf"
+TMUX_DATA_CONF_SCRIPT = "set-option -g exit-empty off\n"
+
+
+def tmux_data_conf_path(chat_id: str) -> str:
+    return f"{tmux_shim_dir(chat_id)}/{TMUX_DATA_CONF_NAME}"
+
+
 def _dsh_install_tmux_shim(client, chat_id: str) -> None:
-    """Stage the executable tmux shim that dsh's PATH resolves first."""
+    """Stage the executable tmux shim and its persistent-server conf."""
     directory = tmux_shim_dir(chat_id)
     _ssh_exec(client, f"mkdir -p {_shell_quote(directory)}")
     sftp = client.open_sftp()
@@ -209,6 +254,8 @@ def _dsh_install_tmux_shim(client, chat_id: str) -> None:
         with sftp.open(tmux_shim_path(chat_id), "wb") as f:
             f.write(TMUX_SHIM_SCRIPT.encode("utf-8"))
         sftp.chmod(tmux_shim_path(chat_id), 0o755)
+        with sftp.open(tmux_data_conf_path(chat_id), "wb") as f:
+            f.write(TMUX_DATA_CONF_SCRIPT.encode("utf-8"))
     finally:
         sftp.close()
 

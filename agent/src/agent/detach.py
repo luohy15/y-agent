@@ -77,6 +77,9 @@ def _tmux_alive_cmd(chat_id: str, node=None) -> str:
     return f"( {_tmux_command(args, node=node)} || {_tmux_command(args, legacy=True, node=node)} )"
 
 
+# Harness `cc-*` sessions live only on `y-agent` (and legacy `default`); the
+# data-plane `y-agent-work` socket never hosts harness sessions and is not
+# cleaned here.
 _TMUX_KILL_SCRIPT = """\
 set +e
 _t="$1"
@@ -130,8 +133,8 @@ def _tmux_kill_cmd(chat_id: str, node=None) -> str:
     `tmux kill-session` only sends SIGHUP to the pane, so a backend that ignores
     SIGHUP (Antigravity's `agy`) survives as a PPID=1 orphan while the next turn
     launches a second process on the same conversation (todo 4472). Capture each
-    pane's PID (its session and process-group leader) on both sockets, kill the
-    session, then TERM the captured groups and escalate to KILL. Guard `0`/`1`/
+    pane's PID (its session and process-group leader) on both harness sockets,
+    kill the session, then TERM the captured groups and escalate to KILL. Guard `0`/`1`/
     non-numeric panes so a bad PID cannot signal the caller's own group or init.
     Exit 0 only when the session and every captured group are gone.
 
