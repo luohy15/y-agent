@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../i18n";
 import { isHtmlPreviewIframeRendered as isRendered, registerHtmlPreviewFindTarget } from "../utils/htmlPreviewFindTargets";
-import { preparePreviewHtml, withPreviewFindBridge, withPreviewKbdBridge, withPreviewScrollBridge } from "../utils/previewHtml";
+import { preparePreviewHtml, withPreviewFindBridge, withPreviewKbdBridge, withPreviewScrollBridge, withPreviewThemeBridge, type PreviewTheme } from "../utils/previewHtml";
+
+function readPreviewTheme(): PreviewTheme {
+  return document.documentElement.dataset.theme === "solarized-dark" ? "solarized-dark" : "solarized-light";
+}
 
 export interface HtmlPreviewProps {
   /** Raw HTML source; prepared into a sandboxed srcDoc before mounting. */
@@ -41,9 +45,32 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
   const findOpenRef = useRef(false);
   const findQueryRef = useRef("");
   const findInputRef = useRef<HTMLInputElement | null>(null);
-  const srcDoc = withPreviewScrollBridge(
-    keyboardBridge ? withPreviewFindBridge(withPreviewKbdBridge(source)) : preparePreviewHtml(source),
+  const srcDoc = withPreviewThemeBridge(
+    withPreviewScrollBridge(
+      keyboardBridge ? withPreviewFindBridge(withPreviewKbdBridge(source)) : preparePreviewHtml(source),
+    ),
   );
+
+  const [previewTheme, setPreviewTheme] = useState<PreviewTheme>(readPreviewTheme);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const sync = () => setPreviewTheme(readPreviewTheme());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
+
+  const sendPreviewTheme = useCallback((theme: PreviewTheme) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage({ __yPreviewTheme: { theme } }, "*");
+  }, []);
+
+  useEffect(() => {
+    sendPreviewTheme(previewTheme);
+  }, [previewTheme, sendPreviewTheme]);
 
   const postFindMessage = useCallback((message: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -260,6 +287,7 @@ export default function HtmlPreview({ source, title, className, keyboardBridge =
       srcDoc={srcDoc}
       title={title}
       className={className ?? "w-full h-full border-0 bg-white"}
+      onLoad={() => sendPreviewTheme(previewTheme)}
     />
   );
   if (!keyboardBridge) return iframe;

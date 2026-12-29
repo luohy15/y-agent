@@ -7,6 +7,43 @@ import PREVIEW_FIND_BRIDGE from "./previewFindBridge.js?raw";
 
 const SRCDOC_BASE_HREF = "about:srcdoc";
 
+export type PreviewTheme = "solarized-light" | "solarized-dark";
+
+/** Design-language scrollbar recipe (docs/prd/design-language.html), injected
+ * into the sandboxed preview document because it does not inherit host CSS.
+ * The host posts its current polarity through the theme bridge; the default
+ * tokens are Solarized Light, matching the host's `:root` default. */
+const PREVIEW_SCROLLBAR_CSS = `
+:root {
+  --y-preview-scrollbar-track: #fdf6e3;
+  --y-preview-scrollbar-thumb: #eee8d5;
+  --y-preview-scrollbar-thumb-hover: #93a1a1;
+}
+:root[data-y-preview-theme="solarized-dark"] {
+  --y-preview-scrollbar-track: #002b36;
+  --y-preview-scrollbar-thumb: #073642;
+  --y-preview-scrollbar-thumb-hover: #586e75;
+}
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--y-preview-scrollbar-thumb) var(--y-preview-scrollbar-track);
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--y-preview-scrollbar-track);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--y-preview-scrollbar-thumb);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--y-preview-scrollbar-thumb-hover);
+}
+`;
+
 /** First `<base>` element in tree order carrying a non-empty `href`, per the
  * HTML "frozen base URL" algorithm (a target-only `<base target="_blank">`
  * does not count as an authored base URL). */
@@ -44,7 +81,20 @@ export function preparePreviewHtml(html: string): string {
     base.setAttribute("href", SRCDOC_BASE_HREF);
     doc.head.insertBefore(base, doc.head.firstChild);
   }
+  const scrollbarStyle = doc.createElement("style");
+  scrollbarStyle.setAttribute("data-y-preview-scrollbar", "");
+  scrollbarStyle.textContent = PREVIEW_SCROLLBAR_CSS;
+  doc.head.appendChild(scrollbarStyle);
   return serializeDoctype(doc.doctype) + doc.documentElement.outerHTML;
+}
+
+// The sandboxed preview cannot read host CSS variables, so the host sends its
+// current theme polarity through postMessage (todo 5177). Only the known
+// Solarized values are applied; anything else leaves the default in place.
+export const PREVIEW_THEME_BRIDGE = `<script>(function(){function apply(t){if(t==='solarized-light'||t==='solarized-dark')document.documentElement.setAttribute('data-y-preview-theme',t);}window.addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||!d.__yPreviewTheme)return;apply(d.__yPreviewTheme.theme);});})();<\/script>`;
+
+export function withPreviewThemeBridge(html: string): string {
+  return PREVIEW_THEME_BRIDGE + html;
 }
 
 // Sandboxed (origin-null) preview iframes swallow keydown when focused, so the
