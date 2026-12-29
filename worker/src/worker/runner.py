@@ -427,8 +427,14 @@ def _consolidate_turn_images(chat) -> bool:
 
 
 def manager_delivery_plan(role, source) -> tuple[bool, bool]:
-    """Return gateway (mirror, reply) flags; WeChat-origin replies use only the outbox."""
-    return role == "manager" and source not in ("wechat", "telegram"), role == "manager" and source != "wechat"
+    """Return gateway (mirror, reply) flags; WeChat-origin replies use only the outbox.
+
+    Manager-to-manager handoffs (`source=handoff`) are internal messages and
+    never mirror or reply to IM, even when the target is the general Manager.
+    """
+    if role != "manager" or source == "handoff":
+        return False, False
+    return source not in ("wechat", "telegram"), source != "wechat"
 
 
 def _send_manager_text(user_id, text, kind):

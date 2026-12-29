@@ -491,7 +491,7 @@ def _interactive(
 @click.option('--message', '-m', default=None, help='Message to send (fire-and-forget)')
 @click.option('--image', 'images', multiple=True, type=str, help='Image path or URL to attach. Repeat for multiple images.')
 @click.option('--role', type=click.Choice(['manager', 'leader']), default=None, help='Target system role')
-@click.option('--tag', default=None, help='Persistent Manager tag identity: general or a registered tag (implies --role manager). Without --new, hand off from the current general Manager to that tag Manager\'s active session; with --new, create a new root manager session')
+@click.option('--tag', default=None, help='Persistent Manager identity: general or a registered tag (implies --role manager). Without --new, send a one-way internal message from the current Manager to that Manager\'s active session (any other Manager, no hierarchy limit); with --new, create a new root manager session')
 @click.option('--identity', default=None, help='Alias of --tag')
 @click.option('--topic', default=None, hidden=True)
 @click.option('--skill', default=None, help='Skill to load on the target chat (defaults to role for non-manager roles)')

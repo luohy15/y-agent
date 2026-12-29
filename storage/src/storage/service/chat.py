@@ -11,6 +11,7 @@ from loguru import logger
 
 from storage.entity.dto import Chat, Message, trailing_user_messages
 from storage.repository import chat as chat_repo
+from storage.role import ROOT_ROLE, effective_role
 from storage.service import resume_gate
 from storage.repository.chat import ChatSummary
 
@@ -805,7 +806,7 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
     if existing is not None:
         return existing
     timestamp = get_utc_iso8601_timestamp()
-    skill = _manager_skill(identity)
+    skill = _manager_skill(identity) or "manager"
 
     def build(chat_id: str) -> Chat:
         return Chat(
@@ -853,14 +854,15 @@ def dispatch_handoff_source(
 async def handoff_manager_conversation(
     user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
 ) -> dict:
-    """One-way handoff from the general Manager or a parent tag Manager to a tag Manager.
+    """One-way direct message from any Manager to another Manager.
 
-    The general Manager may hand off to any non-general tag; a tag Manager may
-    only hand off to its direct child tag in the vocabulary parent hierarchy.
+    Any active root Manager (general or tag) may hand off to `general` or any
+    registered tag in the owner's vocabulary, regardless of tag hierarchy.
+    Self-delivery is rejected (use `--new` to restart the same identity).
     Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
     Creates or reuses the target identity's active session and delivers the
-    summary as a user message there; the user's page does not switch.
-    No todo/trace is created and nothing is sent back (todo 4959, 4967, 5079).
+    message as an internal user message there; the user's page does not switch.
+    No todo/trace is created and nothing is sent back (todo 4959, 4967, 5079, 5190).
     """
     if not isinstance(message, str) or not message.strip():
         raise ManagerHandoffError("handoff message must not be empty")
@@ -870,20 +872,15 @@ async def handoff_manager_conversation(
     if source is None:
         raise LookupError(f"source chat {source_chat_id!r} not found")
     source_identity = effective_manager_identity(source)
-    if not source_identity:
-        raise ManagerHandoffError("handoff source must be a Manager")
+    if not source_identity or effective_role(source.role, source.topic) != ROOT_ROLE:
+        raise ManagerHandoffError("handoff source must be an active Manager")
     if source.routine_id:
         raise ManagerHandoffError("handoff is not available from routine sessions")
-    if target_identity == GENERAL_MANAGER_IDENTITY:
-        raise ManagerHandoffError("handoff target must be a tag identity")
     target_identity = validate_manager_identity(user_id, target_identity)
-    if source_identity != GENERAL_MANAGER_IDENTITY:
-        from storage.service import tag as tag_service
-
-        if tag_service.vocabulary_parent_tag(user_id, target_identity) != source_identity:
-            raise ManagerHandoffError(
-                f"tag Manager {source_identity!r} may only hand off to its direct child tag Manager"
-            )
+    if target_identity == source_identity:
+        raise ManagerHandoffError(
+            f"Manager {source_identity!r} cannot hand off to itself; use --new to start a new session"
+        )
     target = await ensure_manager_session(user_id, target_identity)
     message = attach_handoff_source(message, source.id)
     delivered = await deliver_user_message(user_id, target, message, source="handoff")

@@ -156,7 +156,7 @@ class SendMessageRequest(BaseModel):
     role: Optional[str] = None
     # Persistent Manager tag identity ('general' or a registered tag) (todo
     # 5051; `identity` is the legacy alias). Implies the manager role; without
-    # force_new it hands off to that tag Manager's active session.
+    # force_new it delivers an internal message to that Manager's active session.
     tag: Optional[str] = None
     identity: Optional[str] = None
     skill: Optional[str] = None
@@ -950,10 +950,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         req.backend_version, backend=req.backend, new_chat=bool(req.force_new),
     )
 
-    # Manager tag identity without --new is a one-way handoff to that tag's
-    # Manager (todo 4959, tag-unified in 5051): ensure/reuse that identity's
-    # active session and deliver the message without a dispatch trace prefix
-    # or callback target.
+    # Manager tag identity without --new is a one-way internal message to
+    # another Manager (general or any registered tag, todo 4959, 5051, 5190):
+    # ensure/reuse that identity's active session and deliver the message
+    # without a dispatch trace prefix or callback target.
     if req.tag is not None and req.identity is not None:
         raise HTTPException(
             status_code=400,
