@@ -28,6 +28,12 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **Ctrl+R keyboard region refresh (5158)**: on Apple platforms, Ctrl+R refreshes the current region (left sidebar, right sidebar, chat or centre tab) instead of reloading the page; the region follows the most recent pointer press or keyboard-driven focus change, falls back to the visible centre surface when the candidate is hidden, renders a quiet inset cyan outline on the selected sidebar content area, and triggers that region's own refresh (sidebar panel refresh, chat reload, per-tab refresh preserving unsaved edits).
 
+- **Direct messages between Managers (5190)**: `y chat --role manager --tag <tag> -m ...` (without `--new`) sends a one-way internal message from any active root Manager (general or any registered tag) to another Manager, with no parent/child hierarchy limit; self-delivery (same identity as source) is rejected with 400, the target's active session is ensured and receives the message with its source chat link, `general` ensure sessions use `skill='manager'`, and Manager-to-Manager messages never mirror to or reply on IM.
+
+- **Per-routine bot selection (5165)**: routines accept a per-routine `--bot` name (`bot_name`) that overrides the policy `slow` bot for the directly triggered chat, falling back to the policy `slow` bot (or literal `slow`) when unset; the routine `--backend` setting is removed with the triggered chat's backend left unset, and a legacy `backend` field from an old client is ignored.
+
+- **Recently opened ordering in the file search palette (5176)**: the web file search palette now lists recently opened files and modules in one most-recent-first order (capped at 20, cached browser-locally and persisted in the workspace payload with legacy `recentFiles` migration), groups them under a Recently opened section, and shows keyboard shortcut hints in the palette footer.
+
 ### Changed
 
 - **Control-plane file relay and per-user file routing (5115, 5124)**: CloudFront `/api/module/file/*` now goes to the control plane and nginx proxies `^~ /api/module/file/` to `y-agent-file-relay` on `127.0.0.1:8090` (independent of the blue/green API slots); the relay verifies the caller credential (bearer/query JWT, HMAC photo token or signed photo request, HMAC upload token), checks user admission, binds the request to the user's default `vm_config` node and EC2 instance, performs database-backed note rename/delete guards and upload-job lease/state transitions on the control plane, and streams to that node's file service with a short-lived signed internal request context (method, path, user, instance, verified photo/upload payload) instead of a database lookup on the node. Tenant nodes therefore need no database credentials, tenant master key or RDS path; developer default nodes keep the direct-DB file-service mode. File requests still stop at a hibernating node with 502/503/504 handled by client wake retries, and missing credentials, unadmitted users or stopped/unreachable nodes return 401/403/503. The earlier CloudFront KVS `file-origin-router` path and `FileServiceOrigin` origins remain only as rollback components.
@@ -52,6 +58,8 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **OpenRouter price repricing for the 2026-12-05 spike (5141)**: `model_pricing.provider_prices.openrouter` prices `deepseek-v4.1-flash-1017` and `deepseek-v4.1-flash-1214` at the DeepSeek official high-peak standard rate instead of the OpenRouter catalog list price; the one-time historical reprice recomputed 17,729 `estimated` 1017 ledger rows and updated the 92 affected `openrouter` window rows by the same-bucket ledger delta.
 
+- **Vulnerable Python and web dependency upgrades (5185)**: requirements raise `PyJWT` to `>=2.13.0`, `requests` to `>=2.33.0`, `python-multipart` to `>=0.0.26`, `python-dotenv` to `>=1.2.2` and `Pillow` to `12.3.0`, while the web bundle upgrades `dompurify`, `mermaid`, `react-router` and `vitest` and adds `katex` / `postcss-selector-parser` overrides.
+
 ### Fixed
 
 - **Upload placement lease idempotency (4fc0b05c)**: `begin_upload` re-attaches an already `transferring` row with its existing lease instead of returning 409, and `finish_placement` preserves an existing terminal `saved`/`failed` outcome instead of overwriting it with a later `did_not_finish`.
@@ -72,7 +80,15 @@ that Sunday, when it is stamped with the next version and date. Backlog between
 
 - **Pinned file tabs stay pinned when reopened (5148)**: reopening an already-open pinned file tab only activates it and no longer enters the preview slot or evicts the current preview.
 
-- **Long-running jobs survive dsh turns via the harness tmux socket (5152)**: dsh bash calls run in a transient user systemd scope that is terminated when the turn ends, so long-running jobs now use `tmux -L y-agent` (the worker harness server outside the scope) with `<purpose>-<todo_id>` session names, `remain-on-exit`, an `EXIT=$?` marker and the completion callback; the runtime probe enumerates both the `y-agent` and `default` sockets and the todo UI plus `y todo get` show the resulting runtime state.
+- **Long-running jobs survive dsh turns via the data-plane tmux socket (5152, 5166)**: dsh bash calls run in a transient user systemd scope that is terminated when the turn ends, so long-running jobs now use the dedicated `y-agent-work` socket (`tmux -L y-agent-work`) with `<purpose>-<todo_id>` session names, `remain-on-exit`, an `EXIT=$?` marker and the completion callback, while harness `cc-*` sessions stay on `y-agent`; a dsh launch stages a `tmux` shim at `/tmp/cc-<chat_id>.dsh-bin/tmux` that routes bare `tmux` to `y-agent-work`, bootstraps the `y-agent-tmux-data` transient user unit, refuses `kill-server` for `y-agent` and passes other explicit sockets through. The runtime probe and cleanup paths enumerate `y-agent`, `y-agent-work` and `default`; active todo reads (list, detail and trace chats) also perform a read-through probe so a short-lived tmux job shows while it runs, and any non-dead job session takes display precedence ahead of a running chat in the todo UI and `y todo get`.
+
+- **HTML preview iframe host shortcut interception (5187)**: the HTML preview keyboard bridge forwards the workspace state to its sandboxed iframe, so host shortcuts such as Ctrl+1-9 are intercepted only when the host actually consumes them.
+
+- **Mobile drawer closes on active bottom bar tap (5171)**: on mobile, tapping the already-active files or chat mode in the bottom bar also closes any open content drawer; desktop clicking of the active mode keeps the layout as is.
+
+- **Image lightbox loading state and control layering (5172)**: lightbox loading now derives from the image `src` rather than a boolean, so cached or prefetched images no longer stick on the spinner, and the close/previous/next controls stack above the media layer.
+
+- **HTML viewer scrollbars match the design language (5e773d74)**: the sandboxed HTML preview document receives injected design-language scrollbar styles and follows the host solarized light/dark polarity through the theme bridge.
 
 ### Removed
 
