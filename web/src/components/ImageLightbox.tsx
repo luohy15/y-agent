@@ -47,7 +47,7 @@ function SpinnerIcon() {
 }
 
 export default function ImageLightbox({ images, index, onClose, onNext, onPrev, prefetchNeighbors = true }: ImageLightboxProps) {
-  const [loading, setLoading] = useState(true);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
   const [transform, setTransform] = useState(INITIAL_TRANSFORM);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const isOpen = index >= 0 && index < images.length;
@@ -72,10 +72,10 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
   }, [isOpen, onClose, onNext, onPrev]);
 
   const src = isOpen ? images[index] : null;
+  const loading = src !== null && loadedSrc !== src;
 
   useEffect(() => {
     if (!isOpen) return;
-    setLoading(true);
     setTransform(INITIAL_TRANSFORM);
   }, [isOpen, src]);
 
@@ -145,8 +145,8 @@ export default function ImageLightbox({ images, index, onClose, onNext, onPrev, 
                 alt=""
                 className={`max-w-[95vw] max-h-[90vh] object-contain select-none transition-opacity duration-200 ${loading ? "opacity-0" : "opacity-100"}`}
                 draggable={false}
-                onLoad={() => setLoading(false)}
-                onError={() => setLoading(false)}
+                onLoad={() => setLoadedSrc(src)}
+                onError={() => setLoadedSrc(src)}
               />
             </TransformComponent>
           </TransformWrapper>
