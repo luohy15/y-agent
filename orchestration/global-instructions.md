@@ -199,7 +199,7 @@ Rules:
 - **Do not wrap fast commands, or messages arrive out of order**: a tmux-wrapped command that finishes instantly delivers its wake-up before the current turn ends and the message order scrambles. Keep fast commands in the foreground. If you only discover it after wrapping, read the exit status with one capture, kill the session, report normally in this turn, and ignore the late wake-up.
 - **When you cannot set a wake-up**: write the tmux session name and state into the todo progress, end the turn, and read the pane once when a real external message arrives. Do not fall back to polling.
 - **Write the session name and state into the todo progress before handing off**, so a successor re-attaches and reads state instead of running a mutating deploy a second time.
-- **Clean up** with tmux kill-session once the process has ended and the output has been read. If you are unsure whether it is still running, do not kill it.
+- **Clean up** with `tmux -L y-agent kill-session` once the process has ended and the output has been read. If you are unsure whether it is still running, do not kill it.
 
 ## Output conventions
 

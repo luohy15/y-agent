@@ -49,7 +49,7 @@ UNMAPPED_MCP_MIN_AGE_SECONDS = 24 * 60 * 60
 MCP_PREFIX = "y-mcp-"
 ATTEMPT_SUFFIXES = (
     ".stdin", ".stdout", ".stderr", ".exit", ".model-catalog.json",
-    ".dsh-patch.yml", ".killed", ".claude-ec", ".codex-home", "-images",
+    ".dsh-patch.yml", ".dsh-bin", ".killed", ".claude-ec", ".codex-home", "-images",
     "-steer", "-steer.mjs", "-bearer.mjs", "-prompt.mjs", "-openrouter.mjs",
     "-openrouter-cost.jsonl", "-affinity.mjs",
 )
@@ -519,6 +519,7 @@ def clean(run_dir, chat_id, before):
         paths = [
             os.path.join(run_dir, f"cc-{chat_id}-images"),
             os.path.join(run_dir, f"cc-{chat_id}.codex-home"),
+            os.path.join(run_dir, f"cc-{chat_id}.dsh-bin"),
             os.path.join(run_dir, f"cc-{chat_id}-steer"),
             os.path.join(run_dir, f"cc-{chat_id}-steer.mjs"),
             os.path.join(run_dir, f"cc-{chat_id}-prompt.mjs"),

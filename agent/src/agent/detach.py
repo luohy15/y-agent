@@ -48,7 +48,7 @@ TMUX_SOCKET = "y-agent"
 # backends simply never create them.
 MODEL_CATALOG_SUFFIX = ".model-catalog.json"
 DSH_PATCH_SUFFIX = ".dsh-patch.yml"
-ATTEMPT_LOG_SUFFIXES = (".stdin", ".stdout", ".stderr", ".exit", MODEL_CATALOG_SUFFIX, DSH_PATCH_SUFFIX)
+ATTEMPT_LOG_SUFFIXES = (".stdin", ".stdout", ".stderr", ".exit", MODEL_CATALOG_SUFFIX, DSH_PATCH_SUFFIX, ".dsh-bin")
 
 
 def attempt_log_paths(chat_id: str) -> List[str]:
@@ -60,9 +60,9 @@ def model_catalog_path(chat_id: str) -> str:
 
 
 def reset_attempt_logs_shell(chat_id: str) -> str:
-    """Remove this attempt's stdout, stderr, stdin, exit, model-catalog and setup files."""
+    """Remove this attempt's stdout, stderr, stdin, exit, model-catalog, setup files and staged shim directory."""
     quoted = " ".join(_shell_quote(path) for path in attempt_log_paths(chat_id))
-    return f"rm -f {quoted} 2>/dev/null || true"
+    return f"rm -rf {quoted} 2>/dev/null || true"
 
 
 def _tmux_command(args: str, legacy: bool = False, node=None) -> str:

@@ -69,7 +69,79 @@ TRUNCATION_SUFFIX = "[dsh output truncated: 8 KiB json cap]"
 
 PATCH_SUFFIX = ".dsh-patch.yml"
 STDIN_SUFFIX = ".stdin"
+TMUX_SHIM_DIR_SUFFIX = ".dsh-bin"
 MAX_COUNTER = 2_147_483_647
+
+# Staged as `/tmp/cc-<chat_id>.dsh-bin/tmux` and put first on PATH for the dsh
+# process (todo 5166). A bare `tmux` would start its server inside the dsh bash
+# tool's transient systemd scope, which is SIGTERMed when the turn ends, so the
+# shim routes bare calls to the harness socket `y-agent` and refuses
+# `kill-server` for the default/harness socket to protect harness `cc-*`
+# sessions. Explicit `-L`/`-S` pass through unchanged.
+TMUX_SHIM_SCRIPT = """#!/bin/sh
+# y-agent dsh tmux shim (todo 5166). Staged per chat and prepended to PATH.
+real=""
+old_ifs=$IFS
+IFS=:
+for dir in $PATH; do
+  [ -n "$dir" ] || dir=.
+  candidate="$dir/tmux"
+  if [ -x "$candidate" ] && [ ! -d "$candidate" ] && [ ! "$candidate" -ef "$0" ]; then
+    real="$candidate"
+    break
+  fi
+done
+IFS=$old_ifs
+if [ -z "$real" ]; then
+  echo "tmux shim: real tmux not found in PATH" >&2
+  exit 127
+fi
+
+has_socket=0
+socket_kind=""
+socket_val=""
+cmd=""
+prev=""
+for arg in "$@"; do
+  if [ -n "$prev" ]; then
+    if [ "$prev" = "-L" ]; then
+      has_socket=1
+      socket_kind="-L"
+      socket_val="$arg"
+    elif [ "$prev" = "-S" ]; then
+      has_socket=1
+      socket_kind="-S"
+      socket_val="$arg"
+    fi
+    prev=""
+    continue
+  fi
+  if [ -n "$cmd" ]; then
+    break
+  fi
+  case "$arg" in
+    -L) prev="-L" ;;
+    -S) prev="-S" ;;
+    -f|-T) prev="-skip" ;;
+    -L?*) has_socket=1; socket_kind="-L"; socket_val="${arg#-L}" ;;
+    -S?*) has_socket=1; socket_kind="-S"; socket_val="${arg#-S}" ;;
+    -*) ;;
+    *) cmd="$arg" ;;
+  esac
+done
+
+if [ "$cmd" = "kill-server" ]; then
+  if [ "$has_socket" = 0 ] || { [ "$socket_kind" = "-L" ] && [ "$socket_val" = "y-agent" ]; }; then
+    echo "tmux shim: refusing kill-server: it would kill the y-agent harness server and its cc-* sessions; use 'tmux -L y-agent kill-session -t <session>' instead" >&2
+    exit 1
+  fi
+  exec "$real" "$@"
+fi
+if [ "$has_socket" = 1 ]; then
+  exec "$real" "$@"
+fi
+exec "$real" -L y-agent "$@"
+"""
 
 # Versioned dsh installs on the execution node (todo 4974). A pinned chat
 # resolves its binary here and never falls back to PATH.
@@ -118,6 +190,27 @@ def probe_dsh_version(client, binary: str, expected: str) -> str:
 
 def patch_path(chat_id: str) -> str:
     return f"/tmp/cc-{chat_id}{PATCH_SUFFIX}"
+
+
+def tmux_shim_dir(chat_id: str) -> str:
+    return f"/tmp/cc-{chat_id}{TMUX_SHIM_DIR_SUFFIX}"
+
+
+def tmux_shim_path(chat_id: str) -> str:
+    return f"{tmux_shim_dir(chat_id)}/tmux"
+
+
+def _dsh_install_tmux_shim(client, chat_id: str) -> None:
+    """Stage the executable tmux shim that dsh's PATH resolves first."""
+    directory = tmux_shim_dir(chat_id)
+    _ssh_exec(client, f"mkdir -p {_shell_quote(directory)}")
+    sftp = client.open_sftp()
+    try:
+        with sftp.open(tmux_shim_path(chat_id), "wb") as f:
+            f.write(TMUX_SHIM_SCRIPT.encode("utf-8"))
+        sftp.chmod(tmux_shim_path(chat_id), 0o755)
+    finally:
+        sftp.close()
 
 
 def stdin_path(chat_id: str) -> str:
@@ -622,10 +715,15 @@ def _dsh_write_stdin(client, chat_id: str, prompt: str,
 
 
 def _dsh_build_exec(cmd: List[str], chat_id: str, prompt: str, images: Optional[List[str]] = None) -> str:
-    """`dsh ... - < /tmp/cc-<chat_id>.stdin`; the task text is staged in setup."""
+    """`PATH=<shim dir>:$PATH dsh ... - < /tmp/cc-<chat_id>.stdin`.
+
+    The task text and shim are staged in setup; the PATH prefix makes dsh's
+    bash tool resolve the tmux shim (todo 5166).
+    """
     argv = list(cmd) or ["dsh", "--profile", "headless", "--json", "-"]
     quoted = " ".join(_shell_quote(part) for part in argv)
-    return f"{quoted} < {_shell_quote(stdin_path(chat_id))}"
+    shim = _shell_quote(tmux_shim_dir(chat_id))
+    return f"PATH={shim}:$PATH {quoted} < {_shell_quote(stdin_path(chat_id))}"
 
 
 def _dsh_parse_initial(obj: Dict) -> Optional[str]:
@@ -710,6 +808,7 @@ def _dsh_spec(model: Optional[str] = None, effort: Optional[str] = None,
         finally:
             sftp.close()
         _dsh_write_stdin(client, chat_id, prompt, images)
+        _dsh_install_tmux_shim(client, chat_id)
         _stage_overrides(client, chat_id, selected, pipe=resolved_pipe)
 
     return DetachBackendSpec(
