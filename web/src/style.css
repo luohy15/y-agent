@@ -711,15 +711,15 @@ body.y-panel-resizing iframe {
 }
 
 /* Mobile content drawers (todo 3960). Below md, persisted pixel widths and the
- * old 280px cap do not apply. 100vh and 100dvh live in separate rules so a
- * minifier cannot drop the fallback. At 768px and above, width is not set, so
- * the inline saved desktop width applies again. */
+ * old 280px cap do not apply. Height comes from the fixed top/bottom insets so
+ * the drawer stops above the mobile bottom bar; a height override would win
+ * over bottom and cover the bar (todo 5212). At 768px and above, width is not
+ * set, so the inline saved desktop width applies again. */
 @media (max-width: 767px) {
   .y-content-drawer {
     box-sizing: border-box;
     width: 100% !important;
     max-width: none !important;
-    height: 100vh;
     min-height: 0;
     overflow: hidden;
     padding-top: env(safe-area-inset-top);
@@ -730,13 +730,6 @@ body.y-panel-resizing iframe {
   .y-content-drawer-body {
     min-height: 0;
     overflow: auto;
-  }
-}
-@supports (height: 100dvh) {
-  @media (max-width: 767px) {
-    .y-content-drawer {
-      height: 100dvh;
-    }
   }
 }
 @media (min-width: 768px) {
