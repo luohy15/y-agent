@@ -243,7 +243,10 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
         }
         const isUser = item.message.role === "user";
         const bubbleMessage = entryChat && (isUser || item.message.role === "assistant");
-        const bubbleRowClass = bubbleMessage ? `y-chat-bubble-row ${isUser ? "y-chat-bubble-row-user" : "y-chat-bubble-row-recv"}` : "";
+        // Pure-text entry bubbles use a narrower cap; media attachments keep the
+        // default 78% row measure (todo 5208 tweak).
+        const bubbleHasMedia = Boolean(item.message.images?.length || item.message.files?.length || item.message.voice);
+        const bubbleRowClass = bubbleMessage ? `y-chat-bubble-row ${isUser ? "y-chat-bubble-row-user" : "y-chat-bubble-row-recv"}${bubbleHasMedia ? "" : " y-chat-bubble-row-text"}` : "";
         const bubble = <Bubble message={item.message} caps={caps} messageIndex={item.index} onShowSources={onShowSources} bubble={bubbleMessage} />;
         if (selectMode) {
           const selected = selectedIndices?.has(item.index) ?? false;
