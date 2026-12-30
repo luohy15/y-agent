@@ -188,7 +188,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // The handoff markers render as a tip and are removed from the bubble only
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
-  const routePrefix = parseRoutePrefix(cleanContent);
+  const routePrefix = parseRoutePrefix(cleanContent, { allowInline: true });
   // The dev callback marker renders as a structured footer and is removed from
   // the bubble only here: the stored message, copy-free raw line and the
   // model-facing prompt keep it.
