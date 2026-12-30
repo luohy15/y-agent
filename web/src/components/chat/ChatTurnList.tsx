@@ -213,19 +213,27 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
     };
   }, [messages, containerRef, inline]);
 
-  const items = useMemo(() => groupTurns(messages), [messages]);
   // Only the live entry chat switches to the left/right bubble layout (todo
   // 5208); every other chat and public/share view keeps the timeline.
   const entryChat = useIsEntryChat(scopeId);
+  // Entry chat is a gateway input/output log: every message is a distinct
+  // user-visible turn (multiple assistant outputs per user input), so keep the
+  // flat message order instead of collapsing a round to its last assistant.
+  const items = useMemo(
+    () => (entryChat ? messages.map((message, index) => ({ type: "message" as const, message, index })) : groupTurns(messages)),
+    [messages, entryChat],
+  );
   // The desktop "Maximize center" reading column (todo 4689) bounds the turn
   // list only while expanded; the scroller stays full width so its scrollbar
   // sits beside the ChatToc rail. `centered` keeps its own public/share measure.
   const { expanded: readerExpanded } = useReaderLayout();
-  const innerClass = centered
-    ? "max-w-3xl mx-auto w-full flex flex-col gap-3"
-    : readerExpanded
-      ? "y-reading-column flex flex-col gap-3"
-      : "flex flex-col gap-3";
+  const innerClass = entryChat
+    ? "y-entry-chat-column"
+    : centered
+      ? "max-w-3xl mx-auto w-full flex flex-col gap-3"
+      : readerExpanded
+        ? "y-reading-column flex flex-col gap-3"
+        : "flex flex-col gap-3";
 
   const content: ReactNode = (
     <>
@@ -276,7 +284,7 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
   );
 
   return (
-    <div ref={setScroller} className="flex-1 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-6 py-4 text-xs">
+    <div ref={setScroller} className={`flex-1 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] px-6 py-4 text-xs${entryChat ? " y-entry-chat-scroller" : ""}`}>
       {imageScope}
     </div>
   );

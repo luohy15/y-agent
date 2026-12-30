@@ -256,6 +256,28 @@ body.y-panel-resizing iframe {
  * messages sit on the right with a solid base02 bubble; received messages sit
  * on the left with a translucent bubble. The row wrapper owns the 78% width
  * cap (88% on narrow screens) so every bubble shares the same measure. */
+/* Entry chat reading column (todo 5208, design-5208.html): the message area
+ * centers an 820px column; each bubble row then takes at most 78% of it. */
+.y-entry-chat-column {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
+  min-width: 0;
+}
+
+.y-entry-chat-scroller {
+  padding: 16px 18px 18px;
+}
+
+@media (max-width: 640px) {
+  .y-entry-chat-scroller {
+    padding: 12px 12px 14px;
+  }
+}
+
 .y-chat-bubble-row {
   display: flex;
   flex-direction: column;
@@ -287,6 +309,8 @@ body.y-panel-resizing iframe {
   border: 1px solid transparent;
   padding: 8px 34px 8px 10px;
   overflow-wrap: anywhere;
+  font-size: 0.775rem;
+  line-height: 1.45;
 }
 
 .y-chat-bubble-user {
@@ -313,6 +337,8 @@ body.y-panel-resizing iframe {
 
 .y-chat-bubble .y-chat-message-text {
   color: var(--color-sol-base2);
+  font-size: 0.775rem;
+  line-height: 1.45;
 }
 
 /* Chat message and Markdown-surface inline code (todo 5038, design-5038-
