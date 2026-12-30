@@ -42,10 +42,6 @@ CONTEXT_HANDOFF_ABSOLUTE_TOKENS = 200_000
 # the receiving session gets at least one accepted message to act on before the
 # gate refuses the next one (20% of the gate, at most 20k tokens).
 CONTEXT_HANDOFF_GATE_HEADROOM_TOKENS = 20_000
-# The user-facing notice fires once per chat on the first accepted message at
-# this share of the gate, while a handoff can still be made.
-CONTEXT_HANDOFF_NOTICE_RATIO = 0.85
-HANDOFF_NOTICE_ROLES = ("leader", "manager")
 HANDOFF_REMINDER_MARKER = "[context-handoff-reminder]"
 # Marker of the one machine turn a settled chat gets inside the gate headroom,
 # so the session can record durable state and hand off instead of becoming
@@ -1125,102 +1121,9 @@ async def accept_user_message(
         raise
     if session is None:
         clear_attention_on_reply(user_id, chat.id)
-        # Outside the durable sender's transaction: the notice claims a marker
-        # on the chat row under its own lock and sends through the gateway. A
-        # durable sender (WeChat inbound) runs it after its own commit instead.
-        maybe_notice_handoff_crossing(
-            user_id, chat, current_limit, pending_limit, user_facing=human_reply,
-        )
     else:
         chat_repo.clear_chat_attention(user_id, chat.id, session=session)
     return DispatchAcceptance(chat=chat, already_running=already_running)
-
-
-def _handoff_notice_text(user_id: int, chat: Chat, tokens: int, limit: int) -> str:
-    """Owner DM for the first accepted message at 85% of the resume gate."""
-    from storage.service import notice_text
-    from storage.service import user_preference as user_pref_service
-
-    handoff = resume_gate.build_handoff(user_id, chat)
-    trace = f" (trace {chat.trace_id})" if chat.trace_id else ""
-    return notice_text.notice(
-        "handoff", user_pref_service.resolve_trace_language(user_id, chat.trace_id),
-        chat_id=chat.id, trace=trace, percent=f"{tokens / limit:.0%}",
-        limit=f"{limit:,}", tokens=f"{tokens:,}", command=handoff["command"],
-    )
-
-
-def maybe_notice_handoff_crossing(
-    user_id: int, chat: Chat, current_limit=None, pending_limit=None, *, user_facing: bool,
-) -> None:
-    """Send one gateway notice when a user-facing chat first nears its gate.
-
-    The refusal itself is returned to the sender (an agent); a human send on
-    Telegram, WeChat or the web gets the channel's read-only notice instead, so
-    this notices the owner while a handoff can still be made. The marker is
-    claimed under the chat's row lock, so concurrent sends cannot deliver a
-    duplicate; an undeliverable notice releases the claim for the next accepted
-    send (plan-4648 P4).
-
-    `current_limit` / `pending_limit` are the accept path's already-resolved
-    gate bounds. Omitted (the WeChat post-commit call), they are resolved here.
-    """
-    if current_limit is None and pending_limit is None:
-        current_limit, pending_limit = resume_gate.limit_bounds(user_id, chat)
-    # Module Managers stay web-only: no gateway notice even on a human send.
-    if chat.role == "manager" and not chat_repo.is_general_manager(chat):
-        return
-    if not (user_facing or chat.role in HANDOFF_NOTICE_ROLES):
-        return
-    if chat.handoff_notified_at:
-        return
-    tokens = context_prompt_tokens(chat)
-    limit = resume_gate.pick_limit(current_limit, pending_limit, chat.prompt_tokens())
-    if tokens is None or limit is None or tokens < limit * CONTEXT_HANDOFF_NOTICE_RATIO:
-        return
-
-    def claim(target: Chat):
-        if target.handoff_notified_at:
-            return None
-        target.handoff_notified_at = get_utc_iso8601_timestamp()
-        return target.handoff_notified_at
-
-    try:
-        _, stamp = chat_repo.mutate_chat_locked(chat.id, claim, user_id=user_id)
-    except Exception:
-        logger.exception("handoff notice claim failed chat {}", chat.id)
-        return
-    if not stamp:
-        return
-    from storage.service import gateway as gateway_service
-
-    try:
-        result = gateway_service.send(
-            user_id,
-            _handoff_notice_text(user_id, chat, tokens, limit),
-            message_type="context_handoff",
-        )
-    except Exception:
-        logger.exception("handoff notice send failed chat {}", chat.id)
-        result = None
-    if result is not None and result.ok:
-        logger.info(
-            "handoff notice sent chat {} at {:,}/{:,} tokens", chat.id, tokens, limit,
-        )
-        return
-
-    def release(target: Chat):
-        if target.handoff_notified_at == stamp:
-            target.handoff_notified_at = None
-        return None
-
-    try:
-        chat_repo.mutate_chat_locked(chat.id, release, user_id=user_id)
-    except Exception:
-        logger.exception("handoff notice claim release failed chat {}", chat.id)
-    logger.warning(
-        "handoff notice undelivered chat {} at {:,}/{:,} tokens", chat.id, tokens, limit,
-    )
 
 
 def enqueue_chat_run(

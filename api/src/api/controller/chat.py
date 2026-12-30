@@ -25,7 +25,7 @@ from storage.service.chat import send_chat_message
 from storage.service.chat_wakeup import ChatWakeupInvalid
 from storage.util import generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp
 from storage.entity.dto import Chat, Message
-from storage.repository.chat import ChatIdCollision, is_general_manager
+from storage.repository.chat import ChatIdCollision
 from api.util.attachments import chat_attachment_dest, chat_attachment_path_from_upload
 from api.util.chat_snapshot_cache import ChatSnapshotCache
 from api.util.images import (
@@ -365,57 +365,6 @@ def _latest_assistant_message(chat):
 
 def _get_user_id(request: Request) -> int:
     return request.state.user_id
-
-
-def _append_delivered_images(msg, image_paths: List[str]) -> bool:
-    existing = list(msg.telegram_delivered_images or [])
-    seen = set(existing)
-    changed = False
-    for image_path in image_paths:
-        if image_path in seen:
-            continue
-        existing.append(image_path)
-        seen.add(image_path)
-        changed = True
-    if changed:
-        msg.telegram_delivered_images = existing
-    return changed
-
-
-def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths: List[str], vm_name: Optional[str] = None) -> List[str]:
-    # Module Managers stay web-only; only the general Manager mirrors to Telegram.
-    if not image_paths or not is_general_manager(chat):
-        return []
-
-    from storage.service import gateway as gateway_service
-    from storage.service.telegram import resolve_target
-
-    if not gateway_service.allows_auto_telegram(user_id):
-        return []
-
-    if not resolve_target(user_id, role=chat.role):
-        return []
-
-    caption = target.content.strip() if isinstance(target.content, str) and target.content.strip() else None
-    delivered = []
-    for index, image_path in enumerate(image_paths):
-        image_caption = caption if index == 0 and caption else None
-        try:
-            result = gateway_service.send(
-                user_id,
-                image_caption or "",
-                message_type="manager_image",
-                channel="telegram",
-                images=[image_path],
-            )
-            sent = result.ok
-        except Exception as exc:
-            logger.exception("attach-image telegram delivery failed chat_id={} image={}: {}", chat.id, image_path, exc)
-            sent = False
-        if sent:
-            delivered.append(image_path)
-
-    return delivered
 
 
 REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
@@ -973,24 +922,6 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
             )
         raise
 
-    if route.kind is None and text.strip():
-        try:
-            from storage.service import gateway as gateway_service
-            await asyncio.to_thread(
-                gateway_service.send, user_id, text,
-                message_type="entry_mirror",
-                record_entry=False,
-                entry_message_id=recorded.id if recorded else None,
-            )
-        except Exception:
-            logger.exception("entry chat gateway mirror failed user_id={}", user_id)
-            if recorded:
-                await asyncio.to_thread(
-                    entry_chat_service.update_message_sync, user_id, recorded.id,
-                    delivery=entry_chat_service.delivery_payload(
-                        "failed", failure_reason="send_failed",
-                    ),
-                )
     return SendMessageResponse(chat_id=entry_chat_row.id)
 
 
@@ -1418,17 +1349,9 @@ async def post_attach_image(req: AttachImageRequest, request: Request):
         seen.add(image_path)
     target.images = existing
 
-    delivered = []
-    if not chat.running:
-        delivered = await asyncio.to_thread(
-            _deliver_attached_images_to_telegram, user_id, chat, target, added,
-            vm_name=req.vm_name,
-        )
-        _append_delivered_images(target, delivered)
-
     from storage.repository import chat as chat_repo
     await chat_repo.save_chat_by_id(chat)
-    return {"ok": True, "chat_id": req.chat_id, "count": len(added), "images": existing, "telegram_delivered_images": delivered}
+    return {"ok": True, "chat_id": req.chat_id, "count": len(added), "images": existing, "telegram_delivered_images": []}
 
 
 @router.post("/stop")

@@ -75,7 +75,6 @@ def inbox_fault_detail(prefix: str, error_text: str) -> str:
 
 
 async def deliver_death(chat_id, proc, outcome, error):
-    from storage.service import gateway as gateway_service
     from storage.service import todo as todo_service
     from storage.service import todo_notice, user_preference as user_pref_service
     from storage.entity.chat import ChatEntity
@@ -89,20 +88,12 @@ async def deliver_death(chat_id, proc, outcome, error):
     # preference; a manager chat has no trace and reads the account value.
     language = user_pref_service.resolve_trace_language(user_id, chat.trace_id)
     trace_id = chat.trace_id or "unknown"
-    prefix = todo_notice.fault_sentence(
-        "death_manager", language, todo_id=trace_id, chat_id=chat_id, outcome=outcome)
     inbox_prefix = todo_notice.fault_sentence(
         "death", language, todo_id=trace_id, chat_id=chat_id, outcome=outcome)
     error_text = str(error or "No error detail available.")[:1800]
-    text = f"{prefix} {error_text}"
     if chat.role == "manager":
         if not is_general_manager(chat):
             return "no-trace"
-        try:
-            if gateway_service.send(user_id, text, message_type="death_notice"):
-                return "role"
-        except Exception:
-            logger.warning("Death role delivery failed: chat_id={}", chat_id)
     else:
         target_id = parent_id(chat)
         parent = await chat_service.get_chat(user_id, target_id) if target_id else None

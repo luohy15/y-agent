@@ -951,32 +951,6 @@ async def deliver_receipt(account, message_id):
         receipt.enqueue_chat = None
 
 
-async def notice_handoff_crossing(account, message_id, chat_id):
-    """Post-commit P4 crossing notice for one accepted WeChat destination chat.
-
-    WeChat accepts inside the inbound transaction, so the shared accept path
-    skips its own notice; this runs after that commit and resolves the gate
-    itself (todo 4648 P4). Best effort: the message is already accepted, so a
-    notice failure must never turn the bridge call into an error.
-    """
-    from storage.repository import chat as chat_repo
-    from storage.service import chat as chats
-
-    if not chat_id:
-        return
-    try:
-        with get_db() as db:
-            receipt = db.get(Inbound, (account, message_id))
-            user_id = receipt.user_id if receipt is not None else None
-        if not user_id:
-            return
-        chat = await chat_repo.get_chat(user_id, chat_id)
-        if chat is not None:
-            chats.maybe_notice_handoff_crossing(user_id, chat, user_facing=True)
-    except Exception:
-        logger.exception("wechat handoff notice failed chat_id={}", chat_id)
-
-
 def outbox_ttl_seconds(delivery_id):
     """Redelivery TTL for one queued row.
 

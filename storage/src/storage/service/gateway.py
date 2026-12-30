@@ -194,26 +194,6 @@ def _deliver(hook, user_id, text, **kwargs):
         return hook(user_id, text)
 
 
-def allows_auto_telegram(user_id) -> bool:
-    """Whether automatic (non-explicit) Telegram delivery (e.g. manager images) is allowed.
-
-    When WeChat is preferred (explicitly or by unset default with WeChat bound)
-    and cross-channel fallback is off, no automatic image/message may spill to Telegram.
-    """
-    try:
-        if _fallback_enabled(user_id):
-            return True
-        stored = _stored_preference(user_id)
-        if stored == "telegram":
-            return True
-        if stored == "wechat":
-            return False
-        return not _flag(_wechat_available, user_id, require_heartbeat=False)
-    except Exception:
-        logger.exception("gateway allows_auto_telegram failed user_id={}", user_id)
-        return False
-
-
 def build_delivery_record(
     *,
     delivery_id: str,

@@ -25,7 +25,7 @@ Work in y-agent runs as a tree of agent sessions: a parent dispatches a subtask 
 
 - A scheduled server-side sweeper (an admin action on its own schedule, never a session watching another session) evaluates open edges. For a provably done-but-unclosed edge it synthesizes at most one callback into the exact recorded parent chat id (never by topic resolution), through the same notify path, carrying the standard trace metadata prefix and stating it was recovery-generated, naming the child chat and observed outcome, and instructing the parent to verify state before acting.
 - Recovery never re-runs or re-dispatches a child's task, never changes a todo's status, and never writes progress on the child's behalf; recovery moves information only, and only Roy or a parent session decides whether work runs again. Attempts/timestamps are persisted so the ladder survives restarts.
-- The escalation ladder stops at two rungs: one synthesized callback, then one Telegram escalation to Roy naming the edge, trace, and both chats, then no further automatic action. An edge whose parent chat is deleted or undeliverable escalates directly to Roy instead of failing silently. Delivery is idempotent structurally through the attempt counter and state. Repeated or concurrent sweeps are harmless. Every classification/action is logged with the edge id.
+- The escalation ladder stops at two rungs: one synthesized callback, then one explicit gateway notification to Roy naming the edge, trace, and both chats, then no further automatic action. An edge whose parent chat is deleted or undeliverable escalates directly to Roy instead of failing silently. Delivery is idempotent structurally through the attempt counter and state. Repeated or concurrent sweeps are harmless. Every classification/action is logged with the edge id.
 
 ### Accept-time validation, quarantine, and delivery reliability
 
@@ -36,7 +36,7 @@ Work in y-agent runs as a tree of agent sessions: a parent dispatches a subtask 
 ### Open decisions for Roy
 
 - Confirm the proposed sweep cadence (5 min) and grace window (10 min) against real trace timings before freezing constants.
-- Whether an escalated edge should also flip the parent chat's needs-attention flag in addition to the Telegram message.
+- Whether an escalated edge should also flip the parent chat's needs-attention flag in addition to the gateway notification.
 - Whether the trace waterfall should render edge state (the CLI is the committed operator surface; a visual badge needs a UI decision).
 
 ## Out of Scope
