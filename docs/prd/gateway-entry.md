@@ -43,7 +43,8 @@ Rejected alternatives:
 ### Permission reduction
 
 - User permission is required only for irreversible, external-facing, spending, production-data, credential, or destructive actions; everything else proceeds automatically under existing rules and standing authorizations. When permission is needed, it is requested with one gateway send so the request appears in the entry chat as an output.
-- Permission requests, decision requests and results are the only system-originated outputs that should reach the entry chat; information the user does not need is not sent through the gateway.
+- Permission requests, decision requests and result or fault notices sent explicitly through gateway send are the only system-originated outputs that should reach the entry chat; information the user does not need is not sent through the gateway.
+- `y todo status <id> awaiting --note` is not an output path: the note is written only to the todo inbox/detail view and history and is never automatically sent, DM'd, or pushed on any status transition. This applies to every status write, including a session declaring blocked/done and the watchdog fault conversion to awaiting. Any user-visible notification, including permission or decision requests and system fault notices, must be sent explicitly by the session or system path through gateway send; the status write itself sends nothing. A system path such as the watchdog records state and history only, and if it needs the user to see a fault it makes an explicit gateway send, which then appears in the entry chat like any other output. See [todo-awaiting-inbox](todo-awaiting-inbox.md).
 
 ### Web entry surface
 
