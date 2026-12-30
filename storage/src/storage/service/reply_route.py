@@ -1,4 +1,4 @@
-"""Shared `/<chat_id>`, `/<todo_id>` and `/<tag>` routes for gateway inbound channels."""
+"""Shared `/<chat_id>`, `/<todo_id>`, `/<tag>` and typed `chat:`/`todo:`/`tag:` routes."""
 
 import re
 from typing import NamedTuple, Optional
@@ -6,13 +6,13 @@ from typing import NamedTuple, Optional
 from storage.repository.entity_tag import normalize_tag
 
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
-_CHAT_ROUTE_RE = re.compile(r"^/([0-9a-f]{6})\s+")
-_TODO_ROUTE_RE = re.compile(r"^/(\d+)\s+")
-_TAG_ROUTE_RE = re.compile(r"^/(\S+)\s+")
+_CHAT_ROUTE_RE = re.compile(r"(?:/|chat:)([0-9a-f]{6})\s+")
+_TODO_ROUTE_RE = re.compile(r"(?:/|todo:)(\d+)\s+")
+_TAG_ROUTE_RE = re.compile(r"(?:/|tag:)(\S+)\s+")
 
 
 class InboundRoute(NamedTuple):
-    """One parsed inbound slash prefix: `kind` is `chat`, `todo`, `tag`, or None."""
+    """One parsed inbound route prefix: `kind` is `chat`, `todo`, `tag`, or None."""
 
     kind: Optional[str]
     ref: Optional[str]
@@ -44,11 +44,12 @@ def _leading_quote_end(text: str) -> int:
 
 
 def split_chat_route(text, skip_leading_quotes=False):
-    """Return `(chat_id, body)` when `text` starts with `/<6 hex><whitespace>`.
+    """Return `(chat_id, body)` when `text` starts with `/<6 hex>` or `chat:<6 hex>`.
 
-    The match is anchored at the start. With `skip_leading_quotes`, leading
-    `>` lines (a quoted prompt the bridge prepended) are skipped while looking
-    for that prefix and kept ahead of the body. A miss returns `(None, text)`.
+    The match is anchored at the start and requires trailing whitespace. With
+    `skip_leading_quotes`, leading `>` lines (a quoted prompt the bridge
+    prepended) are skipped while looking for that prefix and kept ahead of the
+    body. A miss returns `(None, text)`.
     """
     if not isinstance(text, str):
         return None, text
@@ -64,11 +65,11 @@ def split_chat_route(text, skip_leading_quotes=False):
 
 
 def split_inbound_route(text, skip_leading_quotes=False):
-    """Parse `/<chat_id>`, `/<todo_id>` or `/<tag>` from the start of `text`.
+    """Parse `/<chat_id>`, `/<todo_id>`, `/<tag>` or typed `chat:`/`todo:`/`tag:`.
 
     A 6-hex chat id wins over an all-decimal todo id, and both win over a tag
     candidate. Every prefix requires trailing whitespace after its first
-    segment; a slash word without it stays ordinary text. A tag token is
+    segment; a prefix word without it stays ordinary text. A tag token is
     normalized like other tag input (trim, lowercase, `_` to `-`) and returned
     as the ref without vocabulary validation. With `skip_leading_quotes`,
     leading `>` lines are skipped while looking for the prefix and kept ahead
@@ -96,11 +97,14 @@ def split_inbound_route(text, skip_leading_quotes=False):
 
 
 def format_chat_route(chat_id, text):
-    """Prefix `text` with `/<chat_id> ` once. The same id is left unchanged."""
+    """Prefix `text` with `chat:<chat_id> ` once; normalize a same-id `/` prefix.
+
+    A same-id typed prefix or old slash prefix is left with one `chat:` prefix.
+    """
     if not isinstance(chat_id, str) or not _CHAT_ID_RE.fullmatch(chat_id):
         raise ValueError("chat_id must be 6 lowercase hex characters")
     raw = text if isinstance(text, str) else ""
-    found, _body = split_chat_route(raw)
+    found, body = split_chat_route(raw)
     if found == chat_id:
-        return raw
-    return f"/{chat_id} {raw}"
+        return f"chat:{chat_id} {body}"
+    return f"chat:{chat_id} {raw}"
