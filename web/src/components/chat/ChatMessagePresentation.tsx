@@ -9,7 +9,8 @@ import remarkStripComments from "../../utils/remarkStripComments";
 import remarkEntityReferences from "../../utils/remarkEntityReferences";
 import { isChatImagePath, isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
-import { parseRoutePrefix } from "../../utils/routePrefix";
+import { parseRoutePrefix, routeTokenTarget } from "../../utils/routePrefix";
+import { openTagView } from "../../utils/tagViewNavigate";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import { splitDevCallbackMarker } from "../../utils/devCallbackMarker";
 import HandoffTip from "./HandoffTip";
@@ -177,6 +178,19 @@ function codeTextFromPreNode(node?: HastNode): string | null {
 
 const USER_MSG_MAX_LINES = 3;
 
+function routeTokenOpener(
+  onSelectChat?: (chatId: string) => void,
+  onSelectTrace?: (traceId: string) => void,
+) {
+  return (token: string) => {
+    const target = routeTokenTarget(token);
+    if (!target) return;
+    if (target.kind === "chat") onSelectChat?.(target.id);
+    else if (target.kind === "todo") onSelectTrace?.(target.id);
+    else openTagView(target.id);
+  };
+}
+
 const renderChatImageReference = (props: MarkdownImageReferenceRenderProps) => (
   <ChatImageReference raw={props.raw} noteId={props.noteId} fallback={props.fallback} />
 );
@@ -191,6 +205,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
   const routePrefix = parseRoutePrefix(cleanContent, { allowInline: true });
+  const openRouteToken = routeTokenOpener(onSelectChat, onSelectTrace);
   // The dev callback marker renders as a structured footer and is removed from
   // the bubble only here: the stored message, copy-free raw line and the
   // model-facing prompt keep it.
@@ -267,7 +282,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   );
   return (
     <div data-testid="message-user" className={bubble ? "flex flex-col items-end min-w-0" : undefined}>
-      <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
+      <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} onOpenRouteToken={openRouteToken} routeTitle={routePrefix?.title} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
       <HandoffTip markers={markers} />
       {hasBody && (bubble ? (
         <div className="group/y-bubble y-chat-bubble y-chat-bubble-user min-w-0 max-w-full">
@@ -348,6 +363,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} bubble={bubble} />;
 
   const routePrefix = dimmed ? null : parseRoutePrefix(content);
+  const openRouteToken = routeTokenOpener(onSelectChat, onSelectTrace);
   const markdownContent = preprocessCitationLinks(routePrefix ? routePrefix.cleanContent : content, links);
   const citationLinks = normalizeLinks(links);
   // Legacy chat-only callers (a pre-v47 chat module) still get chat links: map
@@ -460,7 +476,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
           <CopyButton text={content} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/y-bubble:opacity-100 focus:opacity-100" />
           {routePrefix?.tokens?.length ? (
             <div className="flex flex-wrap items-center gap-1 mb-1.5" data-testid="route-prefix-line">
-              <RoutePrefixChips tokens={routePrefix.tokens} flush />
+              <RoutePrefixChips tokens={routePrefix.tokens} onOpen={openRouteToken} flush />
             </div>
           ) : null}
           {routePrefix?.title ? (
@@ -478,7 +494,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   return (
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
-      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} />}
+      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} onOpenRouteToken={openRouteToken} routeTitle={routePrefix?.title} />}
       <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
         {markdownBody}
       </div>

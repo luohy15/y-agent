@@ -799,6 +799,7 @@
   "chat.copy.copied": "Copied",
   "chat.copy.message": "Copy message",
   "chat.copy.code": "Copy code",
+  "chat.routePrefix.openTitle": "Open {token}",
   "chat.routePrefix.copyTitle": "Click to copy {token}",
   "chat.routePrefix.copyLabel": "Copy {token}",
   "chat.routePrefix.copied": "Copied {token}",

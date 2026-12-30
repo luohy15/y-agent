@@ -20,6 +20,24 @@ const TODO_TOKEN_RE = /^\/\d+$/;
 const CHAT_TOKEN_RE = /^\/[0-9a-f]{6}$/;
 const TAG_TOKEN_RE = /^\/[a-z0-9][a-z0-9-]*$/;
 
+export interface RouteTokenTarget {
+  kind: "chat" | "todo" | "tag";
+  id: string;
+}
+
+/** Classify one parsed route token for click navigation. Mirrors the backend
+ * inbound priority `/<chat_id>` > `/<todo_id>` > `/<tag>`; returns null for
+ * anything the route prefix parser would not emit. */
+export function routeTokenTarget(token: string): RouteTokenTarget | null {
+  if (!token.startsWith("/")) return null;
+  const id = token.slice(1);
+  if (!id) return null;
+  if (CHAT_TOKEN_RE.test(token)) return { kind: "chat", id };
+  if (TODO_TOKEN_RE.test(token)) return { kind: "todo", id };
+  if (isTagToken(token)) return { kind: "tag", id };
+  return null;
+}
+
 const INLINE_SLASH_TOKEN_RE = /\/([^\s/]+)(?=\s|$)/y;
 const INLINE_TODO_TOKEN_RE = /\/\d+(?=\s|$)/y;
 const INLINE_CHAT_TOKEN_RE = /\/[0-9a-f]{6}(?=\s|$)/y;

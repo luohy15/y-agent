@@ -799,6 +799,7 @@
   "chat.copy.copied": "已复制",
   "chat.copy.message": "复制消息",
   "chat.copy.code": "复制代码",
+  "chat.routePrefix.openTitle": "打开 {token}",
   "chat.routePrefix.copyTitle": "点击复制 {token}",
   "chat.routePrefix.copyLabel": "复制 {token}",
   "chat.routePrefix.copied": "已复制 {token}",

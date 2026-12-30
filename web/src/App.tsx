@@ -1227,6 +1227,22 @@ export default function App() {
   }, [handleOpenFile]);
 
   useEffect(() => {
+    return registerHostCommand("tag.openView", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const { tag } = payload as { tag?: unknown };
+      if (typeof tag !== "string" || !tag.trim()) return;
+      const identity = tag.trim();
+      const isModule = moduleCatalogRef.current.modules.some((module) => module.slug === identity && module.enabled === true);
+      if (isModule) {
+        runHostCommand("module.openView", { slug: identity });
+        return;
+      }
+      setArtifactIntent("tag", { kind: "select-tag", tag: identity, nonce: Date.now() });
+      handleOpenFile(artifactTabKey("tag"));
+    });
+  }, [handleOpenFile]);
+
+  useEffect(() => {
     return registerHostCommand("module.openManagerChat", (payload) => {
       if (!payload || typeof payload !== "object") return;
       const { tag, slug } = payload as { tag?: unknown; slug?: unknown };
