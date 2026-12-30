@@ -52,8 +52,76 @@ export function CopyButton({ text, className, label }: { text: string; className
   );
 }
 
+function RoutePrefixChip({ token, onCopied }: { token: string; onCopied: (token: string) => void }) {
+  const { t } = useI18n();
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+  }, []);
+  return (
+    <button
+      type="button"
+      data-testid="route-prefix-chip"
+      data-copy={token}
+      title={copied ? t("chat.copy.copied") : t("chat.routePrefix.copyTitle", { token })}
+      aria-label={t("chat.routePrefix.copyLabel", { token })}
+      onClick={(event) => {
+        event.stopPropagation();
+        writeClipboard(token).then(() => {
+          setCopied(true);
+          onCopied(token);
+          if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+          timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+        });
+      }}
+      className={`group ml-1.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-[1.2] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan ${copied ? "bg-sol-green/18 text-[#a3b73c] ring-1 ring-inset ring-sol-green/45" : "bg-sol-cyan/12 text-sol-cyan hover:bg-sol-cyan/22"}`}
+    >
+      <span>{token}</span>
+      {copied ? (
+        <svg className="h-2.5 w-2.5 flex-none opacity-65 transition-opacity group-hover:opacity-95" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12" /></svg>
+      ) : (
+        <svg className="h-2.5 w-2.5 flex-none opacity-65 transition-opacity group-hover:opacity-95" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+      )}
+    </button>
+  );
+}
+
+function RoutePrefixChips({ tokens }: { tokens: readonly string[] }) {
+  const { t } = useI18n();
+  const [toastToken, setToastToken] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+  }, []);
+  const showToast = (token: string) => {
+    setToastToken(token);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToastToken(null), 1200);
+  };
+  return (
+    <>
+      {tokens.map((token) => (
+        <RoutePrefixChip key={token} token={token} onCopied={showToast} />
+      ))}
+      {toastToken !== null && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="route-prefix-toast"
+          className="fixed bottom-[22px] left-1/2 z-[80] flex -translate-x-1/2 items-center rounded border border-sol-green/55 bg-sol-base02 px-3 py-1.5 text-[11px] text-sol-base2 shadow-float"
+        >
+          <span className="mr-1 font-bold text-[#a3b73c]">✓</span>
+          {t("chat.routePrefix.copied", { token: toastToken })}
+        </div>
+      )}
+    </>
+  );
+}
+
 export function TimestampLine({
   timestamp,
+  routeTokens,
   traceId,
   routine,
   fromSkill,
@@ -64,6 +132,7 @@ export function TimestampLine({
   onSelectTrace,
 }: {
   timestamp?: string;
+  routeTokens?: readonly string[];
   traceId?: string;
   routine?: string;
   fromSkill?: string;
@@ -75,7 +144,7 @@ export function TimestampLine({
 }) {
   const { language } = useI18n();
   const formatted = formatDateTime(timestamp, language, { seconds: true });
-  const hasAny = formatted || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
+  const hasAny = formatted || routeTokens?.length || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
   if (!hasAny) return null;
   const hasFrom = fromSkill || fromChatId;
   const hasTo = toSkill || toChatId;
@@ -91,8 +160,9 @@ export function TimestampLine({
     </span>
   );
   return (
-    <div className="y-chat-timestamp-text text-sol-base01 mb-1 flex items-center" data-testid="message-timestamp">
+    <div className="y-chat-timestamp-text text-sol-base01 mb-1 flex flex-wrap items-center gap-y-1" data-testid="message-timestamp">
       {formatted && <span>{formatted}</span>}
+      {routeTokens?.length ? <RoutePrefixChips tokens={routeTokens} /> : null}
       {traceId && (
         <span
           className={`ml-1.5 text-[0.6rem] ${TRACE_BADGE}${onSelectTrace ? " hover:bg-sol-base01/30 cursor-pointer" : ""}`}

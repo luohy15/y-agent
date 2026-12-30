@@ -9,6 +9,7 @@ import remarkStripComments from "../../utils/remarkStripComments";
 import remarkEntityReferences from "../../utils/remarkEntityReferences";
 import { isChatImagePath, isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
+import { parseRoutePrefix } from "../../utils/routePrefix";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import { splitDevCallbackMarker } from "../../utils/devCallbackMarker";
 import HandoffTip from "./HandoffTip";
@@ -333,7 +334,8 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   }
   if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} />;
 
-  const markdownContent = preprocessCitationLinks(content, links);
+  const routePrefix = dimmed ? null : parseRoutePrefix(content);
+  const markdownContent = preprocessCitationLinks(routePrefix ? routePrefix.cleanContent : content, links);
   const citationLinks = normalizeLinks(links);
   // Legacy chat-only callers (a pre-v47 chat module) still get chat links: map
   // their pair into the generic entity capability for the chat type, while a
@@ -352,7 +354,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   return (
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
-      {!dimmed && <TimestampLine timestamp={timestamp} />}
+      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} />}
       <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
         <MarkdownImageReferenceProvider render={renderChatImageReference}>
         <ReactMarkdown
