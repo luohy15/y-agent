@@ -296,6 +296,17 @@ body.y-panel-resizing iframe {
   align-items: flex-start;
 }
 
+/* Media rows fill their 78% row measure so bubbles with images/files/voice
+ * share one width regardless of an image's intrinsic aspect ratio. */
+.y-chat-bubble-row-media {
+  width: 100%;
+  align-items: stretch;
+}
+
+.y-chat-bubble-row-media .y-chat-bubble {
+  width: 100%;
+}
+
 @media (max-width: 640px) {
   .y-chat-bubble-row {
     max-width: 88%;

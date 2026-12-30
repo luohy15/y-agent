@@ -3,6 +3,7 @@ import { useI18n } from "../../i18n";
 import { useIsEntryChat } from "../../host/entryChat";
 import { useReaderLayout } from "../../host/readerLayout";
 import { ChatImageScope } from "../ChatImage";
+import { isChatImagePath } from "../../utils/entityLinks";
 import ChatMessagePresentation, {
   type ChatMessagePresentationProps,
   type GetPresentedContent,
@@ -12,6 +13,27 @@ import ChatMessagePresentation, {
   type ResolveFileReference,
 } from "./ChatMessagePresentation";
 import { defaultToolIcon, expandProcess, groupTurns, toolIconMap, type GroupableMessage } from "./turnGrouping";
+
+// Inline markdown images and inline-code image paths render as images inside
+// the bubble (todo 5208 width fix), so they count as media for the width cap.
+function contentHasInlineMedia(content: string | undefined): boolean {
+  if (!content) return false;
+  if (/!\[[^\]]*\]\([^)]+\)|<img\b/i.test(content)) return true;
+  for (const match of content.matchAll(/\[[^\]]*\]\(([^)\s]+)\)|`([^`\n]+)`/g)) {
+    const raw = match[1] ?? match[2] ?? "";
+    if (!raw) continue;
+    const entityMatch = /^([a-z][a-z0-9_]{0,31}):\/\/(.+)$/.exec(raw);
+    const candidate = entityMatch ? entityMatch[2] : raw;
+    let decoded = candidate;
+    try {
+      decoded = decodeURIComponent(candidate);
+    } catch {
+      decoded = candidate;
+    }
+    if (isChatImagePath(raw) || isChatImagePath(candidate) || isChatImagePath(decoded)) return true;
+  }
+  return false;
+}
 
 // Shared turn list (todo 3892 round 2): grouping, process summary row and
 // expanded process are identical on share, fallback and authenticated chat.
@@ -244,9 +266,9 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
         const isUser = item.message.role === "user";
         const bubbleMessage = entryChat && (isUser || item.message.role === "assistant");
         // Pure-text entry bubbles use a narrower cap; media attachments keep the
-        // default 78% row measure (todo 5208 tweak).
-        const bubbleHasMedia = Boolean(item.message.images?.length || item.message.files?.length || item.message.voice);
-        const bubbleRowClass = bubbleMessage ? `y-chat-bubble-row ${isUser ? "y-chat-bubble-row-user" : "y-chat-bubble-row-recv"}${bubbleHasMedia ? "" : " y-chat-bubble-row-text"}` : "";
+        // default 78% row measure and fill it uniformly (todo 5208 width fix).
+        const bubbleHasMedia = Boolean(item.message.images?.length || item.message.files?.length || item.message.voice || contentHasInlineMedia(item.message.content));
+        const bubbleRowClass = bubbleMessage ? `y-chat-bubble-row ${isUser ? "y-chat-bubble-row-user" : "y-chat-bubble-row-recv"} ${bubbleHasMedia ? "y-chat-bubble-row-media" : "y-chat-bubble-row-text"}` : "";
         const bubble = <Bubble message={item.message} caps={caps} messageIndex={item.index} onShowSources={onShowSources} bubble={bubbleMessage} />;
         if (selectMode) {
           const selected = selectedIndices?.has(item.index) ?? false;
