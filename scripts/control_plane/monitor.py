@@ -4,9 +4,13 @@ Runs the existing monitor loop under a stable lease owner (the EC2 instance id).
 A newly deployed slot starts in standby: it prewarms imports, writes its ready
 marker, and does not touch DynamoDB leases while the previous slot is active.
 The deploy script stops the old slot first; only after that unit is inactive does
-it signal this process (SIGUSR1) to enter the monitor loop. SIGTERM cancels tail
-tasks, closes the SSH pool, keeps the DynamoDB leases, and exits so the next
-process with the same owner id can resume from the persisted offsets/ledger.
+it signal this process (SIGUSR1) to enter the monitor loop. A slot that is
+already recorded in ``/opt/y-agent/ACTIVE_SLOT`` activates on startup or while
+waiting in standby, so reboot and systemd ``Restart=always`` recover the active
+slot without a deploy signal; inactive slots still wait for the signal. SIGTERM
+cancels tail tasks, closes the SSH pool, keeps the DynamoDB leases, and exits so
+the next process with the same owner id can resume from the persisted
+offsets/ledger.
 """
 
 import asyncio
@@ -16,10 +20,14 @@ import os
 import signal
 import socket
 import urllib.request
+from pathlib import Path
 
 from loguru import logger
 
 from scripts.control_plane import runtime_dir, write_runtime_marker
+
+ACTIVE_SLOT_FILE = Path("/opt/y-agent/ACTIVE_SLOT")
+_ACTIVE_SLOT_POLL_SECONDS = 2.0
 
 _PREWARM_MODULES = (
     "agent.ssh_pool",
@@ -74,19 +82,35 @@ def _install_signal_handlers(
         pass
 
 
+def _is_active_slot() -> bool:
+    slot = (os.environ.get("Y_AGENT_SLOT") or "").strip()
+    if not slot:
+        return False
+    try:
+        active_slot = ACTIVE_SLOT_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return False
+    return active_slot == slot
+
+
 async def _wait_for_activation(
     stop_event: asyncio.Event, activate_event: asyncio.Event
 ) -> bool:
-    stop_wait = asyncio.create_task(stop_event.wait())
-    activate_wait = asyncio.create_task(activate_event.wait())
-    await asyncio.wait(
-        {stop_wait, activate_wait}, return_when=asyncio.FIRST_COMPLETED
-    )
-    for pending in (stop_wait, activate_wait):
-        if not pending.done():
-            pending.cancel()
-    await asyncio.gather(stop_wait, activate_wait, return_exceptions=True)
-    return activate_event.is_set() and not stop_event.is_set()
+    while not stop_event.is_set():
+        if activate_event.is_set() or _is_active_slot():
+            return True
+        stop_wait = asyncio.create_task(stop_event.wait())
+        activate_wait = asyncio.create_task(activate_event.wait())
+        await asyncio.wait(
+            {stop_wait, activate_wait},
+            timeout=_ACTIVE_SLOT_POLL_SECONDS,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for pending in (stop_wait, activate_wait):
+            if not pending.done():
+                pending.cancel()
+        await asyncio.gather(stop_wait, activate_wait, return_exceptions=True)
+    return False
 
 
 async def _wait_or_stop(stop_event: asyncio.Event, seconds: float) -> None:
