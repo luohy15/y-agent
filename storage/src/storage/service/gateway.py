@@ -10,7 +10,12 @@ from loguru import logger
 
 from storage.database.base import get_db
 from storage.entity.gateway_delivery import GatewayDeliveryEntity
-from storage.repository.chat import chat_exists
+from storage.repository.chat import (
+    chat_exists,
+    effective_manager_identity,
+    get_chat_sync,
+)
+from storage.role import ROOT_ROLE, effective_role
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat as wechat_service
 from storage.service import telegram as telegram_service
@@ -27,6 +32,19 @@ CHANNELS = ("wechat", "telegram")
 CONTENT_PREVIEW_MAX = 120
 _TODO_ID_RE = re.compile(r"[0-9]+")
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
+
+
+def _route_manager_identity(user_id, chat_id):
+    """Root Manager identity of a source chat, or None for non-Manager chats."""
+    try:
+        chat = get_chat_sync(user_id, chat_id)
+    except Exception:
+        logger.exception("gateway route chat lookup failed user_id={} chat_id={}", user_id, chat_id)
+        return None
+    if chat is None or effective_role(chat.role, chat.topic) != ROOT_ROLE:
+        return None
+    identity = effective_manager_identity(chat.role, chat.topic, chat.manager_identity)
+    return identity or None
 
 
 def _validate_source_ids(todo_id, chat_id) -> None:
@@ -309,7 +327,12 @@ def send(
     route_chat_id = chat_id if chat_id is not None else reply_chat
     if route_chat_id is not None:
         try:
-            text_value = format_chat_route(route_chat_id, text_value, todo_id=todo_id)
+            text_value = format_chat_route(
+                route_chat_id,
+                text_value,
+                todo_id=todo_id,
+                manager_identity=_route_manager_identity(user_id, route_chat_id),
+            )
         except ValueError:
             return GatewayResult(False, error="chat_not_found")
     elif todo_id is not None:

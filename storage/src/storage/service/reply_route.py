@@ -125,7 +125,31 @@ def _validate_chat_id(chat_id) -> None:
         raise ValueError("chat_id must be 6 lowercase hex characters")
 
 
-def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
+def _validate_manager_identity(manager_identity):
+    if manager_identity is None:
+        return None
+    if not isinstance(manager_identity, str) or not manager_identity:
+        raise ValueError("manager_identity must be a non-empty string")
+    if any(ch.isspace() for ch in manager_identity) or "/" in manager_identity:
+        raise ValueError("manager_identity must not contain whitespace or '/'")
+    return manager_identity
+
+
+def _routable_manager_identity(manager_identity):
+    """Normalized inbound-routable Manager prefix word, or None."""
+    if manager_identity is None:
+        return None
+    normalized = normalize_tag(manager_identity)
+    if not normalized:
+        return None
+    if normalized in _RESERVED_TAG_KEYWORDS:
+        return None
+    if _TODO_ID_RE.fullmatch(normalized) or _CHAT_ID_RE.fullmatch(normalized):
+        return None
+    return normalized
+
+
+def _strip_outbound_prefixes(text: str, todo_id, chat_id, manager_route=None) -> str:
     """Strip at most one leading route line for each supplied source id.
 
     Only the prefix line and its separating whitespace are removed; leading
@@ -134,6 +158,7 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
     body = text
     stripped_todo = False
     stripped_chat = False
+    stripped_manager = False
     while True:
         if not stripped_todo and todo_id is not None:
             match = re.match(
@@ -153,42 +178,64 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
                 body = body[match.end():]
                 stripped_chat = True
                 continue
+        if not stripped_manager and manager_route is not None:
+            match = re.match(
+                rf"/{re.escape(manager_route)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
+                body,
+            )
+            if match:
+                body = body[match.end():]
+                stripped_manager = True
+                continue
         break
     return body
 
 
-def format_outbound_route(text, *, todo_id=None, chat_id=None):
+def format_outbound_route(text, *, todo_id=None, chat_id=None, manager_identity=None):
     """Build the canonical outbound prefix block once, then a blank line and body.
 
     A source todo yields `/<todo_id>` first; a source chat yields `/<chat_id>`;
     both together share one line separated by a space (`/<todo_id> /<chat_id>`).
-    An empty body keeps only the prefix line, and matching leading route
-    prefixes (single-line or legacy two-line) are normalized away so repeated
-    formatting stays idempotent.
+    Without a source todo, a routable Manager identity (`general` or a tag word)
+    yields `/<manager_identity>` in place of `/<chat_id>`. An empty body keeps
+    only the prefix line, and matching leading route prefixes (single-line or
+    legacy two-line) are normalized away so repeated formatting stays
+    idempotent.
     """
     validate_todo_id(todo_id)
     if chat_id is not None:
         _validate_chat_id(chat_id)
+    _validate_manager_identity(manager_identity)
+    manager_route = None
+    if todo_id is None:
+        manager_route = _routable_manager_identity(manager_identity)
     raw = text if isinstance(text, str) else ""
-    if todo_id is None and chat_id is None:
+    if todo_id is None and chat_id is None and manager_route is None:
         return raw
-    body = _strip_outbound_prefixes(raw, todo_id, chat_id)
-    lines = []
-    if todo_id is not None:
-        lines.append(f"/{todo_id}")
-    if chat_id is not None:
-        lines.append(f"/{chat_id}")
-    prefix = " ".join(lines)
+    body = _strip_outbound_prefixes(raw, todo_id, chat_id, manager_route)
+    if manager_route is not None:
+        prefix = f"/{manager_route}"
+    else:
+        lines = []
+        if todo_id is not None:
+            lines.append(f"/{todo_id}")
+        if chat_id is not None:
+            lines.append(f"/{chat_id}")
+        prefix = " ".join(lines)
     if body:
         return f"{prefix}\n\n{body}"
     return prefix
 
 
-def format_chat_route(chat_id, text, todo_id=None):
-    """Prefix `text` with the canonical `/<chat_id>` (and optional `/<todo_id>`) block.
+def format_chat_route(chat_id, text, todo_id=None, manager_identity=None):
+    """Prefix `text` with the canonical outbound route block.
 
     The chat id is validated; a same-id leading route line is normalized to the
     canonical prefix block so a reply can be copied back as an inbound route.
+    A routable `manager_identity` replaces `/<chat_id>` when there is no source
+    todo.
     """
     _validate_chat_id(chat_id)
-    return format_outbound_route(text, todo_id=todo_id, chat_id=chat_id)
+    return format_outbound_route(
+        text, todo_id=todo_id, chat_id=chat_id, manager_identity=manager_identity,
+    )

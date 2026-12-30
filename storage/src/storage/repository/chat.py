@@ -587,7 +587,7 @@ async def list_chats(
     )
 
 
-def _get_chat_sync(user_id: int, chat_id: str) -> Optional[Chat]:
+def get_chat_sync(user_id: int, chat_id: str) -> Optional[Chat]:
     with get_db() as session:
         row = session.query(ChatEntity).filter_by(user_id=user_id, chat_id=chat_id).first()
         if not row:
@@ -600,7 +600,7 @@ def _get_chat_sync(user_id: int, chat_id: str) -> Optional[Chat]:
 
 
 async def get_chat(user_id: int, chat_id: str) -> Optional[Chat]:
-    return await asyncio.to_thread(_get_chat_sync, user_id, chat_id)
+    return await asyncio.to_thread(get_chat_sync, user_id, chat_id)
 
 
 def get_chat_row_version_sync(user_id: int, chat_id: str) -> Optional[tuple]:

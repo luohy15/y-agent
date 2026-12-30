@@ -20,17 +20,18 @@ def usage_notice(todo_id: str) -> str:
 def validate_tag_route(user_id: int, tag) -> Tuple[Optional[str], Optional[str]]:
     """Validate one tag token against the owner's vocabulary.
 
-    Returns `(normalized_tag, notice)`; `notice` is set for the reserved
-    `general` word or an unregistered tag. Never creates vocabulary or a
-    Manager session.
+    Returns `(normalized_tag, notice)`; `general` is the built-in general
+    Manager identity and resolves without a vocabulary lookup, while an
+    unregistered tag sets `notice`. Never creates vocabulary or a Manager
+    session.
     """
     normalized = normalize_tag(tag)
+    if normalized == "general":
+        return "general", None
     language = user_pref_service.get_language(user_id)
-    if not normalized or normalized == "general":
-        return None, notice_text.notice("tag_reserved_general", language)
     from storage.service import tag as tag_service
 
-    if not tag_service.vocabulary_has_tag(user_id, normalized):
+    if not normalized or not tag_service.vocabulary_has_tag(user_id, normalized):
         return None, notice_text.notice("tag_unknown", language, tag=normalized)
     return normalized, None
 
@@ -41,10 +42,11 @@ async def resolve_tag_route(
     """Resolve an inbound `/<tag>` prefix to the tag's active root Manager.
 
     Returns `(chat, notice, reply_route)`. The tag token is normalized and
-    looked up exactly in the owner's tag vocabulary; `general` is reserved,
-    unknown tags never fall back to the default Manager, and an empty message
-    returns the localized usage notice. A valid tag ensures the empty idle tag
-    Manager session the same way as the Manager-ensure path.
+    looked up exactly in the owner's tag vocabulary; `general` resolves to the
+    built-in general Manager, unknown tags never fall back to the default
+    Manager, and an empty message returns the localized usage notice. A valid
+    identity ensures the empty idle Manager session the same way as the
+    Manager-ensure path.
     """
     normalized, notice = validate_tag_route(user_id, tag)
     if notice:
