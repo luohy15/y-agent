@@ -188,10 +188,11 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // The handoff markers render as a tip and are removed from the bubble only
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
+  const routePrefix = parseRoutePrefix(cleanContent);
   // The dev callback marker renders as a structured footer and is removed from
   // the bubble only here: the stored message, copy-free raw line and the
   // model-facing prompt keep it.
-  const { callback, rawLine, cleanContent: displayContent } = splitDevCallbackMarker(cleanContent);
+  const { callback, rawLine, cleanContent: displayContent } = splitDevCallbackMarker(routePrefix ? routePrefix.cleanContent : cleanContent);
   const callbackFooter = callback && rawLine !== null ? { callback, rawLine } : null;
   const contentParts = splitEntityContent(displayContent, entityTypes);
   const hasBody = displayContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || (markers.length === 0 && callbackFooter === null);
@@ -214,7 +215,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   }, [displayContent]);
   return (
     <div data-testid="message-user">
-      <TimestampLine timestamp={timestamp} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
+      <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
       <HandoffTip markers={markers} />
       {hasBody && (
         <div className="group relative bg-sol-base02/60 rounded px-2 py-1.5 -mx-2">
