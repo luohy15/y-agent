@@ -596,7 +596,7 @@ deploy_candidate() {
   fi
 
   refresh_units "$target"
-  if ! sudo -n "${slot_dir "$target"}/scripts/control-plane-install.sh" host-config; then
+  if ! sudo -n "$(slot_dir "$target")/scripts/control-plane-install.sh" host-config; then
     echo "ERROR: host-config failed for target slot ${target}" >&2
     return 1
   fi
