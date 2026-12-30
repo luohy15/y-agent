@@ -521,7 +521,7 @@ async def telegram_webhook(request: Request):
             "Use /clear to start a new session.\n"
             "Send any text to chat.\n"
             "Prefix with /<chat_id> to target a specific chat (e.g. /ba4988 hi).\n"
-            "Prefix with /<todo_id> to target the latest chat of a todo (e.g. /1938 hi).",
+            "Prefix with /<todo_id> to target the leader chat of a todo (e.g. /1938 hi).",
         )
         return {"ok": True}
 

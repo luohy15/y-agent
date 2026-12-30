@@ -97,14 +97,15 @@ def split_inbound_route(text, skip_leading_quotes=False):
 
 
 def format_chat_route(chat_id, text):
-    """Prefix `text` with `chat:<chat_id> ` once; normalize a same-id `/` prefix.
+    """Prefix `text` with `/<chat_id> ` once; normalize a same-id `chat:` prefix.
 
-    A same-id typed prefix or old slash prefix is left with one `chat:` prefix.
+    A same-id slash prefix or typed `chat:` prefix is left with one `/<chat_id> `
+    prefix so the reply can be long-pressed and copied back as an inbound route.
     """
     if not isinstance(chat_id, str) or not _CHAT_ID_RE.fullmatch(chat_id):
         raise ValueError("chat_id must be 6 lowercase hex characters")
     raw = text if isinstance(text, str) else ""
     found, body = split_chat_route(raw)
     if found == chat_id:
-        return f"chat:{chat_id} {body}"
-    return f"chat:{chat_id} {raw}"
+        return f"/{chat_id} {body}"
+    return f"/{chat_id} {raw}"
