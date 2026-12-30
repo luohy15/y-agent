@@ -19,7 +19,6 @@ export interface RoutePrefixInfo {
 const TODO_TOKEN_RE = /^\/\d+$/;
 const CHAT_TOKEN_RE = /^\/[0-9a-f]{6}$/;
 const TAG_TOKEN_RE = /^\/[a-z0-9][a-z0-9-]*$/;
-const RESERVED_TAGS = new Set(["chat", "todo"]);
 
 const INLINE_SLASH_TOKEN_RE = /\/([^\s/]+)(?=\s|$)/y;
 const INLINE_TODO_TOKEN_RE = /\/\d+(?=\s|$)/y;
@@ -28,8 +27,7 @@ const INLINE_SEPARATOR_RE = /(?:[ \t]*\r?\n)+|[ \t]+/y;
 
 function isTagToken(token: string): boolean {
   if (!TAG_TOKEN_RE.test(token)) return false;
-  if (TODO_TOKEN_RE.test(token) || CHAT_TOKEN_RE.test(token)) return false;
-  return !RESERVED_TAGS.has(token.slice(1));
+  return !TODO_TOKEN_RE.test(token) && !CHAT_TOKEN_RE.test(token);
 }
 
 function matchSticky(re: RegExp, content: string, pos: number): RegExpExecArray | null {

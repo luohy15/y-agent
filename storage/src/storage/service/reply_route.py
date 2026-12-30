@@ -13,7 +13,6 @@ _SLASH_TOKEN_RE = re.compile(r"/([^\s/]+)(?=\s|$)")
 _TODO_TOKEN_RE = re.compile(r"/(\d+)(?=\s|$)")
 _CHAT_TOKEN_RE = re.compile(r"/([0-9a-f]{6})(?=\s|$)")
 _SEPARATOR_RE = re.compile(r"(?:[ \t]*\r?\n)+|[ \t]+")
-_RESERVED_TAG_KEYWORDS = frozenset({"chat", "todo"})
 TODO_TITLE_MAX = 60
 
 
@@ -100,9 +99,10 @@ def split_inbound_route(text, skip_leading_quotes=False):
     end of the text. The combined block strips every token it recognizes and
     routes by priority `/<chat_id>` > `/<tag>` > `/<todo_id>`. Single-token
     rules are unchanged: a 6-hex chat id wins over an all-decimal todo id, and
-    both numeric slash routes win over a tag candidate; `/chat` and `/todo`
-    reserved words never become routes. Typed `/tag <tag>` and `tag:<tag>` forms
-    remain tag routes. A tag token is normalized like other tag input (trim,
+    both numeric slash routes win over a tag candidate; `chat` and `todo` are
+    ordinary tag words (the old `/chat <id>` and `/todo <id>` keyword forms do
+    not route by id). Typed `/tag <tag>` and `tag:<tag>` forms remain tag
+    routes. A tag token is normalized like other tag input (trim,
     lowercase, `_` to `-`) and returned as the ref without vocabulary
     validation. Extra `/...` words in the body stay in the body. With
     `skip_leading_quotes`, leading `>` lines are skipped while looking for the
@@ -116,8 +116,6 @@ def split_inbound_route(text, skip_leading_quotes=False):
     typed = _TYPED_TAG_ROUTE_RE.match(head)
     if typed:
         token = normalize_tag(typed.group(1))
-        if token in _RESERVED_TAG_KEYWORDS:
-            return InboundRoute(None, None, text)
         body = head[typed.end():]
         if start:
             body = text[:start] + body
@@ -132,7 +130,7 @@ def split_inbound_route(text, skip_leading_quotes=False):
         raw = match.group(1)
         if not _TODO_ID_RE.fullmatch(raw) and not _CHAT_ID_RE.fullmatch(raw):
             token = normalize_tag(raw)
-            if token and token not in _RESERVED_TAG_KEYWORDS:
+            if token:
                 tag_ref = token
                 pos = _consume_separator(head, match.end())
     match = _TODO_TOKEN_RE.match(head, pos)
@@ -186,8 +184,6 @@ def _routable_manager_identity(manager_identity):
         return None
     normalized = normalize_tag(manager_identity)
     if not normalized:
-        return None
-    if normalized in _RESERVED_TAG_KEYWORDS:
         return None
     if _TODO_ID_RE.fullmatch(normalized) or _CHAT_ID_RE.fullmatch(normalized):
         return None
