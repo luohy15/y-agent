@@ -10,7 +10,6 @@ from storage.repository.entity_tag import normalize_tag
 from storage.role import COORDINATOR_ROLE, effective_role
 from storage.service import leader_claim, notice_text
 from storage.service import user_preference as user_pref_service
-from storage.todo_sla import OPEN_STATUSES
 
 
 def usage_notice(todo_id: str) -> str:
@@ -63,9 +62,10 @@ async def resolve_tag_route(
 async def resolve_todo_route(user_id: int, todo_id: str) -> Tuple[Optional[Chat], Optional[str]]:
     """Resolve an inbound `/<todo_id>` prefix to the todo's trace leader chat.
 
-    Returns `(chat, None)` for an open todo that has a leader chat, else
-    `(None, notice)`. Prefers the claimed leader chat when it still belongs to
-    the todo's trace, then the latest leader-role chat of that trace. Never
+    Returns `(chat, None)` for a todo of any status that has a leader chat,
+    else `(None, notice)`. Prefers the claimed leader chat when it still
+    belongs to the todo's trace, then the latest leader-role chat of that
+    trace. Never
     routes to a worker or handle chat and never creates a chat. A todo the
     caller does not own gets a read-only share notice when a live grant exists,
     otherwise not-found.
@@ -75,8 +75,6 @@ async def resolve_todo_route(user_id: int, todo_id: str) -> Tuple[Optional[Chat]
         if todo_share_repo.find_live_incoming(user_id, todo_id):
             return None, f"todo /{todo_id} is shared read-only"
         return None, f"todo /{todo_id} not found"
-    if todo.status not in OPEN_STATUSES:
-        return None, f"todo /{todo_id} is closed"
     target = None
     claim = leader_claim.get_view(todo)
     if claim.get("state") == "claimed" and claim.get("chat_id"):

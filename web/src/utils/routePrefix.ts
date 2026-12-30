@@ -5,6 +5,7 @@
 
 export interface RoutePrefixInfo {
   tokens: string[];
+  title?: string;
   cleanContent: string;
 }
 
@@ -30,6 +31,15 @@ export function parseRoutePrefix(content: string): RoutePrefixInfo | null {
   if (index < parts.length && TODO_TOKEN_RE.test(parts[index])) index += 1;
   if (index < parts.length && CHAT_TOKEN_RE.test(parts[index])) index += 1;
   if (index === 0 || index !== parts.length) return null;
-  const rest = content.slice(lineMatch[0].length);
-  return { tokens: parts, cleanContent: rest.replace(/^(?:\r?\n)+/, "") };
+  const hasTodo = parts.some((part) => TODO_TOKEN_RE.test(part));
+  let rest = content.slice(lineMatch[0].length);
+  let title: string | undefined;
+  if (hasTodo && rest && !/^[\r\n]/.test(rest)) {
+    const titleMatch = rest.match(/^([^\r\n]*)(?:\r?\n|$)/);
+    if (titleMatch && titleMatch[1].trim() !== "") {
+      title = titleMatch[1].trim();
+      rest = rest.slice(titleMatch[0].length);
+    }
+  }
+  return { tokens: parts, title, cleanContent: rest.replace(/^(?:\r?\n)+/, "") };
 }

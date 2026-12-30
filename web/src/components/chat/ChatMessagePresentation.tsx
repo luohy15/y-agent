@@ -215,7 +215,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   }, [displayContent]);
   return (
     <div data-testid="message-user">
-      <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
+      <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
       <HandoffTip markers={markers} />
       {hasBody && (
         <div className="group relative bg-sol-base02/60 rounded px-2 py-1.5 -mx-2">
@@ -355,7 +355,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   return (
     <div className="group relative" data-testid="message-assistant">
       <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
-      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} />}
+      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} />}
       <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
         <MarkdownImageReferenceProvider render={renderChatImageReference}>
         <ReactMarkdown

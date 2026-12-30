@@ -14,6 +14,19 @@ _TODO_TOKEN_RE = re.compile(r"/(\d+)(?=\s|$)")
 _CHAT_TOKEN_RE = re.compile(r"/([0-9a-f]{6})(?=\s|$)")
 _SEPARATOR_RE = re.compile(r"(?:[ \t]*\r?\n)+|[ \t]+")
 _RESERVED_TAG_KEYWORDS = frozenset({"chat", "todo"})
+TODO_TITLE_MAX = 60
+
+
+def format_todo_title(title) -> str:
+    """Normalize a todo title to one line, truncating long titles to fit."""
+    if not isinstance(title, str):
+        return ""
+    normalized = " ".join(title.split())
+    if not normalized:
+        return ""
+    if len(normalized) > TODO_TITLE_MAX:
+        return normalized[: TODO_TITLE_MAX - 1].rstrip() + "…"
+    return normalized
 
 
 class InboundRoute(NamedTuple):
@@ -181,13 +194,16 @@ def _routable_manager_identity(manager_identity):
     return normalized
 
 
-def _strip_outbound_prefixes(text: str, todo_id, chat_id, tag_route=None) -> str:
+def _strip_outbound_prefixes(
+    text: str, todo_id, chat_id, tag_route=None, todo_title_line="",
+) -> str:
     """Strip at most one leading prefix token for each supplied tag/todo/chat.
 
     Any leading order is accepted (canonical single line, legacy todo+chat, or
     legacy two-line). Only the prefix tokens and their separating whitespace
     are removed; leading indentation on the body line after the prefix is
-    preserved.
+    preserved. When a todo token was stripped, its previously formatted title
+    line is stripped too so repeated formatting stays idempotent.
     """
     body = text
     stripped_todo = False
@@ -222,29 +238,41 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id, tag_route=None) -> str
                 stripped_chat = True
                 continue
         break
+    if stripped_todo and todo_title_line:
+        match = re.match(
+            rf"{re.escape(todo_title_line)}(?:(?:[ \t]*\r?\n)+|\Z)",
+            body,
+        )
+        if match:
+            body = body[match.end():]
     return body
 
 
-def format_outbound_route(text, *, todo_id=None, chat_id=None, manager_identity=None):
+def format_outbound_route(
+    text, *, todo_id=None, chat_id=None, manager_identity=None, todo_title=None,
+):
     """Build the canonical `/<tag> /<todo_id> /<chat_id>` prefix block once.
 
     Every available token is emitted on one space-separated line in fixed order
     `/<tag> /<todo_id> /<chat_id>`; missing or non-routable items are omitted
     without replacing the others. A routable Manager identity (`general` or a
-    tag word) is included whenever present, including alongside a todo id. An
-    empty body keeps only the prefix line, and matching leading route prefixes
-    (canonical, legacy single-line, or legacy two-line) are normalized away so
-    repeated formatting stays idempotent.
+    tag word) is included whenever present, including alongside a todo id. A
+    source todo also emits one normalized todo title line directly after the
+    prefix line, truncated to `TODO_TITLE_MAX` characters. An empty body keeps
+    only the prefix/title lines, and matching leading route prefixes
+    (canonical, legacy single-line, or legacy two-line) plus a matching title
+    line are normalized away so repeated formatting stays idempotent.
     """
     validate_todo_id(todo_id)
     if chat_id is not None:
         _validate_chat_id(chat_id)
     _validate_manager_identity(manager_identity)
     tag_route = _routable_manager_identity(manager_identity)
+    title_line = format_todo_title(todo_title) if todo_id is not None else ""
     raw = text if isinstance(text, str) else ""
     if todo_id is None and chat_id is None and tag_route is None:
         return raw
-    body = _strip_outbound_prefixes(raw, todo_id, chat_id, tag_route)
+    body = _strip_outbound_prefixes(raw, todo_id, chat_id, tag_route, title_line)
     tokens = []
     if tag_route is not None:
         tokens.append(f"/{tag_route}")
@@ -253,20 +281,28 @@ def format_outbound_route(text, *, todo_id=None, chat_id=None, manager_identity=
     if chat_id is not None:
         tokens.append(f"/{chat_id}")
     prefix = " ".join(tokens)
+    head = f"{prefix}\n{title_line}" if title_line else prefix
     if body:
-        return f"{prefix}\n\n{body}"
-    return prefix
+        return f"{head}\n\n{body}"
+    return head
 
 
-def format_chat_route(chat_id, text, todo_id=None, manager_identity=None):
+def format_chat_route(
+    chat_id, text, todo_id=None, manager_identity=None, todo_title=None,
+):
     """Prefix `text` with the canonical outbound route block.
 
     The chat id is validated; a same-id leading route line is normalized to the
     canonical prefix block so a reply can be copied back as an inbound route.
     A routable `manager_identity` is shown alongside `/<chat_id>` (and any
-    `/<todo_id>`) instead of replacing it.
+    `/<todo_id>`) instead of replacing it, and a source todo appends its title
+    line after the prefix line.
     """
     _validate_chat_id(chat_id)
     return format_outbound_route(
-        text, todo_id=todo_id, chat_id=chat_id, manager_identity=manager_identity,
+        text,
+        todo_id=todo_id,
+        chat_id=chat_id,
+        manager_identity=manager_identity,
+        todo_title=todo_title,
     )

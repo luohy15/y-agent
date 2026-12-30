@@ -10,6 +10,7 @@ from loguru import logger
 
 from storage.database.base import get_db
 from storage.entity.gateway_delivery import GatewayDeliveryEntity
+from storage.repository import todo as todo_repo
 from storage.repository.chat import (
     chat_exists,
     effective_manager_identity,
@@ -19,7 +20,11 @@ from storage.role import ROOT_ROLE, effective_role
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat as wechat_service
 from storage.service import telegram as telegram_service
-from storage.service.reply_route import format_chat_route, format_outbound_route
+from storage.service.reply_route import (
+    format_chat_route,
+    format_outbound_route,
+    format_todo_title,
+)
 from storage.service.telegram import resolve_target
 from storage.util import (
     TelegramSendResult,
@@ -45,6 +50,18 @@ def _route_manager_identity(user_id, chat_id):
         return None
     identity = effective_manager_identity(chat.role, chat.topic, chat.manager_identity)
     return identity or None
+
+
+def _source_todo_title(user_id, todo_id):
+    """Normalized/truncated title of the source todo, or None when unavailable."""
+    try:
+        todo = todo_repo.get_todo(user_id, todo_id)
+    except Exception:
+        logger.exception("gateway todo title lookup failed user_id={} todo_id={}", user_id, todo_id)
+        return None
+    if todo is None:
+        return None
+    return format_todo_title(getattr(todo, "name", None)) or None
 
 
 def _validate_source_ids(todo_id, chat_id) -> None:
@@ -343,6 +360,7 @@ def send(
         if not chat_exists(user_id, reply_chat):
             return GatewayResult(False, error="chat_not_found")
     route_chat_id = chat_id if chat_id is not None else reply_chat
+    todo_title = _source_todo_title(user_id, todo_id) if todo_id is not None else None
     if route_chat_id is not None:
         try:
             text_value = format_chat_route(
@@ -350,11 +368,14 @@ def send(
                 text_value,
                 todo_id=todo_id,
                 manager_identity=_route_manager_identity(user_id, route_chat_id),
+                todo_title=todo_title,
             )
         except ValueError:
             return GatewayResult(False, error="chat_not_found")
     elif todo_id is not None:
-        text_value = format_outbound_route(text_value, todo_id=todo_id)
+        text_value = format_outbound_route(
+            text_value, todo_id=todo_id, todo_title=todo_title,
+        )
 
     def finish(result, outcome=None):
         status = result.status or ("sent" if result.ok else "failed")

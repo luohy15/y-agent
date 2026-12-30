@@ -122,6 +122,7 @@ function RoutePrefixChips({ tokens }: { tokens: readonly string[] }) {
 export function TimestampLine({
   timestamp,
   routeTokens,
+  routeTitle,
   traceId,
   routine,
   fromSkill,
@@ -133,6 +134,7 @@ export function TimestampLine({
 }: {
   timestamp?: string;
   routeTokens?: readonly string[];
+  routeTitle?: string;
   traceId?: string;
   routine?: string;
   fromSkill?: string;
@@ -144,7 +146,7 @@ export function TimestampLine({
 }) {
   const { language } = useI18n();
   const formatted = formatDateTime(timestamp, language, { seconds: true });
-  const hasAny = formatted || routeTokens?.length || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
+  const hasAny = formatted || routeTokens?.length || routeTitle || traceId || routine || fromSkill || toSkill || fromChatId || toChatId;
   if (!hasAny) return null;
   const hasFrom = fromSkill || fromChatId;
   const hasTo = toSkill || toChatId;
@@ -177,6 +179,11 @@ export function TimestampLine({
       {hasFrom && hasTo && <span className="ml-1 text-sol-base01">→</span>}
       {toSkill && <span className={`ml-1 text-[0.6rem] ${topicBadgeClass(toSkill)}`}>{topicText(toSkill)}</span>}
       {toChatId && chatClass(toChatId, onSelectChat)}
+      {routeTitle && (
+        <span data-testid="route-prefix-title" title={routeTitle} className="basis-full min-w-0 truncate text-[0.65rem] leading-snug text-sol-base01">
+          {routeTitle}
+        </span>
+      )}
     </div>
   );
 }
