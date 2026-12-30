@@ -641,18 +641,6 @@ async def _tail_and_process(chat_id: str, proc: dict, lambda_req_id: str, deadli
                 return
 
             if not fresh.interrupted and result["status"] != "error":
-                try:
-                    from worker.runner import _consolidate_turn_images
-                    _consolidate_turn_images(fresh)
-                except Exception as e:
-                    logger.exception("turn image consolidation failed: {}", e)
-
-                try:
-                    from worker.runner import _deliver_manager_reply
-                    _deliver_manager_reply(fresh, user_id, vm_config=node.anchor, ssh_client=client)
-                except Exception as e:
-                    logger.exception("manager reply failed: {}", e)
-
                 # Both hooks only touch fields on this turn's own messages, so
                 # carry those across instead of writing the whole snapshot back
                 # over whatever has been accepted since the closeout.

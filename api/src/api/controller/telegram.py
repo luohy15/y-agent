@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 from typing import List, Optional
@@ -12,16 +13,18 @@ from storage.repository.chat import find_latest_chat_by_role
 from storage.service import entry_chat, notice_text
 from storage.service import user_preference as user_pref_service
 from storage.service.inbound_quote import QuoteContext, format_quoted_message
-from storage.service.inbound_route import resolve_todo_route, usage_notice
+from storage.service.inbound_route import (
+    resolve_todo_route, usage_notice, validate_tag_route,
+)
 from storage.service.reply_route import split_inbound_route
 from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
 from storage.service.telegram import resolve_target
 from storage.entity.dto import Message
-from storage.util import generate_id, generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp, get_telegram_bot_token, send_telegram_message, send_telegram_photo_bytes
+from storage.util import generate_id, generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp, get_telegram_bot_token, send_telegram_message
 # generate_id remains for non-chat identifiers (e.g. safe_file_id fallback).
 from api.util.attachments import classify_document, save_attachment_bytes, MAX_ATTACHMENT_BYTES
 from api.util.gateway_voice import VoiceRejected, process_inbound_voice, voice_notice
-from api.util.images import decode_send_image_upload, resolve_send_image_path, save_image_bytes
+from api.util.images import resolve_message_image_paths, save_image_bytes
 
 router = APIRouter(prefix="/telegram")
 
@@ -41,8 +44,35 @@ def _account_admitted(user_id, email) -> bool:
 async def _refuse_unapproved(telegram_chat_id, user) -> bool:
     if _account_admitted(user.id, getattr(user, "email", None)):
         return False
-    await _send_message(telegram_chat_id, _ACCESS_REFUSAL)
+    await _send_protocol_message(telegram_chat_id, _ACCESS_REFUSAL)
     return True
+
+
+async def _send_protocol_message(chat_id, text: str):
+    """Channel-protocol reply for unbound/unapproved/binding traffic (no entry)."""
+    await asyncio.to_thread(send_telegram_message, TELEGRAM_BOT_TOKEN, chat_id, text)
+
+
+def _record_telegram_inbound(
+    user, message: dict, content: str, *,
+    images=None, files=None, voice=None, reply_route=None,
+):
+    if user is None:
+        return
+    if not _account_admitted(user.id, getattr(user, "email", None)):
+        return
+    message_id = message.get("message_id")
+    entry_chat.record_inbound_sync(
+        user.id,
+        content=content or "",
+        source="gateway",
+        external_id=f"telegram:{message_id}" if message_id is not None else None,
+        images=images,
+        files=files,
+        voice=voice,
+        reply_route=reply_route,
+        delivery=entry_chat.delivery_payload("received"),
+    )
 
 def _reply_target_sender(reply: dict) -> Optional[str]:
     sender = reply.get("from")
@@ -115,35 +145,23 @@ def _bot_api_url(method: str) -> str:
 
 
 async def _send_message(chat_id, text: str, *, user_id: Optional[int] = None, source: str = "system"):
-    """Send a message to a Telegram chat, splitting if too long."""
-    import asyncio
+    """Send a user-visible channel reply through the single gateway exit."""
     if user_id is None:
         try:
-            from storage.repository.user import get_user_by_telegram_id
             user = await asyncio.to_thread(get_user_by_telegram_id, chat_id)
             user_id = user.id if user else None
         except Exception:
             user_id = None
-    try:
-        await asyncio.to_thread(send_telegram_message, TELEGRAM_BOT_TOKEN, chat_id, text)
-    except Exception as exc:
-        if user_id:
-            await asyncio.to_thread(
-                entry_chat.record_outbound_sync, user_id,
-                content=text, source=source,
-                delivery=entry_chat.delivery_payload(
-                    "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
-                ),
-            )
-        raise
-    if user_id:
-        await asyncio.to_thread(
-            entry_chat.record_outbound_sync, user_id,
-            content=text, source=source,
-            delivery=entry_chat.delivery_payload(
-                "sent", delivered_at_unix=get_unix_timestamp(),
-            ),
-        )
+    if not user_id:
+        await _send_protocol_message(chat_id, text)
+        return
+    from storage.service import gateway as gateway_service
+
+    result = await asyncio.to_thread(
+        gateway_service.send, user_id, text, message_type=source,
+    )
+    if not result.ok:
+        logger.warning("telegram route notice gateway send failed user_id={} error={}", user_id, result.error)
 
 
 
@@ -160,7 +178,7 @@ class SendMessageRequest(BaseModel):
 
 @router.post("/send")
 async def telegram_send(req: SendMessageRequest, request: Request):
-    """Send a Telegram message to the authenticated user's DM.
+    """Send a Telegram message or images through the gateway Telegram channel.
 
     Body:
       text: message body (markdown ok; server converts to Telegram HTML)
@@ -179,91 +197,27 @@ async def telegram_send(req: SendMessageRequest, request: Request):
             detail="No Telegram DM target. /bind your account in Telegram first.",
         )
 
-    bot_token, tg_chat_id = target
-    import asyncio
-    if images or image_uploads:
-        resolved_images = [
-            str(resolve_send_image_path(image_path, require_exists=False))
-            for image_path in images
-        ]
-        decoded_uploads = [
-            decode_send_image_upload(upload, prefix="telegram-upload")
-            for upload in image_uploads
-        ]
-        photo_index = 0
+    resolved_images = resolve_message_image_paths(
+        images, image_uploads, prefix="telegram-upload",
+    )
+    from storage.service import gateway as gateway_service
+    result = await asyncio.to_thread(
+        gateway_service.send,
+        user_id,
+        text,
+        message_type="manual",
+        channel="telegram",
+        images=resolved_images,
+    )
+    if not result.ok:
+        if result.error in ("telegram_unavailable", "no_channel"):
+            raise HTTPException(
+                status_code=404,
+                detail="No Telegram DM target. /bind your account in Telegram first.",
+            )
         if resolved_images:
-            from agent.config import resolve_vm_config
-            from agent.telegram_delivery import send_telegram_photo_reference
-            vm_config = resolve_vm_config(user_id)
-            for image_path in resolved_images:
-                caption = text if photo_index == 0 else None
-                sent = await asyncio.to_thread(
-                    send_telegram_photo_reference,
-                    bot_token,
-                    tg_chat_id,
-                    image_path,
-                    caption,
-                    vm_config,
-                )
-                await asyncio.to_thread(
-                    entry_chat.record_outbound_sync, user_id,
-                    content=caption or "", images=[image_path], source="system",
-                    delivery=entry_chat.delivery_payload(
-                        "sent" if sent else "failed",
-                        failure_reason=None if sent else "telegram_photo_failed",
-                        delivered_at_unix=get_unix_timestamp() if sent else None,
-                    ),
-                )
-                if not sent:
-                    raise HTTPException(status_code=502, detail="failed to deliver telegram photo")
-                photo_index += 1
-        for filename, content in decoded_uploads:
-            caption = text if photo_index == 0 else None
-            try:
-                await asyncio.to_thread(
-                    send_telegram_photo_bytes,
-                    bot_token,
-                    tg_chat_id,
-                    filename,
-                    content,
-                    caption,
-                )
-            except Exception as exc:
-                await asyncio.to_thread(
-                    entry_chat.record_outbound_sync, user_id,
-                    content=caption or "[image]", source="system",
-                    delivery=entry_chat.delivery_payload(
-                        "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
-                    ),
-                )
-                raise
-            await asyncio.to_thread(
-                entry_chat.record_outbound_sync, user_id,
-                content=caption or "[image]", source="system",
-                delivery=entry_chat.delivery_payload(
-                    "sent", delivered_at_unix=get_unix_timestamp(),
-                ),
-            )
-            photo_index += 1
-    elif text:
-        try:
-            await asyncio.to_thread(send_telegram_message, bot_token, tg_chat_id, text)
-        except Exception as exc:
-            await asyncio.to_thread(
-                entry_chat.record_outbound_sync, user_id,
-                content=text, source="system",
-                delivery=entry_chat.delivery_payload(
-                    "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
-                ),
-            )
-            raise
-        await asyncio.to_thread(
-            entry_chat.record_outbound_sync, user_id,
-            content=text, source="system",
-            delivery=entry_chat.delivery_payload(
-                "sent", delivered_at_unix=get_unix_timestamp(),
-            ),
-        )
+            raise HTTPException(status_code=502, detail="failed to deliver telegram photo")
+        raise HTTPException(status_code=503, detail=result.to_dict())
     return {"ok": True}
 
 
@@ -322,23 +276,13 @@ async def telegram_webhook(request: Request):
     telegram_user_id = message["from"]["id"]
     text = message.get("text", "").strip()
 
-    inbound_user = get_user_by_telegram_id(telegram_user_id)
-    if inbound_user is not None:
-        external_message_id = message.get("message_id")
-        entry_chat.record_inbound_sync(
-            inbound_user.id,
-            content=_telegram_inbound_content(message, inbound_user),
-            source="gateway",
-            external_id=str(external_message_id) if external_message_id is not None else None,
-        )
-
     # Handle photo messages
     images = []
     files: List[str] = []
     if message.get("photo"):
         user = get_user_by_telegram_id(telegram_user_id)
         if not user:
-            await _send_message(telegram_chat_id, "Please /bind your account first.")
+            await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
@@ -354,7 +298,7 @@ async def telegram_webhook(request: Request):
     if isinstance(document, dict):
         user = get_user_by_telegram_id(telegram_user_id)
         if not user:
-            await _send_message(telegram_chat_id, "Please /bind your account first.")
+            await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
@@ -362,10 +306,12 @@ async def telegram_webhook(request: Request):
             "media_file", user_pref_service.get_language(user.id))
         kind = classify_document(document)
         if kind:
+            _record_telegram_inbound(user, message, text)
             await _send_message(telegram_chat_id, _document_reply(kind))
             return {"ok": True}
         action, block = await _document_node_block(user, text)
         if action == "reply":
+            _record_telegram_inbound(user, message, text)
             await _send_message(telegram_chat_id, block or _document_reply("download_failed"))
             return {"ok": True}
         if action == "store":
@@ -374,6 +320,7 @@ async def telegram_webhook(request: Request):
                 document, vm_config=resolve_vm_config(user.id),
             )
             if kind or not saved:
+                _record_telegram_inbound(user, message, text)
                 await _send_message(telegram_chat_id, _document_reply(kind or "download_failed"))
                 return {"ok": True}
             files = [saved]
@@ -383,10 +330,13 @@ async def telegram_webhook(request: Request):
     if isinstance(message.get("audio"), dict):
         user = get_user_by_telegram_id(telegram_user_id)
         if not user:
-            await _send_message(telegram_chat_id, "Please /bind your account first.")
+            await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
+        _record_telegram_inbound(
+            user, message, _telegram_inbound_content(message, user),
+        )
         await _send_message(telegram_chat_id, voice_notice("unsupported_type", "telegram"))
         return {"ok": True}
 
@@ -397,75 +347,172 @@ async def telegram_webhook(request: Request):
     if isinstance(voice, dict):
         user = get_user_by_telegram_id(telegram_user_id)
         if not user:
-            await _send_message(telegram_chat_id, "Please /bind your account first.")
+            await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
+        language = user_pref_service.get_language(user.id)
         caption = (message.get("caption") or "").strip()
         route = split_inbound_route(caption)
+        route_body = route.body if route.kind else caption
         target_chat = None
+        notice = None
+        reply_route = None
+        normalized_tag = None
         if route.kind == "chat":
+            reply_route = {"kind": "chat", "chat_id": route.ref}
             from storage.repository import chat as chat_repo
             target_chat = await chat_repo.get_chat(user.id, route.ref)
             if not target_chat:
-                await _send_message(telegram_chat_id, notice_text.notice(
-                    "route_chat_not_found", user_pref_service.get_language(user.id),
-                    chat_id=route.ref))
-                return {"ok": True}
+                notice = notice_text.notice(
+                    "route_chat_not_found", language, chat_id=route.ref)
         elif route.kind == "todo":
+            reply_route = {"kind": "todo", "todo_id": route.ref}
             target_chat, notice = await resolve_todo_route(user.id, route.ref)
-            if target_chat is None:
-                await _send_message(telegram_chat_id, notice)
-                return {"ok": True}
+        elif route.kind == "tag":
+            normalized_tag, tag_notice = validate_tag_route(user.id, route.ref)
+            if normalized_tag:
+                reply_route = {"kind": "manager", "manager_identity": normalized_tag}
+            if tag_notice:
+                notice = tag_notice
         else:
             target_chat = find_latest_chat_by_role(user.id, "manager")
+        if notice:
+            _record_telegram_inbound(
+                user, message,
+                caption or _telegram_inbound_content(message, user),
+                reply_route=reply_route,
+            )
+            await _send_message(telegram_chat_id, notice)
+            return {"ok": True}
+        voice_chat = target_chat if target_chat is not None else find_latest_chat_by_role(user.id, "manager")
         try:
             voice_result = await process_inbound_voice(
-                user_id=user.id, chat=target_chat, fetch=_voice_fetcher(voice),
+                user_id=user.id, chat=voice_chat, fetch=_voice_fetcher(voice),
                 duration_ms=_voice_duration_ms(voice), label="telegram", channel="telegram",
             )
         except VoiceRejected as exc:
+            _record_telegram_inbound(
+                user, message,
+                caption or _telegram_inbound_content(message, user),
+                reply_route=reply_route,
+            )
             await _send_message(telegram_chat_id, voice_notice(exc.code, "telegram"))
             return {"ok": True}
         except Exception as exc:
             # diagnose=True would dump the message/voice locals; log only the
             # exception type so no caption, file id or token reaches the log.
             logger.error("telegram voice failed: {}", type(exc).__name__)
+            _record_telegram_inbound(
+                user, message,
+                caption or _telegram_inbound_content(message, user),
+                reply_route=reply_route,
+            )
             await _send_message(telegram_chat_id, voice_notice("unavailable", "telegram"))
             return {"ok": True}
-        body = voice_result.text
-        if route.body.strip():
-            body = f"{route.body}\n\n{voice_result.text}"
-        body = _with_reply_context(body, reply_context)
         message_voice = voice_result.as_message_voice()
-        if route.kind in ("chat", "todo"):
+        body = voice_result.text
+        if route_body.strip():
+            body = f"{route_body}\n\n{voice_result.text}"
+        if route.kind is None and not caption.strip():
+            parsed = split_inbound_route(body)
+            if parsed.kind:
+                route = parsed
+                route_body = parsed.body
+                body = route_body
+                target_chat = None
+                notice = None
+                reply_route = None
+                normalized_tag = None
+                if route.kind == "chat":
+                    reply_route = {"kind": "chat", "chat_id": route.ref}
+                    from storage.repository import chat as chat_repo
+                    target_chat = await chat_repo.get_chat(user.id, route.ref)
+                    if not target_chat:
+                        notice = notice_text.notice(
+                            "route_chat_not_found", language, chat_id=route.ref)
+                elif route.kind == "todo":
+                    reply_route = {"kind": "todo", "todo_id": route.ref}
+                    if not route_body.strip():
+                        notice = usage_notice(route.ref)
+                    else:
+                        target_chat, notice = await resolve_todo_route(user.id, route.ref)
+                else:
+                    normalized_tag, tag_notice = validate_tag_route(user.id, route.ref)
+                    if normalized_tag:
+                        reply_route = {"kind": "manager", "manager_identity": normalized_tag}
+                    if tag_notice:
+                        notice = tag_notice
+        if route.kind == "tag" and notice is None and target_chat is None:
+            if not body.strip():
+                notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
+            elif normalized_tag:
+                from storage.service import chat as chat_service
+                target_chat = await chat_service.ensure_manager_session(user.id, normalized_tag)
+        if route.kind in ("chat", "todo") and notice is None and not body.strip():
+            notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /{route.ref} <message>"
+        if notice:
+            _record_telegram_inbound(
+                user, message,
+                caption or voice_result.text,
+                voice=message_voice, reply_route=reply_route,
+            )
+            await _send_message(telegram_chat_id, notice)
+            return {"ok": True}
+        _record_telegram_inbound(
+            user, message,
+            caption if caption.strip() else voice_result.text,
+            voice=message_voice, reply_route=reply_route,
+        )
+        body = _with_reply_context(body, reply_context)
+        if route.kind in ("chat", "todo", "tag"):
             return await _handle_routed_message(
-                telegram_chat_id, telegram_user_id, target_chat.id, body, voice=message_voice)
-        return await _handle_message(telegram_chat_id, telegram_user_id, body, voice=message_voice)
+                telegram_chat_id, telegram_user_id, target_chat.id, body,
+                voice=message_voice,
+            )
+        return await _handle_message(
+            telegram_chat_id, telegram_user_id, body, voice=message_voice,
+        )
 
     if not text:
         logger.info("telegram webhook: empty text")
         return {"ok": True}
 
+    command_user = get_user_by_telegram_id(telegram_user_id)
+    command_approved = bool(
+        command_user is not None
+        and _account_admitted(command_user.id, getattr(command_user, "email", None))
+    )
     # Handle /checkin command before any chat/route/quote handling
     if is_checkin_command(text):
+        if command_approved:
+            _record_telegram_inbound(command_user, message, text)
         return await _handle_checkin(telegram_chat_id, telegram_user_id, text)
 
-    # Handle /bind command
+    # Handle /bind command (the JWT is never recorded, only the command name)
     if text.startswith("/bind"):
+        if command_approved:
+            _record_telegram_inbound(command_user, message, "/bind")
         return await _handle_bind(telegram_chat_id, telegram_user_id, text)
 
     # Handle /unbind command
     if text == "/unbind":
+        if command_approved:
+            _record_telegram_inbound(command_user, message, "/unbind")
         return await _handle_unbind(telegram_chat_id, telegram_user_id)
 
     # Handle /clear command — start a new session
     if text == "/clear":
+        if command_approved:
+            _record_telegram_inbound(command_user, message, "/clear")
         return await _handle_clear(telegram_chat_id, telegram_user_id)
 
     # Handle /start command
     if text == "/start":
-        await _send_message(
+        user = get_user_by_telegram_id(telegram_user_id)
+        if user is not None and _account_admitted(user.id, getattr(user, "email", None)):
+            _record_telegram_inbound(user, message, text)
+        await _send_protocol_message(
             telegram_chat_id,
             "Welcome to y-agent bot!\n\n"
             "Use /bind <jwt_token> to link your account.\n"
@@ -477,12 +524,24 @@ async def telegram_webhook(request: Request):
         )
         return {"ok": True}
 
-    # Explicit chat or todo routing: `/{chat_id} <message>` or
-    # `/{todo_id} <message>` targets a specific chat instead of the default
-    # role. The shared parser matches the 6-hex chat id first so all-digit
-    # 6-hex strings keep routing as chat_id.
+    user = get_user_by_telegram_id(telegram_user_id)
+    if not user:
+        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
+        return {"ok": True}
+    if await _refuse_unapproved(telegram_chat_id, user):
+        return {"ok": True}
+
+    # Explicit chat, todo or tag routing: `/{chat_id} <message>`,
+    # `/{todo_id} <message>` or `/{tag} <message>` targets a specific chat
+    # instead of the default role. The shared parser matches the 6-hex chat id
+    # first, then all-digit todo ids, then tag candidates.
     route = split_inbound_route(text)
     if route.kind == "chat":
+        reply_route = {"kind": "chat", "chat_id": route.ref}
+        _record_telegram_inbound(
+            user, message, text, images=images or None, files=files or None,
+            reply_route=reply_route,
+        )
         body = _with_reply_context(route.body, reply_context)
         return await _handle_routed_message(
             telegram_chat_id, telegram_user_id, route.ref, body,
@@ -490,12 +549,11 @@ async def telegram_webhook(request: Request):
         )
 
     if route.kind == "todo":
-        user = get_user_by_telegram_id(telegram_user_id)
-        if not user:
-            await _send_message(telegram_chat_id, "Please /bind your account first.")
-            return {"ok": True}
-        if await _refuse_unapproved(telegram_chat_id, user):
-            return {"ok": True}
+        reply_route = {"kind": "todo", "todo_id": route.ref}
+        _record_telegram_inbound(
+            user, message, text, images=images or None, files=files or None,
+            reply_route=reply_route,
+        )
         if not route.body.strip():
             await _send_message(telegram_chat_id, usage_notice(route.ref))
             return {"ok": True}
@@ -509,12 +567,42 @@ async def telegram_webhook(request: Request):
             images=images, files=files,
         )
 
+    if route.kind == "tag":
+        language = user_pref_service.get_language(user.id)
+        normalized_tag, tag_notice = validate_tag_route(user.id, route.ref)
+        reply_route = (
+            {"kind": "manager", "manager_identity": normalized_tag}
+            if normalized_tag else None
+        )
+        _record_telegram_inbound(
+            user, message, text, images=images or None, files=files or None,
+            reply_route=reply_route,
+        )
+        if tag_notice:
+            await _send_message(telegram_chat_id, tag_notice)
+            return {"ok": True}
+        if not route.body.strip():
+            await _send_message(
+                telegram_chat_id,
+                notice_text.notice("tag_usage", language, tag=normalized_tag),
+            )
+            return {"ok": True}
+        from storage.service import chat as chat_service
+        target_chat = await chat_service.ensure_manager_session(user.id, normalized_tag)
+        body = _with_reply_context(route.body, reply_context)
+        return await _handle_routed_message(
+            telegram_chat_id, telegram_user_id, target_chat.id, body,
+            images=images, files=files,
+        )
+
     # Regular message — route to chat
+    _record_telegram_inbound(
+        user, message, text, images=images or None, files=files or None,
+    )
     return await _handle_message(
         telegram_chat_id, telegram_user_id, _with_reply_context(text, reply_context),
         images=images, files=files,
     )
-
 
 def _document_reply(kind: str) -> str:
     if kind == "too_large":
@@ -546,6 +634,8 @@ async def _document_node_block(user, text: str) -> tuple[str, Optional[str]]:
     exist: nothing is stored, and the normal command or not-found reply still
     runs. A brand-new manager chat stores, because it runs on the default node.
     """
+    if text.startswith("/bind") or text in {"/unbind", "/clear", "/start"} or is_checkin_command(text):
+        return "skip", None
     route = split_inbound_route(text)
     target = None
     if route.kind == "chat":
@@ -561,8 +651,14 @@ async def _document_node_block(user, text: str) -> tuple[str, Optional[str]]:
         target, _notice = await resolve_todo_route(user.id, route.ref)
         if not target:
             return "skip", None
-    elif text.startswith("/bind") or text in {"/unbind", "/clear", "/start"} or is_checkin_command(text):
-        return "skip", None
+    elif route.kind == "tag":
+        if not route.body.strip():
+            return "skip", None
+        normalized, tag_notice = validate_tag_route(user.id, route.ref)
+        if tag_notice or not normalized:
+            return "skip", None
+        from storage.service import chat as chat_service
+        target = await chat_service.ensure_manager_session(user.id, normalized)
     else:
         target = find_latest_chat_by_role(user.id, "manager")
         if not target:
@@ -704,7 +800,7 @@ def _save_telegram_image(content: bytes, ext: str, file_id: str, *, vm_config=No
 async def _handle_checkin(telegram_chat_id, telegram_user_id, text: str):
     user = get_user_by_telegram_id(telegram_user_id)
     if not user:
-        await _send_message(telegram_chat_id, "Please /bind your account first.")
+        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
         return {"ok": True}
     if await _refuse_unapproved(telegram_chat_id, user):
         return {"ok": True}
@@ -716,35 +812,35 @@ async def _handle_checkin(telegram_chat_id, telegram_user_id, text: str):
 async def _handle_bind(telegram_chat_id, telegram_user_id, text: str):
     parts = text.split(maxsplit=1)
     if len(parts) < 2:
-        await _send_message(telegram_chat_id, "Usage: /bind <jwt_token>\n\nGet your token from the web app or CLI (y login).")
+        await _send_protocol_message(telegram_chat_id, "Usage: /bind <jwt_token>\n\nGet your token from the web app or CLI (y login).")
         return {"ok": True}
 
     token = parts[1].strip()
     try:
         payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=[JWT_ALGORITHM])
     except (jwt.ExpiredSignatureError, jwt.InvalidTokenError):
-        await _send_message(telegram_chat_id, "Invalid or expired token. Please get a fresh token from the web app or CLI.")
+        await _send_protocol_message(telegram_chat_id, "Invalid or expired token. Please get a fresh token from the web app or CLI.")
         return {"ok": True}
 
     email = payload.get("email", "")
     if not _account_admitted(payload.get("user_id"), email):
-        await _send_message(telegram_chat_id, _ACCESS_REFUSAL)
+        await _send_protocol_message(telegram_chat_id, _ACCESS_REFUSAL)
         return {"ok": True}
 
     user = bind_telegram_id(email, telegram_user_id)
     if user:
-        await _send_message(telegram_chat_id, f"Bound to account: {email}")
+        await _send_protocol_message(telegram_chat_id, f"Bound to account: {email}")
     else:
-        await _send_message(telegram_chat_id, f"No account found for: {email}")
+        await _send_protocol_message(telegram_chat_id, f"No account found for: {email}")
     return {"ok": True}
 
 
 async def _handle_unbind(telegram_chat_id, telegram_user_id):
     user = unbind_telegram_id(telegram_user_id)
     if user:
-        await _send_message(telegram_chat_id, f"Unbound account: {user.email}")
+        await _send_protocol_message(telegram_chat_id, f"Unbound account: {user.email}")
     else:
-        await _send_message(telegram_chat_id, "No account is bound to this Telegram user.")
+        await _send_protocol_message(telegram_chat_id, "No account is bound to this Telegram user.")
     return {"ok": True}
 
 
@@ -753,7 +849,7 @@ async def _handle_clear(telegram_chat_id, telegram_user_id):
     restarts the manager session — there is no per-role forum branch left."""
     user = get_user_by_telegram_id(telegram_user_id)
     if not user:
-        await _send_message(telegram_chat_id, "Please /bind your account first.")
+        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
         return {"ok": True}
     if await _refuse_unapproved(telegram_chat_id, user):
         return {"ok": True}
@@ -776,7 +872,7 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
     """
     user = get_user_by_telegram_id(telegram_user_id)
     if not user:
-        await _send_message(telegram_chat_id, "Please /bind your account first.")
+        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
         return {"ok": True}
     if await _refuse_unapproved(telegram_chat_id, user):
         return {"ok": True}
@@ -823,7 +919,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
     user = get_user_by_telegram_id(telegram_user_id)
     if not user:
         logger.info("_handle_message: no user bound for telegram_user_id={}", telegram_user_id)
-        await _send_message(telegram_chat_id, "Please /bind your account first.")
+        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
         return {"ok": True}
 
     logger.info("_handle_message: found user id={}", user.id)

@@ -309,6 +309,7 @@ class TelegramSendResult:
     retry_count: int = 0
     chunk_count: int = 0
     recipient: Optional[str] = None
+    message_id: Optional[str] = None
 
     def __bool__(self):
         return self.ok
@@ -320,16 +321,19 @@ def _parse_telegram_response(resp):
     try:
         data = resp.json()
     except Exception:
-        return False, code_str, f"http_{code_str}" if code_str else "invalid_json"
+        return False, code_str, f"http_{code_str}" if code_str else "invalid_json", None
     if not isinstance(data, dict):
-        return False, code_str, f"http_{code_str}" if code_str else "invalid_payload"
+        return False, code_str, f"http_{code_str}" if code_str else "invalid_payload", None
+    result = data.get("result") if isinstance(data.get("result"), dict) else {}
+    message_id = result.get("message_id")
+    message_id = str(message_id) if message_id is not None else None
     if getattr(resp, "is_success", False) and data.get("ok") is True:
-        return True, code_str or "200", None
+        return True, code_str or "200", None, message_id
     err_code = data.get("error_code")
     code = str(err_code) if err_code is not None else code_str
     desc = data.get("description")
     desc_str = desc.strip()[:120] if isinstance(desc, str) and desc.strip() else None
-    return False, code, desc_str
+    return False, code, desc_str, message_id
 
 
 def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> TelegramSendResult:
@@ -351,12 +355,13 @@ def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> Telegr
     plain_chunks = [text[i:i + max_len] for i in range(0, len(text), max_len)]
     chunk_count = len(html_chunks)
     retry_count = 0
+    message_id = None
     try:
         with httpx.Client() as client:
             for i, chunk in enumerate(html_chunks):
                 payload = {"chat_id": chat_id, "text": chunk, "parse_mode": "HTML"}
                 resp = client.post(url, json=payload)
-                api_ok, code, desc = _parse_telegram_response(resp)
+                api_ok, code, desc, sent_id = _parse_telegram_response(resp)
                 if not api_ok:
                     retry_count += 1
                     fallback_payload = {
@@ -364,7 +369,7 @@ def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> Telegr
                         "text": plain_chunks[i] if i < len(plain_chunks) else chunk,
                     }
                     resp = client.post(url, json=fallback_payload)
-                    api_ok, code, desc = _parse_telegram_response(resp)
+                    api_ok, code, desc, sent_id = _parse_telegram_response(resp)
                 if not api_ok:
                     safe_desc = desc.replace(bot_token, "[redacted]") if desc and bot_token else desc
                     if code and safe_desc:
@@ -380,7 +385,10 @@ def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> Telegr
                         retry_count=retry_count,
                         chunk_count=chunk_count,
                         recipient=recipient,
+                        message_id=message_id,
                     )
+                if message_id is None and sent_id:
+                    message_id = sent_id
     except Exception as exc:
         return TelegramSendResult(
             ok=False,
@@ -388,6 +396,7 @@ def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> Telegr
             retry_count=retry_count,
             chunk_count=chunk_count,
             recipient=recipient,
+            message_id=message_id,
         )
     return TelegramSendResult(
         ok=True,
@@ -395,6 +404,7 @@ def send_telegram_message_detailed(bot_token: str, chat_id, text: str) -> Telegr
         retry_count=retry_count,
         chunk_count=chunk_count,
         recipient=recipient,
+        message_id=message_id,
     )
 
 

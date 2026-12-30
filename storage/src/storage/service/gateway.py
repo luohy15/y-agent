@@ -12,12 +12,12 @@ from storage.entity.gateway_delivery import GatewayDeliveryEntity
 from storage.repository.chat import chat_exists
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat as wechat_service
+from storage.service import telegram as telegram_service
 from storage.service.reply_route import format_chat_route
 from storage.service.telegram import resolve_target
 from storage.util import (
     TelegramSendResult,
     get_unix_timestamp,
-    send_telegram_message_detailed,
 )
 
 CHANNEL_KEY = "notify_channel"
@@ -161,11 +161,10 @@ def _wechat_send(
     )
 
 
-def _telegram_send(user_id, text):
-    target = resolve_target(user_id)
-    if not target:
+def _telegram_send(user_id, text, *, images=None):
+    if resolve_target(user_id) is None:
         return TelegramSendResult(ok=False, failure_reason="telegram_unavailable")
-    return send_telegram_message_detailed(target[0], target[1], text)
+    return telegram_service.send_delivery(user_id, text, images=images)
 
 
 def _flag(hook, user_id, **kwargs):
@@ -284,56 +283,89 @@ def status(user_id):
     }
 
 
-def send(user_id, text, reply_chat=None, *, message_type="general", record_entry=True) -> GatewayResult:
-    def finish(result):
+def send(
+    user_id,
+    text,
+    reply_chat=None,
+    *,
+    message_type="general",
+    record_entry=True,
+    images=None,
+    channel=None,
+    entry_message_id=None,
+) -> GatewayResult:
+    from storage.service import entry_chat
+
+    text_value = text if isinstance(text, str) else ""
+    image_list = [str(image_path) for image_path in (images or []) if image_path]
+    if channel is not None and channel not in CHANNELS:
+        return GatewayResult(False, error="invalid_channel", status="failed")
+    forced_channel = channel
+
+    def finish(result, outcome=None):
+        status = result.status or ("sent" if result.ok else "failed")
+        failure_reason = result.error
+        if not failure_reason and status == "failed":
+            failure_reason = "send_failed"
+        if not failure_reason and status == "deferred":
+            failure_reason = "window_closed"
+        delivery = entry_chat.delivery_payload(
+            status,
+            delivery_id=result.delivery_id,
+            failure_reason=failure_reason,
+            delivered_at_unix=get_unix_timestamp() if status == "sent" else None,
+        )
         if record_entry:
             try:
-                from storage.service import entry_chat
-
-                status = result.status or ("sent" if result.ok else "failed")
-                failure_reason = result.error
-                if not failure_reason and status == "failed":
-                    failure_reason = "send_failed"
                 source = "session" if (message_type or "").startswith("manager_") else "system"
+                external_id = None
+                if result.channel == "telegram" and outcome is not None:
+                    message_id = getattr(outcome, "message_id", None)
+                    if message_id:
+                        external_id = f"telegram:{message_id}"
                 entry_chat.record_outbound_sync(
                     user_id,
-                    content=text,
+                    content=text_value,
                     source=source,
-                    delivery=entry_chat.delivery_payload(
-                        status,
-                        delivery_id=result.delivery_id,
-                        failure_reason=failure_reason,
-                        delivered_at_unix=get_unix_timestamp() if status == "sent" else None,
-                    ),
+                    external_id=external_id,
+                    images=image_list or None,
+                    delivery=delivery,
                 )
             except Exception:
                 logger.exception("entry chat gateway record failed user_id={}", user_id)
+        elif entry_message_id:
+            try:
+                entry_chat.update_message_sync(
+                    user_id, str(entry_message_id), delivery=delivery,
+                )
+            except Exception:
+                logger.exception("entry chat gateway writeback failed user_id={}", user_id)
         return result
 
-    if not isinstance(text, str) or not text.strip():
+    if not text_value.strip() and not image_list:
         return GatewayResult(False)
     if reply_chat is not None:
         try:
-            prefixed = format_chat_route(reply_chat, text)
+            prefixed = format_chat_route(reply_chat, text_value)
         except ValueError:
             return GatewayResult(False, error="chat_not_found")
         if not chat_exists(user_id, reply_chat):
             return GatewayResult(False, error="chat_not_found")
-        text = prefixed
+        text_value = prefixed
     delivery_id = secrets.token_hex(16)
     sent_at_unix = get_unix_timestamp()
     try:
-        stored = _stored_preference(user_id)
-        fallback = _fallback_enabled(user_id)
+        stored = None if forced_channel else _stored_preference(user_id)
+        fallback = False if forced_channel else _fallback_enabled(user_id)
     except Exception:
         logger.exception("gateway preference failed user_id={}", user_id)
         _record_delivery(build_delivery_record(
             delivery_id=delivery_id,
             user_id=user_id,
-            text=text,
+            text=text_value,
             message_type=message_type,
             channel=None,
-            preferred_channel=None,
+            preferred_channel=forced_channel,
             recipient=None,
             chunk_count=0,
             status="failed",
@@ -345,46 +377,55 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
         "wechat": _flag(_wechat_available, user_id, require_heartbeat=fallback),
         "telegram": _flag(_telegram_available, user_id),
     }
-    pref = resolve_preferred(stored, availability)
-    order = resolve_order(stored, availability, fallback=fallback)
+    if forced_channel:
+        pref = forced_channel
+        order = [forced_channel]
+    else:
+        pref = resolve_preferred(stored, availability)
+        order = resolve_order(stored, availability, fallback=fallback)
     deferred = None
     last_outcome = None
     last_channel = None
     failure = None
-    for index, channel in enumerate(order):
+    for index, channel_name in enumerate(order):
         try:
-            if channel == "wechat":
-                wechat_base_record = build_delivery_record(
-                    delivery_id=delivery_id,
-                    user_id=user_id,
-                    text=text,
-                    message_type=message_type,
-                    channel="wechat",
-                    preferred_channel=pref,
-                    recipient=None,
-                    chunk_count=0,
-                    status="queued",
-                    sent_at_unix=sent_at_unix,
-                )
-                outcome = _deliver(
-                    _wechat_send,
-                    user_id,
-                    text,
-                    delivery_id=delivery_id,
-                    delivery_record=wechat_base_record,
-                    queue_when_blocked=not fallback,
-                    allow_stale_heartbeat=not fallback,
-                )
+            if channel_name == "wechat":
+                if image_list:
+                    outcome = TelegramSendResult(ok=False, failure_reason="media_failed")
+                else:
+                    wechat_base_record = build_delivery_record(
+                        delivery_id=delivery_id,
+                        user_id=user_id,
+                        text=text_value,
+                        message_type=message_type,
+                        channel="wechat",
+                        preferred_channel=pref,
+                        recipient=None,
+                        chunk_count=0,
+                        status="queued",
+                        sent_at_unix=sent_at_unix,
+                    )
+                    outcome = _deliver(
+                        _wechat_send,
+                        user_id,
+                        text_value,
+                        delivery_id=delivery_id,
+                        delivery_record=wechat_base_record,
+                        queue_when_blocked=not fallback,
+                        allow_stale_heartbeat=not fallback,
+                    )
             else:
-                outcome = _deliver(_telegram_send, user_id, text)
+                outcome = _deliver(
+                    _telegram_send, user_id, text_value, images=image_list or None,
+                )
         except Exception as exc:
-            logger.exception("gateway send failed user_id={} channel={}", user_id, channel)
+            logger.exception("gateway send failed user_id={} channel={}", user_id, channel_name)
             outcome = None
             last_outcome = None
-            last_channel = channel
-            failure = f"{channel}_exception:{type(exc).__name__}"
+            last_channel = channel_name
+            failure = f"{channel_name}_exception:{type(exc).__name__}"
             continue
-        if channel == "wechat" and getattr(outcome, "status", None) == "deferred":
+        if channel_name == "wechat" and getattr(outcome, "status", None) == "deferred":
             if getattr(outcome, "queued", False):
                 logger.warning(
                     "gateway deferred_queued user_id={} channel=wechat reason={} delivery_id={}",
@@ -394,7 +435,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
                     _record_delivery(build_delivery_record(
                         delivery_id=delivery_id,
                         user_id=user_id,
-                        text=text,
+                        text=text_value,
                         message_type=message_type,
                         channel="wechat",
                         preferred_channel=pref,
@@ -411,7 +452,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
                     deferred=outcome.window,
                     delivery_id=delivery_id,
                     status="deferred",
-                ))
+                ), outcome)
             # Explicit fallback mode: no WeChat row was written, so try the other
             # bound channel immediately without duplicate fan-out.
             logger.warning("gateway deferred user_id={} channel=wechat reason={}", user_id, outcome.reason)
@@ -421,14 +462,14 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
             continue
         if not outcome:
             last_outcome = outcome
-            last_channel = channel
+            last_channel = channel_name
             failure = (
                 getattr(outcome, "failure_reason", None)
                 or getattr(outcome, "reason", None)
                 or failure
             )
             continue
-        fallback_from = pref if channel != pref else None
+        fallback_from = pref if channel_name != pref else None
         if fallback_from:
             if deferred is not None and pref == "wechat":
                 reason = "deferred"
@@ -436,13 +477,13 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
                 reason = "failed" if pref in order[:index] else "unavailable"
             logger.warning(
                 "gateway fallback user_id={} from={} to={} reason={}",
-                user_id, fallback_from, channel, reason,
+                user_id, fallback_from, channel_name, reason,
             )
         logger.info(
             "gateway sent user_id={} channel={} preference={} delivery_id={}",
-            user_id, channel, pref, delivery_id,
+            user_id, channel_name, pref, delivery_id,
         )
-        if channel == "wechat":
+        if channel_name == "wechat":
             rec_status = "queued"
             delivered_at = None
             provider_code = None
@@ -454,13 +495,13 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
             provider_code = getattr(outcome, "provider_code", None) or "200"
             retry_count = getattr(outcome, "retry_count", 0) or 0
             chunk_count = getattr(outcome, "chunk_count", 1) or 1
-        if not (channel == "wechat" and getattr(outcome, "delivery_recorded", False)):
+        if not (channel_name == "wechat" and getattr(outcome, "delivery_recorded", False)):
             _record_delivery(build_delivery_record(
                 delivery_id=delivery_id,
                 user_id=user_id,
-                text=text,
+                text=text_value,
                 message_type=message_type,
-                channel=channel,
+                channel=channel_name,
                 preferred_channel=pref,
                 recipient=getattr(outcome, "recipient", None),
                 chunk_count=chunk_count,
@@ -472,12 +513,12 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
             ))
         return finish(GatewayResult(
             True,
-            channel=channel,
+            channel=channel_name,
             fallback_from=fallback_from,
             preference=pref,
             delivery_id=delivery_id,
             status=rec_status,
-        ))
+        ), outcome)
     if deferred is not None:
         if last_channel == "telegram":
             rec_channel = "telegram"
@@ -499,7 +540,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
         _record_delivery(build_delivery_record(
             delivery_id=delivery_id,
             user_id=user_id,
-            text=text,
+            text=text_value,
             message_type=message_type,
             channel=rec_channel,
             preferred_channel=pref,
@@ -519,12 +560,12 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
             deferred=deferred.window,
             delivery_id=delivery_id,
             status="failed",
-        ))
+        ), last_outcome)
     err = failure or ("no_channel" if not order else "send_failed")
     _record_delivery(build_delivery_record(
         delivery_id=delivery_id,
         user_id=user_id,
-        text=text,
+        text=text_value,
         message_type=message_type,
         channel=last_channel,
         preferred_channel=pref,
@@ -547,4 +588,4 @@ def send(user_id, text, reply_chat=None, *, message_type="general", record_entry
         error=err,
         delivery_id=delivery_id,
         status="failed",
-    ))
+    ), last_outcome)

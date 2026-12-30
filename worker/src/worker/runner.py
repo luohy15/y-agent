@@ -9,7 +9,6 @@ import time
 
 from loguru import logger
 
-from agent.telegram_delivery import send_telegram_photo_reference
 from storage.dto.bot import provider_base_url, provider_pipe_of
 from storage.service.llm_routing import (
     IMAGE_INPUT_PIPES,
@@ -24,9 +23,7 @@ from storage.service.subscription_quota import (
 )
 from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
-from storage.repository.chat import is_general_manager
 from storage.service import chat as chat_service
-from storage.service import entry_chat
 from storage.service.user_preference import (
     DEFAULT_LANGUAGE,
     normalize_language,
@@ -43,17 +40,6 @@ INLINE_ALLOWED_ROLES = {"system", "user", "assistant"}
 # Fixed built-in tool subset for the `claude -p` launch.
 # ToolSearch prevents a deferred placeholder that OpenRouter rejects with 400.
 CLAUDE_TOOLS_ALLOWLIST = "Bash,Edit,Glob,Grep,Read,Skill,TodoWrite,ToolSearch,Write"
-
-ARTIFACT_FENCE_RE = re.compile(
-    r"```(?P<lang>mermaid|vega-lite|artifact-svg)[^\n`]*\n.*?```",
-    re.IGNORECASE | re.DOTALL,
-)
-ARTIFACT_PLACEHOLDERS = {
-    "mermaid": "[diagram]",
-    "vega-lite": "[chart]",
-    "artifact-svg": "[svg]",
-}
-
 
 REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh", "max"}
 CODEX_REASONING_EFFORT_LEVELS = {"low", "medium", "high", "xhigh"}
@@ -255,18 +241,6 @@ def message_callback(chat_id: str, message: Message, user_id: int = None):
     chat_service.append_message_sync(chat_id, message, user_id=user_id)
 
 
-def strip_artifact_fences_for_telegram(text: str) -> str:
-    """Replace web-only artifact fences with compact Telegram placeholders."""
-    if not text:
-        return text
-
-    def replacement(match):
-        lang = match.group("lang").lower()
-        return ARTIFACT_PLACEHOLDERS.get(lang, "[artifact]")
-
-    return ARTIFACT_FENCE_RE.sub(replacement, text)
-
-
 def check_interrupted(chat_id: str) -> bool:
     c = chat_service.get_chat_by_id_sync(chat_id)
     return c.interrupted if c else False
@@ -346,217 +320,6 @@ def _hook_save_plan_to_todo(chat, hook: dict, user_id: int) -> None:
     if plan_path:
         todo_service.update_todo(user_id, todo_id, progress=plan_path)
         logger.info("save_plan_to_todo: saved plan path {} to todo {}", plan_path, todo_id)
-
-
-def _resolve_telegram_target(chat, user_id: int):
-    """Resolve Telegram target for a chat. Returns (bot_token, tg_chat_id) or None.
-
-    Only the general Manager (the owner's DM) is eligible for automatic
-    session-reply delivery. Module Managers, non-manager named sessions and
-    anonymous chats never route here; their detail surface is web, not Telegram.
-    """
-    from storage.service import gateway as gateway_service
-    from storage.service.telegram import resolve_target
-
-    if not is_general_manager(chat):
-        return None
-    if not gateway_service.allows_auto_telegram(user_id):
-        return None
-    return resolve_target(user_id, role=chat.role)
-
-
-_send_telegram_photo_reference = send_telegram_photo_reference
-
-
-def _append_delivered_images(msg, image_paths: list[str]) -> bool:
-    existing = list(msg.telegram_delivered_images or [])
-    seen = set(existing)
-    changed = False
-    for image_path in image_paths:
-        if image_path in seen:
-            continue
-        existing.append(image_path)
-        seen.add(image_path)
-        changed = True
-    if changed:
-        msg.telegram_delivered_images = existing
-    return changed
-
-
-def _consolidate_turn_images(chat) -> bool:
-    """Move current-turn assistant images onto the turn result message."""
-    turn_messages = []
-    for msg in reversed(chat.messages):
-        if msg.role == "user":
-            break
-        if msg.role == "assistant":
-            turn_messages.append(msg)
-    if not turn_messages:
-        return False
-
-    turn_messages.reverse()
-    aggregated = []
-    seen = set()
-    has_images = False
-    for msg in turn_messages:
-        for image_path in list(msg.images or []):
-            has_images = True
-            if image_path in seen:
-                continue
-            seen.add(image_path)
-            aggregated.append(image_path)
-
-    if not has_images:
-        return False
-
-    result_msg = None
-    for msg in reversed(turn_messages):
-        if isinstance(msg.content, str) and msg.content.strip():
-            result_msg = msg
-            break
-    if result_msg is None:
-        result_msg = turn_messages[-1]
-
-    mutated = False
-    for msg in turn_messages:
-        if msg is result_msg:
-            continue
-        if msg.images:
-            msg.images = []
-            mutated = True
-
-    if list(result_msg.images or []) != aggregated:
-        result_msg.images = aggregated
-        mutated = True
-
-    return mutated
-
-
-def manager_delivery_plan(role, source) -> tuple[bool, bool]:
-    """Return gateway (mirror, reply) flags; WeChat-origin replies use only the outbox.
-
-    Manager-to-manager handoffs (`source=handoff`) are internal messages and
-    never mirror or reply to IM, even when the target is the general Manager.
-    Entry-origin messages were already mirrored to the channel by the entry
-    chat send path, so they reply but never mirror a second time.
-    """
-    if role != "manager" or source == "handoff":
-        return False, False
-    if source == "entry":
-        return False, True
-    return source not in ("wechat", "telegram"), source != "wechat"
-
-
-def _send_manager_text(user_id, text, kind):
-    from storage.service import gateway
-
-    result = gateway.send(user_id, text, message_type=f"manager_{kind}")
-    if result.ok:
-        logger.info("manager {} accepted via {}", kind, result.channel)
-    else:
-        logger.warning("manager {} gateway send failed for user {}", kind, user_id)
-
-
-def _send_manager_user_message(chat, user_id, vm_name, work_dir):
-    from storage.repository.user import get_user_by_id
-
-    msg = next((msg for msg in reversed(chat.messages) if msg.role == "user"), None)
-    if not msg or not is_general_manager(chat) or not manager_delivery_plan(chat.role, msg.source)[0]:
-        return
-    text = msg.content.strip() if isinstance(msg.content, str) else ""
-    if text:
-        if not text.startswith('[trace:'):
-            user = get_user_by_id(user_id)
-            display_name = (user.username or user.email.split('@')[0]) if user else 'unknown'
-            text = f"{display_name}: {text}"
-        _send_manager_text(user_id, text, "mirror")
-
-    if msg.images and (target := _resolve_telegram_target(chat, user_id)):
-        vm_config = agent_config.resolve_vm_config(user_id, vm_name, work_dir=work_dir)
-        for image_path in msg.images:
-            try:
-                sent = _send_telegram_photo_reference(*target, image_path, vm_config=vm_config)
-            except Exception:
-                logger.exception("manager user mirror image failed: {}", image_path)
-                sent = False
-            entry_chat.record_outbound_sync(
-                user_id,
-                content="",
-                images=[image_path],
-                source="session",
-                delivery=entry_chat.delivery_payload(
-                    "sent" if sent else "failed",
-                    failure_reason=None if sent else "telegram_photo_failed",
-                    delivered_at_unix=int(time.time() * 1000) if sent else None,
-                ),
-            )
-
-
-def _deliver_manager_reply(chat, user_id: int, vm_config=None, ssh_client=None) -> bool:
-    from storage.service.wechat import enqueue_reply
-
-    user_msg = next((msg for msg in reversed(chat.messages) if msg.role == "user"), None)
-    if not user_msg or not is_general_manager(chat):
-        return False
-    if not manager_delivery_plan(chat.role, user_msg.source)[1]:
-        enqueue_reply(chat, user_id)
-        return False
-
-    reply_text = None
-    images = []
-    target_message = None
-    for msg in reversed(chat.messages):
-        if msg.role == "user":
-            break
-        if msg.role != "assistant":
-            continue
-        if isinstance(msg.content, str) and msg.content.strip():
-            reply_text = msg.content.strip()
-            images = list(msg.images or [])
-            target_message = msg
-            break
-
-    if not reply_text:
-        for msg in reversed(chat.messages):
-            if msg.role == "user":
-                break
-            if msg.role == "assistant":
-                images = list(msg.images or [])
-                if images:
-                    target_message = msg
-                    break
-
-    if reply_text:
-        _send_manager_text(user_id, strip_artifact_fences_for_telegram(reply_text), "reply")
-    if images:
-        delivered = set(target_message.telegram_delivered_images or [])
-        images = [image_path for image_path in images if image_path not in delivered]
-
-    if images and (target := _resolve_telegram_target(chat, user_id)):
-        delivered_now = []
-        for image_path in images:
-            try:
-                sent = _send_telegram_photo_reference(
-                    *target, image_path, vm_config=vm_config, ssh_client=ssh_client,
-                )
-            except Exception:
-                logger.exception("manager reply image failed: {}", image_path)
-                sent = False
-            entry_chat.record_outbound_sync(
-                user_id,
-                content="",
-                images=[image_path],
-                source="session",
-                delivery=entry_chat.delivery_payload(
-                    "sent" if sent else "failed",
-                    failure_reason=None if sent else "telegram_photo_failed",
-                    delivered_at_unix=int(time.time() * 1000) if sent else None,
-                ),
-            )
-            if sent:
-                delivered_now.append(image_path)
-        return _append_delivered_images(target_message, delivered_now)
-    return False
 
 
 def _build_inline_messages(chat) -> list[dict]:
@@ -713,12 +476,6 @@ async def _run_inline(chat, chat_id: str, user_id: int, bot_config, backend: str
         return
 
     if not fresh.interrupted:
-        try:
-            if _deliver_manager_reply(fresh, user_id):
-                await chat_repo.save_chat_by_id(fresh)
-        except Exception as e:
-            logger.exception("manager reply failed: {}", e)
-
         if post_hooks:
             _run_post_hooks(fresh, user_id, post_hooks, trace_id=trace_id)
 
@@ -937,11 +694,6 @@ async def run_chat(user_id: int, chat_id: str, bot_name: str = None, bot_tier: s
             user_id=user_id,
         )
         return "done"
-
-    try:
-        _send_manager_user_message(chat, user_id, vm_name, work_dir)
-    except Exception as e:
-        logger.exception("manager user mirror failed: {}", e)
 
     # A chat is not sticky to its bot: a bot change requested mid-conversation is
     # honored when the request resolves to a runnable bot on the same backend.

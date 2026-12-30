@@ -1,3 +1,4 @@
+import asyncio
 import hmac
 import os
 import secrets
@@ -583,12 +584,6 @@ def _media_caption(text, images, files, language):
     return ""
 
 
-def _enqueue_notices(db, account, peer, event, user_id, notices):
-    for index, notice in enumerate(notices):
-        if notice:
-            enqueue(db, account, peer, notice, f"{event}:media:{index}", user_id)
-
-
 async def _inbound_media(media_handler, user_id, chat, items):
     """`(image_paths, file_paths, transcript, voice, notices)` for one message."""
     if not items:
@@ -622,11 +617,40 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     from storage.dto.chat import Chat
     from storage.repository import chat as chat_repo
     from storage.service import chat as chats
+    from storage.service import entry_chat as entry_chat_service
     from storage.service.inbound_quote import format_quoted_message
-    from storage.service.inbound_route import resolve_todo_route, usage_notice
+    from storage.service.inbound_route import (
+        resolve_todo_route, usage_notice, validate_tag_route,
+    )
     from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
     from storage.service.reply_route import split_inbound_route
     from storage.util import get_utc_iso8601_timestamp
+
+    gateway_notices = []
+
+    def record_inbound(content, *, images=None, files=None, voice=None, reply_route=None):
+        try:
+            entry_chat_service.record_inbound_sync(
+                active.user_id,
+                content=content or "",
+                source="gateway",
+                external_id=f"wechat:{account.account}:{message_id}",
+                images=images,
+                files=files,
+                voice=voice,
+                reply_route=reply_route,
+                delivery=entry_chat_service.delivery_payload("received"),
+            )
+        except Exception:
+            logger.exception("wechat entry inbound record failed user_id={}", active.user_id)
+
+    def queue_notice(text_value):
+        if text_value:
+            gateway_notices.append({
+                "user_id": active.user_id,
+                "text": text_value,
+                "message_type": "route_notice",
+            })
 
     lock_channel(db)
     if db.scalar(select(Inbound.message_id).filter_by(
@@ -661,11 +685,12 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         # drops a de-admitted peer's rows, can still deliver it.
         enqueue(db, account, peer, NOT_APPROVED, digest(f"denied:{message_id}"), account.user_id)
         return {"result": "notice"}
+    language = user_pref_service.get_language(active.user_id)
     if is_checkin_command(text):
         reply = await handle_checkin_inbound(active.user_id, text)
-        enqueue(db, account, peer, reply, digest(f"checkin:{active.generation}:{message_id}"),
-                active.user_id)
-        return {"result": "notice"}
+        record_inbound(text or "")
+        queue_notice(reply)
+        return {"result": "notice", "gateway_notices": gateway_notices}
     # Only an active, admitted peer's own text is stored for future quotes: a
     # binding PIN, a stranger's message, or a not-admitted row never lands here.
     receipt.quote_text = (text or "") or None
@@ -678,52 +703,161 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             media_kind == "voice" and text_value.strip()):
         # A voice item without a CDN descriptor keeps its client transcript.
         enqueue(db, account, peer, "Text messages only for now.", event, active.user_id)
+        record_inbound(
+            text_value or (f"[{media_kind}]" if media_kind else ""),
+            reply_route=None,
+        )
         return {"result": "notice"}
     quote_context = _quote_context(db, account, active.user_id, peer, quote)
-    route = split_inbound_route(text_value, skip_leading_quotes=True)
-    if route.kind:
-        if not route.body.strip():
-            target, notice = None, usage_notice(route.ref)
-        elif route.kind == "chat":
+    reset_command = text_value.strip() in {"/clear", "/new"}
+    if reset_command:
+        from storage.service.reply_route import InboundRoute
+        route = InboundRoute(None, None, text_value)
+    else:
+        route = split_inbound_route(text_value, skip_leading_quotes=True)
+    has_voice = any(item.get("kind") == "voice" for item in media_items)
+    route_body = route.body if route.kind else text_value
+    defer_empty = has_voice and route.kind in ("chat", "todo", "tag") and not route_body.strip()
+    target = None
+    notice = None
+    reply_route = None
+    normalized_tag = None
+    reset = False
+    if route.kind == "chat":
+        reply_route = {"kind": "chat", "chat_id": route.ref}
+        if not defer_empty and not route_body.strip():
+            notice = f"Usage: /{route.ref} <message>"
+        else:
             target = await chat_repo.get_chat(active.user_id, route.ref)
-            notice = None if target else notice_text.notice(
-                "route_chat_not_found", user_pref_service.get_language(active.user_id),
-                chat_id=route.ref)
+            if target is None:
+                notice = notice_text.notice(
+                    "route_chat_not_found", language, chat_id=route.ref)
+    elif route.kind == "todo":
+        reply_route = {"kind": "todo", "todo_id": route.ref}
+        if not defer_empty and not route_body.strip():
+            notice = usage_notice(route.ref)
         else:
             target, notice = await resolve_todo_route(active.user_id, route.ref)
-        if target is not None:
-            # The target is resolved before any fetch: a bad or absent target
-            # keeps its notice and downloads nothing.
-            images, files, transcript, voice, notices = await _inbound_media(
-                media_handler, active.user_id, target, media_items)
-            _enqueue_notices(db, account, peer, event, active.user_id, notices)
-            body = route.body
-            if transcript:
-                # A quoted voice message keeps its final transcript, not the
-                # client's own placeholder text.
-                receipt.quote_text = transcript
-                body = f"{body}\n\n{transcript}" if body.strip() else transcript
-            try:
-                accepted = await chats.accept_user_message(
-                    active.user_id, target, format_quoted_message(body, quote_context),
-                    images=images or None, files=files or None, voice=voice,
-                    source="wechat", human_reply=True, session=db,
-                    event_id=f"wc_{active.generation}_{event}")
-                if not accepted.already_running:
-                    receipt.enqueue_chat = accepted.chat.id
-                    receipt.enqueue_seq = accepted.chat.run_seq
-                # The P4 crossing notice runs after this transaction commits,
-                # never inside it (todo 4648 P4).
-                return {"result": "accepted", "chat_id": accepted.chat.id}
-            except chats.resume_gate.ChatReadOnly:
-                notice = "This conversation is read-only. Send /clear to start a new one."
-            except vm_service.ChatDispatchDisabled as exc:
-                notice = f"Chat messages cannot be delivered: {exc}."
-        enqueue(db, account, peer, notice, event, active.user_id)
-        return {"result": "notice"}
-    reset = text_value.strip() in {"/clear", "/new"}
-    chat = chat_repo.find_latest_chat_by_role(active.user_id, "manager")
-    if not chat or reset:
+    elif route.kind == "tag":
+        normalized_tag, tag_notice = validate_tag_route(active.user_id, route.ref)
+        if normalized_tag:
+            reply_route = {"kind": "manager", "manager_identity": normalized_tag}
+        if tag_notice:
+            notice = tag_notice
+        elif not defer_empty and not route_body.strip():
+            notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
+        elif not defer_empty:
+            target = await chats.ensure_manager_session(active.user_id, normalized_tag)
+    else:
+        reset = reset_command
+        if not reset:
+            target = chat_repo.find_latest_chat_by_role(active.user_id, "manager")
+
+    if notice is not None:
+        record_inbound(text_value or (f"[{media_kind}]" if media_kind else ""),
+                       reply_route=reply_route)
+        queue_notice(notice)
+        return {"result": "notice", "gateway_notices": gateway_notices}
+
+    images, files, transcript, voice, notices = await _inbound_media(
+        media_handler, active.user_id, target, media_items)
+    for item in notices:
+        queue_notice(item)
+    if transcript:
+        receipt.quote_text = transcript
+    if route.kind:
+        body = route_body
+        if transcript:
+            body = f"{body}\n\n{transcript}" if body.strip() else transcript
+    else:
+        if transcript:
+            body = f"{text_value}\n\n{transcript}" if text_value.strip() else transcript
+        elif media_items:
+            body = _media_caption(text_value, images, files, language)
+        else:
+            body = text_value
+
+    if route.kind is None and transcript and not text_value.strip():
+        parsed = split_inbound_route(body, skip_leading_quotes=False)
+        if parsed.kind:
+            route = parsed
+            route_body = parsed.body
+            body = route_body
+            has_voice = True
+            target = None
+            notice = None
+            reply_route = None
+            normalized_tag = None
+            if route.kind == "chat":
+                reply_route = {"kind": "chat", "chat_id": route.ref}
+                if not route_body.strip():
+                    notice = f"Usage: /{route.ref} <message>"
+                else:
+                    target = await chat_repo.get_chat(active.user_id, route.ref)
+                    if target is None:
+                        notice = notice_text.notice(
+                            "route_chat_not_found", language, chat_id=route.ref)
+            elif route.kind == "todo":
+                reply_route = {"kind": "todo", "todo_id": route.ref}
+                if not route_body.strip():
+                    notice = usage_notice(route.ref)
+                else:
+                    target, notice = await resolve_todo_route(active.user_id, route.ref)
+            else:
+                normalized_tag, tag_notice = validate_tag_route(active.user_id, route.ref)
+                if normalized_tag:
+                    reply_route = {"kind": "manager", "manager_identity": normalized_tag}
+                if tag_notice:
+                    notice = tag_notice
+                elif not route_body.strip():
+                    notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
+                else:
+                    target = await chats.ensure_manager_session(active.user_id, normalized_tag)
+
+    if route.kind == "tag" and target is None and notice is None:
+        if not body.strip():
+            notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
+        elif normalized_tag:
+            target = await chats.ensure_manager_session(active.user_id, normalized_tag)
+    if route.kind in ("chat", "todo") and notice is None and not body.strip():
+        notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /{route.ref} <message>"
+
+    entry_content = text_value if text_value.strip() else (
+        transcript or _media_caption(text_value, images, files, language)
+    )
+    if notice is not None:
+        record_inbound(
+            entry_content, images=images or None, files=files or None,
+            voice=voice, reply_route=reply_route,
+        )
+        queue_notice(notice)
+        return {"result": "notice", "gateway_notices": gateway_notices}
+
+    if route.kind:
+        record_inbound(
+            entry_content, images=images or None, files=files or None,
+            voice=voice, reply_route=reply_route,
+        )
+        try:
+            accepted = await chats.accept_user_message(
+                active.user_id, target, format_quoted_message(body, quote_context),
+                images=images or None, files=files or None, voice=voice,
+                source="wechat", human_reply=True, session=db,
+                event_id=f"wc_{active.generation}_{event}")
+            if not accepted.already_running:
+                receipt.enqueue_chat = accepted.chat.id
+                receipt.enqueue_seq = accepted.chat.run_seq
+            # The P4 crossing notice runs after this transaction commits,
+            # never inside it (todo 4648 P4).
+            return {"result": "accepted", "chat_id": accepted.chat.id}
+        except chats.resume_gate.ChatReadOnly:
+            notice = "This conversation is read-only. Send /clear to start a new one."
+        except vm_service.ChatDispatchDisabled as exc:
+            notice = f"Chat messages cannot be delivered: {exc}."
+        queue_notice(notice)
+        return {"result": "notice", "gateway_notices": gateway_notices}
+
+    if reset:
         timestamp = get_utc_iso8601_timestamp()
         chat = Chat(id=chats.new_chat_id(active.user_id), role="manager",
                     manager_identity="general", messages=[],
@@ -731,21 +865,23 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         chat_repo._insert_chat_sync(active.user_id, chat, session=db)
         chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id,
                                identity="general", session=db)
-    images, files, transcript, voice, notices = await _inbound_media(
-        media_handler, active.user_id, chat, media_items)
-    _enqueue_notices(db, account, peer, event, active.user_id, notices)
-    if transcript:
-        receipt.quote_text = transcript
-    if transcript:
-        body = f"{text_value}\n\n{transcript}" if text_value.strip() else transcript
-    elif media_items:
-        body = _media_caption(
-            text_value, images, files, user_pref_service.get_language(active.user_id))
     else:
-        body = text_value
+        chat = target
+        if not chat:
+            timestamp = get_utc_iso8601_timestamp()
+            chat = Chat(id=chats.new_chat_id(active.user_id), role="manager",
+                        manager_identity="general", messages=[],
+                        create_time=timestamp, update_time=timestamp, running=False)
+            chat_repo._insert_chat_sync(active.user_id, chat, session=db)
+            chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id,
+                                   identity="general", session=db)
+    record_inbound(
+        entry_content, images=images or None, files=files or None,
+        voice=voice, reply_route=None,
+    )
     if media_items and not (body or "").strip() and not images and not files:
         # Nothing could be attached and there is no text: notices only.
-        return {"result": "notice"}
+        return {"result": "notice", "gateway_notices": gateway_notices}
     try:
         accepted = await chats.accept_user_message(
             active.user_id, chat,
@@ -766,8 +902,32 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             f"Chat messages cannot be delivered: {exc}. "
             "Send /clear to start a new manager conversation on the default node."
         )
-    enqueue(db, account, peer, notice, event, active.user_id)
-    return {"result": "notice"}
+    queue_notice(notice)
+    return {"result": "notice", "gateway_notices": gateway_notices}
+
+
+async def deliver_gateway_notices(notices):
+    """Send post-commit route/media notices through the single gateway exit."""
+    if not notices:
+        return
+    from storage.service import gateway as gateway_service
+
+    for notice in notices:
+        if not isinstance(notice, dict):
+            continue
+        user_id = notice.get("user_id")
+        text = notice.get("text")
+        if not user_id or not text:
+            continue
+        try:
+            await asyncio.to_thread(
+                gateway_service.send,
+                user_id,
+                text,
+                message_type=notice.get("message_type") or "route_notice",
+            )
+        except Exception:
+            logger.exception("wechat gateway notice failed user_id={}", user_id)
 
 
 async def deliver_receipt(account, message_id):
@@ -820,7 +980,7 @@ def outbox_ttl_seconds(delivery_id):
     """Redelivery TTL for one queued row.
 
     A gateway-tracked notice (`delivery_id` set) keeps the long TTL; a
-    channel-local reply or manual send (no `delivery_id`) keeps the short one.
+    channel-protocol auto reply (no `delivery_id`) keeps the short one.
     """
     return GATEWAY_OUTBOX_TTL_SECONDS if delivery_id else OUTBOX_TTL_SECONDS
 
@@ -1128,8 +1288,18 @@ def send(user_id, body):
             # A manual send is not queued either: the next inbound would deliver
             # it late, and its own deadline would expire it unused.
             return {"ok": False, "status": "blocked", "window": state}
-        enqueue(db, account, row.peer, body, secrets.token_hex(16), row.user_id)
-        return {"ok": True, "status": "queued", "window": state}
+    from storage.service import gateway as gateway_service
+
+    result = gateway_service.send(
+        user_id, body, message_type="manual", channel="wechat",
+    )
+    if result.ok:
+        return {"ok": True, "status": result.status or "queued", "window": "fresh"}
+    return {
+        "ok": False,
+        "status": result.status or "failed",
+        "window": result.deferred or result.error or "failed",
+    }
 
 
 WECHAT_BRIDGE_STALE_SECONDS = 300
@@ -1314,37 +1484,14 @@ def active_accounts(db):
                           "bot_token": row.bot_token or ""} for row in rows]}
 
 
-def enqueue_reply(chat, user_id):
-    # Only the general Manager mirrors replies to WeChat (todo 4959).
-    if getattr(chat, "role", None) != "manager":
-        return
-    if (getattr(chat, "manager_identity", None) or "general") != "general":
-        return
-    reply = None
-    trigger = None
-    for message in reversed(getattr(chat, "messages", None) or []):
-        if message.role == "user":
-            trigger = message
-            break
-        if not reply and message.role == "assistant" and isinstance(message.content, str) and message.content.strip():
-            reply = message
-    else:
-        return
-    if not reply or trigger is None or trigger.source != "wechat" or not trigger.id:
-        return
-    with get_db() as db:
-        lock_channel(db)
-        account = own_account(db, user_id)
-        if not account or account.status != "active":
-            return
-        for row in db.scalars(select(Peer).where(Peer.user_id == user_id, Peer.status == "active")):
-            if generation_gate(trigger.id, row.generation):
-                try:
-                    enqueue(db, account, row.peer, reply.content,
-                            f"{chat.id}:{reply.id}:{trigger.id}", row.user_id, evict=True)
-                except ChannelError:
-                    logger.warning("wechat reply dropped outbox_full chat_id={}", chat.id)
-                return
+def _with_gateway_fields(payload):
+    from storage.service import entry_chat
+
+    status, reason = entry_chat.normalize_delivery(
+        payload.get("status"), payload.get("failure_reason"))
+    payload["gateway_status"] = status
+    payload["gateway_failure_reason"] = reason
+    return payload
 
 
 def aggregate_outbox_delivery(rows, now_ms):
@@ -1355,13 +1502,13 @@ def aggregate_outbox_delivery(rows, now_ms):
     retry_count = sum(max(0, (getattr(row, "attempts", 0) or 0) - 1) for row in items)
     statuses = [getattr(row, "status", None) for row in items]
     if all(status == "sent" for status in statuses):
-        return {
+        return _with_gateway_fields({
             "status": "sent",
             "provider_code": "0",
             "failure_reason": None,
             "retry_count": retry_count,
             "delivered_at_unix": now_ms,
-        }
+        })
     for terminal_status, default_reason in (("failed", "send_failed"), ("expired", "outbox_stale")):
         matched = [row for row in items if getattr(row, "status", None) == terminal_status]
         if matched:
@@ -1371,13 +1518,13 @@ def aggregate_outbox_delivery(rows, now_ms):
                 matched[-1],
             )
             code = getattr(chosen, "error_code", None)
-            return {
+            return _with_gateway_fields({
                 "status": terminal_status,
                 "provider_code": str(code) if code is not None else None,
                 "failure_reason": getattr(chosen, "last_error", None) or default_reason,
                 "retry_count": retry_count,
                 "delivered_at_unix": None,
-            }
+            })
     blocked = [row for row in items if getattr(row, "status", None) == "blocked_on_context"]
     if blocked:
         chosen = next(
@@ -1386,13 +1533,13 @@ def aggregate_outbox_delivery(rows, now_ms):
             blocked[-1],
         )
         code = getattr(chosen, "error_code", None)
-        return {
+        return _with_gateway_fields({
             "status": "deferred",
             "provider_code": str(code) if code is not None else None,
             "failure_reason": getattr(chosen, "last_error", None) or "send_blocked:context",
             "retry_count": retry_count,
             "delivered_at_unix": None,
-        }
+        })
     errored = next(
         (row for row in reversed(items) if getattr(row, "status", None) != "sent" and (
             getattr(row, "error_code", None) is not None or getattr(row, "last_error", None)
@@ -1400,22 +1547,24 @@ def aggregate_outbox_delivery(rows, now_ms):
         None,
     )
     code = getattr(errored, "error_code", None) if errored is not None else None
-    return {
+    return _with_gateway_fields({
         "status": "queued",
         "provider_code": str(code) if code is not None else None,
         "failure_reason": getattr(errored, "last_error", None) if errored is not None else None,
         "retry_count": retry_count,
         "delivered_at_unix": None,
-    }
+    })
 
 
 def _sync_delivery_ids(db, delivery_ids, now_ms):
-    """Fail-safe write-back from wechat_outbox rows to gateway_delivery.
+    """Fail-safe write-back from wechat_outbox rows to gateway_delivery and entry.
 
     Flushes outer outbox/context/peer mutations *before* starting the savepoint
     so a delivery-log failure can never roll back WeChat channel state. Updates
     only plaintext metadata columns via Core UPDATE to avoid decrypt/re-seal
-    churn on `content_preview`.
+    churn on `content_preview`. The matching entry outbound is updated only by
+    its `delivery_id` with gateway-level status/reason; it never creates an
+    entry message or moves the entry row timestamp.
     """
     from storage.entity.gateway_delivery import GatewayDeliveryEntity
     from storage.util import get_utc_iso8601_timestamp
@@ -1423,6 +1572,7 @@ def _sync_delivery_ids(db, delivery_ids, now_ms):
     ids = [did for did in delivery_ids if did]
     if not ids:
         return
+    aggregated = []
     # Flush outer WeChat mutations before entering the fail-safe savepoint.
     db.flush()
     try:
@@ -1432,6 +1582,12 @@ def _sync_delivery_ids(db, delivery_ids, now_ms):
                 agg = aggregate_outbox_delivery(rows, now_ms)
                 if agg is None:
                     continue
+                user_id = next(
+                    (getattr(row, "user_id", None) for row in rows
+                     if getattr(row, "user_id", None)),
+                    None,
+                )
+                aggregated.append((user_id, did, agg))
                 values = {
                     "status": agg["status"],
                     "provider_code": agg["provider_code"],
@@ -1452,6 +1608,25 @@ def _sync_delivery_ids(db, delivery_ids, now_ms):
                 )
     except Exception:
         logger.exception("gateway delivery sync failed delivery_ids={}", ids)
+    if aggregated:
+        try:
+            from storage.service import entry_chat
+        except Exception:
+            logger.exception("entry chat delivery sync import failed")
+            return
+        for user_id, did, agg in aggregated:
+            if not user_id:
+                continue
+            try:
+                entry_chat.update_by_delivery_id_sync(
+                    user_id,
+                    did,
+                    status=agg.get("gateway_status", agg["status"]),
+                    failure_reason=agg.get("gateway_failure_reason", agg["failure_reason"]),
+                    delivered_at_unix=agg.get("delivered_at_unix"),
+                )
+            except Exception:
+                logger.exception("entry chat delivery writeback failed delivery_id={}", did)
 
 
 def claim(db, account):

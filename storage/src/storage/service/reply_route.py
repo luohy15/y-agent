@@ -1,15 +1,18 @@
-"""Shared `/<chat_id>` and `/<todo_id>` routes for gateway inbound channels."""
+"""Shared `/<chat_id>`, `/<todo_id>` and `/<tag>` routes for gateway inbound channels."""
 
 import re
 from typing import NamedTuple, Optional
 
+from storage.repository.entity_tag import normalize_tag
+
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
 _CHAT_ROUTE_RE = re.compile(r"^/([0-9a-f]{6})\s+")
 _TODO_ROUTE_RE = re.compile(r"^/(\d+)\s+")
+_TAG_ROUTE_RE = re.compile(r"^/(\S+)\s+")
 
 
 class InboundRoute(NamedTuple):
-    """One parsed inbound slash prefix: `kind` is `chat`, `todo`, or None."""
+    """One parsed inbound slash prefix: `kind` is `chat`, `todo`, `tag`, or None."""
 
     kind: Optional[str]
     ref: Optional[str]
@@ -61,12 +64,15 @@ def split_chat_route(text, skip_leading_quotes=False):
 
 
 def split_inbound_route(text, skip_leading_quotes=False):
-    """Parse `/<chat_id>` or `/<todo_id>` from the start of `text`.
+    """Parse `/<chat_id>`, `/<todo_id>` or `/<tag>` from the start of `text`.
 
-    A 6-hex chat id wins over an all-decimal todo id, matching the historical
-    precedence. Both prefixes require trailing whitespace. With
-    `skip_leading_quotes`, leading `>` lines are skipped while looking for the
-    prefix and kept ahead of the body. A miss returns `(None, None, text)`.
+    A 6-hex chat id wins over an all-decimal todo id, and both win over a tag
+    candidate. Every prefix requires trailing whitespace after its first
+    segment; a slash word without it stays ordinary text. A tag token is
+    normalized like other tag input (trim, lowercase, `_` to `-`) and returned
+    as the ref without vocabulary validation. With `skip_leading_quotes`,
+    leading `>` lines are skipped while looking for the prefix and kept ahead
+    of the body. A miss returns `(None, None, text)`.
     """
     if not isinstance(text, str):
         return InboundRoute(None, None, text)
@@ -80,6 +86,12 @@ def split_inbound_route(text, skip_leading_quotes=False):
         if start:
             body = text[:start] + body
         return InboundRoute(kind, match.group(1), body)
+    match = _TAG_ROUTE_RE.match(head)
+    if match:
+        body = head[match.end():]
+        if start:
+            body = text[:start] + body
+        return InboundRoute("tag", normalize_tag(match.group(1)), body)
     return InboundRoute(None, None, text)
 
 

@@ -26,6 +26,28 @@ from storage.util import (
 
 MANAGER_IDENTITY_GENERAL = "general"
 
+# Gateway-level delivery vocabulary exposed by the entry chat. Channel adapter
+# statuses, provider codes and outbox internals are normalized to this set.
+DELIVERY_STATUSES = (
+    "received",
+    "pending",
+    "queued",
+    "deferred",
+    "sent",
+    "failed",
+    "expired",
+)
+FAILURE_REASONS = (
+    "unavailable",
+    "window_closed",
+    "send_failed",
+    "media_failed",
+    "read_only",
+    "route_not_found",
+    "route_failed",
+    "expired",
+)
+
 # A single entry row is bounded like any long-lived chat row; once it reaches
 # either bound, the next message starts a new historical row and the newest row
 # remains the only externally visible entry chat.
@@ -34,17 +56,98 @@ ENTRY_MAX_JSON_CHARS = 1_000_000
 
 
 def default_reply_route() -> dict:
-    """The default reply route: the general Manager.
-
-    Reply-routing rules (explicit prefixes and reply-to mappings) are not
-    implemented yet, so every message records this default.
-    """
+    """The default reply route: the general Manager."""
     return {"kind": "manager", "manager_identity": MANAGER_IDENTITY_GENERAL}
 
 
 def resolve_reply_route(route=None) -> dict:
-    """Resolve an inbound reply route; currently always the general Manager."""
+    """Normalize one recorded reply route to its gateway-level shape.
+
+    Keeps `manager` (including a tag Manager identity), `chat`, and `todo`;
+    missing or unknown values normalize to the general Manager default.
+    """
+    if not isinstance(route, dict):
+        return default_reply_route()
+    kind = route.get("kind")
+    if kind == "manager":
+        identity = route.get("manager_identity")
+        normalized = (
+            identity.strip().lower().replace("_", "-")
+            if isinstance(identity, str) else ""
+        )
+        if not normalized or normalized == MANAGER_IDENTITY_GENERAL:
+            normalized = MANAGER_IDENTITY_GENERAL
+        return {"kind": "manager", "manager_identity": normalized}
+    if kind in ("chat", "todo"):
+        key = "chat_id" if kind == "chat" else "todo_id"
+        ref = route.get(key)
+        if ref is None:
+            ref = route.get("ref")
+        if isinstance(ref, (str, int)) and str(ref).strip():
+            return {"kind": kind, key: str(ref).strip()}
+        return default_reply_route()
+    if kind == "tag":
+        tag = route.get("tag")
+        if tag is None:
+            tag = route.get("manager_identity")
+        if tag is None:
+            tag = route.get("ref")
+        if isinstance(tag, str) and tag.strip():
+            normalized = tag.strip().lower().replace("_", "-")
+            if normalized and normalized != MANAGER_IDENTITY_GENERAL:
+                return {"kind": "manager", "manager_identity": normalized}
+        return default_reply_route()
     return default_reply_route()
+
+
+def normalize_delivery_status(status, failure_reason=None) -> str:
+    """Map an adapter status onto the gateway-level delivery status set."""
+    if status in DELIVERY_STATUSES:
+        return status
+    value = str(status or "").strip().lower()
+    if value in ("blocked", "blocked_on_context"):
+        return "deferred"
+    if value in DELIVERY_STATUSES:
+        return value
+    if failure_reason:
+        return "failed"
+    return "received" if not value else "failed"
+
+
+def normalize_failure_reason(reason, status=None) -> Optional[str]:
+    """Map an adapter/provider failure reason onto the gateway-level whitelist."""
+    if status == "sent" or not reason:
+        return None
+    value = str(reason).strip()
+    if value in FAILURE_REASONS:
+        return value
+    low = value.lower()
+    if "read_only" in low or "readonly" in low:
+        return "read_only"
+    if "window" in low or "blocked" in low or "quota" in low or "deferred" in low:
+        return "window_closed"
+    if "expired" in low or "stale" in low or "evict" in low:
+        return "expired"
+    if "not_found" in low or "not found" in low:
+        return "route_not_found"
+    if "photo" in low or "image" in low or "media" in low:
+        return "media_failed"
+    if "unavailable" in low or "no_channel" in low or "missing_target" in low:
+        return "unavailable"
+    if "route" in low or "dispatch" in low or "forward" in low:
+        return "route_failed"
+    return "send_failed"
+
+
+def normalize_delivery(status=None, failure_reason=None):
+    """Return `(status, failure_reason)` from the gateway-level whitelist."""
+    normalized_status = normalize_delivery_status(status, failure_reason)
+    normalized_reason = normalize_failure_reason(failure_reason, normalized_status)
+    if normalized_status == "failed" and not normalized_reason:
+        normalized_reason = "send_failed"
+    elif normalized_status == "expired" and not normalized_reason:
+        normalized_reason = "expired"
+    return normalized_status, normalized_reason
 
 
 def delivery_payload(
@@ -54,14 +157,26 @@ def delivery_payload(
     failure_reason: Optional[str] = None,
     delivered_at_unix: Optional[int] = None,
 ) -> dict:
-    payload = {"status": status}
+    normalized_status, normalized_reason = normalize_delivery(status, failure_reason)
+    payload = {"status": normalized_status}
     if delivery_id:
-        payload["delivery_id"] = delivery_id
-    if failure_reason:
-        payload["failure_reason"] = str(failure_reason)[:200]
+        payload["delivery_id"] = str(delivery_id)
+    if normalized_reason:
+        payload["failure_reason"] = normalized_reason
     if delivered_at_unix is not None:
         payload["delivered_at_unix"] = int(delivered_at_unix)
     return payload
+
+
+def normalize_delivery_dict(delivery) -> dict:
+    if not isinstance(delivery, dict):
+        return delivery_payload("received")
+    return delivery_payload(
+        delivery.get("status") or "received",
+        delivery_id=delivery.get("delivery_id"),
+        failure_reason=delivery.get("failure_reason"),
+        delivered_at_unix=delivery.get("delivered_at_unix"),
+    )
 
 
 def select_latest_entry_chat(chats) -> Optional[Chat]:
@@ -145,12 +260,19 @@ def _build_message(
         images=list(images) if images else None,
         files=list(files) if files else None,
         voice=voice,
-        reply_route=reply_route if reply_route is not None else resolve_reply_route(),
-        delivery=delivery,
+        reply_route=resolve_reply_route(reply_route),
+        delivery=(
+            normalize_delivery_dict(delivery)
+            if delivery is not None else None
+        ),
     )
 
 
 def append_message_sync(user_id: int, message: Message) -> Optional[Message]:
+    if message.external_id:
+        existing = find_by_external_id_sync(user_id, message.external_id)
+        if existing is not None:
+            return existing
     chat = find_entry_chat_sync(user_id)
     if chat is None or should_split_entry_chat(chat):
         chat = _create_entry_chat_sync(user_id)
@@ -246,6 +368,45 @@ def record_outbound_sync(
         return None
 
 
+def find_by_delivery_id_sync(user_id: int, delivery_id: str) -> Optional[Message]:
+    if not delivery_id:
+        return None
+    for chat in chat_repo.find_chats_by_role(user_id, ENTRY_ROLE):
+        for msg in chat.messages:
+            if (msg.delivery or {}).get("delivery_id") == str(delivery_id):
+                return msg
+    return None
+
+
+def find_by_external_id_sync(user_id: int, external_id: str) -> Optional[Message]:
+    if not external_id:
+        return None
+    target_external = str(external_id)
+    for chat in chat_repo.find_chats_by_role(user_id, ENTRY_ROLE):
+        for msg in chat.messages:
+            if msg.external_id == target_external:
+                return msg
+    return None
+
+
+def _update_entry_message(user_id: int, match, mutate) -> Optional[Message]:
+    for chat in chat_repo.find_chats_by_role(user_id, ENTRY_ROLE):
+        if not any(match(msg) for msg in chat.messages):
+            continue
+
+        def locked_mutate(current):
+            target = next((msg for msg in current.messages if match(msg)), None)
+            if target is None:
+                return None
+            return mutate(target)
+
+        _chat, result = chat_repo.mutate_chat_locked(
+            chat.id, locked_mutate, user_id=user_id, touch=False,
+        )
+        return result
+    return None
+
+
 def update_message_sync(
     user_id: int,
     message_id: str,
@@ -256,24 +417,88 @@ def update_message_sync(
     if not message_id:
         return None
 
-    def mutate(current):
-        target = next((msg for msg in current.messages if msg.id == message_id), None)
-        if target is None:
-            return None
+    def mutate(target):
         if delivery is not None:
-            target.delivery = delivery
+            target.delivery = normalize_delivery_dict(delivery)
         if external_id is not None:
             target.external_id = str(external_id)
         return target
 
-    for chat in chat_repo.find_chats_by_role(user_id, ENTRY_ROLE):
-        if not any(msg.id == message_id for msg in chat.messages):
-            continue
-        _chat, result = chat_repo.mutate_chat_locked(
-            chat.id, mutate, user_id=user_id,
-        )
-        return result
-    return None
+    return _update_entry_message(
+        user_id, lambda msg: msg.id == message_id, mutate,
+    )
+
+
+def update_by_delivery_id_sync(
+    user_id: int,
+    delivery_id: str,
+    *,
+    status: Optional[str] = None,
+    failure_reason: Optional[str] = None,
+    delivered_at_unix: Optional[int] = None,
+    delivery=None,
+    external_id: Optional[str] = None,
+) -> Optional[Message]:
+    """Write delivery state back onto the entry outbound carrying `delivery_id`.
+
+    Never creates a message and never refreshes the target row timestamp.
+    """
+    if not delivery_id:
+        return None
+    target_delivery_id = str(delivery_id)
+
+    def match(msg):
+        return (msg.delivery or {}).get("delivery_id") == target_delivery_id
+
+    def mutate(target):
+        if delivery is not None:
+            target.delivery = normalize_delivery_dict(delivery)
+        else:
+            previous = target.delivery or {}
+            next_status = status or previous.get("status") or "queued"
+            next_delivered = (
+                delivered_at_unix if delivered_at_unix is not None
+                else previous.get("delivered_at_unix")
+            )
+            target.delivery = delivery_payload(
+                next_status,
+                delivery_id=target_delivery_id,
+                failure_reason=failure_reason,
+                delivered_at_unix=next_delivered,
+            )
+        if external_id is not None:
+            target.external_id = str(external_id)
+        return target
+
+    return _update_entry_message(user_id, match, mutate)
+
+
+def update_by_external_id_sync(
+    user_id: int,
+    external_id: str,
+    *,
+    delivery=None,
+    reply_route=None,
+) -> Optional[Message]:
+    """Write back an entry message found by its opaque external id.
+
+    Never creates a message and never refreshes the target row timestamp.
+    """
+    if not external_id:
+        return None
+    target_external = str(external_id)
+
+    def match(msg):
+        return msg.external_id == target_external
+
+    def mutate(target):
+        if delivery is not None:
+            target.delivery = normalize_delivery_dict(delivery)
+        if reply_route is not None:
+            target.reply_route = resolve_reply_route(reply_route)
+        return target
+
+    return _update_entry_message(user_id, match, mutate)
 
 
 async def record_inbound(user_id: Optional[int], **kwargs) -> Optional[Message]:
@@ -286,3 +511,15 @@ async def record_outbound(user_id: Optional[int], **kwargs) -> Optional[Message]
 
 async def update_message(user_id: int, message_id: str, **kwargs) -> Optional[Message]:
     return await asyncio.to_thread(update_message_sync, user_id, message_id, **kwargs)
+
+
+async def update_by_delivery_id(user_id: int, delivery_id: str, **kwargs) -> Optional[Message]:
+    return await asyncio.to_thread(
+        update_by_delivery_id_sync, user_id, delivery_id, **kwargs,
+    )
+
+
+async def update_by_external_id(user_id: int, external_id: str, **kwargs) -> Optional[Message]:
+    return await asyncio.to_thread(
+        update_by_external_id_sync, user_id, external_id, **kwargs,
+    )

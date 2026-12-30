@@ -382,11 +382,6 @@ def _append_delivered_images(msg, image_paths: List[str]) -> bool:
     return changed
 
 
-def _resolve_attach_vm_config(user_id: int, chat, vm_name: Optional[str]):
-    from agent.config import resolve_vm_config
-    return resolve_vm_config(user_id, vm_name, work_dir=getattr(chat, "work_dir", None))
-
-
 def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths: List[str], vm_name: Optional[str] = None) -> List[str]:
     # Module Managers stay web-only; only the general Manager mirrors to Telegram.
     if not image_paths or not is_general_manager(chat):
@@ -394,48 +389,29 @@ def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths
 
     from storage.service import gateway as gateway_service
     from storage.service.telegram import resolve_target
-    from agent.telegram_delivery import send_telegram_photo_reference
 
     if not gateway_service.allows_auto_telegram(user_id):
         return []
 
-    telegram_target = resolve_target(user_id, role=chat.role)
-    if not telegram_target:
+    if not resolve_target(user_id, role=chat.role):
         return []
-
-    bot_token, tg_chat_id = telegram_target
-    try:
-        vm_config = _resolve_attach_vm_config(user_id, chat, vm_name)
-    except Exception as exc:
-        logger.warning("attach-image telegram delivery: vm_config resolution failed chat_id={}: {}", chat.id, exc)
-        vm_config = None
 
     caption = target.content.strip() if isinstance(target.content, str) and target.content.strip() else None
     delivered = []
     for index, image_path in enumerate(image_paths):
         image_caption = caption if index == 0 and caption else None
         try:
-            sent = send_telegram_photo_reference(
-                bot_token,
-                tg_chat_id,
-                image_path,
-                caption=image_caption,
-                vm_config=vm_config,
+            result = gateway_service.send(
+                user_id,
+                image_caption or "",
+                message_type="manager_image",
+                channel="telegram",
+                images=[image_path],
             )
+            sent = result.ok
         except Exception as exc:
             logger.exception("attach-image telegram delivery failed chat_id={} image={}: {}", chat.id, image_path, exc)
             sent = False
-        entry_chat_service.record_outbound_sync(
-            user_id,
-            content=image_caption or "",
-            images=[image_path],
-            source="session",
-            delivery=entry_chat_service.delivery_payload(
-                "sent" if sent else "failed",
-                failure_reason=None if sent else "telegram_photo_failed",
-                delivered_at_unix=get_unix_timestamp() if sent else None,
-            ),
-        )
         if sent:
             delivered.append(image_path)
 
@@ -881,8 +857,14 @@ def _resolve_skill(skill: Optional[str], role: Optional[str]) -> Optional[str]:
 
 
 async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMessageRequest, reasoning_effort):
-    """Web input on the entry chat: record it, forward to general Manager, mirror via gateway."""
+    """Web input on the entry chat: route, record, forward, and write back."""
     from agent.config import resolve_vm_config
+    from storage.service import notice_text
+    from storage.service import user_preference as user_pref_service
+    from storage.service.inbound_route import (
+        resolve_todo_route, usage_notice, validate_tag_route,
+    )
+    from storage.service.reply_route import split_inbound_route
 
     text = req.prompt or ""
     has_media = (
@@ -899,6 +881,50 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
     )
     files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
     voice = _message_voice(req.voice_takes)
+
+    language = user_pref_service.get_language(user_id)
+    route = split_inbound_route(text)
+    body_text = route.body if route.kind else text
+    reply_route = entry_chat_service.default_reply_route()
+    target_chat = None
+    notice = None
+    status_code = 404
+    failure_reason = "route_not_found"
+
+    if route.kind == "chat":
+        reply_route = {"kind": "chat", "chat_id": route.ref}
+        if not body_text.strip() and not has_media:
+            notice = f"Usage: /{route.ref} <message>"
+            status_code, failure_reason = 400, "route_failed"
+        else:
+            target_chat = await chat_service.get_chat(user_id, route.ref)
+            if target_chat is None:
+                notice = notice_text.notice(
+                    "route_chat_not_found", language, chat_id=route.ref)
+    elif route.kind == "todo":
+        reply_route = {"kind": "todo", "todo_id": route.ref}
+        if not body_text.strip() and not has_media:
+            notice = usage_notice(route.ref)
+            status_code, failure_reason = 400, "route_failed"
+        else:
+            target_chat, notice = await resolve_todo_route(user_id, route.ref)
+    elif route.kind == "tag":
+        normalized_tag, tag_notice = validate_tag_route(user_id, route.ref)
+        if normalized_tag:
+            reply_route = {"kind": "manager", "manager_identity": normalized_tag}
+        if tag_notice:
+            notice = tag_notice
+            status_code, failure_reason = 400, "route_not_found"
+        elif not body_text.strip():
+            notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
+            status_code, failure_reason = 400, "route_failed"
+        else:
+            target_chat = await chat_service.ensure_manager_session(user_id, normalized_tag)
+    else:
+        target_chat = await chat_service.ensure_manager_session(
+            user_id, chat_service.GENERAL_MANAGER_IDENTITY,
+        )
+
     recorded = await asyncio.to_thread(
         entry_chat_service.record_inbound_sync,
         user_id,
@@ -907,64 +933,64 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
         images=images,
         files=files,
         voice=voice,
-        delivery=entry_chat_service.delivery_payload("pending"),
+        reply_route=reply_route,
+        delivery=entry_chat_service.delivery_payload("received"),
     )
+    if notice is not None or target_chat is None:
+        if recorded:
+            await asyncio.to_thread(
+                entry_chat_service.update_message_sync, user_id, recorded.id,
+                delivery=entry_chat_service.delivery_payload(
+                    "failed", failure_reason=failure_reason,
+                ),
+            )
+        raise HTTPException(status_code=status_code, detail=notice or "route failed")
 
-    manager = await chat_service.ensure_manager_session(
-        user_id, chat_service.GENERAL_MANAGER_IDENTITY,
-    )
     try:
         await chat_service.deliver_user_message(
-            user_id, manager, text, human_reply=True,
+            user_id, target_chat, body_text, human_reply=True,
             images=images, files=files, voice=voice,
             reasoning_effort=reasoning_effort, source="entry",
+            trace_id=target_chat.trace_id, role=target_chat.role,
+            skill=target_chat.skill, work_dir=target_chat.work_dir,
         )
     except chat_service.resume_gate.ChatReadOnly as exc:
         if recorded:
             await asyncio.to_thread(
                 entry_chat_service.update_message_sync, user_id, recorded.id,
                 delivery=entry_chat_service.delivery_payload(
-                    "failed", failure_reason="manager_read_only",
+                    "failed", failure_reason="read_only",
                 ),
             )
         raise HTTPException(status_code=409, detail=exc.detail()) from exc
-    except Exception as exc:
+    except Exception:
         if recorded:
             await asyncio.to_thread(
                 entry_chat_service.update_message_sync, user_id, recorded.id,
                 delivery=entry_chat_service.delivery_payload(
-                    "failed", failure_reason=f"manager_forward_failed:{type(exc).__name__}",
+                    "failed", failure_reason="route_failed",
                 ),
             )
         raise
 
-    if text.strip():
+    if route.kind is None and text.strip():
         try:
             from storage.service import gateway as gateway_service
-            result = await asyncio.to_thread(
+            await asyncio.to_thread(
                 gateway_service.send, user_id, text,
-                message_type="entry_mirror", record_entry=False,
+                message_type="entry_mirror",
+                record_entry=False,
+                entry_message_id=recorded.id if recorded else None,
             )
-            status = result.status or ("sent" if result.ok else "failed")
-            delivery = entry_chat_service.delivery_payload(
-                status,
-                delivery_id=result.delivery_id,
-                failure_reason=None if result.ok else (result.error or "send_failed"),
-                delivered_at_unix=get_unix_timestamp() if status == "sent" else None,
-            )
-        except Exception as exc:
-            delivery = entry_chat_service.delivery_payload(
-                "failed", failure_reason=f"gateway_error:{type(exc).__name__}",
-            )
-    else:
-        delivery = entry_chat_service.delivery_payload(
-            "failed", failure_reason="empty_text",
-        )
-    if recorded:
-        await asyncio.to_thread(
-            entry_chat_service.update_message_sync, user_id, recorded.id,
-            delivery=delivery,
-        )
+        except Exception:
+            logger.exception("entry chat gateway mirror failed user_id={}", user_id)
+            if recorded:
+                await asyncio.to_thread(
+                    entry_chat_service.update_message_sync, user_id, recorded.id,
+                    delivery=entry_chat_service.delivery_payload(
+                        "failed", failure_reason="send_failed",
+                    ),
+                )
     return SendMessageResponse(chat_id=entry_chat_row.id)
 
 

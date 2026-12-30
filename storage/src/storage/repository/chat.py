@@ -11,6 +11,7 @@ from loguru import logger
 from sqlalchemy import and_, case, false, func, or_, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer, load_only
+from sqlalchemy.orm.attributes import flag_modified
 
 from storage.entity.chat import ChatEntity, ChatVoiceMessageEntity
 from storage.entity.user import UserEntity  # noqa: F401 - needed for ChatEntity FK resolution
@@ -1280,13 +1281,14 @@ def _save_chat_by_id_sync(chat: Chat) -> Chat:
         return chat
 
 
-def mutate_chat_locked(chat_id: str, mutate, *, user_id: int = None):
+def mutate_chat_locked(chat_id: str, mutate, *, user_id: int = None, touch: bool = True):
     """Apply `mutate(chat)` to the current row under its own row lock.
 
     The runtime append/patch counterpart to `_save_chat_by_id_sync`: the chat is
     read inside the lock that acceptance also takes, so a user message accepted
     concurrently is either already visible to `mutate` or lands after this
-    write, and can never be erased by a stale snapshot.
+    write, and can never be erased by a stale snapshot. `touch=False` preserves
+    the row timestamps for historical-row write-backs (entry delivery updates).
 
     Returns `(chat, mutate_result)`, or `(None, None)` when the chat is gone.
     """
@@ -1299,10 +1301,21 @@ def mutate_chat_locked(chat_id: str, mutate, *, user_id: int = None):
         row = query.populate_existing().with_for_update().first()
         if row is None:
             return None, None
+        original_updated_at = row.updated_at
+        original_updated_at_unix = row.updated_at_unix
         chat = _entity_to_chat(row)
+        original_update_time = chat.update_time
         outcome = mutate(chat)
-        chat.update_time = get_utc_iso8601_timestamp()
+        if touch:
+            chat.update_time = get_utc_iso8601_timestamp()
+        else:
+            chat.update_time = original_update_time
         _write_chat_to_row(row, chat)
+        if not touch:
+            row.updated_at = original_updated_at
+            row.updated_at_unix = original_updated_at_unix
+            flag_modified(row, "updated_at")
+            flag_modified(row, "updated_at_unix")
         session.flush()
         return chat, outcome
 

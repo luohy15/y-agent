@@ -217,6 +217,7 @@ def bridge_action(action, token, data):
         else:
             body = parse_optional(data, Empty)
         accepted_chat_id = None
+        gateway_notices = []
         with get_db() as db:
             if action == "accounts":
                 return wechat.active_accounts(db)
@@ -233,6 +234,7 @@ def bridge_action(action, token, data):
                     **body.model_dump(exclude={"account"})))
                 if isinstance(result, dict):
                     accepted_chat_id = result.pop("chat_id", None)
+                    gateway_notices = result.pop("gateway_notices", None) or []
             elif action == "claim":
                 return wechat.claim(db, account)
             else:
@@ -241,6 +243,7 @@ def bridge_action(action, token, data):
                                   error_code=body.error_code, error_msg=body.error_msg)
         if action == "inbound":
             asyncio.run(wechat.deliver_receipt(body.account, body.message_id))
+            asyncio.run(wechat.deliver_gateway_notices(gateway_notices))
             asyncio.run(wechat.notice_handoff_crossing(
                 body.account, body.message_id, accepted_chat_id))
         return result
