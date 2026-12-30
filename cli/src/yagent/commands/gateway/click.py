@@ -55,13 +55,13 @@ def gateway_group():
     "--todo-id",
     "todo_id",
     default=None,
-    help="Source todo id for the outbound /todo prefix (default: $Y_TRACE_ID)",
+    help="Source todo id for the outbound /<todo_id> prefix (default: $Y_TRACE_ID)",
 )
 @click.option(
     "--chat-id",
     "chat_id",
     default=None,
-    help="Source chat id for the outbound /chat prefix (default: --reply-chat or $Y_CHAT_ID)",
+    help="Source chat id for the outbound /<chat_id> prefix (default: --reply-chat or $Y_CHAT_ID)",
 )
 def gateway_send(text, reply_chat, message_type, todo_id, chat_id):
     """Send text through the preferred channel (cross-channel fallback is opt-in)."""

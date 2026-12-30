@@ -1,4 +1,4 @@
-"""Shared `/chat`, `/todo`, `/<tag>` and `tag:` inbound routes and outbound prefixes."""
+"""Shared `/<chat_id>`, `/<todo_id>`, `/<tag>` and `tag:` inbound routes and outbound prefixes."""
 
 import re
 from typing import NamedTuple, Optional
@@ -7,9 +7,9 @@ from storage.repository.entity_tag import normalize_tag
 
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
 _TODO_ID_RE = re.compile(r"[0-9]+")
-_CHAT_ROUTE_RE = re.compile(r"/chat\s+([0-9a-f]{6})(?:\s+|$)")
-_TODO_ROUTE_RE = re.compile(r"/todo\s+(\d+)(?:\s+|$)")
-_TAG_ROUTE_RE = re.compile(r"(?:/|tag:)(\S+)\s+")
+_CHAT_ROUTE_RE = re.compile(r"/([0-9a-f]{6})(?:\s+|$)")
+_TODO_ROUTE_RE = re.compile(r"/(\d+)(?:\s+|$)")
+_TAG_ROUTE_RE = re.compile(r"(?:/tag\s+|/|tag:)(\S+)\s+")
 _RESERVED_TAG_KEYWORDS = frozenset({"chat", "todo"})
 
 
@@ -46,7 +46,7 @@ def _leading_quote_end(text: str) -> int:
 
 
 def split_chat_route(text, skip_leading_quotes=False):
-    """Return `(chat_id, body)` when `text` starts with `/chat <6 hex>`.
+    """Return `(chat_id, body)` when `text` starts with `/<6 hex>`.
 
     The match is anchored at the start and accepts trailing whitespace or the end
     of the text. With
@@ -68,15 +68,16 @@ def split_chat_route(text, skip_leading_quotes=False):
 
 
 def split_inbound_route(text, skip_leading_quotes=False):
-    """Parse `/chat <id>`, `/todo <id>`, `/<tag>` or typed `tag:<tag>`.
+    """Parse `/<chat_id>`, `/<todo_id>`, `/<tag>` or typed `tag:<tag>`.
 
-    Chat and todo keywords win over a tag candidate; `/chat` and `/todo`
-    without their id shape stay ordinary text instead of becoming tag routes.
-    Chat and todo keywords accept trailing whitespace or the end of the text
+    A 6-hex chat id wins over an all-decimal todo id, and both numeric slash
+    routes win over a tag candidate; `/chat` and `/todo` keyword forms are
+    reserved tokens and stay ordinary text instead of becoming tag routes.
+    Chat and todo routes accept trailing whitespace or the end of the text
     after their id; a tag prefix requires trailing whitespace after its first
-    segment, and a prefix word without it stays ordinary text. A `/todo` route
-    strips a directly following `/chat` prefix line and routes to the todo
-    leader chat. A tag token is normalized like other tag input (trim,
+    segment, and a prefix word without it stays ordinary text. A todo route
+    strips a directly following chat prefix line and routes to the todo leader
+    chat (todo wins). A tag token is normalized like other tag input (trim,
     lowercase, `_` to `-`) and returned as the ref without vocabulary
     validation. With `skip_leading_quotes`, leading `>` lines are
     skipped while looking for the prefix and kept ahead of the body. A miss
@@ -135,7 +136,7 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
     while True:
         if not stripped_todo and todo_id is not None:
             match = re.match(
-                rf"/todo\s+{re.escape(todo_id)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
+                rf"/{re.escape(todo_id)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
                 body,
             )
             if match:
@@ -144,7 +145,7 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
                 continue
         if not stripped_chat and chat_id is not None:
             match = re.match(
-                rf"/chat\s+{re.escape(chat_id)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
+                rf"/{re.escape(chat_id)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
                 body,
             )
             if match:
@@ -158,10 +159,11 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id) -> str:
 def format_outbound_route(text, *, todo_id=None, chat_id=None):
     """Build the canonical outbound prefix block once, then a blank line and body.
 
-    A source todo yields `/todo <todo_id>` first; a source chat yields
-    `/chat <chat_id>`; both together yield two lines. An empty body keeps only
-    the prefix lines, and matching leading route lines are normalized away so
-    repeated formatting stays idempotent.
+    A source todo yields `/<todo_id>` first; a source chat yields `/<chat_id>`;
+    both together yield two lines (same-line is accepted on input, the canonical
+    block is two lines). An empty body keeps only the prefix lines, and
+    matching leading route lines are normalized away so repeated formatting
+    stays idempotent.
     """
     validate_todo_id(todo_id)
     if chat_id is not None:
@@ -172,9 +174,9 @@ def format_outbound_route(text, *, todo_id=None, chat_id=None):
     body = _strip_outbound_prefixes(raw, todo_id, chat_id)
     lines = []
     if todo_id is not None:
-        lines.append(f"/todo {todo_id}")
+        lines.append(f"/{todo_id}")
     if chat_id is not None:
-        lines.append(f"/chat {chat_id}")
+        lines.append(f"/{chat_id}")
     prefix = "\n".join(lines)
     if body:
         return f"{prefix}\n\n{body}"
@@ -182,7 +184,7 @@ def format_outbound_route(text, *, todo_id=None, chat_id=None):
 
 
 def format_chat_route(chat_id, text, todo_id=None):
-    """Prefix `text` with the canonical `/chat` (and optional `/todo`) block.
+    """Prefix `text` with the canonical `/<chat_id>` (and optional `/<todo_id>`) block.
 
     The chat id is validated; a same-id leading route line is normalized to the
     canonical prefix block so a reply can be copied back as an inbound route.

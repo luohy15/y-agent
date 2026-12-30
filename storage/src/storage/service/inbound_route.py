@@ -1,4 +1,4 @@
-"""Shared `/todo <id>` and `/<tag>` inbound route resolution for every gateway channel."""
+"""Shared `/<todo_id>` and `/<tag>` inbound route resolution for every gateway channel."""
 
 from typing import Optional, Tuple
 
@@ -14,7 +14,7 @@ from storage.todo_sla import OPEN_STATUSES
 
 
 def usage_notice(todo_id: str) -> str:
-    return f"Usage: /todo {todo_id} <message>"
+    return f"Usage: /{todo_id} <message>"
 
 
 def validate_tag_route(user_id: int, tag) -> Tuple[Optional[str], Optional[str]]:
@@ -59,7 +59,7 @@ async def resolve_tag_route(
 
 
 async def resolve_todo_route(user_id: int, todo_id: str) -> Tuple[Optional[Chat], Optional[str]]:
-    """Resolve an inbound `/todo <id>` prefix to the todo's trace leader chat.
+    """Resolve an inbound `/<todo_id>` prefix to the todo's trace leader chat.
 
     Returns `(chat, None)` for an open todo that has a leader chat, else
     `(None, notice)`. Prefers the claimed leader chat when it still belongs to
@@ -71,10 +71,10 @@ async def resolve_todo_route(user_id: int, todo_id: str) -> Tuple[Optional[Chat]
     todo = todo_repo.get_todo(user_id, todo_id)
     if todo is None:
         if todo_share_repo.find_live_incoming(user_id, todo_id):
-            return None, f"todo /todo {todo_id} is shared read-only"
-        return None, f"todo /todo {todo_id} not found"
+            return None, f"todo /{todo_id} is shared read-only"
+        return None, f"todo /{todo_id} not found"
     if todo.status not in OPEN_STATUSES:
-        return None, f"todo /todo {todo_id} is closed"
+        return None, f"todo /{todo_id} is closed"
     target = None
     claim = leader_claim.get_view(todo)
     if claim.get("state") == "claimed" and claim.get("chat_id"):
@@ -88,5 +88,5 @@ async def resolve_todo_route(user_id: int, todo_id: str) -> Tuple[Optional[Chat]
     if target is None:
         target = chat_repo.find_chat_by_role_and_trace(user_id, COORDINATOR_ROLE, todo.todo_id)
     if target is None:
-        return None, f"no chat for todo /todo {todo_id}"
+        return None, f"no chat for todo /{todo_id}"
     return target, None

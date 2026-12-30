@@ -451,7 +451,7 @@ async def telegram_webhook(request: Request):
                 from storage.service import chat as chat_service
                 target_chat = await chat_service.ensure_manager_session(user.id, normalized_tag)
         if route.kind in ("chat", "todo") and notice is None and not body.strip():
-            notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /chat {route.ref} <message>"
+            notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /{route.ref} <message>"
         if notice:
             _record_telegram_inbound(
                 user, message,
@@ -520,8 +520,8 @@ async def telegram_webhook(request: Request):
             "Use /unbind to unlink your account.\n"
             "Use /clear to start a new session.\n"
             "Send any text to chat.\n"
-            "Prefix with /chat <chat_id> to target a specific chat (e.g. /chat ba4988 hi).\n"
-            "Prefix with /todo <todo_id> to target the leader chat of a todo (e.g. /todo 1938 hi).",
+            "Prefix with /<chat_id> to target a specific chat (e.g. /ba4988 hi).\n"
+            "Prefix with /<todo_id> to target the leader chat of a todo (e.g. /1938 hi).",
         )
         return {"ok": True}
 
@@ -532,10 +532,10 @@ async def telegram_webhook(request: Request):
     if await _refuse_unapproved(telegram_chat_id, user):
         return {"ok": True}
 
-    # Explicit chat, todo or tag routing: `/chat <id> <message>`,
-    # `/todo <id> <message>` or `/<tag> <message>` targets a specific chat
-    # instead of the default role. The shared parser matches the chat keyword
-    # first, then the todo keyword, then tag candidates.
+    # Explicit chat, todo or tag routing: `/<chat_id> <message>`,
+    # `/<todo_id> <message>` or `/<tag> <message>` targets a specific chat
+    # instead of the default role. The shared parser matches numeric chat
+    # routes first, then todo routes, then tag candidates.
     route = split_inbound_route(text)
     if route.kind == "chat":
         reply_route = {"kind": "chat", "chat_id": route.ref}
@@ -864,7 +864,7 @@ async def _handle_clear(telegram_chat_id, telegram_user_id):
 async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat_id: str, text: str, images: Optional[List[str]] = None, files: Optional[List[str]] = None, voice: Optional[dict] = None):
     r"""Route a Telegram message to an explicit chat by id.
 
-    Triggered when the DM matches `/chat <6hex>` routing. Looks up the chat scoped
+    Triggered when the DM matches `/<6hex>` routing. Looks up the chat scoped
     to the bound user (so a stranger's chat id resolves as 'not found'), then
     delivers via `deliver_user_message` — same append-or-steer semantics as
     the dispatch-shaped `/api/chat/message` path. The target chat receives the
@@ -879,7 +879,7 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
         return {"ok": True}
 
     if not text.strip():
-        await _send_message(telegram_chat_id, f"Usage: /chat {target_chat_id} <message>")
+        await _send_message(telegram_chat_id, f"Usage: /{target_chat_id} <message>")
         return {"ok": True}
 
     from storage.repository import chat as chat_repo

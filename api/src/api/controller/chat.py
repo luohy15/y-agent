@@ -843,7 +843,7 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
     if route.kind == "chat":
         reply_route = {"kind": "chat", "chat_id": route.ref}
         if not body_text.strip() and not has_media:
-            notice = f"Usage: /chat {route.ref} <message>"
+            notice = f"Usage: /{route.ref} <message>"
             status_code, failure_reason = 400, "route_failed"
         else:
             target_chat = await chat_service.get_chat(user_id, route.ref)
