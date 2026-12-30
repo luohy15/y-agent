@@ -174,6 +174,20 @@ def _check_handoff(handoff: Optional[str]) -> Optional[str]:
     return handoff
 
 
+def release_blocked_reason(status: str, handoff: Optional[str]) -> Optional[str]:
+    """Why releasing this todo is refused, or None when the release may proceed.
+
+    Releasing an active trace with no handoff leaves it active with no owner, so
+    the leader must either close it out into the inbox or hand it to a successor.
+    """
+    if status == "active" and not (handoff or "").strip():
+        return (
+            "active todo cannot be released without a handoff; close it out with "
+            "`y todo closeout <id> --note ... -m ...` or pass --handoff"
+        )
+    return None
+
+
 def _release_locked(session, row, chat_id: str, handoff: Optional[str]) -> str:
     _validate_chat(session, row, chat_id)
     _seed(session, row)
@@ -181,6 +195,9 @@ def _release_locked(session, row, chat_id: str, handoff: Optional[str]) -> str:
         return "unchanged"
     if row.leader_chat != chat_id:
         _conflict(row.leader_chat, f"claimed by {row.leader_chat}")
+    blocked = release_blocked_reason(row.status, handoff)
+    if blocked:
+        raise LeaderClaimInvalid(blocked)
     fields = {"leader_state": "released", "leader_chat": None}
     if handoff is not None:
         fields["progress"] = handoff

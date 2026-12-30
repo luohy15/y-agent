@@ -278,6 +278,24 @@ def _record_delivery(record: dict) -> None:
         )
 
 
+def _record_notified(user_id, todo_id, chat_id, result, status) -> None:
+    """Fail-safe todo history marker for a delivered or queued gateway notice."""
+    try:
+        from storage.service import todo as todo_service
+
+        todo_service.append_history(
+            user_id, todo_id, action="notified",
+            note=(
+                f"channel={result.channel} status={status} "
+                f"delivery_id={result.delivery_id} chat_id={chat_id}"
+            ),
+        )
+    except Exception:
+        logger.exception(
+            "gateway notified history failed user_id={} todo_id={}", user_id, todo_id,
+        )
+
+
 def status(user_id):
     stored = _stored_preference(user_id)
     fallback = _fallback_enabled(user_id)
@@ -376,6 +394,8 @@ def send(
                 )
             except Exception:
                 logger.exception("entry chat gateway writeback failed user_id={}", user_id)
+        if result.ok and status in {"sent", "queued", "deferred"} and todo_id and chat_id:
+            _record_notified(user_id, todo_id, chat_id, result, status)
         return result
 
     delivery_id = secrets.token_hex(16)

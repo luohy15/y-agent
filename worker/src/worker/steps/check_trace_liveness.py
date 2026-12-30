@@ -107,17 +107,20 @@ def _derive_for(session, user_id: int, todo_id: str, now_ms: int, pass_started_m
     return derive_runtime(roles, snapshot, todo_id, now_ms, observed_after_ms=pass_started_ms)
 
 
-def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int) -> dict:
+def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int, guard=None) -> dict:
     """One conditional claim under the todo lock, shared by both claim callers.
 
     `todo` only needs `todo_id` and `updated_at_unix`; the owner is explicit so
     a todo DTO without `user_id` works. The recheck re-validates every
-    suppressor against the locked row, exactly like the watchdog pass. Returns
-    `{"outcome": claimed|suppressed|failed, "evidence": <named suppressor or
-    None>, "runtime_state": <derived state or None>, "rechecked": <recheck
-    ran>, "chat_id": <newest chat or None>}` so a caller can persist why it did
-    not claim. The claim writes state and history only; it sends no
-    notification automatically.
+    suppressor against the locked row, exactly like the watchdog pass. An
+    optional `guard(session, row)` runs after every suppressor and, when it
+    returns truthy, records evidence `closeout_guard` and leaves the row
+    untouched so the caller can remind the session instead of writing a fault
+    claim. Returns `{"outcome": claimed|suppressed|failed, "evidence": <named
+    suppressor or None>, "runtime_state": <derived state or None>,
+    "rechecked": <recheck ran>, "chat_id": <newest chat or None>}` so a caller
+    can persist why it did not claim. The claim writes state and history only;
+    it sends no notification automatically.
     """
     todo_id = todo.todo_id
     language = None
@@ -167,6 +170,9 @@ def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int) ->
             created_at_ms=row.created_at_unix, now_ms=get_unix_timestamp(),
         )
         if current is None:
+            return None
+        if guard is not None and guard(session, row):
+            seen["evidence"] = "closeout_guard"
             return None
         attention = next((c for c in chats if c.status == "idle" and c.needs_attention), None)
         if attention:

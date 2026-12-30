@@ -30,6 +30,12 @@ def _changed_fields(note: Optional[str]) -> dict:
         return {}
 
 
+def changed_status(note: Optional[str]) -> Optional[str]:
+    """Extract the new `status` value from an `update_todo` history note."""
+    value = _changed_fields(note).get("status")
+    return value if isinstance(value, str) else None
+
+
 def changed_progress(note: Optional[str]) -> Optional[str]:
     """Extract the new `progress` value from an `update_todo` history note.
 

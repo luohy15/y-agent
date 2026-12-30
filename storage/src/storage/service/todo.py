@@ -666,6 +666,19 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
     return todo, changed
 
 
+def append_history(user_id: int, todo_id: str, *, action: str, note: str) -> bool:
+    """Append one system audit history entry without changing todo fields."""
+    def apply(session, row):
+        row.history = [*(row.history or []), TodoHistoryEntry(
+            timestamp=get_utc_iso8601_timestamp(), unix_timestamp=get_unix_timestamp(),
+            action=action, note=note,
+        ).to_dict()]
+        return True
+
+    todo, changed = _mutate_transition(user_id, todo_id, apply)
+    return bool(todo and changed)
+
+
 def bulk_update_todos(
     user_id: int,
     todo_ids: List[str],

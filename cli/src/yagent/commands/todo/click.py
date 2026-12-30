@@ -18,6 +18,7 @@ from .handle import todo_handle
 from .pin import todo_pin, todo_unpin
 from .usage import todo_usage
 from .claim import todo_claim, todo_release
+from .closeout import todo_closeout
 from .share import todo_public, todo_share, todo_shared, todo_shares, todo_unshare
 
 @click.group('todo')
@@ -44,6 +45,7 @@ todo_group.add_command(todo_unpin)
 todo_group.add_command(todo_usage)
 todo_group.add_command(todo_claim)
 todo_group.add_command(todo_release)
+todo_group.add_command(todo_closeout)
 
 todo_group.add_command(todo_renew)
 todo_group.add_command(todo_audit)
