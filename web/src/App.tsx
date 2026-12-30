@@ -3032,6 +3032,7 @@ export default function App() {
         open={fileSearchOpen}
         onClose={() => setFileSearchOpen(false)}
         onSelectFile={(path) => handlePreviewFile(path, undefined, fileSearchContext.vmName, fileSearchContext.workDir)}
+        onSelectReference={handleTagNavigate}
         vmName={fileSearchContext.vmName}
         workDir={fileSearchContext.workDir ?? undefined}
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}

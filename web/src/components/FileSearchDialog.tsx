@@ -1,9 +1,7 @@
-import { Fragment, useState, useEffect, useRef, useCallback } from "react";
-import { API, authFetch } from "../api";
+import { Fragment, useState, useEffect, useRef } from "react";
 import { runHostCommand } from "../host/commands";
 import { useI18n } from "../i18n";
 import {
-  buildBackendResultEntries,
   buildPaletteEntries,
   highlightSegments,
   splitFilePath,
@@ -12,6 +10,14 @@ import {
   type PaletteModule,
   type PaletteTabMeta,
 } from "../utils/paletteEntries";
+import {
+  fetchReferenceTypes,
+  matchReferenceTypes,
+  parseReferenceQuery,
+  searchReferenceObjects,
+  type ReferenceObjectItem,
+  type ReferenceTypeInfo,
+} from "../utils/referenceSearch";
 import { entryShortcutLabel, moduleChatShortcutLabel } from "../utils/platform";
 import { roleLabel } from "./badges";
 import type { RecentOpenedEntry } from "../utils/fileWorkspace";
@@ -20,6 +26,7 @@ interface FileSearchDialogProps {
   open: boolean;
   onClose: () => void;
   onSelectFile: (path: string) => void;
+  onSelectReference?: (entityType: string, item: { id: string; title?: string }) => void;
   vmName?: string | null;
   workDir?: string;
   openFiles?: string[];
@@ -35,12 +42,20 @@ interface FileSearchDialogProps {
   onSelectEntry?: () => void;
 }
 
+type PaletteRow =
+  | { key: string; kind: "palette"; entry: PaletteEntry }
+  | { key: string; kind: "type"; info: ReferenceTypeInfo }
+  | { key: string; kind: "object"; entityType: string; item: ReferenceObjectItem }
+  | { key: string; kind: "note"; contentKey: string };
+
 const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
+const REFERENCE_ICON_PATH = "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 5v3l2 1.5";
 
 export default function FileSearchDialog({
   open,
   onClose,
   onSelectFile,
+  onSelectReference,
   vmName,
   workDir,
   openFiles = [],
@@ -56,27 +71,35 @@ export default function FileSearchDialog({
   onSelectEntry,
 }: FileSearchDialogProps) {
   const { t, language } = useI18n();
-  const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<string[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
-  const [loading, setLoading] = useState(false);
+  const [types, setTypes] = useState<ReferenceTypeInfo[]>([]);
+  const [selectedType, setSelectedType] = useState<ReferenceTypeInfo | null>(null);
+  const [objectItems, setObjectItems] = useState<ReferenceObjectItem[]>([]);
+  const [noteKeys, setNoteKeys] = useState<string[]>([]);
+  const [objectLoading, setObjectLoading] = useState(false);
+  const [objectError, setObjectError] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const [searched, setSearched] = useState(false);
-  const searchAbortRef = useRef<AbortController | null>(null);
+  const objectAbortRef = useRef<AbortController | null>(null);
 
-  // Focus input when opened
+  // Focus input when opened and reset query-level state.
   useEffect(() => {
     if (open) {
       setQuery("");
-      setResults([]);
       setSelectedIndex(0);
-      setSearched(false);
+      setSelectedType(null);
+      setObjectItems([]);
+      setNoteKeys([]);
+      setObjectError(false);
+      let cancelled = false;
+      fetchReferenceTypes()
+        .then((list) => { if (!cancelled) setTypes(list); })
+        .catch(() => { if (!cancelled) setTypes([]); });
       setTimeout(() => inputRef.current?.focus(), 0);
-    } else {
-      searchAbortRef.current?.abort();
-      searchAbortRef.current = null;
+      return () => { cancelled = true; };
     }
+    objectAbortRef.current?.abort();
+    objectAbortRef.current = null;
   }, [open]);
 
   // Escape closes the dialog from any focus inside or outside it.
@@ -89,31 +112,59 @@ export default function FileSearchDialog({
     return () => window.removeEventListener("keydown", handleEscape);
   }, [open, onClose]);
 
-  const doSearch = useCallback(async (q: string) => {
-    if (!q.trim()) {
-      setResults([]);
+  const parsed = parseReferenceQuery(query, types);
+  const parsedType = parsed
+    ? types.find((info) => info.entity_type === parsed.entityType) ?? null
+    : null;
+  const activeType = parsedType ?? selectedType;
+  const objectQuery = parsed ? parsed.query : query.trim();
+
+  // Debounced single-type object search; the note type reads the note inventory.
+  useEffect(() => {
+    if (!open || !activeType) {
+      objectAbortRef.current?.abort();
+      objectAbortRef.current = null;
+      setObjectItems([]);
+      setNoteKeys([]);
+      setObjectLoading(false);
+      setObjectError(false);
       return;
     }
-    searchAbortRef.current?.abort();
     const ac = new AbortController();
-    searchAbortRef.current = ac;
-    setLoading(true);
-    setSearched(true);
-    try {
-      const searchPath = workDir || ".";
-      // Module-owned search route (todo 3068 cut); host shell owns the dialog (todo 3084 H4).
-      const res = await authFetch(`${API}/api/module/file/search?q=${encodeURIComponent(q.trim())}&path=${encodeURIComponent(searchPath)}${vmQuery}`, { signal: ac.signal });
-      const data = await res.json();
-      if (ac.signal.aborted) return;
-      setResults(data.files || []);
-      setSelectedIndex(0);
-    } catch {
-      if (ac.signal.aborted) return;
-      setResults([]);
-    } finally {
-      if (!ac.signal.aborted) setLoading(false);
-    }
-  }, [vmQuery, workDir]);
+    objectAbortRef.current?.abort();
+    objectAbortRef.current = ac;
+    setObjectItems([]);
+    setNoteKeys([]);
+    setObjectLoading(true);
+    setObjectError(false);
+    const timer = window.setTimeout(() => {
+      searchReferenceObjects(activeType.entity_type, objectQuery, 20, { signal: ac.signal, vmName })
+        .then((result) => {
+          if (ac.signal.aborted) return;
+          if (result.kind === "note") {
+            setNoteKeys(result.contentKeys);
+            setObjectItems([]);
+          } else {
+            setObjectItems(result.items);
+            setNoteKeys([]);
+          }
+          setSelectedIndex(0);
+        })
+        .catch(() => {
+          if (ac.signal.aborted) return;
+          setObjectItems([]);
+          setNoteKeys([]);
+          setObjectError(true);
+        })
+        .finally(() => {
+          if (!ac.signal.aborted) setObjectLoading(false);
+        });
+    }, 150);
+    return () => {
+      window.clearTimeout(timer);
+      ac.abort();
+    };
+  }, [open, activeType, objectQuery, vmName]);
 
   const moduleSlugOf = (entry: PaletteEntry): string | null => {
     if (entry.kind === "module") return entry.slug;
@@ -134,6 +185,30 @@ export default function FileSearchDialog({
     onClose();
   };
 
+  const handleSelectRow = (row: PaletteRow) => {
+    if (row.kind === "palette") {
+      handleSelect(row.entry);
+      return;
+    }
+    if (row.kind === "type") {
+      setSelectedType(row.info);
+      setQuery("");
+      setSelectedIndex(0);
+      setObjectItems([]);
+      setNoteKeys([]);
+      inputRef.current?.focus();
+      return;
+    }
+    if (row.kind === "note") {
+      const base = workDir ? workDir.replace(/\/+$/, "") : "";
+      onSelectFile(base ? `${base}/${row.contentKey}` : row.contentKey);
+      onClose();
+      return;
+    }
+    onSelectReference?.(row.entityType, { id: row.item.id, title: row.item.title });
+    onClose();
+  };
+
   const handleOpenModuleFullView = (entry: PaletteEntry, slug: string) => {
     if (entry.kind === "entry") return;
     if (entry.kind === "module") {
@@ -149,18 +224,55 @@ export default function FileSearchDialog({
     onClose();
   };
 
+  const handleBackToTypes = () => {
+    if (!activeType) return;
+    setSelectedType(null);
+    setQuery(activeType.entity_type);
+    setSelectedIndex(0);
+    inputRef.current?.focus();
+  };
+
   const pinnedEntry = entryChatId && onSelectEntry
     ? { label: roleLabel("entry", language), keywords: ["主入口", "入口", "entry", "gateway"] }
     : null;
-  const displayList: PaletteEntry[] = searched
-    ? buildBackendResultEntries(results, recentOpened, modules, query, tabMeta, openFiles, pinnedEntry)
+  const localEntries = activeType
+    ? (query.trim() ? buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened, pinnedEntry) : [])
     : buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened, pinnedEntry);
+  const typeMatches = !activeType && query.trim()
+    ? matchReferenceTypes(types, query, (info) => t(`reference.type.${info.entity_type}`, {}, info.entity_type))
+    : [];
+  const displayList: PaletteRow[] = [
+    ...localEntries.map((entry): PaletteRow => ({
+      key: `palette:${entry.kind}:${entry.kind === "tab" ? entry.path : entry.kind === "module" ? entry.slug : "entry"}`,
+      kind: "palette",
+      entry,
+    })),
+    ...typeMatches.map((info): PaletteRow => ({
+      key: `type:${info.entity_type}`,
+      kind: "type",
+      info,
+    })),
+    ...(activeType?.entity_type === "note"
+      ? noteKeys.map((contentKey): PaletteRow => ({
+          key: `note:${contentKey}`,
+          kind: "note",
+          contentKey,
+        }))
+      : objectItems.map((item): PaletteRow => ({
+          key: `object:${activeType?.entity_type ?? ""}:${item.id}`,
+          kind: "object",
+          entityType: activeType?.entity_type ?? "",
+          item,
+        }))),
+  ];
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
-  const showGroups = !searched && !query.trim();
+  const showGroups = !activeType && !query.trim();
+  const showEmptyState = !objectLoading && displayList.length === 0
+    && (Boolean(activeType) || Boolean(query.trim()));
 
-  const renderHighlighted = (text: string, selected: boolean) =>
-    highlightSegments(text, query).map((segment, index) => {
+  const renderHighlightedWith = (text: string, selected: boolean, needle: string) =>
+    highlightSegments(text, needle).map((segment, index) => {
       if (!segment.match) return <Fragment key={index}>{segment.text}</Fragment>;
       return (
         <span
@@ -171,6 +283,9 @@ export default function FileSearchDialog({
         </span>
       );
     });
+
+  const renderHighlighted = (text: string, selected: boolean) =>
+    renderHighlightedWith(text, selected, query);
 
   // Open-tab rows get a close control; its click is stopped so it never
   // selects or opens the row. Query-state rows are never closable.
@@ -330,6 +445,66 @@ export default function FileSearchDialog({
     );
   };
 
+  const renderReferenceRow = (row: PaletteRow, i: number) => {
+    if (row.kind === "palette") return renderRow(row.entry, i);
+    const selected = i === activeIndex;
+    const rowClass = `relative flex items-center gap-[9px] h-[31px] px-3.5 text-[12.5px] leading-none cursor-pointer whitespace-nowrap group ${
+      selected
+        ? "bg-sol-base02 text-sol-base1 before:absolute before:left-0 before:top-[5px] before:bottom-[5px] before:w-[2px] before:rounded-r-[2px] before:bg-sol-cyan"
+        : "text-sol-base0 hover:bg-sol-base02/60"
+    }`;
+    if (row.kind === "type") {
+      const label = t(`reference.type.${row.info.entity_type}`, {}, row.info.entity_type);
+      const fallbackDesc = row.info.source === "module"
+        ? t("reference.type.moduleDesc", {}, "")
+        : row.info.entity_type;
+      const desc = t(`reference.type.${row.info.entity_type}.desc`, {}, fallbackDesc);
+      return (
+        <div key={row.key} onClick={() => handleSelectRow(row)} className={rowClass}>
+          <svg className="shrink-0 w-3.5 h-3.5 text-sol-blue opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+            <path d={REFERENCE_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="shrink-0 max-w-[45%] truncate font-semibold">
+            {renderHighlighted(label, selected)}
+          </span>
+          <span className={`flex-1 min-w-0 truncate text-[11.5px] ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
+            {desc}
+          </span>
+          <span className="shrink-0 text-[10.5px] text-sol-base01 font-mono">
+            {row.info.entity_type}
+          </span>
+        </div>
+      );
+    }
+    if (row.kind === "note") {
+      const label = row.contentKey.replace(/\.md$/i, "");
+      return (
+        <div key={row.key} onClick={() => handleSelectRow(row)} className={rowClass}>
+          <svg className="shrink-0 w-3.5 h-3.5 text-sol-yellow opacity-90" viewBox="0 0 16 16" aria-hidden="true">
+            <path d={FILE_ICON_PATH} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <span className="flex-1 min-w-0 truncate">
+            {renderHighlightedWith(label, selected, objectQuery)}
+          </span>
+        </div>
+      );
+    }
+    const typeLabel = t(`reference.type.${row.entityType}`, {}, row.entityType);
+    return (
+      <div key={row.key} onClick={() => handleSelectRow(row)} className={rowClass}>
+        <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border border-sol-blue/35 bg-sol-blue/10 text-sol-blue text-[9.5px] tracking-[0.02em] whitespace-nowrap">
+          {typeLabel}
+        </span>
+        <span className="flex-1 min-w-0 truncate">
+          {renderHighlightedWith(row.item.title, selected, objectQuery)}
+        </span>
+        <span className={`shrink-0 max-w-[38%] truncate text-[11.5px] font-mono ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
+          {renderHighlightedWith(row.item.id, selected, objectQuery)}
+        </span>
+      </div>
+    );
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -343,9 +518,7 @@ export default function FileSearchDialog({
       if (e.metaKey || e.ctrlKey) return;
       e.preventDefault();
       if (displayList.length > 0) {
-        handleSelect(displayList[activeIndex]);
-      } else {
-        doSearch(query);
+        handleSelectRow(displayList[activeIndex]);
       }
     }
   };
@@ -356,7 +529,8 @@ export default function FileSearchDialog({
     // the shortcut always targets the row the user is focused on; fall back to
     // the selected row when focus is in the search input or dialog chrome.
     const focusedSlug = (e.target as Element | null)?.closest?.("[data-module-slug]")?.getAttribute("data-module-slug") ?? null;
-    const entry = displayList[activeIndex];
+    const row = displayList[activeIndex];
+    const entry = row?.kind === "palette" ? row.entry : null;
     const slug = focusedSlug || (entry ? moduleSlugOf(entry) : null);
     if (!slug || !onOpenModuleChat || openingModuleChat) return;
     e.preventDefault();
@@ -364,6 +538,10 @@ export default function FileSearchDialog({
   };
 
   if (!open) return null;
+
+  const activeTypeLabel = activeType
+    ? t(`reference.type.${activeType.entity_type}`, {}, activeType.entity_type)
+    : "";
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh] sm:px-0 sm:pt-[15vh]" onClick={onClose}>
@@ -378,37 +556,52 @@ export default function FileSearchDialog({
             type="text"
             value={query}
             onChange={(e) => {
-              searchAbortRef.current?.abort();
-              setLoading(false);
-              setQuery(e.target.value);
+              const next = e.target.value;
+              setQuery(next);
               setSelectedIndex(0);
-              setSearched(false);
-              setResults([]);
+              if (selectedType && parseReferenceQuery(next, types)) setSelectedType(null);
             }}
             onKeyDown={handleKeyDown}
             placeholder="Search tabs, modules, or files..."
             className="flex-1 min-w-0 bg-transparent text-[15px] text-sol-base1 outline-none placeholder:text-sol-base01 sm:text-[13px]"
           />
-          {loading && <span className="text-sol-base01 text-xs shrink-0">...</span>}
+          {objectLoading && <span className="text-sol-base01 text-xs shrink-0">...</span>}
           <span className="shrink-0 text-[11px] text-sol-base01 whitespace-nowrap select-none max-[560px]:hidden">
             {t("palette.recentlyOpenedHint")}
           </span>
         </div>
+        {activeType && (
+          <div className="flex items-center gap-2 px-3.5 py-1.5 border-b border-sol-base01/25 text-[11px] text-sol-base01">
+            <button
+              type="button"
+              onClick={handleBackToTypes}
+              title={t("palette.backToTypes")}
+              className="shrink-0 cursor-pointer rounded-[3px] border border-sol-base01/35 bg-sol-base02/45 px-1.5 py-0.5 text-[10px] leading-[1.4] text-sol-base0 hover:text-sol-base1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+            >
+              {t("palette.backToTypes")}
+            </button>
+            <span className="truncate text-sol-base0">{activeTypeLabel}</span>
+            <span className="truncate font-mono">{activeType.entity_type}</span>
+          </div>
+        )}
         {displayList.length > 0 && (
           <div className="max-h-[380px] overflow-y-auto py-[5px] [scrollbar-width:thin]">
-            {displayList.map((entry, i) => {
-              const showLabel = showGroups && (i === 0 || displayList[i - 1].group !== entry.group);
+            {displayList.map((row, i) => {
+              const showLabel = showGroups && row.kind === "palette"
+                && (i === 0 || displayList[i - 1].kind !== "palette" || (displayList[i - 1] as Extract<PaletteRow, { kind: "palette" }>).entry.group !== row.entry.group);
               return (
-                <Fragment key={entry.kind === "entry" ? "entry" : entry.kind === "tab" ? `tab:${entry.path}` : `module:${entry.slug}`}>
-                  {showLabel && renderGroupLabel(entry.group, i === 0)}
-                  {renderRow(entry, i)}
+                <Fragment key={row.key}>
+                  {showLabel && row.kind === "palette" && renderGroupLabel(row.entry.group, i === 0)}
+                  {renderReferenceRow(row, i)}
                 </Fragment>
               );
             })}
           </div>
         )}
-        {searched && query && !loading && results.length === 0 && (
-          <div className="px-3.5 py-3 text-xs text-sol-base01 italic">No files found</div>
+        {showEmptyState && (
+          <div className="px-3.5 py-3 text-xs text-sol-base01 italic">
+            {objectError ? t("palette.searchFailed") : t("palette.noResults")}
+          </div>
         )}
         <div className="flex items-center gap-3.5 px-3.5 py-[7px] border-t border-sol-base01/25 text-[10.5px] text-sol-base01">
           <span className="inline-flex items-center gap-1">

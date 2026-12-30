@@ -82,7 +82,7 @@ export interface EntityContentPart {
 
 /** Type keywords accepted in prose and inline code. Order inside each list
  * does not matter; alternation is built longest-first. */
-const TYPE_KEYWORDS: Record<string, readonly string[]> = {
+export const TYPE_KEYWORDS: Record<string, readonly string[]> = {
   todo: ["todo", "待办"],
   chat: ["chat id", "chat_id", "chat", "会话"],
   note: ["note", "笔记"],

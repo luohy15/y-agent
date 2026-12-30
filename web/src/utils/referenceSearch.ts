@@ -1,0 +1,236 @@
+// Registered-reference search client for the Ctrl+P palette (todo 5229).
+//
+// Reuses the composer picker surface (`/api/reference/types` and single-type
+// `/api/reference/search`) plus the note module inventory for the note type,
+// which returns only content_key paths (same matching as the note sidebar).
+import { API, authFetch } from "../api";
+import { TYPE_KEYWORDS } from "./entityLinks";
+
+export interface ReferenceTypeInfo {
+  entity_type: string;
+  source: string;
+  module: string | null;
+}
+
+export interface ReferenceObjectItem {
+  id: string;
+  title: string;
+}
+
+export type ReferenceSearchResult =
+  | { kind: "note"; contentKeys: string[] }
+  | { kind: "objects"; items: ReferenceObjectItem[]; total: number };
+
+export interface ParsedReferenceQuery {
+  entityType: string;
+  query: string;
+}
+
+export interface SearchReferenceOptions {
+  signal?: AbortSignal;
+  vmName?: string | null;
+}
+
+let typesPromise: Promise<ReferenceTypeInfo[]> | null = null;
+
+function parseTypes(raw: unknown): ReferenceTypeInfo[] {
+  if (!raw || typeof raw !== "object") return [];
+  const types = (raw as { types?: unknown }).types;
+  if (!Array.isArray(types)) return [];
+  const out: ReferenceTypeInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of types) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.entity_type !== "string" || !obj.entity_type.trim()) continue;
+    const entityType = obj.entity_type.trim();
+    if (seen.has(entityType)) continue;
+    seen.add(entityType);
+    out.push({
+      entity_type: entityType,
+      source: typeof obj.source === "string" ? obj.source : "host",
+      module: typeof obj.module === "string" ? obj.module : null,
+    });
+  }
+  return out;
+}
+
+/** Cached reference type list; a failed fetch is evicted for the next attempt. */
+export function fetchReferenceTypes(): Promise<ReferenceTypeInfo[]> {
+  if (!typesPromise) {
+    const pending = (async () => {
+      const res = await authFetch(`${API}/api/reference/types`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return parseTypes(await res.json());
+    })();
+    typesPromise = pending.catch((err) => {
+      if (typesPromise === pending) typesPromise = null;
+      throw err;
+    });
+  }
+  return typesPromise;
+}
+
+function typeKeywords(types: readonly ReferenceTypeInfo[]): Array<[string, string]> {
+  const map = new Map<string, string>();
+  const registered = new Set(types.map((info) => info.entity_type));
+  for (const [entityType, keywords] of Object.entries(TYPE_KEYWORDS)) {
+    if (!registered.has(entityType)) continue;
+    for (const keyword of keywords) map.set(keyword.toLowerCase(), entityType);
+  }
+  for (const info of types) {
+    const key = info.entity_type.toLowerCase();
+    if (!map.has(key)) map.set(key, info.entity_type);
+  }
+  return [...map.entries()].sort((a, b) => b[0].length - a[0].length);
+}
+
+/** Parse an explicit type prefix (`todo #5228`, `todo:5228`, `待办 5228`,
+ * `photo <id>`) into its registered entity type and remaining query. Plain
+ * words, unknown types and a bare keyword without a query return null. */
+export function parseReferenceQuery(
+  raw: string,
+  types: readonly ReferenceTypeInfo[],
+): ParsedReferenceQuery | null {
+  const text = raw.trim();
+  if (!text) return null;
+  const lower = text.toLowerCase();
+  for (const [keyword, entityType] of typeKeywords(types)) {
+    if (!lower.startsWith(keyword)) continue;
+    const rest = text.slice(keyword.length);
+    const separator = /^\s*(?:#|:|：)\s*/.exec(rest) ?? /^\s+/.exec(rest);
+    if (!separator) continue;
+    const query = rest.slice(separator[0].length).trim();
+    if (!query) continue;
+    return { entityType, query };
+  }
+  return null;
+}
+
+/** Registered types matching a query over type name, keywords, module slug and
+ * optional localized label, deduplicated by entity_type in API order. */
+export function matchReferenceTypes(
+  types: readonly ReferenceTypeInfo[],
+  query: string,
+  labelOf?: (info: ReferenceTypeInfo) => string,
+): ReferenceTypeInfo[] {
+  const needle = query.trim().toLowerCase();
+  const seen = new Set<string>();
+  const out: ReferenceTypeInfo[] = [];
+  for (const info of types) {
+    if (seen.has(info.entity_type)) continue;
+    const keywords = TYPE_KEYWORDS[info.entity_type] ?? [];
+    const haystacks = [
+      info.entity_type,
+      info.module ?? "",
+      labelOf?.(info) ?? "",
+      ...keywords,
+    ];
+    if (!needle || haystacks.some((value) => value.toLowerCase().includes(needle))) {
+      seen.add(info.entity_type);
+      out.push(info);
+    }
+  }
+  return out;
+}
+
+/** Normalize a `/api/reference/search` payload, dropping malformed and duplicate
+ * ids and bounding the list to `limit`. */
+export function normalizeReferenceSearchPayload(
+  payload: unknown,
+  limit = 6,
+): { items: ReferenceObjectItem[]; total: number } {
+  const rawItems = payload && typeof payload === "object"
+    ? (payload as { items?: unknown }).items
+    : undefined;
+  const items: ReferenceObjectItem[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(rawItems)) {
+    for (const raw of rawItems) {
+      if (!raw || typeof raw !== "object") continue;
+      const obj = raw as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      if (!id || seen.has(id)) continue;
+      const title = typeof obj.title === "string" && obj.title.trim() ? obj.title.trim() : id;
+      seen.add(id);
+      items.push({ id, title });
+      if (items.length >= limit) break;
+    }
+  }
+  const totalRaw = payload && typeof payload === "object"
+    ? (payload as { total?: unknown }).total
+    : undefined;
+  const total = typeof totalRaw === "number" && Number.isFinite(totalRaw)
+    ? Math.max(totalRaw, items.length)
+    : items.length;
+  return { items, total };
+}
+
+/** Map note list rows to unique non-empty content_key paths that match the
+ * query case-insensitively (the note sidebar's `matchesQuery` rule). */
+export function noteContentKeysFromRows(
+  payload: unknown,
+  query: string,
+  limit = 20,
+): string[] {
+  const needle = query.trim().toLowerCase();
+  const rows = Array.isArray(payload) ? payload : [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const raw = (row as { content_key?: unknown }).content_key;
+    const key = typeof raw === "string" ? raw.trim() : "";
+    if (!key) continue;
+    if (needle && !key.toLowerCase().includes(needle)) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+    if (keys.length >= limit) break;
+  }
+  return keys;
+}
+
+async function searchNoteContentKeys(
+  query: string,
+  limit: number,
+  options: SearchReferenceOptions,
+): Promise<string[]> {
+  const params = new URLSearchParams({
+    q: query.trim(),
+    limit: String(Math.max(limit * 4, 50)),
+  });
+  if (options.vmName) params.set("vm_name", options.vmName);
+  const res = await authFetch(
+    `${API}/api/module/note/list?${params.toString()}`,
+    options.signal ? { signal: options.signal } : undefined,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return noteContentKeysFromRows(await res.json(), query, limit);
+}
+
+/** Search one registered type. Notes use the note inventory and yield only
+ * content_key paths; other types call `/api/reference/search`. */
+export async function searchReferenceObjects(
+  entityType: string,
+  query: string,
+  limit = 6,
+  options: SearchReferenceOptions = {},
+): Promise<ReferenceSearchResult> {
+  if (entityType === "note") {
+    const contentKeys = await searchNoteContentKeys(query, limit, options);
+    return { kind: "note", contentKeys };
+  }
+  const params = new URLSearchParams({
+    entity_type: entityType,
+    q: query.trim(),
+    limit: String(limit),
+  });
+  const res = await authFetch(
+    `${API}/api/reference/search?${params.toString()}`,
+    options.signal ? { signal: options.signal } : undefined,
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { items, total } = normalizeReferenceSearchPayload(await res.json(), limit);
+  return { kind: "objects", items, total };
+}

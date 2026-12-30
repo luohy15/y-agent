@@ -1,6 +1,6 @@
 """EC2-local file service routes (todo 5087).
 
-Serves the same 17 routes as y-module ``file/api.py`` under
+Serves the same 16 routes as y-module ``file/api.py`` under
 ``/api/module/file/*``, executing against the local filesystem instead of
 running commands on a VM through Lambda/SSH. Response shapes and status codes
 follow the module implementation, including the note rename guard and delete
@@ -359,82 +359,6 @@ async def list_skills(
             skills.append({"name": entry.name, "description": description, "path": skill_file})
     skills.sort(key=lambda skill: skill["name"])
     return {"skills": skills}
-
-
-_SEARCH_TIMEOUT_SECONDS = 10.0
-
-
-def _search_sync(q: str, path: str, target: str, excludes: list[str]) -> list[str]:
-    """Bounded find-equivalent walk (maxdepth 8, 50 matches, 10s wall clock)."""
-    deadline = time.monotonic() + _SEARCH_TIMEOUT_SECONDS
-    files: list[str] = []
-    if not os.path.isdir(target):
-        return files
-    pattern = f"*{q.lower()}*"
-
-    def excluded(display: str, name: str) -> bool:
-        rel = display.removeprefix("./")
-        for pat in excludes:
-            if pat.startswith("*"):
-                if fnmatch.fnmatch(display, pat):
-                    return True
-            elif fnmatch.fnmatch(display, f"*/{pat}/*"):
-                return True
-            if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
-                return True
-        return False
-
-    def walk(dir_path: str, depth: int) -> None:
-        if len(files) >= 50 or depth > 8:
-            return
-        if time.monotonic() >= deadline:
-            raise HTTPException(status_code=500, detail="Search timed out")
-        try:
-            entries = list(os.scandir(dir_path))
-        except OSError:
-            return
-        for entry in entries:
-            if len(files) >= 50:
-                return
-            if time.monotonic() >= deadline:
-                raise HTTPException(status_code=500, detail="Search timed out")
-            try:
-                info = entry.stat(follow_symlinks=False)
-            except OSError:
-                continue
-            rel_posix = os.path.relpath(entry.path, target).replace(os.sep, "/")
-            display = f"./{rel_posix}" if path == "." else f"{path.rstrip('/')}/{rel_posix}"
-            if stat.S_ISDIR(info.st_mode):
-                walk(entry.path, depth + 1)
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                continue
-            if not fnmatch.fnmatchcase(entry.name.lower(), pattern):
-                continue
-            if excluded(display, entry.name):
-                continue
-            files.append(display.removeprefix("./"))
-
-    walk(target, 1)
-    return files
-
-
-@router.get("/search")
-async def search_files(
-    request: Request,
-    q: str = Query(...),
-    path: str = Query("."),
-    vm_name: str = Query(None),
-    work_dir: str = Query(None),
-    user_id: int = Depends(_require_default_node),
-):
-    base = resolve_work_dir(work_dir, read=True)
-    target = resolve_read_path(path, work_dir)
-    excludes = _get_vscode_excludes(base, "search.exclude")
-    logger.info("search_files q={} path={} excludes={}", q, path, excludes)
-    with _segment(request, "fs"):
-        files = await asyncio.to_thread(_search_sync, q, path, target, excludes)
-    return {"query": q, "files": files}
 
 
 class TouchRequest(BaseModel):
