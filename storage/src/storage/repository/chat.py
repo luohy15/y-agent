@@ -32,50 +32,51 @@ CHAT_SORT_ORDER_VALUES = frozenset({CHAT_SORT_ORDER_ASC, CHAT_SORT_ORDER_DESC})
 DEFAULT_CHAT_SORT_BY = CHAT_SORT_BY_UPDATED_AT
 DEFAULT_CHAT_SORT_ORDER = CHAT_SORT_ORDER_DESC
 
-# Persistent Manager identities (todo 4959, tag-unified in todo 5051): the
-# general root manager and one root manager per registered tag. Legacy NULL
-# manager rows read as `general`.
-MANAGER_IDENTITY_GENERAL = "general"
+# Persistent Manager identities (todo 4959, tag-unified in todo 5051, default
+# sentinel in todo 5223): the default root manager (`@default`) and one root
+# manager per registered tag. `general` is an ordinary tag. Legacy NULL
+# manager rows read as `@default`.
+DEFAULT_MANAGER_IDENTITY = "@default"
 
 
 def effective_manager_identity(role, topic, manager_identity) -> str:
     """Effective Manager identity, or "" when the row never was a manager.
 
-    Legacy NULL manager rows (including archived ones) read as `general`;
+    Legacy NULL manager rows (including archived ones) read as `@default`;
     released tag rows keep their tag for history.
     """
     if manager_identity:
         return manager_identity
     if effective_role(role, topic) == ROOT_ROLE or topic == "manager-archived":
-        return MANAGER_IDENTITY_GENERAL
+        return DEFAULT_MANAGER_IDENTITY
     return ""
 
 
 def manager_identity_tag(identity: str) -> str:
-    """Bare tag for a tag Manager identity; "" for general/non-root."""
-    if not identity or identity == MANAGER_IDENTITY_GENERAL:
+    """Bare tag for a tag Manager identity; "" for default/non-root."""
+    if not identity or identity == DEFAULT_MANAGER_IDENTITY:
         return ""
     return identity
 
 
-def is_general_manager(chat) -> bool:
-    """Whether the DTO is the general root Manager (legacy NULL reads general).
+def is_default_manager(chat) -> bool:
+    """Whether the DTO is the default root Manager (legacy NULL reads default).
 
     The single predicate for every gateway/IM delivery boundary (todo 4959):
-    module Managers stay web-only.
+    tag Managers stay web-only.
     """
     return (
         getattr(chat, "role", None) == ROOT_ROLE
-        and (getattr(chat, "manager_identity", None) or MANAGER_IDENTITY_GENERAL)
-        == MANAGER_IDENTITY_GENERAL
+        and (getattr(chat, "manager_identity", None) or DEFAULT_MANAGER_IDENTITY)
+        == DEFAULT_MANAGER_IDENTITY
     )
 
 
 def _manager_identity_clause(identity: str):
     """Match every row of an identity, including released history rows."""
-    if identity == MANAGER_IDENTITY_GENERAL:
+    if identity == DEFAULT_MANAGER_IDENTITY:
         return or_(
-            ChatEntity.manager_identity == MANAGER_IDENTITY_GENERAL,
+            ChatEntity.manager_identity == DEFAULT_MANAGER_IDENTITY,
             and_(ChatEntity.manager_identity.is_(None),
                  or_(effective_role_expr(ROOT_ROLE), ChatEntity.topic == "manager-archived")),
         )
@@ -83,10 +84,10 @@ def _manager_identity_clause(identity: str):
 
 
 def _active_manager_identity_clause(identity: str):
-    """Match the active root identity; legacy NULL manager rows are general."""
-    if identity == MANAGER_IDENTITY_GENERAL:
+    """Match the active root identity; legacy NULL manager rows are default."""
+    if identity == DEFAULT_MANAGER_IDENTITY:
         return or_(ChatEntity.manager_identity.is_(None),
-                   ChatEntity.manager_identity == MANAGER_IDENTITY_GENERAL)
+                   ChatEntity.manager_identity == DEFAULT_MANAGER_IDENTITY)
     return ChatEntity.manager_identity == identity
 
 
@@ -1518,15 +1519,15 @@ def list_trace_ids(user_id: int, limit: int = 50, offset: int = 0, trace_id: str
 
 
 def release_role(user_id: int, role: str, except_chat_id: Optional[str] = None, *,
-                 identity: str = MANAGER_IDENTITY_GENERAL, session=None) -> int:
+                 identity: str = DEFAULT_MANAGER_IDENTITY, session=None) -> int:
     """Release active root managers of one identity (todo 4959).
 
-    Defaults to the general identity so existing callers never release a
-    module Manager's active session. Released rows keep `manager_identity`.
+    Defaults to the default identity so existing callers never release a
+    tag Manager's active session. Released rows keep `manager_identity`.
     """
     if role != ROOT_ROLE:
         raise ValueError("Only the manager role is singleton")
-    identity = identity or MANAGER_IDENTITY_GENERAL
+    identity = identity or DEFAULT_MANAGER_IDENTITY
     with (nullcontext(session) if session is not None else get_db()) as session:
         q = session.query(ChatEntity).filter(
             ChatEntity.user_id == user_id, effective_role_expr(role),
@@ -1671,12 +1672,12 @@ def find_chat_by_role_and_trace(user_id: int, role: str, trace_id: str) -> Optio
 def find_chat_by_role(user_id: int, role: str) -> Optional[Chat]:
     """Find the most recent chat with the given role (ignoring trace_id).
 
-    The manager role resolves to the general Manager identity only.
+    The manager role resolves to the default Manager identity only.
     """
     with get_db() as session:
         q = session.query(ChatEntity).filter_by(user_id=user_id).filter(effective_role_expr(role))
         if role == ROOT_ROLE:
-            q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
+            q = q.filter(_active_manager_identity_clause(DEFAULT_MANAGER_IDENTITY))
         row = q.order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc()).first()
         if row:
             try:
@@ -1766,14 +1767,14 @@ def find_chats_by_trace_id(user_id: int, trace_id: str) -> List[ChatSummary]:
 def find_latest_chat_by_role(user_id: int, role: Optional[str]) -> Optional[Chat]:
     """Find the most recent chat for a given role (or role IS NULL when role=None).
 
-    The manager role resolves to the general Manager identity only; module
+    The manager role resolves to the default Manager identity only; tag
     Managers are addressed by identity (todo 4959).
     """
     with get_db() as session:
         q = session.query(ChatEntity).filter_by(user_id=user_id)
         q = q.filter(effective_role_expr(role))
         if role == ROOT_ROLE:
-            q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
+            q = q.filter(_active_manager_identity_clause(DEFAULT_MANAGER_IDENTITY))
         row = q.order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc()).first()
         if not row:
             return None
@@ -1786,7 +1787,7 @@ def find_latest_chat_by_role(user_id: int, role: Optional[str]) -> Optional[Chat
 
 def find_active_manager(user_id: int, identity: str) -> Optional[Chat]:
     """Find the active root Manager chat for one identity (todo 4959)."""
-    identity = identity or MANAGER_IDENTITY_GENERAL
+    identity = identity or DEFAULT_MANAGER_IDENTITY
     with get_db() as session:
         q = session.query(ChatEntity).filter_by(user_id=user_id).filter(
             effective_role_expr(ROOT_ROLE), _active_manager_identity_clause(identity))

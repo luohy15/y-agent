@@ -63,7 +63,7 @@ def gateway_group():
     default=None,
     help=(
         "Source chat id for the outbound route prefix (default: --reply-chat or $Y_CHAT_ID); "
-        "a root Manager chat also shows /general or /<tag> alongside /<chat_id>"
+        "a tag Manager chat also shows /<tag> alongside /<chat_id> (the default Manager emits no tag token)"
     ),
 )
 def gateway_send(text, reply_chat, message_type, todo_id, chat_id):

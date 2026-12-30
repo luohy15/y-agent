@@ -254,7 +254,7 @@ class Chat:
     selected_message_id: Optional[str] = None  # messages form a tree; this selects the active leaf node for retry/branching
     topic: Optional[str] = None  # inert legacy metadata
     role: Optional[str] = None
-    # Root-only write-once identity: 'general' or a module slug (todo 4959).
+    # Root-only write-once identity: '@default' or a tag name (todo 4959).
     manager_identity: Optional[str] = None
     skill: Optional[str] = None  # capability the session loads (independent of role)
     # JSON-only SHA-256 of the active skill's SKILL.md recorded after the last

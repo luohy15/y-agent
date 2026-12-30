@@ -622,7 +622,6 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     from storage.service.inbound_route import (
         resolve_todo_route, usage_notice, validate_tag_route,
     )
-    from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
     from storage.service.reply_route import split_inbound_route
     from storage.util import get_utc_iso8601_timestamp
 
@@ -686,11 +685,6 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         enqueue(db, account, peer, NOT_APPROVED, digest(f"denied:{message_id}"), account.user_id)
         return {"result": "notice"}
     language = user_pref_service.get_language(active.user_id)
-    if is_checkin_command(text):
-        reply = await handle_checkin_inbound(active.user_id, text)
-        record_inbound(text or "")
-        queue_notice(reply)
-        return {"result": "notice", "gateway_notices": gateway_notices}
     # Only an active, admitted peer's own text is stored for future quotes: a
     # binding PIN, a stranger's message, or a not-admitted row never lands here.
     receipt.quote_text = (text or "") or None
@@ -709,12 +703,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         )
         return {"result": "notice"}
     quote_context = _quote_context(db, account, active.user_id, peer, quote)
-    reset_command = text_value.strip() in {"/clear", "/new"}
-    if reset_command:
-        from storage.service.reply_route import InboundRoute
-        route = InboundRoute(None, None, text_value)
-    else:
-        route = split_inbound_route(text_value, skip_leading_quotes=True)
+    route = split_inbound_route(text_value, skip_leading_quotes=True)
     has_voice = any(item.get("kind") == "voice" for item in media_items)
     route_body = route.body if route.kind else text_value
     defer_empty = has_voice and route.kind in ("chat", "todo", "tag") and not route_body.strip()
@@ -722,7 +711,6 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     notice = None
     reply_route = None
     normalized_tag = None
-    reset = False
     if route.kind == "chat":
         reply_route = {"kind": "chat", "chat_id": route.ref}
         if not defer_empty and not route_body.strip():
@@ -749,9 +737,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         elif not defer_empty:
             target = await chats.ensure_manager_session(active.user_id, normalized_tag)
     else:
-        reset = reset_command
-        if not reset:
-            target = chat_repo.find_latest_chat_by_role(active.user_id, "manager")
+        target = chat_repo.find_latest_chat_by_role(active.user_id, "manager")
 
     if notice is not None:
         record_inbound(text_value or (f"[{media_kind}]" if media_kind else ""),
@@ -851,30 +837,23 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             # never inside it (todo 4648 P4).
             return {"result": "accepted", "chat_id": accepted.chat.id}
         except chats.resume_gate.ChatReadOnly:
-            notice = "This conversation is read-only. Send /clear to start a new one."
+            notice = "This conversation is read-only."
         except vm_service.ChatDispatchDisabled as exc:
             notice = f"Chat messages cannot be delivered: {exc}."
         queue_notice(notice)
         return {"result": "notice", "gateway_notices": gateway_notices}
 
-    if reset:
+    chat = target
+    if not chat:
         timestamp = get_utc_iso8601_timestamp()
         chat = Chat(id=chats.new_chat_id(active.user_id), role="manager",
-                    manager_identity="general", messages=[],
+                    manager_identity=chats.DEFAULT_MANAGER_IDENTITY, messages=[],
                     create_time=timestamp, update_time=timestamp, running=False)
         chat_repo._insert_chat_sync(active.user_id, chat, session=db)
-        chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id,
-                               identity="general", session=db)
-    else:
-        chat = target
-        if not chat:
-            timestamp = get_utc_iso8601_timestamp()
-            chat = Chat(id=chats.new_chat_id(active.user_id), role="manager",
-                        manager_identity="general", messages=[],
-                        create_time=timestamp, update_time=timestamp, running=False)
-            chat_repo._insert_chat_sync(active.user_id, chat, session=db)
-            chat_repo.release_role(active.user_id, "manager", except_chat_id=chat.id,
-                                   identity="general", session=db)
+        chat_repo.release_role(
+            active.user_id, "manager", except_chat_id=chat.id,
+            identity=chats.DEFAULT_MANAGER_IDENTITY, session=db,
+        )
     record_inbound(
         entry_content, images=images or None, files=files or None,
         voice=voice, reply_route=None,
@@ -885,23 +864,18 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     try:
         accepted = await chats.accept_user_message(
             active.user_id, chat,
-            "load manager skill" if reset else format_quoted_message(body, quote_context),
+            format_quoted_message(body, quote_context),
             images=images or None, files=files or None, voice=voice,
-            role="manager", source=None if reset else "wechat", human_reply=True, session=db,
+            role="manager", source="wechat", human_reply=True, session=db,
             event_id=f"wc_{active.generation}_{event}")
         if not accepted.already_running:
             receipt.enqueue_chat = accepted.chat.id
             receipt.enqueue_seq = accepted.chat.run_seq
-        if not reset:
-            return {"result": "accepted", "chat_id": accepted.chat.id}
-        notice = "Started a new manager conversation."
+        return {"result": "accepted", "chat_id": accepted.chat.id}
     except chats.resume_gate.ChatReadOnly:
-        notice = "This conversation is read-only. Send /clear to start a new one."
+        notice = "This conversation is read-only."
     except vm_service.ChatDispatchDisabled as exc:
-        notice = (
-            f"Chat messages cannot be delivered: {exc}. "
-            "Send /clear to start a new manager conversation on the default node."
-        )
+        notice = f"Chat messages cannot be delivered: {exc}."
     queue_notice(notice)
     return {"result": "notice", "gateway_notices": gateway_notices}
 

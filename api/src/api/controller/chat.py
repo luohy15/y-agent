@@ -155,7 +155,7 @@ class SendMessageRequest(BaseModel):
     # carrying any of these is dispatch-shaped: see `_is_dispatch_shaped`.
     topic: Optional[str] = None  # deprecated input alias
     role: Optional[str] = None
-    # Persistent Manager tag identity ('general' or a registered tag) (todo
+    # Persistent Manager tag identity (a registered tag, or `@default` for the default Manager) (todo
     # 5051; `identity` is the legacy alias). Implies the manager role; without
     # force_new it delivers an internal message to that Manager's active session.
     tag: Optional[str] = None
@@ -871,7 +871,7 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
             target_chat = await chat_service.ensure_manager_session(user_id, normalized_tag)
     else:
         target_chat = await chat_service.ensure_manager_session(
-            user_id, chat_service.GENERAL_MANAGER_IDENTITY,
+            user_id, chat_service.DEFAULT_MANAGER_IDENTITY,
         )
 
     recorded = await asyncio.to_thread(
@@ -1011,10 +1011,11 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     )
 
     # Manager tag identity without --new is a one-way internal message to
-    # another Manager (general or any registered tag, todo 4959, 5051, 5190,
-    # 5197): any active Manager or leader may send; reuse that identity's active
-    # session (creating it only for the general Manager source) and deliver the
-    # message without a dispatch trace prefix or callback target.
+    # another Manager (the default Manager or any registered tag, todo 4959,
+    # 5051, 5190, 5197): any active Manager or leader may send; reuse that
+    # identity's active session (creating it only for the default Manager
+    # source) and deliver the message without a dispatch trace prefix or
+    # callback target.
     if req.tag is not None and req.identity is not None:
         raise HTTPException(
             status_code=400,
@@ -1028,10 +1029,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=400, detail="tag identity is not allowed with chat_id")
         if req.launch_env is not None:
             raise HTTPException(status_code=400, detail="launch_env is only allowed for new chats; use --new")
-        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.TAG_MANAGER_SKILL:
+        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.MANAGER_SKILL:
             raise HTTPException(
                 status_code=400,
-                detail="tag Manager sessions always load the tag-manager skill",
+                detail="Manager sessions always load the manager skill",
             )
         if req.callback is not None:
             raise HTTPException(status_code=400, detail="callback is not allowed on tag handoffs")
@@ -1069,13 +1070,13 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         role = "manager"
     skill = _resolve_skill(req.skill, role)
-    if identity and identity != chat_service.GENERAL_MANAGER_IDENTITY:
-        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.TAG_MANAGER_SKILL:
+    if role == "manager":
+        if req.skill and chat_service.canonical_skill_name(req.skill) != chat_service.MANAGER_SKILL:
             raise HTTPException(
                 status_code=400,
-                detail="tag Manager sessions always load the tag-manager skill",
+                detail="Manager sessions always load the manager skill",
             )
-        skill = chat_service.TAG_MANAGER_SKILL
+        skill = chat_service.MANAGER_SKILL
 
     # Resolve target chat: explicit chat_id > role+trace lookup > same-phase
     # worker reuse (role-free, unless force_new) > new.
@@ -1223,7 +1224,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                 return await deliver_existing(target)
 
     # Manager creation permission gate (todo 5197): only gateway/user entry
-    # (no from_chat_id), the active general Manager, or the same identity's
+    # (no from_chat_id), the active default Manager, or the same identity's
     # --new self restart may create a Manager session.
     if role == "manager":
         source = None
@@ -1237,7 +1238,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             source_present=bool(req.from_chat_id),
             source_role=effective_role(source.role, source.topic) if source else None,
             source_identity=chat_service.effective_manager_identity(source) if source else "",
-            target_identity=identity or chat_service.GENERAL_MANAGER_IDENTITY,
+            target_identity=identity or chat_service.DEFAULT_MANAGER_IDENTITY,
             source_is_routine=bool(source and source.routine_id),
         )
         if creation_error:
@@ -1272,7 +1273,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
             messages=[user_msg],
             role=role,
             manager_identity=(
-                identity or (chat_service.GENERAL_MANAGER_IDENTITY if role == "manager" else None)
+                identity or (chat_service.DEFAULT_MANAGER_IDENTITY if role == "manager" else None)
             ),
             trace_id=req.trace_id if role != "manager" else None,
             skill=skill,
@@ -1295,7 +1296,7 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     # Singleton root identity: a new root chat releases only the previous
     # active chat of the same Manager identity (todo 4959).
     if role == "manager":
-        manager_identity = chat.manager_identity or chat_service.GENERAL_MANAGER_IDENTITY
+        manager_identity = chat.manager_identity or chat_service.DEFAULT_MANAGER_IDENTITY
         released = await asyncio.to_thread(
             chat_repo.release_role,
             user_id, role, except_chat_id=chat_id, identity=manager_identity,

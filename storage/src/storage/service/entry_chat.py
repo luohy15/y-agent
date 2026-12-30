@@ -24,7 +24,7 @@ from storage.util import (
     get_utc_iso8601_timestamp,
 )
 
-MANAGER_IDENTITY_GENERAL = "general"
+DEFAULT_MANAGER_IDENTITY = chat_repo.DEFAULT_MANAGER_IDENTITY
 
 # Gateway-level delivery vocabulary exposed by the entry chat. Channel adapter
 # statuses, provider codes and outbox internals are normalized to this set.
@@ -56,15 +56,16 @@ ENTRY_MAX_JSON_CHARS = 1_000_000
 
 
 def default_reply_route() -> dict:
-    """The default reply route: the general Manager."""
-    return {"kind": "manager", "manager_identity": MANAGER_IDENTITY_GENERAL}
+    """The default reply route: the default Manager."""
+    return {"kind": "manager", "manager_identity": DEFAULT_MANAGER_IDENTITY}
 
 
 def resolve_reply_route(route=None) -> dict:
     """Normalize one recorded reply route to its gateway-level shape.
 
-    Keeps `manager` (including a tag Manager identity), `chat`, and `todo`;
-    missing or unknown values normalize to the general Manager default.
+    Keeps `manager` (including the default sentinel or a tag Manager identity),
+    `chat`, and `todo`; missing or unknown values normalize to the default
+    Manager default.
     """
     if not isinstance(route, dict):
         return default_reply_route()
@@ -75,8 +76,8 @@ def resolve_reply_route(route=None) -> dict:
             identity.strip().lower().replace("_", "-")
             if isinstance(identity, str) else ""
         )
-        if not normalized or normalized == MANAGER_IDENTITY_GENERAL:
-            normalized = MANAGER_IDENTITY_GENERAL
+        if not normalized:
+            normalized = DEFAULT_MANAGER_IDENTITY
         return {"kind": "manager", "manager_identity": normalized}
     if kind in ("chat", "todo"):
         key = "chat_id" if kind == "chat" else "todo_id"
@@ -94,7 +95,7 @@ def resolve_reply_route(route=None) -> dict:
             tag = route.get("ref")
         if isinstance(tag, str) and tag.strip():
             normalized = tag.strip().lower().replace("_", "-")
-            if normalized and normalized != MANAGER_IDENTITY_GENERAL:
+            if normalized:
                 return {"kind": "manager", "manager_identity": normalized}
         return default_reply_route()
     return default_reply_route()

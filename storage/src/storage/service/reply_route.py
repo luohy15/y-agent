@@ -3,6 +3,7 @@
 import re
 from typing import NamedTuple, Optional
 
+from storage.repository.chat import DEFAULT_MANAGER_IDENTITY
 from storage.repository.entity_tag import normalize_tag
 
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
@@ -184,7 +185,7 @@ def _routable_manager_identity(manager_identity):
     if manager_identity is None:
         return None
     normalized = normalize_tag(manager_identity)
-    if not normalized:
+    if not normalized or normalized == DEFAULT_MANAGER_IDENTITY:
         return None
     if _TODO_ID_RE.fullmatch(normalized) or _CHAT_ID_RE.fullmatch(normalized):
         return None
@@ -252,9 +253,10 @@ def format_outbound_route(
 
     Every available token is emitted on one space-separated line in fixed order
     `/<tag> /<todo_id> /<chat_id>`; missing or non-routable items are omitted
-    without replacing the others. A routable Manager identity (`general` or a
-    tag word) is included whenever present, including alongside a todo id. A
-    source todo also emits one normalized todo title line directly after the
+    without replacing the others. A routable Manager identity (any ordinary tag
+    word; the default `@default` sentinel is omitted) is included whenever
+    present, including alongside a todo id. A source todo also emits one
+    normalized todo title line directly after the
     prefix line, truncated to `TODO_TITLE_MAX` characters. An empty body keeps
     only the prefix/title lines, and matching leading route prefixes
     (canonical, legacy single-line, or legacy two-line) plus a matching title

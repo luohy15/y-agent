@@ -17,7 +17,6 @@ from storage.service.inbound_route import (
     resolve_todo_route, usage_notice, validate_tag_route,
 )
 from storage.service.reply_route import split_inbound_route
-from storage.service.checkin_inbound import handle_checkin_inbound, is_checkin_command
 from storage.service.telegram import resolve_target
 from storage.entity.dto import Message
 from storage.util import generate_id, generate_message_id, get_utc_iso8601_timestamp, get_unix_timestamp, get_telegram_bot_token, send_telegram_message
@@ -533,12 +532,6 @@ async def _process_message(message: dict, *, album_messages=None):
         command_user is not None
         and _account_admitted(command_user.id, getattr(command_user, "email", None))
     )
-    # Handle /checkin command before any chat/route/quote handling
-    if is_checkin_command(text):
-        if command_approved:
-            _record_telegram_inbound(command_user, message, text)
-        return await _handle_checkin(telegram_chat_id, telegram_user_id, text)
-
     # Handle /bind command (the JWT is never recorded, only the command name)
     if text.startswith("/bind"):
         if command_approved:
@@ -551,12 +544,6 @@ async def _process_message(message: dict, *, album_messages=None):
             _record_telegram_inbound(command_user, message, "/unbind")
         return await _handle_unbind(telegram_chat_id, telegram_user_id)
 
-    # Handle /clear command — start a new session
-    if text == "/clear":
-        if command_approved:
-            _record_telegram_inbound(command_user, message, "/clear")
-        return await _handle_clear(telegram_chat_id, telegram_user_id)
-
     # Handle /start command
     if text == "/start":
         user = get_user_by_telegram_id(telegram_user_id)
@@ -567,7 +554,6 @@ async def _process_message(message: dict, *, album_messages=None):
             "Welcome to y-agent bot!\n\n"
             "Use /bind <jwt_token> to link your account.\n"
             "Use /unbind to unlink your account.\n"
-            "Use /clear to start a new session.\n"
             "Send any text to chat.\n"
             "Prefix with /<chat_id> to target a specific chat (e.g. /ba4988 hi).\n"
             "Prefix with /<todo_id> to target the leader chat of a todo (e.g. /1938 hi).",
@@ -684,7 +670,7 @@ async def _document_node_block(user, text: str) -> tuple[str, Optional[str]]:
     exist: nothing is stored, and the normal command or not-found reply still
     runs. A brand-new manager chat stores, because it runs on the default node.
     """
-    if text.startswith("/bind") or text in {"/unbind", "/clear", "/start"} or is_checkin_command(text):
+    if text.startswith("/bind") or text in {"/unbind", "/start"}:
         return "skip", None
     route = split_inbound_route(text)
     target = None
@@ -847,18 +833,6 @@ def _save_telegram_image(content: bytes, ext: str, file_id: str, *, vm_config=No
 
 
 
-async def _handle_checkin(telegram_chat_id, telegram_user_id, text: str):
-    user = get_user_by_telegram_id(telegram_user_id)
-    if not user:
-        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
-        return {"ok": True}
-    if await _refuse_unapproved(telegram_chat_id, user):
-        return {"ok": True}
-    reply = await handle_checkin_inbound(user.id, text)
-    await _send_message(telegram_chat_id, reply)
-    return {"ok": True}
-
-
 async def _handle_bind(telegram_chat_id, telegram_user_id, text: str):
     parts = text.split(maxsplit=1)
     if len(parts) < 2:
@@ -891,22 +865,6 @@ async def _handle_unbind(telegram_chat_id, telegram_user_id):
         await _send_protocol_message(telegram_chat_id, f"Unbound account: {user.email}")
     else:
         await _send_protocol_message(telegram_chat_id, "No account is bound to this Telegram user.")
-    return {"ok": True}
-
-
-async def _handle_clear(telegram_chat_id, telegram_user_id):
-    """Start a new session. The Telegram group is retired, so /clear always
-    restarts the manager session — there is no per-role forum branch left."""
-    user = get_user_by_telegram_id(telegram_user_id)
-    if not user:
-        await _send_protocol_message(telegram_chat_id, "Please /bind your account first.")
-        return {"ok": True}
-    if await _refuse_unapproved(telegram_chat_id, user):
-        return {"ok": True}
-
-    from storage.service import chat as chat_service
-    await chat_service.restart_manager_session(user.id)
-    await _send_message(telegram_chat_id, "New session started.")
     return {"ok": True}
 
 
@@ -956,7 +914,7 @@ async def _handle_routed_message(telegram_chat_id, telegram_user_id, target_chat
             work_dir=target_chat.work_dir,
         )
     except chat_service.resume_gate.ChatReadOnly as exc:
-        await _send_message(telegram_chat_id, f"{exc} Continue from the web, or use /clear then resend to start a new manager chat.")
+        await _send_message(telegram_chat_id, f"{exc} Continue from the web.")
     except vm_service.ChatDispatchDisabled as exc:
         await _send_message(telegram_chat_id, f"Chat messages cannot be delivered: {exc}. Start a new chat on the default node.")
     except Exception as e:
@@ -1004,9 +962,9 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
                 role=role, work_dir=chat.work_dir,
             )
         except chat_service.resume_gate.ChatReadOnly as exc:
-            await _send_message(telegram_chat_id, f"{exc} Use /clear then resend, or continue from the web.")
+            await _send_message(telegram_chat_id, f"{exc} Continue from the web.")
         except vm_service.ChatDispatchDisabled as exc:
-            await _send_message(telegram_chat_id, f"Chat messages cannot be delivered: {exc}. Use /clear to start a new manager chat on the default node.")
+            await _send_message(telegram_chat_id, f"Chat messages cannot be delivered: {exc}. Start a new chat on the default node.")
         except Exception as e:
             logger.exception("_handle_message: failed to deliver: {}", e)
         return {"ok": True}
@@ -1039,7 +997,7 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
             update_time=timestamp,
             messages=[user_msg],
             role=role,
-            manager_identity="general" if role == "manager" else None,
+            manager_identity=chat_service.DEFAULT_MANAGER_IDENTITY if role == "manager" else None,
             running=True,
         )
         return chat
@@ -1051,15 +1009,17 @@ async def _handle_message(telegram_chat_id, telegram_user_id, text: str, images:
     # so release any prior holder of the same role. Normally a no-op because
     # this branch only runs when find_latest_chat_by_role returned None, but
     # the call hardens the invariant against future code changes.
-    released = chat_repo.release_role(user.id, role, except_chat_id=chat_id, identity="general")
+    released = chat_repo.release_role(
+        user.id, role, except_chat_id=chat_id, identity=chat_service.DEFAULT_MANAGER_IDENTITY,
+    )
     if released:
         logger.info("Released role '{}' from {} previous chat(s) on Telegram new chat by user {}", role, released, user.id)
 
     # Queue for processing — pass role so runner knows where to route replies.
     # work_dir is forwarded so the worker resumes the existing claude-code
-    # session under the same cwd it was created in (fresh chats from /clear
-    # stay with work_dir=None, which lets the runner assign the default VM
-    # cwd on first run).
+    # session under the same cwd it was created in (fresh chats stay with
+    # work_dir=None, which lets the runner assign the default VM cwd on first
+    # run).
     try:
         from storage.service.chat import send_chat_message
         send_chat_message(

@@ -1214,15 +1214,16 @@ def apply_manager_identity(params: dict, chat) -> None:
 
     Tag Manager identities are bare registered tags (todo 5051);
     `Y_MANAGER_IDENTITY` carries the same value as `Y_MANAGER_TAG` for
-    compatibility, while the general Manager exports only the identity.
+    compatibility, while the default Manager exports `@default` and no tag
+    (todo 5223).
     """
     identity = getattr(chat, "manager_identity", None)
     if getattr(chat, "role", None) == "manager":
-        identity = identity or "general"
+        identity = identity or chat_service.DEFAULT_MANAGER_IDENTITY
     if not identity:
         return
     env = {**params.get("env", {}), "Y_MANAGER_IDENTITY": identity}
-    if identity != "general":
+    if identity != chat_service.DEFAULT_MANAGER_IDENTITY:
         env["Y_MANAGER_TAG"] = identity
     params["env"] = env
 

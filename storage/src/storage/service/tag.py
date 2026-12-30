@@ -46,7 +46,7 @@ from storage.repository import entity_tag as tag_repo
 from storage.repository import note as note_repo
 from storage.repository import tag_vocabulary as vocabulary_repo
 from storage.repository import todo as todo_repo
-from storage.repository.chat import MANAGER_IDENTITY_GENERAL, effective_role_expr
+from storage.repository.chat import DEFAULT_MANAGER_IDENTITY, effective_role_expr
 from storage.role import ROOT_ROLE, effective_role
 # Re-export write-time normalizers so carriers can keep authoring surfaces
 # (todo.tags / front_matter.tags) in the same canonical form as entity_tag.
@@ -840,7 +840,7 @@ def compute_plan_hash(plan: Dict) -> str:
 
 
 def _active_chat_identity_clause(identity: str):
-    if identity == MANAGER_IDENTITY_GENERAL:
+    if identity == DEFAULT_MANAGER_IDENTITY:
         return or_(ChatEntity.manager_identity.is_(None), ChatEntity.manager_identity == identity)
     return ChatEntity.manager_identity == identity
 

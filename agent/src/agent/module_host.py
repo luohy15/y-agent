@@ -364,15 +364,17 @@ failure); review and list word DTOs carry the three fields. Apply
 `migration/5036_english_word_definition.sql` before deploying this host v62,
 then publish the English module that declares `min_backend_version: 62`.
 Todo 5051 bumps 62 to 63: Manager identities unify on bare registered tag
-names (`general` or any vocabulary tag; module names equal their tag). For
-non-general Manager rows `chat_list` and `chat_get` return the same bare tag
-as both `manager_identity` and `manager_tag` (general keeps `manager_tag`
+names (`@default` for the default Manager or any vocabulary tag; `general` is
+an ordinary tag; module names equal their tag). For tag Manager rows
+`chat_list` and `chat_get` return the same bare tag as both
+`manager_identity` and `manager_tag` (the default Manager keeps `manager_tag`
 empty, non-root keeps `""`), and `identity` filters all rows of that tag
-identity. Tag Manager sessions set `skill='tag-manager'`; worker launches
-export `Y_MANAGER_TAG=<tag>` and `Y_MANAGER_IDENTITY=<tag>`, with a runtime
-`module-manager` -> `tag-manager` skill alias until the skill row backfill
-runs. Deploy this host v63 before publishing the chat/tag modules that
-declare `min_backend_version: 63`.
+identity. Every root Manager session sets `skill='manager'`; worker launches
+export `Y_MANAGER_IDENTITY=@default` with no `Y_MANAGER_TAG` for the default
+Manager, and both `Y_MANAGER_TAG=<tag>` and `Y_MANAGER_IDENTITY=<tag>` for tag
+Managers, with runtime `tag-manager`/`module-manager` -> `manager` skill
+aliases for legacy rows. Deploy this host v63 before publishing the chat/tag
+modules that declare `min_backend_version: 63`.
 Todo 5048 bumps 63 to 64: tag vocabulary gains a single-parent hierarchy
 (`tag_vocabulary.parent_id`, migration/5048_tag_vocabulary_parent.sql).
 `tag_list_vocabulary` rows add `parent` (the parent tag spelling or null).

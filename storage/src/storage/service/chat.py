@@ -48,18 +48,20 @@ HANDOFF_REMINDER_MARKER = "[context-handoff-reminder]"
 # read-only without notice (plan-4648 P3).
 HANDOFF_DISPATCH_MARKER = "[context-handoff-turn]"
 
-# Persistent Manager identities (todo 4959, tag-unified in todo 5051): the
-# general root Manager plus one tag Manager per registered tag. Tag Managers
-# load the tag-manager skill; the old module-manager name stays a runtime alias
-# until the one-shot skill row backfill retires it.
-GENERAL_MANAGER_IDENTITY = chat_repo.MANAGER_IDENTITY_GENERAL
-TAG_MANAGER_SKILL = "tag-manager"
-LEGACY_MODULE_MANAGER_SKILL = "module-manager"
-_SKILL_ALIASES = {LEGACY_MODULE_MANAGER_SKILL: TAG_MANAGER_SKILL}
+# Persistent Manager identities (todo 4959, tag-unified in todo 5051, default
+# sentinel in todo 5223): the default root Manager (`@default`) plus one tag
+# Manager per registered tag. Every root Manager loads the single `manager`
+# skill; legacy tag-manager and module-manager names stay runtime aliases.
+DEFAULT_MANAGER_IDENTITY = chat_repo.DEFAULT_MANAGER_IDENTITY
+MANAGER_SKILL = "manager"
+_SKILL_ALIASES = {
+    "tag-manager": MANAGER_SKILL,
+    "module-manager": MANAGER_SKILL,
+}
 
 
 def canonical_skill_name(skill: Optional[str]) -> Optional[str]:
-    """Map retired skill names to their current name (module-manager alias)."""
+    """Map retired skill names to their current name (manager aliases)."""
     if not skill:
         return skill
     return _SKILL_ALIASES.get(skill, skill)
@@ -81,15 +83,15 @@ def effective_manager_identity(chat: Chat) -> str:
 
 
 def manager_identity_tag(identity: str) -> str:
-    """Bare tag for a Manager identity ("" for general/non-root)."""
+    """Bare tag for a Manager identity ("" for default/non-root)."""
     return chat_repo.manager_identity_tag(identity)
 
 
 def validate_manager_identity(user_id: int, identity: str) -> str:
-    """Resolve `general` or any registered tag in the owner's vocabulary."""
+    """Resolve `@default` or any registered tag in the owner's vocabulary."""
     if not isinstance(identity, str) or not identity or identity != identity.strip():
         raise ManagerIdentityError("manager identity must be a non-empty tag")
-    if identity == GENERAL_MANAGER_IDENTITY:
+    if identity == DEFAULT_MANAGER_IDENTITY:
         return identity
     from storage.service import tag as tag_service
 
@@ -108,7 +110,7 @@ def manager_creation_error(
 
     Pure predicate (no DB) evaluated before the Manager creation branch writes:
     a request with no source chat (gateway / user entry / terminal) may create;
-    the active general Manager may create any identity; an active Manager may
+    the active default Manager may create any identity; an active Manager may
     recreate its own identity (the `--new` self handoff); leader, routine and
     other child sessions, and tag Managers creating another identity, are denied.
     """
@@ -117,17 +119,17 @@ def manager_creation_error(
     if source_is_routine:
         return "routine sessions cannot create a Manager session"
     if source_role == ROOT_ROLE:
-        if source_identity == GENERAL_MANAGER_IDENTITY:
+        if source_identity == DEFAULT_MANAGER_IDENTITY:
             return None
         if source_identity and source_identity == target_identity:
             return None
         return (
             f"Manager {source_identity!r} cannot create Manager {target_identity!r}; "
-            "only the general Manager or the same identity's --new self restart may create a Manager"
+            "only the default Manager or the same identity's --new self restart may create a Manager"
         )
     if source_role == COORDINATOR_ROLE:
         return "leader cannot create a Manager session; send to an existing Manager with --tag (no --new)"
-    return "only gateway, the general Manager, or the same identity's --new self restart may create a Manager session"
+    return "only gateway, the default Manager, or the same identity's --new self restart may create a Manager session"
 
 
 def manager_handoff_target_may_create(
@@ -135,14 +137,15 @@ def manager_handoff_target_may_create(
 ) -> bool:
     """Whether a Manager handoff may create a missing target session.
 
-    Only the active general Manager creates another Manager on demand; leader
+    Only the active default Manager creates another Manager on demand; leader
     and tag Manager sources reuse an existing active target or fail.
     """
-    return source_role == ROOT_ROLE and source_identity == GENERAL_MANAGER_IDENTITY
+    return source_role == ROOT_ROLE and source_identity == DEFAULT_MANAGER_IDENTITY
 
 
-def _manager_skill(identity: str) -> Optional[str]:
-    return TAG_MANAGER_SKILL if identity != GENERAL_MANAGER_IDENTITY else None
+def _manager_skill(identity: str) -> str:
+    """Every root Manager (default and tag) loads the single manager skill."""
+    return MANAGER_SKILL
 
 
 def tag_manager_chat(user_id: int, chat: Chat) -> None:
@@ -805,13 +808,12 @@ async def create_chat(user_id: int, messages: List[Message], external_id: Option
 
 
 async def restart_manager_session(
-    user_id: int, identity: str = GENERAL_MANAGER_IDENTITY,
+    user_id: int, identity: str = DEFAULT_MANAGER_IDENTITY,
 ) -> Chat:
     """Create a fresh Manager session of one identity with the bootstrap turn."""
     identity = validate_manager_identity(user_id, identity)
     timestamp = get_utc_iso8601_timestamp()
     skill = _manager_skill(identity)
-    bootstrap_skill = skill or "manager"
 
     def build(chat_id: str) -> Chat:
         chat = Chat(
@@ -819,7 +821,7 @@ async def restart_manager_session(
             role="manager", manager_identity=identity, skill=skill, running=True,
             messages=[Message(
                 id=generate_message_id(), role="user",
-                content=f"load {bootstrap_skill} skill",
+                content=f"load {skill} skill",
                 timestamp=timestamp, unix_timestamp=get_unix_timestamp(),
             )],
         )
@@ -843,7 +845,7 @@ async def ensure_manager_session(user_id: int, identity: str) -> Chat:
     if existing is not None:
         return existing
     timestamp = get_utc_iso8601_timestamp()
-    skill = _manager_skill(identity) or "manager"
+    skill = _manager_skill(identity)
 
     def build(chat_id: str) -> Chat:
         return Chat(
@@ -893,12 +895,13 @@ async def handoff_manager_conversation(
 ) -> dict:
     """One-way direct message from any Manager or leader to another Manager.
 
-    Any active root Manager (general or tag) or leader may hand off to `general`
-    or any registered tag in the owner's vocabulary, regardless of tag hierarchy.
-    Manager self-delivery is rejected (use `--new` to restart the same identity).
-    Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
-    A missing target is created only by the general Manager source; leader and
-    tag Manager sources reuse an existing active target or fail without creating.
+    Any active root Manager (default or tag) or leader may hand off to
+    `@default` or any registered tag in the owner's vocabulary, regardless of tag
+    hierarchy. Manager self-delivery is rejected (use `--new` to restart the same
+    identity). Accepts interactive sources (web, Telegram, WeChat) but not
+    routine chats. A missing target is created only by the default Manager
+    source; leader and tag Manager sources reuse an existing active target or
+    fail without creating.
     Delivers the message as an internal user message there; the user's page does
     not switch. No todo/trace is created and nothing is sent back
     (todo 4959, 4967, 5079, 5190, 5197).
@@ -930,7 +933,7 @@ async def handoff_manager_conversation(
         ):
             raise ManagerHandoffError(
                 f"Manager {target_identity!r} has no active session; "
-                "only the general Manager may create it"
+                "only the default Manager may create it"
             )
         target = await ensure_manager_session(user_id, target_identity)
     message = attach_handoff_source(message, source.id)

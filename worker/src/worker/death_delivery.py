@@ -4,7 +4,7 @@ import re
 
 from loguru import logger
 from storage.role import effective_role
-from storage.repository.chat import is_general_manager
+from storage.repository.chat import is_default_manager
 
 from storage.service import chat as chat_service
 from worker.process_manager import get_process, get_running_processes
@@ -92,7 +92,7 @@ async def deliver_death(chat_id, proc, outcome, error):
         "death", language, todo_id=trace_id, chat_id=chat_id, outcome=outcome)
     error_text = str(error or "No error detail available.")[:1800]
     if chat.role == "manager":
-        if not is_general_manager(chat):
+        if not is_default_manager(chat):
             return "no-trace"
     else:
         target_id = parent_id(chat)
