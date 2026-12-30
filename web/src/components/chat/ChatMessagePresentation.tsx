@@ -9,8 +9,8 @@ import remarkStripComments from "../../utils/remarkStripComments";
 import remarkEntityReferences from "../../utils/remarkEntityReferences";
 import { isChatImagePath, isNotePathCandidate, parseEntityHref, splitEntityContent } from "../../utils/entityLinks";
 import { parseChatPrefix } from "../../utils/chatPrefix";
-import { parseRoutePrefix, routeTokenTarget } from "../../utils/routePrefix";
-import { openTagView } from "../../utils/tagViewNavigate";
+import { openRouteToken, parseRoutePrefix } from "../../utils/routePrefix";
+import { runHostCommand } from "../../host/commands";
 import { splitHandoffMarkers } from "../../utils/handoffMarker";
 import { splitDevCallbackMarker } from "../../utils/devCallbackMarker";
 import HandoffTip from "./HandoffTip";
@@ -178,16 +178,16 @@ function codeTextFromPreNode(node?: HastNode): string | null {
 
 const USER_MSG_MAX_LINES = 3;
 
-function routeTokenOpener(
-  onSelectChat?: (chatId: string) => void,
-  onSelectTrace?: (traceId: string) => void,
-) {
+function routeTokenOpener(onSelectChat?: (chatId: string) => void) {
   return (token: string) => {
-    const target = routeTokenTarget(token);
-    if (!target) return;
-    if (target.kind === "chat") onSelectChat?.(target.id);
-    else if (target.kind === "todo") onSelectTrace?.(target.id);
-    else openTagView(target.id);
+    openRouteToken(token, {
+      openChat: (chatId) => {
+        if (onSelectChat) onSelectChat(chatId);
+        else runHostCommand("chat.open", { chatId });
+      },
+      openTodoChat: (todoId) => runHostCommand("todo.open", { todoId }),
+      openTagChat: (tag) => runHostCommand("module.openManagerChat", { tag }),
+    });
   };
 }
 
@@ -205,7 +205,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   // here: the stored message and the model-facing prompt keep them.
   const { markers, cleanContent } = splitHandoffMarkers(prefixInfo ? prefixInfo.cleanContent : content);
   const routePrefix = parseRoutePrefix(cleanContent, { allowInline: true });
-  const openRouteToken = routeTokenOpener(onSelectChat, onSelectTrace);
+  const openRouteToken = routeTokenOpener(onSelectChat);
   // The dev callback marker renders as a structured footer and is removed from
   // the bubble only here: the stored message, copy-free raw line and the
   // model-facing prompt keep it.
@@ -363,7 +363,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} bubble={bubble} />;
 
   const routePrefix = dimmed ? null : parseRoutePrefix(content);
-  const openRouteToken = routeTokenOpener(onSelectChat, onSelectTrace);
+  const openRouteToken = routeTokenOpener(onSelectChat);
   const markdownContent = preprocessCitationLinks(routePrefix ? routePrefix.cleanContent : content, links);
   const citationLinks = normalizeLinks(links);
   // Legacy chat-only callers (a pre-v47 chat module) still get chat links: map

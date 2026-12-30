@@ -38,6 +38,21 @@ export function routeTokenTarget(token: string): RouteTokenTarget | null {
   return null;
 }
 
+export interface RouteTokenOpenHandlers {
+  openChat: (chatId: string) => void;
+  openTodoChat: (todoId: string) => void;
+  openTagChat: (tag: string) => void;
+}
+
+/** Dispatch one parsed route token to its matching chat opener. */
+export function openRouteToken(token: string, handlers: RouteTokenOpenHandlers): void {
+  const target = routeTokenTarget(token);
+  if (!target) return;
+  if (target.kind === "chat") handlers.openChat(target.id);
+  else if (target.kind === "todo") handlers.openTodoChat(target.id);
+  else handlers.openTagChat(target.id);
+}
+
 const INLINE_SLASH_TOKEN_RE = /\/([^\s/]+)(?=\s|$)/y;
 const INLINE_TODO_TOKEN_RE = /\/\d+(?=\s|$)/y;
 const INLINE_CHAT_TOKEN_RE = /\/[0-9a-f]{6}(?=\s|$)/y;
