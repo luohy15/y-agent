@@ -1,4 +1,4 @@
-"""Shared `/<chat_id>`, `/<todo_id>`, `/<tag>` and `tag:` inbound routes and outbound prefixes."""
+"""Shared `/<tag> /<todo_id> /<chat_id>` inbound routes and outbound prefixes."""
 
 import re
 from typing import NamedTuple, Optional
@@ -8,8 +8,11 @@ from storage.repository.entity_tag import normalize_tag
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
 _TODO_ID_RE = re.compile(r"[0-9]+")
 _CHAT_ROUTE_RE = re.compile(r"/([0-9a-f]{6})(?:\s+|$)")
-_TODO_ROUTE_RE = re.compile(r"/(\d+)(?:\s+|$)")
-_TAG_ROUTE_RE = re.compile(r"(?:/tag\s+|/|tag:)(\S+)\s+")
+_TYPED_TAG_ROUTE_RE = re.compile(r"(?:/tag\s+|tag:)([^\s/]+)\s+")
+_SLASH_TOKEN_RE = re.compile(r"/([^\s/]+)(?=\s|$)")
+_TODO_TOKEN_RE = re.compile(r"/(\d+)(?=\s|$)")
+_CHAT_TOKEN_RE = re.compile(r"/([0-9a-f]{6})(?=\s|$)")
+_SEPARATOR_RE = re.compile(r"(?:[ \t]*\r?\n)+|[ \t]+")
 _RESERVED_TAG_KEYWORDS = frozenset({"chat", "todo"})
 
 
@@ -45,6 +48,14 @@ def _leading_quote_end(text: str) -> int:
     return offset if consumed_quote else 0
 
 
+def _consume_separator(text: str, pos: int) -> int:
+    """Advance past the whitespace that separates a route token from what follows."""
+    if pos >= len(text):
+        return pos
+    match = _SEPARATOR_RE.match(text, pos)
+    return match.end() if match else pos
+
+
 def split_chat_route(text, skip_leading_quotes=False):
     """Return `(chat_id, body)` when `text` starts with `/<6 hex>`.
 
@@ -68,48 +79,69 @@ def split_chat_route(text, skip_leading_quotes=False):
 
 
 def split_inbound_route(text, skip_leading_quotes=False):
-    """Parse `/<chat_id>`, `/<todo_id>`, `/<tag>` or typed `tag:<tag>`.
+    """Parse a leading single-token or combined route prefix block.
 
-    A 6-hex chat id wins over an all-decimal todo id, and both numeric slash
-    routes win over a tag candidate; `/chat` and `/todo` keyword forms are
-    reserved tokens and stay ordinary text instead of becoming tag routes.
-    Chat and todo routes accept trailing whitespace or the end of the text
-    after their id; a tag prefix requires trailing whitespace after its first
-    segment, and a prefix word without it stays ordinary text. A todo route
-    strips a directly following chat prefix, on the same line or the next
-    line, and routes to the todo leader chat (todo wins). A tag token is
-    normalized like other tag input (trim,
+    The canonical block is optional `/<tag>`, optional `/<todo_id>` and optional
+    `/<chat_id>` tokens separated by whitespace (including legacy two-line
+    `/<todo_id>` then `/<chat_id>`), each token followed by whitespace or the
+    end of the text. The combined block strips every token it recognizes and
+    routes by priority `/<chat_id>` > `/<tag>` > `/<todo_id>`. Single-token
+    rules are unchanged: a 6-hex chat id wins over an all-decimal todo id, and
+    both numeric slash routes win over a tag candidate; `/chat` and `/todo`
+    reserved words never become routes. Typed `/tag <tag>` and `tag:<tag>` forms
+    remain tag routes. A tag token is normalized like other tag input (trim,
     lowercase, `_` to `-`) and returned as the ref without vocabulary
-    validation. With `skip_leading_quotes`, leading `>` lines are
-    skipped while looking for the prefix and kept ahead of the body. A miss
-    returns `(None, None, text)`.
+    validation. Extra `/...` words in the body stay in the body. With
+    `skip_leading_quotes`, leading `>` lines are skipped while looking for the
+    prefix and kept ahead of the body. A miss returns `(None, None, text)`.
     """
     if not isinstance(text, str):
         return InboundRoute(None, None, text)
     start = _leading_quote_end(text) if skip_leading_quotes else 0
     head = text[start:]
-    for kind, pattern in (("chat", _CHAT_ROUTE_RE), ("todo", _TODO_ROUTE_RE)):
-        match = pattern.match(head)
-        if not match:
-            continue
-        body = head[match.end():]
-        if kind == "todo":
-            chat_match = _CHAT_ROUTE_RE.match(body)
-            if chat_match:
-                body = body[chat_match.end():]
-        if start:
-            body = text[:start] + body
-        return InboundRoute(kind, match.group(1), body)
-    match = _TAG_ROUTE_RE.match(head)
-    if match:
-        token = normalize_tag(match.group(1))
+
+    typed = _TYPED_TAG_ROUTE_RE.match(head)
+    if typed:
+        token = normalize_tag(typed.group(1))
         if token in _RESERVED_TAG_KEYWORDS:
             return InboundRoute(None, None, text)
-        body = head[match.end():]
+        body = head[typed.end():]
         if start:
             body = text[:start] + body
         return InboundRoute("tag", token, body)
-    return InboundRoute(None, None, text)
+
+    tag_ref = None
+    todo_ref = None
+    chat_ref = None
+    pos = 0
+    match = _SLASH_TOKEN_RE.match(head, pos)
+    if match:
+        raw = match.group(1)
+        if not _TODO_ID_RE.fullmatch(raw) and not _CHAT_ID_RE.fullmatch(raw):
+            token = normalize_tag(raw)
+            if token and token not in _RESERVED_TAG_KEYWORDS:
+                tag_ref = token
+                pos = _consume_separator(head, match.end())
+    match = _TODO_TOKEN_RE.match(head, pos)
+    if match and not _CHAT_ID_RE.fullmatch(match.group(1)):
+        todo_ref = match.group(1)
+        pos = _consume_separator(head, match.end())
+    match = _CHAT_TOKEN_RE.match(head, pos)
+    if match:
+        chat_ref = match.group(1)
+        pos = _consume_separator(head, match.end())
+    if tag_ref is None and todo_ref is None and chat_ref is None:
+        return InboundRoute(None, None, text)
+    if chat_ref is not None:
+        kind, ref = "chat", chat_ref
+    elif tag_ref is not None:
+        kind, ref = "tag", tag_ref
+    else:
+        kind, ref = "todo", todo_ref
+    body = head[pos:]
+    if start:
+        body = text[:start] + body
+    return InboundRoute(kind, ref, body)
 
 
 def validate_todo_id(todo_id=None) -> None:
@@ -149,17 +181,28 @@ def _routable_manager_identity(manager_identity):
     return normalized
 
 
-def _strip_outbound_prefixes(text: str, todo_id, chat_id, manager_route=None) -> str:
-    """Strip at most one leading route line for each supplied source id.
+def _strip_outbound_prefixes(text: str, todo_id, chat_id, tag_route=None) -> str:
+    """Strip at most one leading prefix token for each supplied tag/todo/chat.
 
-    Only the prefix line and its separating whitespace are removed; leading
-    indentation on the body line after the prefix is preserved.
+    Any leading order is accepted (canonical single line, legacy todo+chat, or
+    legacy two-line). Only the prefix tokens and their separating whitespace
+    are removed; leading indentation on the body line after the prefix is
+    preserved.
     """
     body = text
     stripped_todo = False
     stripped_chat = False
-    stripped_manager = False
+    stripped_tag = False
     while True:
+        if not stripped_tag and tag_route is not None:
+            match = re.match(
+                rf"/{re.escape(tag_route)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
+                body,
+            )
+            if match:
+                body = body[match.end():]
+                stripped_tag = True
+                continue
         if not stripped_todo and todo_id is not None:
             match = re.match(
                 rf"/{re.escape(todo_id)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
@@ -178,50 +221,38 @@ def _strip_outbound_prefixes(text: str, todo_id, chat_id, manager_route=None) ->
                 body = body[match.end():]
                 stripped_chat = True
                 continue
-        if not stripped_manager and manager_route is not None:
-            match = re.match(
-                rf"/{re.escape(manager_route)}(?:(?:[ \t]*\r?\n)+|[ \t]+|\Z)",
-                body,
-            )
-            if match:
-                body = body[match.end():]
-                stripped_manager = True
-                continue
         break
     return body
 
 
 def format_outbound_route(text, *, todo_id=None, chat_id=None, manager_identity=None):
-    """Build the canonical outbound prefix block once, then a blank line and body.
+    """Build the canonical `/<tag> /<todo_id> /<chat_id>` prefix block once.
 
-    A source todo yields `/<todo_id>` first; a source chat yields `/<chat_id>`;
-    both together share one line separated by a space (`/<todo_id> /<chat_id>`).
-    Without a source todo, a routable Manager identity (`general` or a tag word)
-    yields `/<manager_identity>` in place of `/<chat_id>`. An empty body keeps
-    only the prefix line, and matching leading route prefixes (single-line or
-    legacy two-line) are normalized away so repeated formatting stays
-    idempotent.
+    Every available token is emitted on one space-separated line in fixed order
+    `/<tag> /<todo_id> /<chat_id>`; missing or non-routable items are omitted
+    without replacing the others. A routable Manager identity (`general` or a
+    tag word) is included whenever present, including alongside a todo id. An
+    empty body keeps only the prefix line, and matching leading route prefixes
+    (canonical, legacy single-line, or legacy two-line) are normalized away so
+    repeated formatting stays idempotent.
     """
     validate_todo_id(todo_id)
     if chat_id is not None:
         _validate_chat_id(chat_id)
     _validate_manager_identity(manager_identity)
-    manager_route = None
-    if todo_id is None:
-        manager_route = _routable_manager_identity(manager_identity)
+    tag_route = _routable_manager_identity(manager_identity)
     raw = text if isinstance(text, str) else ""
-    if todo_id is None and chat_id is None and manager_route is None:
+    if todo_id is None and chat_id is None and tag_route is None:
         return raw
-    body = _strip_outbound_prefixes(raw, todo_id, chat_id, manager_route)
-    if manager_route is not None:
-        prefix = f"/{manager_route}"
-    else:
-        lines = []
-        if todo_id is not None:
-            lines.append(f"/{todo_id}")
-        if chat_id is not None:
-            lines.append(f"/{chat_id}")
-        prefix = " ".join(lines)
+    body = _strip_outbound_prefixes(raw, todo_id, chat_id, tag_route)
+    tokens = []
+    if tag_route is not None:
+        tokens.append(f"/{tag_route}")
+    if todo_id is not None:
+        tokens.append(f"/{todo_id}")
+    if chat_id is not None:
+        tokens.append(f"/{chat_id}")
+    prefix = " ".join(tokens)
     if body:
         return f"{prefix}\n\n{body}"
     return prefix
@@ -232,8 +263,8 @@ def format_chat_route(chat_id, text, todo_id=None, manager_identity=None):
 
     The chat id is validated; a same-id leading route line is normalized to the
     canonical prefix block so a reply can be copied back as an inbound route.
-    A routable `manager_identity` replaces `/<chat_id>` when there is no source
-    todo.
+    A routable `manager_identity` is shown alongside `/<chat_id>` (and any
+    `/<todo_id>`) instead of replacing it.
     """
     _validate_chat_id(chat_id)
     return format_outbound_route(
