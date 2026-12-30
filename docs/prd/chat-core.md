@@ -90,6 +90,7 @@ Everything in y-agent happens through conversations with agent sessions, but tho
 
 ## Out of Scope
 
+- Gateway entry chat content contract, channel-neutral gateway I/O boundary, unified input routing and permission reduction for the web input/output center: owned by [gateway-entry](gateway-entry.md); this PRD keeps the underlying chat record, role and list mechanics.
 - MCP connector configuration, OAuth/credential custody, tool approval and launch-boundary availability: owned by [mcp-connectors](mcp-connectors.md).
 - Mid-turn message delivery mechanics (claim/unclaim, native input ledger, result-boundary teardown, serialized continuation): owned by [chat-steer](chat-steer.md). This PRD owns only the dispatch-side rule that a running chat appends without a new task.
 - Bot and tier selection policy: owned by [bot-routing](bot-routing.md).

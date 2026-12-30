@@ -1,0 +1,54 @@
+---
+title: Unified Input/Output Center (Gateway Entry)
+type: prd
+project: y-agent
+feature: entry
+status: active
+---
+
+# Unified Input/Output Center (Gateway Entry)
+
+## Motivation
+
+Roy wants every input to 大拇哥 (Da Mu Ge) shown in one place and every output shown in one place so he can continuously improve input and output efficiency: remove unnecessary permission prompts and unnecessary information shown to him, keep internal organization hidden, and present only the input and output that matter (journals/2026-12-29.md entries 2320, 2321, 2341; todo 5197). The current web surface forces him to switch between sessions and type into each one because every session owns its own context, which is an artifact of the old interaction model rather than a user requirement. Todo 5193 delivered the first gateway entry chat (主入口) on the web; this PRD owns feature `entry` and supersedes the lightweight feature record `pages/feature-y-agent-entry.md`.
+
+Rejected alternatives:
+
+- Merging all internal sessions into one model context: rejected because context windows and cost are not controllable. The center is one continuous interface stream; internal sessions keep their own contexts.
+- Keeping a complete internal log in the entry chat and filtering at display time: rejected because the entry chat itself is the necessary content; unnecessary internal information must not be written into it at all.
+- Telegram-specific entry model or wiring: rejected; the entry chat talks only to the gateway abstraction and stays channel-neutral.
+
+## Decisions
+
+### Gateway boundary and content contract
+
+- The unified input/output center is the web presentation of the gateway layer. The web "主入口" (Entry) is one gateway surface/channel rendering the user's entry chat; other web session entries remain internal/advanced views for now.
+- All user-visible input and output goes through the gateway and is recorded in the entry chat; channel adapters only handle their own protocol. Entry chat inbound messages are only those arriving from a gateway channel or directly from the web center. Entry chat assistant messages are only those produced by an explicit gateway send call.
+- The entry chat contains only necessary content: user-visible inputs, final replies, permission or decision requests, and result notifications. Internal phase progress, child-session callbacks, tool calls, routine success logs, and duplicate mirrors are never written into it. There is no second display-time filtering layer: the web center shows exactly the entry chat content.
+- The entry chat is channel-neutral and interacts only with the gateway concept, never directly with Telegram or any other channel. Channel differences, channel-specific failure reasons, receipts, media handling, and external message ids stay inside gateway channel adapters; delivery states exposed to the entry chat are gateway-level. Every channel's inbound and outbound paths, including WeChat inbound and outbox, record through the same gateway entry writer so the stream is complete.
+- The entry chat is the gateway layer's input/output record, not a general Manager transcript. It never enqueues worker turns and cannot be dispatched to. Underlying chat record, role, list-exclusion and storage-splitting mechanics are owned by [chat-core](chat-core.md); channel callers go through the gateway service only, and one gateway entry writer owns recording.
+
+### Interaction and routing
+
+- The web center is one continuous conversation stream: the user does not perceive session switching. Internal routing and session organization (general Manager, tag Managers, todo/trace chats, session tree) stay as they are; model contexts are not merged.
+- Input routing: explicit `@tag`, `/<chat_id>` and `/<todo_id>` prefixes, and replying to a message that carries a reply target take priority; otherwise input defaults to the general Manager. Reply-to mapping and prefix routing are implemented under this feature; todo 5193 left them unimplemented.
+- Other session views stay unchanged for now. If the entry center later covers all user needs, the web input boxes of other sessions can be removed because the entry center suffices. That removal is future work, not part of the current scope.
+
+### Permission reduction
+
+- User permission is required only for irreversible, external-facing, spending, production-data, credential, or destructive actions; everything else proceeds automatically under existing rules and standing authorizations. When permission is needed, it is requested with one gateway send so the request appears in the entry chat as an output.
+- Permission requests, decision requests and results are the only system-originated outputs that should reach the entry chat; information the user does not need is not sent through the gateway.
+
+### Web entry surface
+
+- The web entry center reuses the existing chat view and the right-sidebar Entry row above the Manager group; message presentation stays channel-neutral. Source, reply route and delivery metadata remain stored for diagnosis without channel-specific UI.
+- The entry chat supports the same composer capabilities as the existing chat surface (text, files, images, voice) through the gateway. Web-origin input is recorded as an entry inbound message and forwarded to the routed target; any channel echo goes through gateway send with its delivery status written back to the inbound record.
+
+## Out of Scope
+
+- Removing the web input boxes of other sessions (future step after the entry center covers all needs).
+- Merging internal session contexts into a single model conversation.
+- Changing general Manager routing beyond the routing rules above; channel adapters' internal protocol details.
+- Underlying chat storage/role/list mechanics and chat view rendering: owned by [chat-core](chat-core.md) and the chat module.
+- Notification channel selection, delivery ledger and reply-routing mechanics: owned by [notify-gateway](notify-gateway.md); awaiting inbox semantics owned by [todo-awaiting-inbox](todo-awaiting-inbox.md).
+- Redesigning the entry visual layout; todo 5193 already settled reusing the existing chat view.
