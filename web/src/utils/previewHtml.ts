@@ -106,9 +106,10 @@ export function withPreviewThemeBridge(html: string): string {
 //
 // The whitelist mirrors App.tsx and isApplePlatform() per platform:
 // - Apple: Ctrl+R (!repeat), Ctrl+`, Cmd+F, Ctrl+F, Cmd/Ctrl+Shift+P,
-//   Cmd/Ctrl+P, Cmd/Ctrl+W, Cmd+[ / ], Ctrl+1-9. Cmd+1-9 is never intercepted.
-// - Non-Apple: Ctrl+`, Ctrl+F, Ctrl+Shift+P, Ctrl+P, Alt+W, Alt+ArrowLeft/Right,
-//   Ctrl+1-9. Ctrl+R stays with the browser.
+//   Cmd/Ctrl+P, Cmd+E, Cmd/Ctrl+W, Cmd+[ / ], Ctrl+1-9. Cmd+1-9 is never
+//   intercepted.
+// - Non-Apple: Ctrl+`, Ctrl+F, Ctrl+Shift+P, Ctrl+P, Alt+E, Alt+W,
+//   Alt+ArrowLeft/Right, Ctrl+1-9. Ctrl+R stays with the browser.
 // Ctrl+1-9 is dynamic: the host posts the current availability through
 // __yPreviewShortcutState (file mode with more than one open tab); until then
 // it is passed through. The forwarded payload carries code and repeat so the
@@ -116,7 +117,7 @@ export function withPreviewThemeBridge(html: string): string {
 //
 // Only the in-app File preview enables the bridge: public shares have no
 // application keyboard shortcuts to forward.
-export const PREVIEW_KBD_BRIDGE = `<script>(function(){var IS_APPLE=/Mac|iPhone|iPad|iPod/i.test(navigator.platform)||/Mac OS X|iPhone|iPad|iPod/i.test(navigator.userAgent);var numberTabs=false;function isHostShortcut(e){var k=e.key,c=e.ctrlKey,m=e.metaKey,s=e.shiftKey,a=e.altKey;if(c&&k==='\`')return true;if(IS_APPLE){if(c&&!m&&!a&&!s&&k.toLowerCase()==='r'&&!e.repeat)return true;if(m&&!c&&!a&&!s&&k.toLowerCase()==='f')return true;if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if((m||c)&&k==='w')return true;if(m&&!c&&!a&&(k==='['||k===']'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if(a&&!c&&!m&&!s&&e.code==='KeyW')return true;if(a&&!c&&!m&&!s&&(e.code==='ArrowLeft'||e.code==='ArrowRight'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}window.addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||!d.__yPreviewShortcutState)return;numberTabs=!!d.__yPreviewShortcutState.numberTabs;});window.addEventListener('keydown',function(e){if(!isHostShortcut(e))return;e.preventDefault();parent.postMessage({__yPreviewKeydown:{key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},'*');});})();<\/script>`;
+export const PREVIEW_KBD_BRIDGE = `<script>(function(){var IS_APPLE=/Mac|iPhone|iPad|iPod/i.test(navigator.platform)||/Mac OS X|iPhone|iPad|iPod/i.test(navigator.userAgent);var numberTabs=false;function isHostShortcut(e){var k=e.key,c=e.ctrlKey,m=e.metaKey,s=e.shiftKey,a=e.altKey;if(c&&k==='\`')return true;if(IS_APPLE){if(c&&!m&&!a&&!s&&k.toLowerCase()==='r'&&!e.repeat)return true;if(m&&!c&&!a&&!s&&k.toLowerCase()==='f')return true;if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if(m&&!c&&!a&&!s&&e.code==='KeyE')return true;if((m||c)&&k==='w')return true;if(m&&!c&&!a&&(k==='['||k===']'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}if(c&&!m&&!a&&!s&&k==='f')return true;if((m||c)&&s&&k==='p')return true;if((m||c)&&!s&&k==='p')return true;if(a&&!c&&!m&&!s&&e.code==='KeyE')return true;if(a&&!c&&!m&&!s&&e.code==='KeyW')return true;if(a&&!c&&!m&&!s&&(e.code==='ArrowLeft'||e.code==='ArrowRight'))return true;if(c&&!m&&!a&&!s&&k>='1'&&k<='9')return numberTabs;return false;}window.addEventListener('message',function(e){if(e.source!==parent)return;var d=e.data;if(!d||!d.__yPreviewShortcutState)return;numberTabs=!!d.__yPreviewShortcutState.numberTabs;});window.addEventListener('keydown',function(e){if(!isHostShortcut(e))return;e.preventDefault();parent.postMessage({__yPreviewKeydown:{key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,shiftKey:e.shiftKey,altKey:e.altKey,repeat:e.repeat}},'*');});})();<\/script>`;
 
 export function withPreviewKbdBridge(html: string): string {
   return PREVIEW_KBD_BRIDGE + preparePreviewHtml(html);

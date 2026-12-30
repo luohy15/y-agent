@@ -810,6 +810,8 @@
   "chat.process.toolMany": "{count} 个工具",
   "tab.close": "关闭 {label}",
   "tab.closeWithKey": "关闭（{key}）",
+  "palette.entrySubtitle": "统一输入输出",
+  "palette.pinned": "置顶",
   "palette.recentlyOpened": "最近打开",
   "palette.recentlyOpenedHint": "recently opened",
   "palette.footerSelect": "选择",

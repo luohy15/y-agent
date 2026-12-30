@@ -365,6 +365,8 @@ export default function App() {
     jsonFetcher,
   );
   const entryChatId = entryChatData?.chat_id ?? null;
+  const entryChatIdRef = useRef<string | null>(null);
+  entryChatIdRef.current = entryChatId;
   const handleUiArtifactRolledBack = useCallback(() => {
     void mutateUiArtifacts();
   }, [mutateUiArtifacts]);
@@ -741,6 +743,15 @@ export default function App() {
     applySurface({ type: "close-all" });
   }, [chatHide, markViewSelectionLocal, applySurface]);
   const toggleCentreMode = useCallback(() => switchCentreMode(!chatHide), [switchCentreMode, chatHide]);
+  // Jump to the main entry chat (todo 5211): closes mobile drawers, switches to
+  // chat mode and selects the entry chat; falls back to plain chat mode while
+  // the entry id is still loading.
+  const openEntryChat = useCallback(() => {
+    applySurface({ type: "close-all" });
+    const id = entryChatIdRef.current;
+    if (id) handleViewerSelectChat(id);
+    else switchCentreMode(false);
+  }, [applySurface, handleViewerSelectChat, switchCentreMode]);
 
   useEffect(() => {
     const persistable = openFiles.filter((key) => isPersistableTab(key) || !!fileTabs[key]);
@@ -2119,6 +2130,17 @@ export default function App() {
         e.preventDefault();
         openFileSearch();
       }
+      // Entry shortcut (todo 5211): Command+E on Apple, Alt+E elsewhere. Uses
+      // e.code so non-QWERTY layouts still match; ignores IME composition and
+      // key repeat, and takes over the browser's "use selection for find".
+      const entryShortcut = isApplePlatform()
+        ? e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+        : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+      if (entryShortcut && e.code === "KeyE" && !e.isComposing && !e.repeat && !e.defaultPrevented) {
+        e.preventDefault();
+        openEntryChat();
+        return;
+      }
       // Close active in-app file tab (todo 3237).
       // Apple: preserve the pre-change branch exactly (Ctrl+W and Cmd+W).
       // Non-Apple: Alt+W only; Ctrl+W stays with the browser.
@@ -2180,7 +2202,7 @@ export default function App() {
       window.removeEventListener("keydown", handler);
       window.removeEventListener("message", onPreviewKeydown);
     };
-  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openFileSearch, toggleCenterMaximized, toggleCentreMode, refreshFocusedRegion]);
+  }, [handleChatBack, handleChatForward, handleCloseFile, handleFileBack, handleFileForward, handleSelectFile, openEntryChat, openFileSearch, toggleCenterMaximized, toggleCentreMode, refreshFocusedRegion]);
 
   // Track the refresh region for Ctrl+R through a pure state machine (todo
   // 5158). Pointer presses and keyboard-driven focus changes (only while a
@@ -2899,6 +2921,18 @@ export default function App() {
         >
           <button
             type="button"
+            data-testid="mobile-fullscreen-entry"
+            onClick={openEntryChat}
+            title={t("role.entry")}
+            aria-label={t("role.entry")}
+            className={`${MOBILE_FULLSCREEN_BUTTON_CLASS} ${MOBILE_FULLSCREEN_BUTTON_IDLE_CLASS}`}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 11.5 12 4l9 7.5" /><path d="M5.5 10v9.5h13V10" /><path d="M10 19.5v-5h4v5" />
+            </svg>
+          </button>
+          <button
+            type="button"
             data-testid="mobile-fullscreen-menu"
             onClick={toggleMobileSidebar}
             title={t("shell.menu")}
@@ -2977,6 +3011,8 @@ export default function App() {
         openingModuleChat={openingModuleManager}
         onCloseAll={handleCloseAllFiles}
         onCloseFile={handleCloseFileByPath}
+        entryChatId={entryChatId}
+        onSelectEntry={openEntryChat}
       />
     </div>
     </ErrorBoundary>

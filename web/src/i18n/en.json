@@ -810,6 +810,8 @@
   "chat.process.toolMany": "{count} tools",
   "tab.close": "Close {label}",
   "tab.closeWithKey": "Close ({key})",
+  "palette.entrySubtitle": "Unified input/output",
+  "palette.pinned": "Pinned",
   "palette.recentlyOpened": "Recently opened",
   "palette.recentlyOpenedHint": "recently opened",
   "palette.footerSelect": "Select",

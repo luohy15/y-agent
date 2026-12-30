@@ -12,7 +12,8 @@ import {
   type PaletteModule,
   type PaletteTabMeta,
 } from "../utils/paletteEntries";
-import { moduleChatShortcutLabel } from "../utils/platform";
+import { entryShortcutLabel, moduleChatShortcutLabel } from "../utils/platform";
+import { roleLabel } from "./badges";
 import type { RecentOpenedEntry } from "../utils/fileWorkspace";
 
 interface FileSearchDialogProps {
@@ -30,6 +31,8 @@ interface FileSearchDialogProps {
   openingModuleChat?: boolean;
   onCloseAll?: () => void;
   onCloseFile?: (path: string) => void;
+  entryChatId?: string | null;
+  onSelectEntry?: () => void;
 }
 
 const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
@@ -49,8 +52,10 @@ export default function FileSearchDialog({
   openingModuleChat = false,
   onCloseAll,
   onCloseFile,
+  entryChatId,
+  onSelectEntry,
 }: FileSearchDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const vmQuery = (vmName ? `&vm_name=${encodeURIComponent(vmName)}` : "") + (workDir ? `&work_dir=${encodeURIComponent(workDir)}` : "");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<string[]>([]);
@@ -116,6 +121,11 @@ export default function FileSearchDialog({
   };
 
   const handleSelect = (entry: PaletteEntry) => {
+    if (entry.kind === "entry") {
+      onSelectEntry?.();
+      onClose();
+      return;
+    }
     if (entry.kind === "module") {
       runHostCommand("module.openView", { slug: entry.slug });
     } else {
@@ -125,6 +135,7 @@ export default function FileSearchDialog({
   };
 
   const handleOpenModuleFullView = (entry: PaletteEntry, slug: string) => {
+    if (entry.kind === "entry") return;
     if (entry.kind === "module") {
       runHostCommand("module.openView", { slug });
     } else {
@@ -138,9 +149,12 @@ export default function FileSearchDialog({
     onClose();
   };
 
+  const pinnedEntry = entryChatId && onSelectEntry
+    ? { label: roleLabel("entry", language), keywords: ["主入口", "入口", "entry", "gateway"] }
+    : null;
   const displayList: PaletteEntry[] = searched
-    ? buildBackendResultEntries(results, recentOpened, modules, query, tabMeta, openFiles)
-    : buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened);
+    ? buildBackendResultEntries(results, recentOpened, modules, query, tabMeta, openFiles, pinnedEntry)
+    : buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened, pinnedEntry);
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
   const showGroups = !searched && !query.trim();
@@ -179,6 +193,7 @@ export default function FileSearchDialog({
   };
 
   const renderGroupLabel = (group: PaletteGroup, first: boolean) => {
+    if (group === "entry") return null;
     const label = group === "open-tabs"
       ? "Open tabs"
       : group === "recent"
@@ -213,6 +228,35 @@ export default function FileSearchDialog({
         ? "bg-sol-base02 text-sol-base1 before:absolute before:left-0 before:top-[5px] before:bottom-[5px] before:w-[2px] before:rounded-r-[2px] before:bg-sol-cyan"
         : "text-sol-base0 hover:bg-sol-base02/60"
     }`;
+    if (entry.kind === "entry") {
+      const subtitle = t("palette.entrySubtitle");
+      return (
+        <div
+          key="entry"
+          data-testid="palette-entry-row"
+          onClick={() => handleSelect(entry)}
+          className={rowClass}
+        >
+          <svg className="shrink-0 w-3.5 h-3.5 text-sol-cyan opacity-85" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M3 11.5 12 4l9 7.5" />
+            <path d="M5.5 10v9.5h13V10" />
+            <path d="M10 19.5v-5h4v5" />
+          </svg>
+          <span className="shrink-0 max-w-[62%] truncate font-semibold text-sol-base1">
+            {renderHighlighted(entry.label, selected)}
+          </span>
+          <span className={`flex-1 min-w-0 truncate text-[11.5px] ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
+            {renderHighlighted(query.trim() ? `gateway · ${subtitle}` : subtitle, selected)}
+          </span>
+          <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border border-sol-cyan/35 bg-sol-cyan/10 text-sol-cyan text-[9.5px] tracking-[0.02em] whitespace-nowrap">
+            {t("palette.pinned")}
+          </span>
+          <kbd className="shrink-0 inline-flex items-center justify-center min-w-[18px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] text-sol-base0 text-[10px] leading-none font-mono">
+            {entryShortcutLabel()}
+          </kbd>
+        </div>
+      );
+    }
     if (slug) {
       return (
         <div
@@ -355,7 +399,7 @@ export default function FileSearchDialog({
             {displayList.map((entry, i) => {
               const showLabel = showGroups && (i === 0 || displayList[i - 1].group !== entry.group);
               return (
-                <Fragment key={entry.kind === "tab" ? `tab:${entry.path}` : `module:${entry.slug}`}>
+                <Fragment key={entry.kind === "entry" ? "entry" : entry.kind === "tab" ? `tab:${entry.path}` : `module:${entry.slug}`}>
                   {showLabel && renderGroupLabel(entry.group, i === 0)}
                   {renderRow(entry, i)}
                 </Fragment>

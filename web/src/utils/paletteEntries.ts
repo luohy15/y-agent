@@ -14,9 +14,22 @@ export interface PaletteTabMeta {
   keywords?: readonly string[];
 }
 
-export type PaletteGroup = "open-tabs" | "recent" | "modules";
+export type PaletteGroup = "entry" | "open-tabs" | "recent" | "modules";
+
+export interface PaletteEntryInput {
+  label: string;
+  keywords?: readonly string[];
+}
 
 export type PaletteEntry =
+  | {
+      kind: "entry";
+      label: string;
+      keywords: readonly string[];
+      group: "entry";
+      open: boolean;
+      closable: boolean;
+    }
   | {
       kind: "tab";
       path: string;
@@ -134,8 +147,20 @@ function moduleMatchesQuery(module: PaletteModule, needle: string): boolean {
 }
 
 function entryMatchesQuery(entry: PaletteEntry, needle: string): boolean {
+  if (entry.kind === "entry") return matchesQuery(entry.label, "entry", needle, entry.keywords);
   if (entry.kind === "tab") return matchesQuery(entry.label, entry.path, needle, entry.keywords);
   return moduleMatchesQuery(entry, needle);
+}
+
+function pinnedEntry(input: PaletteEntryInput): Extract<PaletteEntry, { kind: "entry" }> {
+  return {
+    kind: "entry",
+    label: input.label,
+    keywords: input.keywords ?? [],
+    group: "entry",
+    open: false,
+    closable: false,
+  };
 }
 
 export function buildPaletteEntries(
@@ -144,10 +169,13 @@ export function buildPaletteEntries(
   query: string,
   tabMeta: Record<string, PaletteTabMeta> = {},
   recentOpened: readonly RecentOpenedEntry[] = [],
+  entry: PaletteEntryInput | null = null,
 ): PaletteEntry[] {
   const catalog = new Map(modules.map((module) => [module.slug, module]));
   const openTabSet = new Set(openFiles);
   const needle = query.trim().toLowerCase();
+  const pinned = entry ? pinnedEntry(entry) : null;
+  const pinnedMatches = pinned !== null && entryMatchesQuery(pinned, needle);
 
   if (!needle) {
     const openEntries = openFiles.map((path) =>
@@ -171,7 +199,7 @@ export function buildPaletteEntries(
     const moduleEntries = sortedModules(catalog)
       .filter((module) => !seen.has(artifactTabKey(module.slug)))
       .map((module) => moduleEntry(module, "modules"));
-    return [...openEntries, ...recentEntries, ...moduleEntries];
+    return [...(pinned ? [pinned] : []), ...openEntries, ...recentEntries, ...moduleEntries];
   }
 
   // Query state: open tabs and unified recent entries merge in most recent
@@ -217,7 +245,7 @@ export function buildPaletteEntries(
     .filter((module) => !seen.has(artifactTabKey(module.slug)))
     .filter((module) => moduleMatchesQuery(module, needle))
     .map((module) => moduleEntry(module, "modules"));
-  return [...matching, ...remainingModules];
+  return [...(pinnedMatches && pinned ? [pinned] : []), ...matching, ...remainingModules];
 }
 
 /** Merge backend file-search results into the flat query list (todo 5176):
@@ -231,11 +259,14 @@ export function buildBackendResultEntries(
   query: string,
   tabMeta: Record<string, PaletteTabMeta> = {},
   openFiles: readonly string[] = [],
+  entry: PaletteEntryInput | null = null,
 ): PaletteEntry[] {
   const catalog = new Map(modules.map((module) => [module.slug, module]));
   const openTabSet = new Set(openFiles);
   const fileSet = new Set(files);
   const needle = query.trim().toLowerCase();
+  const pinned = entry ? pinnedEntry(entry) : null;
+  const pinnedMatches = pinned !== null && entryMatchesQuery(pinned, needle);
   const seen = new Set<string>();
   const orderedFiles: string[] = [];
   for (const item of recentOpened) {
@@ -277,5 +308,5 @@ export function buildBackendResultEntries(
       ? tabEntry(key, catalog, tabMeta, "open-tabs", true, false)
       : moduleEntry(module, "modules"));
   }
-  return entries;
+  return [...(pinnedMatches && pinned ? [pinned] : []), ...entries];
 }

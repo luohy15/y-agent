@@ -5,6 +5,7 @@ import { API, jsonFetcher as fetcher } from "../api";
 import { TRACE_BADGE, CHAT_BADGE, topicBadgeClass, roleLabel, chatDisplayTitle } from "./badges";
 import { ListEmpty, ListError, ListLoading } from "./ListStates";
 import { formatDate, formatTime, useI18n } from "../i18n";
+import { entryShortcutLabel } from "../utils/platform";
 
 interface Chat {
   chat_id: string;
@@ -363,6 +364,13 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
                 {entryChatId.slice(0, 8)}
               </button>
+              <kbd
+                data-testid="entry-shortcut-hint"
+                title={entryShortcutLabel()}
+                className="ml-auto shrink-0 inline-flex items-center justify-center min-w-[18px] h-[17px] px-1 border border-sol-base01/40 rounded-[3px] bg-sol-base03 text-sol-base0 text-[10px] leading-none font-mono"
+              >
+                {entryShortcutLabel()}
+              </kbd>
             </div>
           </div>
         </div>

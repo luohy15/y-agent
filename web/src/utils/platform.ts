@@ -22,3 +22,10 @@ export function moduleChatShortcutLabel(
 ): string {
   return isApplePlatform(navigatorLike) ? "⌘Enter" : "Ctrl+Enter";
 }
+
+/** Platform label for jumping to the main entry chat (todo 5211). */
+export function entryShortcutLabel(
+  navigatorLike: Pick<Navigator, "userAgent" | "platform"> = navigator,
+): string {
+  return isApplePlatform(navigatorLike) ? "⌘E" : "Alt+E";
+}
