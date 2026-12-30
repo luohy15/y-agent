@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import os
 import re
@@ -1739,6 +1740,28 @@ def _reference_keys_from_cached_messages(messages_bytes: bytes) -> List[str]:
     return _extract_reference_keys(payload)
 
 
+def _accepts_gzip(request) -> bool:
+    headers = getattr(request, "headers", None)
+    if headers is None:
+        return False
+    accept_encoding = headers.get("accept-encoding", "")
+    for part in accept_encoding.split(","):
+        token, _, params = part.strip().partition(";")
+        if token.strip().lower() not in ("gzip", "*"):
+            continue
+        quality = 1.0
+        for param in params.split(";"):
+            name, sep, value = param.strip().partition("=")
+            if sep and name.strip().lower() == "q":
+                try:
+                    quality = float(value.strip())
+                except ValueError:
+                    quality = 0.0
+        if quality > 0:
+            return True
+    return False
+
+
 def _snapshot_body(messages_bytes: bytes, references: dict, running: bool,
                    interrupted: bool, detail: dict) -> bytes:
     tail = json.dumps(
@@ -1833,8 +1856,16 @@ async def get_chat_messages_snapshot(
     body = _snapshot_body(
         messages_bytes, references, detail_chat.running, detail_chat.interrupted, detail,
     )
+    # Precompress at the origin so Cloudflare can pass through a sized body
+    # instead of re-encoding to chunked (todo 5216).
+    compressed = _accepts_gzip(request)
+    if compressed:
+        body = gzip.compress(body, compresslevel=4)
     # Same bytes as FastAPI's default JSONResponse, minus jsonable_encoder.
     response = Response(content=body, media_type="application/json")
+    response.headers.add_vary_header("Accept-Encoding")
+    if compressed:
+        response.headers["Content-Encoding"] = "gzip"
     t_end = time.perf_counter()
     timing = (
         f"db;dur={(t_db - t_start) * 1000:.1f}, "
