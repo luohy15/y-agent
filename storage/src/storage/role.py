@@ -2,7 +2,8 @@
 
 ROOT_ROLE = "manager"
 COORDINATOR_ROLE = "leader"
-ROLES = frozenset({ROOT_ROLE, COORDINATOR_ROLE})
+ENTRY_ROLE = "entry"
+ROLES = frozenset({ROOT_ROLE, COORDINATOR_ROLE, ENTRY_ROLE})
 
 
 def legacy_topic_to_role(topic):
@@ -22,5 +23,5 @@ def effective_role(role, topic):
 
 def validate_role(role):
     if role is not None and role not in ROLES:
-        raise ValueError("role must be manager or leader")
+        raise ValueError("role must be manager, leader, or entry")
     return role

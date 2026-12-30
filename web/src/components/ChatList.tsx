@@ -77,6 +77,12 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
     fetcher,
   );
   const pinnedManager = pinnedManagerData?.[0] ?? null;
+  // Pinned entry chat (always points at the latest entry row)
+  const { data: entryData, mutate: mutateEntry } = useSWR<{ chat_id: string }>(
+    isLoggedIn ? `${API}/api/chat/entry` : null,
+    fetcher,
+  );
+  const entryChatId = entryData?.chat_id ?? null;
 
   const allChats = data ? data.flat() : [];
   const chats = pinnedManager ? allChats.filter((c) => c.chat_id !== pinnedManager.chat_id) : allChats;
@@ -109,7 +115,8 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
     if (refreshKey === undefined || refreshKey === 0) return;
     mutate();
     mutatePinnedManager();
-  }, [refreshKey, mutate, mutatePinnedManager]);
+    mutateEntry();
+  }, [refreshKey, mutate, mutatePinnedManager, mutateEntry]);
 
   // Badge click-to-filter: clicking a chat-row badge sets the matching filter to that
   // badge's value (clearing any externally-supplied filter first so the internal input
@@ -216,7 +223,7 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
               className="y-field flex-1 px-2 py-1 rounded"
             />
             <button
-              onClick={() => { mutate(); mutatePinnedManager(); setSpinning(true); setTimeout(() => setSpinning(false), 600); }}
+              onClick={() => { mutate(); mutatePinnedManager(); mutateEntry(); setSpinning(true); setTimeout(() => setSpinning(false), 600); }}
               className="px-1.5 py-1 bg-sol-base02 border border-sol-base01 rounded text-sol-base01 hover:text-sol-base0 hover:border-sol-base0 transition-colors cursor-pointer"
               title={t("shell.refresh")}
             >
@@ -322,6 +329,41 @@ export default function ChatList({ isLoggedIn, selectedChatId, onSelectChat, ref
                 {t("chat.filter.routineOnly")}
               </button>
             )}
+          </div>
+        </div>
+      )}
+      {entryChatId && (
+        <div className="border-b border-sol-base02 p-1.5">
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label={roleLabel("entry", language)}
+            onClick={() => handleClick(entryChatId)}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleClick(entryChatId);
+              }
+            }}
+            title={`${roleLabel("entry", language)} · #${entryChatId.slice(0, 8)}`}
+            className={`px-2 py-1.5 rounded cursor-pointer hover:bg-sol-base02 transition-colors border-l-2 border-sol-cyan focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${
+              entryChatId === selectedChatId ? "ring-1 ring-sol-blue bg-sol-base02/50" : ""
+            }`}
+          >
+            <div className="flex items-center gap-1">
+              <span className={`text-[11px] ${topicBadgeClass("entry")}`}>{roleLabel("entry", language)}</span>
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); navigator.clipboard.writeText(entryChatId); }}
+                className={`gap-0.5 text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${CHAT_BADGE}`}
+                title={`${t("chat.copyChatId")}: ${entryChatId}`}
+                aria-label={`${t("chat.copyChatId")}: ${entryChatId}`}
+              >
+                <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                {entryChatId.slice(0, 8)}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -11,7 +11,7 @@ from loguru import logger
 
 from storage.entity.dto import Chat, Message, trailing_user_messages
 from storage.repository import chat as chat_repo
-from storage.role import ROOT_ROLE, effective_role
+from storage.role import ENTRY_ROLE, ROOT_ROLE, effective_role
 from storage.service import resume_gate
 from storage.repository.chat import ChatSummary
 
@@ -1429,6 +1429,8 @@ def send_chat_message(chat_id: str, bot_name: str = None, bot_tier: str = None, 
     Uses SQS when SQS_QUEUE_URL is set (production/Lambda).
     Falls back to Celery with filesystem broker for local dev.
     """
+    if role == ENTRY_ROLE:
+        raise ValueError("entry chats are not runnable")
     payload = {"chat_id": chat_id}
     if bot_name:
         payload["bot_name"] = bot_name

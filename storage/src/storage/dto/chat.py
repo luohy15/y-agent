@@ -127,6 +127,10 @@ class Message:
     tool_calls: Optional[List[Dict]] = None
     tool_call_id: Optional[str] = None
     source: Optional[str] = None
+    # Entry-chat (gateway record) metadata; null on ordinary chat messages.
+    external_id: Optional[str] = None
+    reply_route: Optional[Dict] = None
+    delivery: Optional[Dict] = None
 
     @classmethod
     def from_dict(cls, data: Dict) -> 'Message':
@@ -168,6 +172,9 @@ class Message:
             tool_calls=data.get('tool_calls'),
             tool_call_id=data.get('tool_call_id'),
             source=data.get('source'),
+            external_id=data.get('external_id'),
+            reply_route=data.get('reply_route'),
+            delivery=data.get('delivery'),
         )
 
     def to_dict(self) -> Dict:
@@ -216,6 +223,12 @@ class Message:
             result['tool_call_id'] = self.tool_call_id
         if self.source is not None:
             result['source'] = self.source
+        if self.external_id is not None:
+            result['external_id'] = self.external_id
+        if self.reply_route is not None:
+            result['reply_route'] = self.reply_route
+        if self.delivery is not None:
+            result['delivery'] = self.delivery
         return result
 
 @dataclass

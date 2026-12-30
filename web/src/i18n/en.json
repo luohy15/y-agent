@@ -74,6 +74,7 @@
   "action.removed": "removed",
   "role.manager": "manager",
   "role.leader": "leader",
+  "role.entry": "entry",
   "login.signIn": "Sign in",
   "login.checkAgain": "Check again",
   "login.requestAccess": "Request access",

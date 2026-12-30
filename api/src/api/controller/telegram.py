@@ -9,7 +9,7 @@ from pydantic import BaseModel
 
 from storage.repository.user import get_user_by_telegram_id, bind_telegram_id, unbind_telegram_id
 from storage.repository.chat import find_latest_chat_by_role
-from storage.service import notice_text
+from storage.service import entry_chat, notice_text
 from storage.service import user_preference as user_pref_service
 from storage.service.inbound_quote import QuoteContext, format_quoted_message
 from storage.service.inbound_route import resolve_todo_route, usage_notice
@@ -114,10 +114,36 @@ def _bot_api_url(method: str) -> str:
     return f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
 
 
-async def _send_message(chat_id, text: str):
+async def _send_message(chat_id, text: str, *, user_id: Optional[int] = None, source: str = "system"):
     """Send a message to a Telegram chat, splitting if too long."""
     import asyncio
-    await asyncio.to_thread(send_telegram_message, TELEGRAM_BOT_TOKEN, chat_id, text)
+    if user_id is None:
+        try:
+            from storage.repository.user import get_user_by_telegram_id
+            user = await asyncio.to_thread(get_user_by_telegram_id, chat_id)
+            user_id = user.id if user else None
+        except Exception:
+            user_id = None
+    try:
+        await asyncio.to_thread(send_telegram_message, TELEGRAM_BOT_TOKEN, chat_id, text)
+    except Exception as exc:
+        if user_id:
+            await asyncio.to_thread(
+                entry_chat.record_outbound_sync, user_id,
+                content=text, source=source,
+                delivery=entry_chat.delivery_payload(
+                    "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
+                ),
+            )
+        raise
+    if user_id:
+        await asyncio.to_thread(
+            entry_chat.record_outbound_sync, user_id,
+            content=text, source=source,
+            delivery=entry_chat.delivery_payload(
+                "sent", delivered_at_unix=get_unix_timestamp(),
+            ),
+        )
 
 
 
@@ -179,23 +205,85 @@ async def telegram_send(req: SendMessageRequest, request: Request):
                     caption,
                     vm_config,
                 )
+                await asyncio.to_thread(
+                    entry_chat.record_outbound_sync, user_id,
+                    content=caption or "", images=[image_path], source="system",
+                    delivery=entry_chat.delivery_payload(
+                        "sent" if sent else "failed",
+                        failure_reason=None if sent else "telegram_photo_failed",
+                        delivered_at_unix=get_unix_timestamp() if sent else None,
+                    ),
+                )
                 if not sent:
                     raise HTTPException(status_code=502, detail="failed to deliver telegram photo")
                 photo_index += 1
         for filename, content in decoded_uploads:
             caption = text if photo_index == 0 else None
+            try:
+                await asyncio.to_thread(
+                    send_telegram_photo_bytes,
+                    bot_token,
+                    tg_chat_id,
+                    filename,
+                    content,
+                    caption,
+                )
+            except Exception as exc:
+                await asyncio.to_thread(
+                    entry_chat.record_outbound_sync, user_id,
+                    content=caption or "[image]", source="system",
+                    delivery=entry_chat.delivery_payload(
+                        "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
+                    ),
+                )
+                raise
             await asyncio.to_thread(
-                send_telegram_photo_bytes,
-                bot_token,
-                tg_chat_id,
-                filename,
-                content,
-                caption,
+                entry_chat.record_outbound_sync, user_id,
+                content=caption or "[image]", source="system",
+                delivery=entry_chat.delivery_payload(
+                    "sent", delivered_at_unix=get_unix_timestamp(),
+                ),
             )
             photo_index += 1
     elif text:
-        await asyncio.to_thread(send_telegram_message, bot_token, tg_chat_id, text)
+        try:
+            await asyncio.to_thread(send_telegram_message, bot_token, tg_chat_id, text)
+        except Exception as exc:
+            await asyncio.to_thread(
+                entry_chat.record_outbound_sync, user_id,
+                content=text, source="system",
+                delivery=entry_chat.delivery_payload(
+                    "failed", failure_reason=f"telegram_error:{type(exc).__name__}",
+                ),
+            )
+            raise
+        await asyncio.to_thread(
+            entry_chat.record_outbound_sync, user_id,
+            content=text, source="system",
+            delivery=entry_chat.delivery_payload(
+                "sent", delivered_at_unix=get_unix_timestamp(),
+            ),
+        )
     return {"ok": True}
+
+
+def _telegram_inbound_content(message: dict, user) -> str:
+    text = (message.get("text") or "").strip()
+    if text:
+        return text
+    caption = (message.get("caption") or "").strip()
+    if caption:
+        return caption
+    language = user_pref_service.get_language(user.id)
+    if message.get("photo"):
+        return notice_text.notice("media_image", language)
+    if isinstance(message.get("document"), dict):
+        return notice_text.notice("media_file", language)
+    if isinstance(message.get("voice"), dict):
+        return "[voice]"
+    if isinstance(message.get("audio"), dict):
+        return "[audio]"
+    return "[attachment]"
 
 
 @router.post("/webhook")
@@ -233,6 +321,16 @@ async def telegram_webhook(request: Request):
     telegram_chat_id = message["chat"]["id"]
     telegram_user_id = message["from"]["id"]
     text = message.get("text", "").strip()
+
+    inbound_user = get_user_by_telegram_id(telegram_user_id)
+    if inbound_user is not None:
+        external_message_id = message.get("message_id")
+        entry_chat.record_inbound_sync(
+            inbound_user.id,
+            content=_telegram_inbound_content(message, inbound_user),
+            source="gateway",
+            external_id=str(external_message_id) if external_message_id is not None else None,
+        )
 
     # Handle photo messages
     images = []

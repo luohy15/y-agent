@@ -74,6 +74,7 @@
   "action.removed": "移除",
   "role.manager": "主管",
   "role.leader": "负责人",
+  "role.entry": "主入口",
   "login.signIn": "登录",
   "login.checkAgain": "重新检查",
   "login.requestAccess": "申请访问",

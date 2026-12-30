@@ -50,7 +50,7 @@ class ChatEntity(Base, BaseEntity):
 
     __table_args__ = (
         UniqueConstraint("user_id", "chat_id"),
-        CheckConstraint("role IN ('manager', 'leader')", name="ck_chat_role"),
+        CheckConstraint("role IN ('manager', 'leader', 'entry')", name="ck_chat_role"),
         # Portable subset of the migration's node-name format check
         # (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`); the regex CHECK is applied by
         # migration/4204_execution_node.sql so in-memory SQLite harnesses can

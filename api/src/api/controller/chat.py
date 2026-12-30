@@ -10,13 +10,14 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
-from storage.role import legacy_topic_to_role, validate_role
+from storage.role import ENTRY_ROLE, legacy_topic_to_role, validate_role
 from storage.dto.chat import append_callback_marker, normalize_callback, validate_launch_env
 from sse_starlette.sse import EventSourceResponse
 
 from storage.service import bot_config as bot_service
 from storage.service import chat as chat_service
 from storage.service import chat_wakeup as wakeup_service
+from storage.service import entry_chat as entry_chat_service
 from storage.service import reference as reference_service
 from storage.service import upload_job as uploads
 from storage.service import user as users
@@ -412,17 +413,29 @@ def _deliver_attached_images_to_telegram(user_id: int, chat, target, image_paths
     caption = target.content.strip() if isinstance(target.content, str) and target.content.strip() else None
     delivered = []
     for index, image_path in enumerate(image_paths):
+        image_caption = caption if index == 0 and caption else None
         try:
             sent = send_telegram_photo_reference(
                 bot_token,
                 tg_chat_id,
                 image_path,
-                caption=caption if index == 0 and caption else None,
+                caption=image_caption,
                 vm_config=vm_config,
             )
         except Exception as exc:
             logger.exception("attach-image telegram delivery failed chat_id={} image={}: {}", chat.id, image_path, exc)
-            continue
+            sent = False
+        entry_chat_service.record_outbound_sync(
+            user_id,
+            content=image_caption or "",
+            images=[image_path],
+            source="session",
+            delivery=entry_chat_service.delivery_payload(
+                "sent" if sent else "failed",
+                failure_reason=None if sent else "telegram_photo_failed",
+                delivered_at_unix=get_unix_timestamp() if sent else None,
+            ),
+        )
         if sent:
             delivered.append(image_path)
 
@@ -867,6 +880,94 @@ def _resolve_skill(skill: Optional[str], role: Optional[str]) -> Optional[str]:
     return None
 
 
+async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMessageRequest, reasoning_effort):
+    """Web input on the entry chat: record it, forward to general Manager, mirror via gateway."""
+    from agent.config import resolve_vm_config
+
+    text = req.prompt or ""
+    has_media = (
+        _has_image_request(req.images, req.image_uploads, req.image_upload_ids)
+        or _has_file_request(req.attachment_upload_ids)
+    )
+    if not text.strip() and not has_media:
+        raise HTTPException(status_code=400, detail="prompt is required")
+
+    vm_config = resolve_vm_config(user_id, req.vm_name)
+    images = await resolve_message_images(
+        user_id, req.images, req.image_uploads, req.image_upload_ids,
+        prefix="chat-upload", vm_config=vm_config,
+    )
+    files = await resolve_attachment_files(user_id, req.attachment_upload_ids)
+    voice = _message_voice(req.voice_takes)
+    recorded = await asyncio.to_thread(
+        entry_chat_service.record_inbound_sync,
+        user_id,
+        content=text,
+        source="web",
+        images=images,
+        files=files,
+        voice=voice,
+        delivery=entry_chat_service.delivery_payload("pending"),
+    )
+
+    manager = await chat_service.ensure_manager_session(
+        user_id, chat_service.GENERAL_MANAGER_IDENTITY,
+    )
+    try:
+        await chat_service.deliver_user_message(
+            user_id, manager, text, human_reply=True,
+            images=images, files=files, voice=voice,
+            reasoning_effort=reasoning_effort, source="entry",
+        )
+    except chat_service.resume_gate.ChatReadOnly as exc:
+        if recorded:
+            await asyncio.to_thread(
+                entry_chat_service.update_message_sync, user_id, recorded.id,
+                delivery=entry_chat_service.delivery_payload(
+                    "failed", failure_reason="manager_read_only",
+                ),
+            )
+        raise HTTPException(status_code=409, detail=exc.detail()) from exc
+    except Exception as exc:
+        if recorded:
+            await asyncio.to_thread(
+                entry_chat_service.update_message_sync, user_id, recorded.id,
+                delivery=entry_chat_service.delivery_payload(
+                    "failed", failure_reason=f"manager_forward_failed:{type(exc).__name__}",
+                ),
+            )
+        raise
+
+    if text.strip():
+        try:
+            from storage.service import gateway as gateway_service
+            result = await asyncio.to_thread(
+                gateway_service.send, user_id, text,
+                message_type="entry_mirror", record_entry=False,
+            )
+            status = result.status or ("sent" if result.ok else "failed")
+            delivery = entry_chat_service.delivery_payload(
+                status,
+                delivery_id=result.delivery_id,
+                failure_reason=None if result.ok else (result.error or "send_failed"),
+                delivered_at_unix=get_unix_timestamp() if status == "sent" else None,
+            )
+        except Exception as exc:
+            delivery = entry_chat_service.delivery_payload(
+                "failed", failure_reason=f"gateway_error:{type(exc).__name__}",
+            )
+    else:
+        delivery = entry_chat_service.delivery_payload(
+            "failed", failure_reason="empty_text",
+        )
+    if recorded:
+        await asyncio.to_thread(
+            entry_chat_service.update_message_sync, user_id, recorded.id,
+            delivery=delivery,
+        )
+    return SendMessageResponse(chat_id=entry_chat_row.id)
+
+
 @router.post("/message")
 async def post_send_message(req: SendMessageRequest, request: Request):
     """Union delivery route: plain web/CLI send, and cross-skill `y chat` dispatch.
@@ -903,6 +1004,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         chat = await chat_service.get_chat(user_id, req.chat_id)
         if chat is None:
             raise HTTPException(status_code=404, detail="chat not found")
+        if chat.role == ENTRY_ROLE:
+            return await _deliver_entry_web_message(user_id, chat, req, reasoning_effort)
         _reject_backend_on_existing(req.backend)
         _reject_provider_on_existing(req.provider_route)
         _reject_backend_version_on_existing(req.backend_version)
@@ -994,6 +1097,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     _reject_pasted_trace_prefix(req.prompt)
     dispatch_prompt = append_callback_marker(req.prompt, req.callback)
     role = req.role
+    if role == ENTRY_ROLE:
+        raise HTTPException(status_code=400, detail="entry chats are not dispatchable")
     identity = None
     if requested_identity is not None:
         if req.role not in (None, "manager"):
@@ -1024,6 +1129,8 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         existing_chat = await chat_service.get_chat(user_id, req.chat_id)
         if not existing_chat:
             raise HTTPException(status_code=404, detail=f"chat_id '{req.chat_id}' not found")
+        if existing_chat.role == ENTRY_ROLE:
+            return await _deliver_entry_web_message(user_id, existing_chat, req, reasoning_effort)
         if role and existing_chat.role != role:
             raise HTTPException(
                 status_code=400,
@@ -1230,6 +1337,14 @@ async def post_send_message(req: SendMessageRequest, request: Request):
         chat_id=chat_id,
         trace_id=req.trace_id,
     )
+
+
+@router.get("/entry")
+async def get_entry_chat(request: Request):
+    """Return (or create) the current user's latest entry chat id."""
+    user_id = _get_user_id(request)
+    chat = await entry_chat_service.ensure_entry_chat(user_id)
+    return {"chat_id": chat.id, "role": ENTRY_ROLE}
 
 
 @router.post("/manager/ensure")
@@ -1772,7 +1887,10 @@ async def get_chat_messages(
 
             # Check if chat is done (last message is assistant with no tool_calls and not running)
             last_msg = messages[-1] if messages else None
-            if last_msg and last_msg.role == "assistant" and not last_msg.tool_calls and not chat.running:
+            if not chat.running and (
+                chat.role == ENTRY_ROLE
+                or (last_msg and last_msg.role == "assistant" and not last_msg.tool_calls)
+            ):
                 yield {"event": "done", "data": json.dumps({"status": "completed"})}
                 return
 

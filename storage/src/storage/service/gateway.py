@@ -284,7 +284,32 @@ def status(user_id):
     }
 
 
-def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayResult:
+def send(user_id, text, reply_chat=None, *, message_type="general", record_entry=True) -> GatewayResult:
+    def finish(result):
+        if record_entry:
+            try:
+                from storage.service import entry_chat
+
+                status = result.status or ("sent" if result.ok else "failed")
+                failure_reason = result.error
+                if not failure_reason and status == "failed":
+                    failure_reason = "send_failed"
+                source = "session" if (message_type or "").startswith("manager_") else "system"
+                entry_chat.record_outbound_sync(
+                    user_id,
+                    content=text,
+                    source=source,
+                    delivery=entry_chat.delivery_payload(
+                        status,
+                        delivery_id=result.delivery_id,
+                        failure_reason=failure_reason,
+                        delivered_at_unix=get_unix_timestamp() if status == "sent" else None,
+                    ),
+                )
+            except Exception:
+                logger.exception("entry chat gateway record failed user_id={}", user_id)
+        return result
+
     if not isinstance(text, str) or not text.strip():
         return GatewayResult(False)
     if reply_chat is not None:
@@ -315,7 +340,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
             failure_reason="preference_error",
             sent_at_unix=sent_at_unix,
         ))
-        return GatewayResult(False, error="preference_error", delivery_id=delivery_id, status="failed")
+        return finish(GatewayResult(False, error="preference_error", delivery_id=delivery_id, status="failed"))
     availability = {
         "wechat": _flag(_wechat_available, user_id, require_heartbeat=fallback),
         "telegram": _flag(_telegram_available, user_id),
@@ -379,14 +404,14 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
                         failure_reason=outcome.reason,
                         sent_at_unix=sent_at_unix,
                     ))
-                return GatewayResult(
+                return finish(GatewayResult(
                     True,
                     channel="wechat",
                     preference=pref,
                     deferred=outcome.window,
                     delivery_id=delivery_id,
                     status="deferred",
-                )
+                ))
             # Explicit fallback mode: no WeChat row was written, so try the other
             # bound channel immediately without duplicate fan-out.
             logger.warning("gateway deferred user_id={} channel=wechat reason={}", user_id, outcome.reason)
@@ -445,14 +470,14 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
                 sent_at_unix=sent_at_unix,
                 delivered_at_unix=delivered_at,
             ))
-        return GatewayResult(
+        return finish(GatewayResult(
             True,
             channel=channel,
             fallback_from=fallback_from,
             preference=pref,
             delivery_id=delivery_id,
             status=rec_status,
-        )
+        ))
     if deferred is not None:
         if last_channel == "telegram":
             rec_channel = "telegram"
@@ -486,7 +511,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
             retry_count=rec_retry,
             sent_at_unix=sent_at_unix,
         ))
-        return GatewayResult(
+        return finish(GatewayResult(
             False,
             channel="wechat",
             preference=pref,
@@ -494,7 +519,7 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
             deferred=deferred.window,
             delivery_id=delivery_id,
             status="failed",
-        )
+        ))
     err = failure or ("no_channel" if not order else "send_failed")
     _record_delivery(build_delivery_record(
         delivery_id=delivery_id,
@@ -515,11 +540,11 @@ def send(user_id, text, reply_chat=None, *, message_type="general") -> GatewayRe
         "gateway undelivered user_id={} preference={} order={} error={}",
         user_id, pref, ",".join(order) or "none", err,
     )
-    return GatewayResult(
+    return finish(GatewayResult(
         False,
         channel=last_channel,
         preference=pref,
         error=err,
         delivery_id=delivery_id,
         status="failed",
-    )
+    ))

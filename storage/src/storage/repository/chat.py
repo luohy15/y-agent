@@ -17,7 +17,7 @@ from storage.entity.user import UserEntity  # noqa: F401 - needed for ChatEntity
 from storage.entity.dto import Chat
 from storage.database.base import get_db
 from storage.util import apply_time_filter
-from storage.role import ROOT_ROLE, ROLES, effective_role, legacy_topic_to_role, validate_role
+from storage.role import ENTRY_ROLE, ROOT_ROLE, ROLES, effective_role, legacy_topic_to_role, validate_role
 
 
 # Closed sort surface for list_chats (todo 3152). Defaults preserve the
@@ -169,6 +169,11 @@ def effective_role_expr(role):
         or_(and_(ChatEntity.role.isnot(None), ChatEntity.role == role),
             and_(ChatEntity.role.is_(None), ChatEntity.topic.isnot(None), ChatEntity.topic.in_(legacy_topics))),
     )
+
+
+def default_chat_list_filter():
+    """Default list/search predicate: exclude entry chats (NULL roles stay listed)."""
+    return or_(ChatEntity.role.is_(None), ChatEntity.role != ENTRY_ROLE)
 
 
 def _chat_tag_clause(session, user_id: int, tag: str):
@@ -365,6 +370,20 @@ def _list_chats_sync(
                 q = q.filter(ChatEntity.trace_id == trace_id)
         if role:
             q = q.filter(effective_role_expr(role))
+        else:
+            q = q.filter(default_chat_list_filter())
+        if role == ENTRY_ROLE:
+            # Entry chats may split into historical rows; every entry surface
+            # exposes only the latest one (updated_at desc, deterministic id tiebreak).
+            latest_entry_id = (
+                session.query(ChatEntity.id)
+                .filter_by(user_id=user_id)
+                .filter(effective_role_expr(ENTRY_ROLE))
+                .order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc())
+                .limit(1)
+                .scalar_subquery()
+            )
+            q = q.filter(ChatEntity.id == latest_entry_id)
         if identity:
             q = q.filter(_manager_identity_clause(identity))
         if topic:
@@ -1645,13 +1664,32 @@ def find_chat_by_role(user_id: int, role: str) -> Optional[Chat]:
         q = session.query(ChatEntity).filter_by(user_id=user_id).filter(effective_role_expr(role))
         if role == ROOT_ROLE:
             q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
-        row = q.order_by(ChatEntity.updated_at_unix.desc()).first()
+        row = q.order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc()).first()
         if row:
             try:
                 return _entity_to_chat(row)
             except Exception:
                 pass
         return None
+
+
+def find_chats_by_role(user_id: int, role: str) -> List[Chat]:
+    """All chats of one role, newest first (deterministic chat_id tiebreak)."""
+    with get_db() as session:
+        rows = (
+            session.query(ChatEntity)
+            .filter_by(user_id=user_id)
+            .filter(effective_role_expr(role))
+            .order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc())
+            .all()
+        )
+        result = []
+        for row in rows:
+            try:
+                result.append(_entity_to_chat(row))
+            except Exception:
+                pass
+        return result
 
 
 def has_dev_chat(user_id: int, trace_id: str) -> bool:
@@ -1723,7 +1761,7 @@ def find_latest_chat_by_role(user_id: int, role: Optional[str]) -> Optional[Chat
         q = q.filter(effective_role_expr(role))
         if role == ROOT_ROLE:
             q = q.filter(_active_manager_identity_clause(MANAGER_IDENTITY_GENERAL))
-        row = q.order_by(ChatEntity.updated_at_unix.desc()).first()
+        row = q.order_by(ChatEntity.updated_at.desc(), ChatEntity.chat_id.desc()).first()
         if not row:
             return None
         try:

@@ -6,6 +6,7 @@ import { DEFAULT_LANGUAGE, translate, type Language } from "../i18n";
 const TOPIC_SOL_COLOR: Record<string, string> = {
   manager:         "blue",
   leader:          "green",
+  entry:           "cyan",
   dev:             "green",
   todo:            "yellow",
   hr:              "magenta",
@@ -78,7 +79,7 @@ export function chatDisplayTitle(title?: string): string {
 
 /** Display only closed system roles, localized (contract v36). */
 export function roleLabel(role: string, language: Language = DEFAULT_LANGUAGE): string {
-  return role === "manager" || role === "leader"
+  return role === "manager" || role === "leader" || role === "entry"
     ? translate(language, `role.${role}`, undefined, role)
     : "";
 }

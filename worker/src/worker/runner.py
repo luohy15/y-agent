@@ -26,6 +26,7 @@ from storage.entity.dto import BotConfig, Message, trailing_user_messages
 from storage.dto.chat import validate_launch_env
 from storage.repository.chat import is_general_manager
 from storage.service import chat as chat_service
+from storage.service import entry_chat
 from storage.service.user_preference import (
     DEFAULT_LANGUAGE,
     normalize_language,
@@ -436,9 +437,13 @@ def manager_delivery_plan(role, source) -> tuple[bool, bool]:
 
     Manager-to-manager handoffs (`source=handoff`) are internal messages and
     never mirror or reply to IM, even when the target is the general Manager.
+    Entry-origin messages were already mirrored to the channel by the entry
+    chat send path, so they reply but never mirror a second time.
     """
     if role != "manager" or source == "handoff":
         return False, False
+    if source == "entry":
+        return False, True
     return source not in ("wechat", "telegram"), source != "wechat"
 
 
@@ -469,7 +474,22 @@ def _send_manager_user_message(chat, user_id, vm_name, work_dir):
     if msg.images and (target := _resolve_telegram_target(chat, user_id)):
         vm_config = agent_config.resolve_vm_config(user_id, vm_name, work_dir=work_dir)
         for image_path in msg.images:
-            _send_telegram_photo_reference(*target, image_path, vm_config=vm_config)
+            try:
+                sent = _send_telegram_photo_reference(*target, image_path, vm_config=vm_config)
+            except Exception:
+                logger.exception("manager user mirror image failed: {}", image_path)
+                sent = False
+            entry_chat.record_outbound_sync(
+                user_id,
+                content="",
+                images=[image_path],
+                source="session",
+                delivery=entry_chat.delivery_payload(
+                    "sent" if sent else "failed",
+                    failure_reason=None if sent else "telegram_photo_failed",
+                    delivered_at_unix=int(time.time() * 1000) if sent else None,
+                ),
+            )
 
 
 def _deliver_manager_reply(chat, user_id: int, vm_config=None, ssh_client=None) -> bool:
@@ -515,7 +535,25 @@ def _deliver_manager_reply(chat, user_id: int, vm_config=None, ssh_client=None) 
     if images and (target := _resolve_telegram_target(chat, user_id)):
         delivered_now = []
         for image_path in images:
-            if _send_telegram_photo_reference(*target, image_path, vm_config=vm_config, ssh_client=ssh_client):
+            try:
+                sent = _send_telegram_photo_reference(
+                    *target, image_path, vm_config=vm_config, ssh_client=ssh_client,
+                )
+            except Exception:
+                logger.exception("manager reply image failed: {}", image_path)
+                sent = False
+            entry_chat.record_outbound_sync(
+                user_id,
+                content="",
+                images=[image_path],
+                source="session",
+                delivery=entry_chat.delivery_payload(
+                    "sent" if sent else "failed",
+                    failure_reason=None if sent else "telegram_photo_failed",
+                    delivered_at_unix=int(time.time() * 1000) if sent else None,
+                ),
+            )
+            if sent:
                 delivered_now.append(image_path)
         return _append_delivered_images(target_message, delivered_now)
     return False
