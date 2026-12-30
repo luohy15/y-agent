@@ -1,4 +1,4 @@
-import { createElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
 import { useIsEntryChat } from "../../host/entryChat";
 import { useReaderLayout } from "../../host/readerLayout";
@@ -200,19 +200,30 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
   // Only auto-scroll while pinned to the bottom so a manual scroll-up is never yanked back.
   const atBottomRef = useRef(true);
   const lastTopRef = useRef(0);
+  const scopeRef = useRef(scopeId);
 
-  useEffect(() => { atBottomRef.current = true; }, [scopeId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (scopeRef.current !== scopeId) {
+      scopeRef.current = scopeId;
+      atBottomRef.current = true;
+    }
     if (inline) return;
     const el = containerRef.current;
     if (!el) return;
     const stick = () => { if (atBottomRef.current) el.scrollTop = el.scrollHeight; };
+    let raf = 0;
+    const stopSettle = () => {
+      if (!raf) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
     const onScroll = () => {
       const top = el.scrollTop;
       if (el.scrollHeight - top - el.clientHeight < 80) {
         atBottomRef.current = true;
       } else if (top < lastTopRef.current) {
         atBottomRef.current = false;
+        stopSettle();
       }
       lastTopRef.current = top;
     };
@@ -220,20 +231,48 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
     // Re-stick when the scroll container or its inner content resizes: while
     // pinned, late async growth inside the list (references, fonts, reflow)
     // re-pins to the bottom; after a manual scroll-up atBottomRef is false so
-    // the viewport is never pulled back.
+    // the viewport is never pulled back. Re-observe the inner node because a
+    // scope switch replaces it (todo 5214).
     const ro = typeof ResizeObserver === "function" ? new ResizeObserver(stick) : null;
     ro?.observe(el);
     if (el.firstElementChild) ro?.observe(el.firstElementChild);
     lastTopRef.current = el.scrollTop;
     stick();
-    // One extra frame covers first-frame layout/font settle after mount or load.
-    const raf = requestAnimationFrame(stick);
+    // Bounded settle window after mount/switch covers late layout/font reflow
+    // that may not produce a ResizeObserver callback on iOS Safari (todo 5214).
+    const startedAt = performance.now();
+    let frames = 0;
+    const settleFrame = () => {
+      raf = 0;
+      if (!atBottomRef.current) return;
+      stick();
+      frames += 1;
+      if (frames < 60 && performance.now() - startedAt < 800) {
+        raf = requestAnimationFrame(settleFrame);
+      }
+    };
+    raf = requestAnimationFrame(settleFrame);
+    window.addEventListener("resize", stick);
+    window.addEventListener("orientationchange", stick);
+    const viewport = window.visualViewport;
+    viewport?.addEventListener("resize", stick);
+    let cancelled = false;
+    const fontsReady = document.fonts?.ready;
+    if (fontsReady) {
+      void fontsReady.then(() => {
+        if (!cancelled) stick();
+      });
+    }
     return () => {
+      cancelled = true;
       el.removeEventListener("scroll", onScroll);
       ro?.disconnect();
-      cancelAnimationFrame(raf);
+      stopSettle();
+      window.removeEventListener("resize", stick);
+      window.removeEventListener("orientationchange", stick);
+      viewport?.removeEventListener("resize", stick);
     };
-  }, [messages, containerRef, inline]);
+  }, [messages, containerRef, inline, scopeId]);
 
   // Only the live entry chat switches to the left/right bubble layout (todo
   // 5208); every other chat and public/share view keeps the timeline.

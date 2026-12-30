@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { useI18n } from "../../i18n";
@@ -213,7 +213,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
   const callbackFooter = callback && rawLine !== null ? { callback, rawLine } : null;
   const contentParts = splitEntityContent(displayContent, entityTypes);
   const hasBody = displayContent.length > 0 || Boolean(images?.length) || Boolean(files?.length) || Boolean(voice) || (markers.length === 0 && callbackFooter === null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (!el) return;
     const inlineImages = Array.from(el.querySelectorAll<HTMLElement>("[data-chat-inline-image]"));
