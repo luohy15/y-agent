@@ -11,7 +11,12 @@ from loguru import logger
 
 from agent.telegram_delivery import send_telegram_photo_reference
 from storage.dto.bot import provider_base_url, provider_pipe_of
-from storage.service.llm_routing import resolve_chat_provider, routed_entry
+from storage.service.llm_routing import (
+    IMAGE_INPUT_PIPES,
+    resolve_chat_provider,
+    routed_entry,
+    routes_of,
+)
 from storage.service.subscription_quota import (
     SUBSCRIPTION_PROVIDERS,
     excluded_providers_for_bot,
@@ -2001,9 +2006,17 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
         from storage.service import model_context
 
         patch_image_input = model_context.get_image_capable(model)
-        if images and not patch_image_input:
+    if images:
+        provider_label = (entry or {}).get("provider") or patch_pipe or "row connection"
+        if patch_pipe not in IMAGE_INPUT_PIPES:
             raise ValueError(
-                f"model {model} has no image input; dsh cannot read the attached image"
+                f"model {model} on provider {provider_label} has no image input; "
+                f"dsh image input requires an OpenRouter pipe with an image-capable model"
+            )
+        if not patch_image_input:
+            raise ValueError(
+                f"model {model} on provider {provider_label} has no image input; "
+                f"dsh cannot read the attached image"
             )
     # Provider routing and the service tier are OpenRouter preset data carried
     # by the model string, not bot rows (todo 4762), so the launch's request
@@ -2044,11 +2057,16 @@ def _build_dsh_params(chat, chat_id, user_id, bot_config, vm_name=None,
     }
 
 
-def _persist_routing(chat_id, user_id, backend, bot_name, tier, provider_route=None):
+def _persist_routing(chat_id, user_id, backend, bot_name, tier, provider_route=None,
+                     image_provider_route=None):
     """Write the accepted bot only after the last refusal check has passed.
 
     `provider_route`, when supplied, pins a chat that had no pin yet (the
     quota-gated paid-route fallback, todo 4893). An existing pin is kept.
+    `image_provider_route` is the image-input fallback's automatic pin (todo
+    5194): it overrides any unusable existing pin, including an explicit
+    creation-time `--provider` pin, whose explicit provenance is cleared so the
+    chat stays on the image-capable route for later text turns.
     """
     from storage.repository import chat as chat_repo
 
@@ -2058,6 +2076,10 @@ def _persist_routing(chat_id, user_id, backend, bot_name, tier, provider_route=N
         current.tier = tier
         if provider_route and not current.provider_route:
             current.provider_route = provider_route
+        if image_provider_route:
+            if current.provider_route_explicit and current.provider_route != image_provider_route:
+                current.provider_route_explicit = False
+            current.provider_route = image_provider_route
     return chat_repo.mutate_chat_locked(chat_id, patch, user_id=user_id)
 
 
@@ -2085,6 +2107,20 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     # The caller supplies the launch backend. Do not re-derive it from the bot,
     # whose preferred backend may differ from the chat pin.
     effective_backend = next_backend
+    # Image turns route only to an image-capable route on the same bot (todo
+    # 5194). A continuation relaunch carries an internal continuation prompt
+    # and counts as text-only; the turn's images were already delivered.
+    turn_images = []
+    if continuation_prompt is None:
+        selected_inputs = select_run_inputs(
+            list(chat.messages), continuation_from_id, handled_input_ids,
+        )
+        _prompt, turn_images = _prompt_from_inputs(selected_inputs)
+    image_input = bool(turn_images)
+    model_image_capable = None
+    if image_input:
+        from storage.service import model_context
+        model_image_capable = model_context.get_image_capable
     # In-process provider routing (todo 4727): one chat, one upstream. The pin
     # is authoritative; otherwise the hash picks deterministically. Routes are
     # authoritative over the entry's base_url/model/key while the bot has them.
@@ -2108,16 +2144,33 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     routing = resolve_chat_provider(
         bot_config, chat_id, getattr(chat, "provider_route", None), effective_backend,
         excluded_providers=excluded_providers,
+        image_input=image_input,
+        model_image_capable=model_image_capable,
     )
     if routing.source == "unsupported":
         raise ValueError(
             f"bot {bot_config.name!r} has provider routes but none serves backend "
             f"{effective_backend!r} (no host config fallback)"
         )
+    if routing.source == "image_unsupported":
+        bot_model = (entry or {}).get("model") or getattr(bot_config, "model", None)
+        route_summary = ", ".join(
+            f"{route.provider} ({route.model})" for route in routes_of(bot_config)
+        ) or "none"
+        raise ValueError(
+            f"no image-capable provider route for model {bot_model!r} on bot "
+            f"{bot_config.name!r} (routes: {route_summary}); image input requires an "
+            f"OpenRouter route with an image-capable model"
+        )
     quota_pin_provider = (
         routing.route.provider
         if routing.source == "quota" and routing.route is not None
         and not getattr(chat, "provider_route", None)
+        else None
+    )
+    image_pin_provider = (
+        routing.route.provider
+        if routing.source == "image" and routing.route is not None
         else None
     )
     if routing.route is not None:
@@ -2197,9 +2250,13 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
         next_bot or chat.bot_name,
         next_tier or chat.tier,
         provider_route=quota_pin_provider,
+        image_provider_route=image_pin_provider,
     )
     quota_pin_persisted = bool(
         quota_pin_provider and chat and chat.provider_route == quota_pin_provider
+    )
+    image_pin_persisted = bool(
+        image_pin_provider and chat and chat.provider_route == image_pin_provider
     )
 
     require_launch_input(params, chat_id)
@@ -2351,7 +2408,8 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             codex_harness=params.get("harness") if effective_backend == "codex" else None,
             provider_route=routing.route.provider if routing.route is not None else None,
             provider_route_pinned=bool(
-                routing.route is not None and (routing.pinned or quota_pin_persisted)
+                routing.route is not None
+                and (routing.pinned or quota_pin_persisted or image_pin_persisted)
             ),
             provider_failover_tried=_provider_tried_with(
                 provider_failover_tried,

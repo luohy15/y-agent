@@ -22,13 +22,18 @@ a launch entry, and the ledger derives its `source` from the same resolver.
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional
 
 from loguru import logger
 
-from storage.dto.bot import provider_base_url, stored_routes_of
+from storage.dto.bot import provider_base_url, provider_pipe_of, stored_routes_of
 
 BUCKETS = 1000
+
+# Ingestion pipes whose route can carry image input to the model, extensible as
+# providers are verified. Recognized by base URL/key, never by route label or
+# bot name.
+IMAGE_INPUT_PIPES = frozenset({"openrouter"})
 
 
 @dataclass(frozen=True)
@@ -50,8 +55,9 @@ class ChatProvider:
     # `pin` (chat.provider_route won), `hash` (deterministic assignment),
     # `quota` (excluded unhealthy provider skipped; paid-route fallback),
     # `quota_row` (all eligible routes excluded; no route, use the bot row
-    # connection), `none` (no routes) or `unsupported` (routes exist, none
-    # serves backend).
+    # connection), `image` (image-capable fallback selected for an image turn),
+    # `image_unsupported` (no eligible image-capable route for an image turn),
+    # `none` (no routes) or `unsupported` (routes exist, none serves backend).
     source: str
 
 
@@ -68,6 +74,23 @@ def eligible_routes(routes: List[ProviderRoute], backend: Optional[str]) -> List
     """
     chosen = [route for route in routes if backend is None or backend in route.backends]
     return sorted(chosen, key=lambda route: route.provider)
+
+
+def route_image_capable(route: ProviderRoute,
+                        model_image_capable: Optional[Callable[[str], bool]] = None,
+                        fallback_model: Optional[str] = None) -> bool:
+    """Whether `route` can carry image input.
+
+    Requires an image-input pipe (from the route base URL/key, never the route
+    label) and a catalog model declaring image input. The route model stands,
+    falling back to the bot model when the route carries none.
+    """
+    if provider_pipe_of(route.base_url, route.api_key) not in IMAGE_INPUT_PIPES:
+        return False
+    model = (route.model or "").strip() or (fallback_model or "").strip()
+    if not model or model_image_capable is None:
+        return False
+    return bool(model_image_capable(model))
 
 
 def _bucket(chat_id: str) -> int:
@@ -212,7 +235,9 @@ def chat_provider_route(config, chat_id: str, pinned: Optional[str] = None,
 
 def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
                           backend: Optional[str] = None,
-                          excluded_providers: Optional[Iterable[str]] = None) -> ChatProvider:
+                          excluded_providers: Optional[Iterable[str]] = None,
+                          image_input: bool = False,
+                          model_image_capable: Optional[Callable[[str], bool]] = None) -> ChatProvider:
     """The chat's route for `backend`: a pin wins, else the hashed assignment.
 
     An unknown provider in the pin (the bot was edited) or a pin that does not
@@ -224,12 +249,50 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
     When excluding providers leaves no eligible route, no unhealthy route is
     selected: the result carries no route and reports `quota_row` so the launch
     falls back to the bot's row-level connection.
+
+    An `image_input` turn keeps the existing pin only when its route is
+    image-capable and not quota-excluded; otherwise it draws deterministically
+    among image-capable eligible routes and reports `image` so the worker
+    persists the fallback pin. No usable image route reports
+    `image_unsupported` with no route, never the text-only route.
     """
     routes = routes_of(config)
     if not routes:
         return ChatProvider(None, False, "none")
     name = (pinned or "").strip().lower()
     eligible = eligible_routes(routes, backend)
+    excluded = {
+        item.strip().lower() for item in (excluded_providers or ())
+        if isinstance(item, str) and item.strip()
+    }
+    if image_input:
+        if not eligible:
+            return ChatProvider(None, False, "image_unsupported")
+        available = [route for route in eligible if route.provider not in excluded]
+        fallback_model = getattr(config, "model", None)
+        capable = [
+            route for route in available
+            if route_image_capable(route, model_image_capable, fallback_model)
+        ]
+        if not capable:
+            logger.warning(
+                "no image-capable route for backend {} on bot {} (routes: {}); refusing image input",
+                backend, getattr(config, "name", None),
+                ", ".join(route.provider for route in eligible) or "none",
+            )
+            return ChatProvider(None, False, "image_unsupported")
+        if name:
+            for route in capable:
+                if route.provider == name:
+                    return ChatProvider(route, True, "pin")
+            logger.warning(
+                "provider pin {} cannot accept image input on bot {}; using an image-capable route",
+                name, getattr(config, "name", None),
+            )
+        route = pick_route(capable, chat_id, backend)
+        if route is None:
+            return ChatProvider(None, False, "image_unsupported")
+        return ChatProvider(route, False, "image")
     if name:
         for route in eligible:
             if route.provider == name:
@@ -244,10 +307,6 @@ def resolve_chat_provider(config, chat_id: str, pinned: Optional[str] = None,
                 "provider pin {} is not a route of bot {}; using the hashed route",
                 name, getattr(config, "name", None),
             )
-    excluded = {
-        item.strip().lower() for item in (excluded_providers or ())
-        if isinstance(item, str) and item.strip()
-    }
     if excluded and eligible:
         remaining = [route for route in eligible if route.provider not in excluded]
         if not remaining:
