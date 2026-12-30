@@ -78,7 +78,7 @@ def _process_snapshot():
     return live_traces, live_chats
 
 
-def _fault_detail(reason, chat_id, outcome, error_text, language) -> str:
+def _fault_detail(reason, chat_id, outcome, error_text, language, todo_id) -> str:
     detail = todo_notice.fault_sentence(
         reason, language, hours=ZERO_CHAT_BACKSTOP_SECONDS // 3600)
     if chat_id:
@@ -87,6 +87,9 @@ def _fault_detail(reason, chat_id, outcome, error_text, language) -> str:
         excerpt = todo_notice.notice_excerpt(error_text)
         if excerpt:
             detail += f" {excerpt[:ERROR_TEXT_LIMIT]}"
+    if reason in {"session_end", "idle"} and todo_id:
+        detail += " " + todo_notice.fault_sentence(
+            "continue_hint", language, todo_id=todo_id)
     return detail
 
 
@@ -180,7 +183,7 @@ def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int) ->
         seen["chat_id"] = chat_id
         # The caller's reason labels the detail; `current` only re-validates
         # that a fault still applies under the lock.
-        return _fault_detail(reason, chat_id, outcome, error_text, language), chat_id, False
+        return _fault_detail(reason, chat_id, outcome, error_text, language, todo_id), chat_id, False
 
     try:
         # Resolve the trace's effective language before the lock; the recheck

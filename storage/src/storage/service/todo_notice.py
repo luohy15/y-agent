@@ -31,6 +31,7 @@ _FAULTS = {
         "death": "Todo {todo_id} session {chat_id} ended abnormally ({outcome}).",
         "death_manager": "Todo {todo_id}, chat {chat_id}: observed {outcome}.",
         "chat_suffix": " Recent session {chat_id}: exit status {outcome}.",
+        "continue_hint": "To continue, send /{todo_id} <message> in the entry chat.",
     },
     "zhs": {
         "idle": "没有正在运行的会话。",
@@ -41,6 +42,7 @@ _FAULTS = {
         "death": "Todo {todo_id} 的会话 {chat_id} 异常结束（{outcome}）。",
         "death_manager": "Todo {todo_id} 的会话 {chat_id} 异常结束（{outcome}）。",
         "chat_suffix": " 最近的会话 {chat_id}：退出状态 {outcome}。",
+        "continue_hint": "要继续，请在主入口会话发送 /{todo_id} <消息>。",
     },
 }
 
