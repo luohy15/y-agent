@@ -1517,13 +1517,50 @@ def _current_provider_route(user_id: int, chat: Chat, configs=None) -> Optional[
     return chat_provider_route(config, chat.id, chat.provider_route, chat.backend)
 
 
-def _build_chat_detail(user_id: int, chat: Chat) -> dict:
+_DETAIL_ACTIVITY_UNSET = object()
+
+
+def _detail_needs_gate_configs(chat: Chat) -> bool:
+    gate = chat_service.resume_gate
+    return (
+        not chat.running
+        and not gate.is_imported_archive(chat)
+        and chat.backend in gate.AGENTIC_BACKENDS
+        and bool(chat.external_id)
+    )
+
+
+def _load_detail_configs(user_id: int, chat: Chat) -> list:
+    """Only the bot configs this chat's detail actually reads (todo 5216).
+
+    Entry chats without a bot_name skip config reads entirely. A named bot
+    needs only its own projected row; an unnamed agentic chat reads projected
+    owner rows only when the resume gate can apply.
+    """
+    if not chat.bot_name:
+        if _detail_needs_gate_configs(chat):
+            return bot_service.list_configs_projected(user_id)
+        return []
+    config = bot_service.get_config_projected(user_id, chat.bot_name)
+    return [config] if config is not None else []
+
+
+def _load_detail_activity(user_id: int, chat_id: str):
+    from storage.service import chat_model_activity as activity_service
+
+    return activity_service.latest_for_chat(user_id, chat_id)
+
+
+def _build_chat_detail(user_id: int, chat: Chat, *, configs=None,
+                       latest=_DETAIL_ACTIVITY_UNSET) -> dict:
     """The `/api/chat/detail` payload, shared by detail and snapshot (todo 5116).
 
-    One owner config list serves both the provider route and the resume gate.
-    Synchronous on purpose: callers run it in a worker thread.
+    Configs are read on demand and projected (todo 5216); callers may pass
+    fresh configs and latest activity prefetched in parallel with the row
+    version check. Synchronous on purpose: callers run it in a worker thread.
     """
-    configs = bot_service.list_configs(user_id)
+    if configs is None:
+        configs = _load_detail_configs(user_id, chat)
     result = {
         "chat_id": chat.id,
     }
@@ -1564,9 +1601,8 @@ def _build_chat_detail(user_id: int, chat: Chat) -> dict:
     if chat.tier:
         result["tier"] = chat.tier
     result.update(execution_target_detail(chat))
-    from storage.service import chat_model_activity as activity_service
-
-    latest = activity_service.latest_for_chat(user_id, chat.id)
+    if latest is _DETAIL_ACTIVITY_UNSET:
+        latest = _load_detail_activity(user_id, chat.id)
     if latest is not None and latest.get("latest_observed_at") is not None:
         result["input_tokens"] = latest.get("latest_input_tokens")
         result["output_tokens"] = latest.get("latest_output_tokens")
@@ -1731,31 +1767,58 @@ async def get_chat_messages_snapshot(
     cold = not _snapshot_served
     _snapshot_served = True
     user_id = _get_user_id(request)
-    version = await chat_service.get_chat_row_version(user_id, chat_id)
-    if version is None:
-        _snapshot_cache.invalidate_chat(user_id, chat_id)
-        raise HTTPException(status_code=404, detail="chat not found")
     key = (user_id, chat_id, tool_content_limit)
-    entry = _snapshot_cache.get(key, version)
-    if entry is None:
-        chat = await chat_service.get_chat(user_id, chat_id)
-        if chat is None:
+    cached = _snapshot_cache.peek(key)
+    prefetched = None
+    if cached is not None:
+        # Hot path: validate the cached version while reading the fresh
+        # detail inputs (at most two extra connections; todo 5216).
+        version, configs, latest = await asyncio.gather(
+            chat_service.get_chat_row_version(user_id, chat_id),
+            asyncio.to_thread(_load_detail_configs, user_id, cached.chat),
+            asyncio.to_thread(_load_detail_activity, user_id, cached.chat.id),
+        )
+        if version is None:
             _snapshot_cache.invalidate_chat(user_id, chat_id)
             raise HTTPException(status_code=404, detail="chat not found")
-        messages_bytes, reference_keys = await asyncio.to_thread(
-            _render_snapshot_messages, chat, tool_content_limit, include_references,
-        )
-        detail_chat = _snapshot_chat_meta(chat)
-        _snapshot_cache.put(
-            key, version, messages_bytes, reference_keys, detail_chat,
-        )
+        entry = _snapshot_cache.get(key, version)
+        if entry is not None:
+            prefetched = (entry, configs, latest)
     else:
+        version = await chat_service.get_chat_row_version(user_id, chat_id)
+        if version is None:
+            _snapshot_cache.invalidate_chat(user_id, chat_id)
+            raise HTTPException(status_code=404, detail="chat not found")
+
+    if prefetched is not None:
+        entry, configs, latest = prefetched
         messages_bytes = entry.messages_bytes
         reference_keys = entry.reference_keys
         detail_chat = entry.chat
-    t_db = time.perf_counter()
-
-    detail = await asyncio.to_thread(_build_chat_detail, user_id, detail_chat)
+        t_db = time.perf_counter()
+        detail = await asyncio.to_thread(
+            _build_chat_detail, user_id, detail_chat, configs=configs, latest=latest,
+        )
+    else:
+        entry = _snapshot_cache.get(key, version)
+        if entry is None:
+            chat = await chat_service.get_chat(user_id, chat_id)
+            if chat is None:
+                _snapshot_cache.invalidate_chat(user_id, chat_id)
+                raise HTTPException(status_code=404, detail="chat not found")
+            messages_bytes, reference_keys = await asyncio.to_thread(
+                _render_snapshot_messages, chat, tool_content_limit, include_references,
+            )
+            detail_chat = _snapshot_chat_meta(chat)
+            _snapshot_cache.put(
+                key, version, messages_bytes, reference_keys, detail_chat,
+            )
+        else:
+            messages_bytes = entry.messages_bytes
+            reference_keys = entry.reference_keys
+            detail_chat = entry.chat
+        t_db = time.perf_counter()
+        detail = await asyncio.to_thread(_build_chat_detail, user_id, detail_chat)
     if include_references:
         if reference_keys is None:
             reference_keys = await asyncio.to_thread(

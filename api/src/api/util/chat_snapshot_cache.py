@@ -47,6 +47,11 @@ class ChatSnapshotCache:
         with self._lock:
             return len(self._entries)
 
+    def peek(self, key: tuple) -> Optional[SnapshotCacheEntry]:
+        """Return the cached entry without validating or touching its version."""
+        with self._lock:
+            return self._entries.get(key)
+
     def get(self, key: tuple, version: tuple) -> Optional[SnapshotCacheEntry]:
         with self._lock:
             entry = self._entries.get(key)

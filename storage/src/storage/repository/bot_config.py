@@ -80,6 +80,71 @@ def list_configs(user_id: int) -> List[BotConfig]:
         return [_entity_to_dto(row) for row in rows]
 
 
+_DETAIL_COLUMNS = (
+    BotConfigEntity.name,
+    BotConfigEntity.enabled,
+    BotConfigEntity.ref_bot_name,
+    BotConfigEntity.resume_context_limit,
+    BotConfigEntity.base_url,
+    BotConfigEntity.backend,
+    BotConfigEntity.api_type,
+    BotConfigEntity.model,
+    BotConfigEntity.backends,
+    BotConfigEntity.routes,
+    BotConfigEntity.enc_version,
+)
+
+
+def _projected_to_dto(session, user_id: int, row) -> BotConfig:
+    """Hydrate only the fields chat detail reads (todo 5216).
+
+    Skips api_key, prompts, description and effort_evidence entirely; opens
+    only the classified columns detail needs (backends, routes).
+    """
+    from storage.crypto.orm import open_projected
+
+    backends = open_projected(
+        session, user_id=user_id, table="bot_config", column="backends",
+        public_id=row.name, enc_version=row.enc_version, value=row.backends,
+    )
+    routes = open_projected(
+        session, user_id=user_id, table="bot_config", column="routes",
+        public_id=row.name, enc_version=row.enc_version, value=row.routes,
+    )
+    config = BotConfig(
+        name=row.name,
+        base_url=row.base_url,
+        backend=row.backend,
+        api_type=row.api_type,
+        backends=backends,
+        routes=routes,
+        model=row.model,
+        resume_context_limit=row.resume_context_limit,
+        enabled=row.enabled if row.enabled is not None else True,
+        ref_bot_name=row.ref_bot_name,
+    )
+    config.backends = stored_backends_of(config)
+    config.routes = stored_routes_of(config)
+    return config
+
+
+def get_config_projected(user_id: int, name: str) -> Optional[BotConfig]:
+    with get_db() as session:
+        row = session.query(*_DETAIL_COLUMNS).filter(
+            BotConfigEntity.user_id == user_id,
+            BotConfigEntity.name == name,
+        ).first()
+        return _projected_to_dto(session, user_id, row) if row is not None else None
+
+
+def list_configs_projected(user_id: int) -> List[BotConfig]:
+    with get_db() as session:
+        rows = session.query(*_DETAIL_COLUMNS).filter(
+            BotConfigEntity.user_id == user_id,
+        ).all()
+        return [_projected_to_dto(session, user_id, row) for row in rows]
+
+
 def list_user_ids_with_route_provider(provider: str) -> List[int]:
     """Owners of an enabled bot carrying a valid route from this provider."""
     with get_db() as session:

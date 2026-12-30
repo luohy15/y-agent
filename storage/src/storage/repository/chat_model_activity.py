@@ -262,16 +262,33 @@ def rows_for_chats(user_id: int, chat_ids: list[str]) -> list[dict]:
 
 
 def latest_for_chat(user_id: int, chat_id: str) -> dict | None:
+    """Column-projected latest observed activity for chat detail (todo 5216)."""
     with get_db() as session:
-        row = session.scalars(
-            select(ChatModelActivityEntity).where(
+        row = session.execute(
+            select(
+                ChatModelActivityEntity.id,
+                ChatModelActivityEntity.latest_input_tokens,
+                ChatModelActivityEntity.latest_output_tokens,
+                ChatModelActivityEntity.latest_cache_read_tokens,
+                ChatModelActivityEntity.latest_cache_write_tokens,
+                ChatModelActivityEntity.latest_observed_at,
+            ).where(
                 ChatModelActivityEntity.user_id == user_id,
                 ChatModelActivityEntity.chat_id == chat_id,
                 ChatModelActivityEntity.latest_observed_at.isnot(None),
             ).order_by(ChatModelActivityEntity.latest_observed_at.desc(),
                        ChatModelActivityEntity.id.desc()).limit(1)
         ).first()
-        return _row_dict(row) if row is not None else None
+        if row is None:
+            return None
+        return {
+            "id": row.id,
+            "latest_input_tokens": row.latest_input_tokens,
+            "latest_output_tokens": row.latest_output_tokens,
+            "latest_cache_read_tokens": row.latest_cache_read_tokens,
+            "latest_cache_write_tokens": row.latest_cache_write_tokens,
+            "latest_observed_at": row.latest_observed_at,
+        }
 
 
 def chat_has_usage(user_id: int, chat_id: str) -> bool:

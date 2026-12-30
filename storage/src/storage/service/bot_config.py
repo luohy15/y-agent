@@ -11,6 +11,16 @@ def list_configs(user_id: int) -> List[BotConfig]:
     return bot_repo.list_configs(user_id)
 
 
+def get_config_projected(user_id: int, name: str) -> Optional[BotConfig]:
+    """Projected bot read for chat detail (todo 5216)."""
+    return bot_repo.get_config_projected(user_id, name)
+
+
+def list_configs_projected(user_id: int) -> List[BotConfig]:
+    """Projected owner config list for the chat-detail resume gate (todo 5216)."""
+    return bot_repo.list_configs_projected(user_id)
+
+
 def list_user_ids_with_route_provider(provider: str) -> List[int]:
     return bot_repo.list_user_ids_with_route_provider(provider)
 
