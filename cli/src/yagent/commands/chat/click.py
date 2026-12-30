@@ -251,9 +251,9 @@ def _validate_skill_name(skill: str) -> None:
     )
 
 
-def _caller_role(explicit):
+def _caller_role(explicit, from_chat_id=None):
     value = explicit or os.environ.get("Y_ROLE") or legacy_topic_to_role(os.environ.get("Y_TOPIC"))
-    if not value and not os.environ.get("Y_CHAT_ID"):
+    if not value and not (from_chat_id or os.environ.get("Y_CHAT_ID")):
         value = "manager"
     try:
         return validate_role(value)
@@ -295,17 +295,19 @@ def _fire_and_forget(
     Precedence for ``trace_id`` / ``from_role`` / ``from_chat_id`` is:
     nonempty explicit flag > nonempty environment value (``Y_TRACE_ID`` /
     ``Y_ROLE`` / ``Y_CHAT_ID``) > terminal default (absent / ``'manager'`` /
-    absent). Resolved here, at invocation time, not as a static option
-    default, so a value exported after process start is still honored.
+    absent). ``from_chat_id`` is resolved before ``from_role`` so any chat
+    context suppresses the terminal ``manager`` default. Resolved here, at
+    invocation time, not as a static option default, so a value exported after
+    process start is still honored.
     """
     if skill is not None:
         _validate_skill_name(skill)
 
     if not trace_id:
         trace_id = os.environ.get('Y_TRACE_ID') or None
-    from_role = _caller_role(from_role)
     if not from_chat_id:
         from_chat_id = os.environ.get('Y_CHAT_ID')
+    from_role = _caller_role(from_role, from_chat_id)
 
     payload = {
         "prompt": message,
@@ -385,9 +387,9 @@ def _schedule_wakeup(
 
     if not trace_id:
         trace_id = os.environ.get('Y_TRACE_ID') or None
-    from_role = _caller_role(from_role)
     if not from_chat_id:
         from_chat_id = os.environ.get('Y_CHAT_ID')
+    from_role = _caller_role(from_role, from_chat_id)
 
     payload = {"chat_id": chat_id, "message": message, "due_at": due_at}
     if from_role:

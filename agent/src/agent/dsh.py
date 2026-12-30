@@ -107,6 +107,8 @@ socket_kind=""
 socket_val=""
 cmd=""
 prev=""
+arg_pos=0
+cmd_pos=-1
 for arg in "$@"; do
   if [ -n "$prev" ]; then
     if [ "$prev" = "-L" ]; then
@@ -119,6 +121,7 @@ for arg in "$@"; do
       socket_val="$arg"
     fi
     prev=""
+    arg_pos=$((arg_pos + 1))
     continue
   fi
   if [ -n "$cmd" ]; then
@@ -131,8 +134,9 @@ for arg in "$@"; do
     -L?*) has_socket=1; socket_kind="-L"; socket_val="${arg#-L}" ;;
     -S?*) has_socket=1; socket_kind="-S"; socket_val="${arg#-S}" ;;
     -*) ;;
-    *) cmd="$arg" ;;
+    *) cmd="$arg"; cmd_pos="$arg_pos" ;;
   esac
+  arg_pos=$((arg_pos + 1))
 done
 
 if [ "$cmd" = "kill-server" ]; then
@@ -145,6 +149,47 @@ if [ "$cmd" = "kill-server" ]; then
     exit 1
   fi
   exec "$real" "$@"
+fi
+
+quote_arg() {
+  _qval=$1
+  _qout="'"
+  while :; do
+    case "$_qval" in
+      *"'"*)
+        _qout="${_qout}${_qval%%\\'*}'\\''"
+        _qval=${_qval#*\\'}
+        ;;
+      *)
+        _qout="${_qout}${_qval}'"
+        break
+        ;;
+    esac
+  done
+  quoted=$_qout
+}
+
+# Inject the caller's whitelist context into new-session panes (todo 5198).
+if [ "$cmd" = "new-session" ]; then
+  rebuilt=""
+  arg_pos=0
+  for arg in "$@"; do
+    quote_arg "$arg"
+    rebuilt="$rebuilt $quoted"
+    if [ "$arg_pos" = "$cmd_pos" ]; then
+      for key in Y_CHAT_ID Y_TRACE_ID Y_ROLE Y_FROM_CHAT Y_AGENT_HOME Y_AGENT_WORKSPACE Y_AGENT_LANGUAGE Y_AGENT_TIMEZONE Y_USER_ID; do
+        eval "val=\\${$key-}"
+        if [ -n "$val" ]; then
+          quote_arg "-e"
+          rebuilt="$rebuilt $quoted"
+          quote_arg "$key=$val"
+          rebuilt="$rebuilt $quoted"
+        fi
+      done
+    fi
+    arg_pos=$((arg_pos + 1))
+  done
+  eval "set -- $rebuilt"
 fi
 
 use_work=0
