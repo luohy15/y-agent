@@ -286,6 +286,15 @@ body.y-panel-resizing iframe {
   max-width: 78%;
 }
 
+/* A nowrap truncated todo title (or any wide intrinsic content) inside the
+ * bubble wrapper must not push the wrapper past the row's width cap; without
+ * max-width/min-width on the flex child, its min-content width overflows the
+ * row and the bubble expands beyond the narrow viewport. */
+.y-chat-bubble-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .y-chat-bubble-row-user {
   align-self: flex-end;
   align-items: flex-end;
