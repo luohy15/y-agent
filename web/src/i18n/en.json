@@ -366,6 +366,8 @@
   "chat.nav.back": "Back",
   "chat.nav.forward": "Forward",
   "chat.shell.continueInNewChat": "continue in new chat",
+  "chat.shell.entryOnlyInput": "Only the main entry chat accepts input. Continue this conversation from the main entry chat.",
+  "chat.shell.entryOnlyEmpty": "Select a chat, or start a new conversation from the main entry chat.",
   "chat.conv.selected": "{count} selected",
   "chat.conv.exporting": "Exporting…",
   "chat.conv.exportImage": "Export image",

@@ -75,6 +75,9 @@ export default function ChatFallbackView({
   const [loadedChatId, setLoadedChatId] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // Only the main entry chat accepts input (todo 5200). Fail closed to no
+  // composer until the chat detail confirms `role === "entry"`.
+  const [isEntryChat, setIsEntryChat] = useState(false);
   // Drafts stay per chat id ("" is the empty new-chat composer), so switching
   // chats never carries one conversation's draft into another (todo 4996).
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -175,6 +178,7 @@ export default function ChatFallbackView({
       setCompleted(false);
       setLoadedChatId(null);
       setLoadError(null);
+      setIsEntryChat(false);
       idxRef.current = 0;
       return;
     }
@@ -183,6 +187,7 @@ export default function ChatFallbackView({
     setCompleted(false);
     setLoadedChatId(null);
     setLoadError(null);
+    setIsEntryChat(false);
     idxRef.current = 0;
     let cancelled = false;
 
@@ -216,6 +221,20 @@ export default function ChatFallbackView({
           setCompleted(true);
         }
         setLoadedChatId(loadingId);
+        const detailRole = typeof data.detail?.role === "string" ? data.detail.role : null;
+        if (detailRole !== null) {
+          setIsEntryChat(detailRole === "entry");
+        } else {
+          // Older snapshot payloads may omit the detail block; ask
+          // /api/chat/detail and stay fail-closed until the role is confirmed.
+          authFetch(`${API}/api/chat/detail?chat_id=${encodeURIComponent(loadingId)}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((detailData) => {
+              if (cancelled || activeChatIdRef.current !== loadingId) return;
+              setIsEntryChat(detailData?.role === "entry");
+            })
+            .catch(() => {});
+        }
       })
       .catch((err: unknown) => {
         // Load failure stays a failure: never connect SSE or release sending,
@@ -329,6 +348,17 @@ export default function ChatFallbackView({
     </div>
   );
 
+  const readOnlyFooter = (
+    <div className="mx-4 border-t border-sol-base02 shrink-0">
+      <div className="px-2 py-2 text-xs text-sol-base1">
+        {t("chat.shell.entryOnlyInput")}
+      </div>
+    </div>
+  );
+
+  const showComposer = Boolean(activeChatId) && isEntryChat;
+  const footer = showComposer ? composer : activeChatId ? readOnlyFooter : null;
+
   const degradedBanner = (
     <div className="px-3 py-1 text-xs font-mono text-sol-base1 border-b border-sol-base02 bg-sol-base03 shrink-0">
       Degraded chat (module shell unavailable)
@@ -410,13 +440,19 @@ export default function ChatFallbackView({
           />
         </div>
       ) : (
-        <div className="flex-1 flex items-center justify-center text-sol-base1 text-sm italic px-4 text-center">
-          No chat selected. Type below to start one.
+        <div
+          className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center"
+          role="status"
+          aria-live="polite"
+        >
+          <p className="text-sm text-sol-base1 break-words max-w-xl">
+            {t("chat.shell.entryOnlyEmpty")}
+          </p>
         </div>
       )}
       {/* Expanded reading column (todo 4689): the composer follows the same
           measure as the chat module footer; its mx-4 inset stays inside. */}
-      {readerExpanded ? <div className="y-reading-column">{composer}</div> : composer}
+      {footer && (readerExpanded ? <div className="y-reading-column">{footer}</div> : footer)}
     </div>
   );
 }

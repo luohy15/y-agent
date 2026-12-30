@@ -55,7 +55,7 @@ Rejected alternatives:
 - System paths without a single source (SLA/link digests, routine failure, node health, access requests, channel route notices) pass no source fields and send no prefix; reminders and todo-share notices pass the associated todo and show its `/<todo_id>` line.
 - Both channels share one quote formatter (sender-headed blockquote for quoted assistant/user, capped at 500 characters, media/unavailable placeholders) before the turn is created. A reply or selected quote is attached only after the route prefix is removed, separated by a blank line.
 - An inbound voice note on either channel rides one shared gateway voice service: the API downloads and decodes it to 16 kHz mono PCM16 and transcribes through the published voice module as the sending peer's own user, so the transcript becomes the message body and the take lands in that user's Voice archive. Any rejection is one explicit notice on the originating channel, never a silent drop.
-- Other session views stay unchanged for now. If the entry center later covers all user needs, the web input boxes of other sessions can be removed because the entry center suffices. That removal is future work, not part of the current scope.
+- Only the main entry chat accepts input (todo 5200). Every other web session view is read-only: it keeps message history, header and read-only tools, hides the composer, and shows a notice pointing at the main entry chat. The empty state offers no ordinary new-chat composer; only the read-only "continue in new chat" handoff keeps its dedicated composer, otherwise it shows a notice pointing at the main entry chat. The degraded fallback view applies the same rule, resolving the chat role from the snapshot detail or `/api/chat/detail` and failing closed until the entry role is confirmed.
 
 ### Channel selection, fallback and ledger
 
@@ -116,7 +116,6 @@ Rejected alternatives:
 
 ## Out of Scope
 
-- Removing the web input boxes of other sessions (future step after the entry center covers all needs).
 - `@tag` mention routing and the web reply-selection UI (deferred this round).
 - Agent-config wording itself: the explicit-reply contract is recorded here; the agent-config layer owns how it is stated.
 - Merging internal session contexts into a single model conversation.
