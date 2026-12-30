@@ -76,8 +76,9 @@ def split_inbound_route(text, skip_leading_quotes=False):
     Chat and todo routes accept trailing whitespace or the end of the text
     after their id; a tag prefix requires trailing whitespace after its first
     segment, and a prefix word without it stays ordinary text. A todo route
-    strips a directly following chat prefix line and routes to the todo leader
-    chat (todo wins). A tag token is normalized like other tag input (trim,
+    strips a directly following chat prefix, on the same line or the next
+    line, and routes to the todo leader chat (todo wins). A tag token is
+    normalized like other tag input (trim,
     lowercase, `_` to `-`) and returned as the ref without vocabulary
     validation. With `skip_leading_quotes`, leading `>` lines are
     skipped while looking for the prefix and kept ahead of the body. A miss
@@ -160,10 +161,10 @@ def format_outbound_route(text, *, todo_id=None, chat_id=None):
     """Build the canonical outbound prefix block once, then a blank line and body.
 
     A source todo yields `/<todo_id>` first; a source chat yields `/<chat_id>`;
-    both together yield two lines (same-line is accepted on input, the canonical
-    block is two lines). An empty body keeps only the prefix lines, and
-    matching leading route lines are normalized away so repeated formatting
-    stays idempotent.
+    both together share one line separated by a space (`/<todo_id> /<chat_id>`).
+    An empty body keeps only the prefix line, and matching leading route
+    prefixes (single-line or legacy two-line) are normalized away so repeated
+    formatting stays idempotent.
     """
     validate_todo_id(todo_id)
     if chat_id is not None:
@@ -177,7 +178,7 @@ def format_outbound_route(text, *, todo_id=None, chat_id=None):
         lines.append(f"/{todo_id}")
     if chat_id is not None:
         lines.append(f"/{chat_id}")
-    prefix = "\n".join(lines)
+    prefix = " ".join(lines)
     if body:
         return f"{prefix}\n\n{body}"
     return prefix
