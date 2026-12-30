@@ -24,14 +24,15 @@ Rejected alternatives:
 
 - The unified input/output center is the web presentation of the gateway layer. The web "主入口" (Entry) is one gateway surface/channel rendering the user's entry chat; other web session entries remain internal/advanced views for now.
 - All user-visible input and output goes through the gateway and is recorded in the entry chat; channel adapters only handle their own protocol. Entry chat inbound messages are only those arriving from a gateway channel or directly from the web center. Entry chat assistant messages are only those produced by an explicit gateway send call.
-- The entry chat contains only necessary content: user-visible inputs, final replies, permission or decision requests, and result notifications. Internal phase progress, child-session callbacks, tool calls, routine success logs, and duplicate mirrors are never written into it. There is no second display-time filtering layer: the web center shows exactly the entry chat content.
+- General and tag Manager session final replies are not automatically written into the entry chat. Manager sessions decide themselves whether to call gateway send explicitly to reply, so the entry chat remains the unified output surface. The agent-config instruction layer must state this explicit-reply contract clearly.
+- The entry chat contains only necessary content: user-visible inputs, explicitly sent replies, permission or decision requests, and result notifications. Internal phase progress, child-session callbacks, tool calls, routine success logs, and duplicate mirrors are never written into it. There is no second display-time filtering layer: the web center shows exactly the entry chat content.
 - The entry chat is channel-neutral and interacts only with the gateway concept, never directly with Telegram or any other channel. Channel differences, channel-specific failure reasons, receipts, media handling, and external message ids stay inside gateway channel adapters; delivery states exposed to the entry chat are gateway-level. Every channel's inbound and outbound paths, including WeChat inbound and outbox, record through the same gateway entry writer so the stream is complete.
 - The entry chat is the gateway layer's input/output record, not a general Manager transcript. It never enqueues worker turns and cannot be dispatched to. Underlying chat record, role, list-exclusion and storage-splitting mechanics are owned by [chat-core](chat-core.md); channel callers go through the gateway service only, and one gateway entry writer owns recording.
 
 ### Interaction and routing
 
 - The web center is one continuous conversation stream: the user does not perceive session switching. Internal routing and session organization (general Manager, tag Managers, todo/trace chats, session tree) stay as they are; model contexts are not merged.
-- Input routing: explicit `@tag`, `/<chat_id>` and `/<todo_id>` prefixes, and replying to a message that carries a reply target take priority; otherwise input defaults to the general Manager. Reply-to mapping and prefix routing are implemented under this feature; todo 5193 left them unimplemented.
+- Input routing keeps the existing `/<chat_id>` and `/<todo_id>` prefix logic; `@tag` routing is not supported, and the web reply-selection UI is not built in this round. Otherwise input defaults to the general Manager.
 - Other session views stay unchanged for now. If the entry center later covers all user needs, the web input boxes of other sessions can be removed because the entry center suffices. That removal is future work, not part of the current scope.
 
 ### Permission reduction
@@ -47,6 +48,8 @@ Rejected alternatives:
 ## Out of Scope
 
 - Removing the web input boxes of other sessions (future step after the entry center covers all needs).
+- `@tag` input routing and the web reply-selection UI (deferred this round).
+- Agent-config wording itself: the explicit-reply contract is recorded here; the agent-config layer owns how it is stated.
 - Merging internal session contexts into a single model conversation.
 - Changing general Manager routing beyond the routing rules above; channel adapters' internal protocol details.
 - Underlying chat storage/role/list mechanics and chat view rendering: owned by [chat-core](chat-core.md) and the chat module.
