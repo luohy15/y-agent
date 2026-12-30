@@ -366,8 +366,6 @@
   "chat.nav.back": "后退",
   "chat.nav.forward": "前进",
   "chat.shell.continueInNewChat": "在新会话中继续",
-  "chat.shell.entryOnlyInput": "仅主入口会话可输入，请在主入口继续此对话。",
-  "chat.shell.entryOnlyEmpty": "请选择会话，或在主入口新建会话。",
   "chat.conv.selected": "已选 {count} 条",
   "chat.conv.exporting": "导出中…",
   "chat.conv.exportImage": "导出图片",

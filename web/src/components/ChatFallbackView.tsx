@@ -348,16 +348,8 @@ export default function ChatFallbackView({
     </div>
   );
 
-  const readOnlyFooter = (
-    <div className="mx-4 border-t border-sol-base02 shrink-0">
-      <div className="px-2 py-2 text-xs text-sol-base1">
-        {t("chat.shell.entryOnlyInput")}
-      </div>
-    </div>
-  );
-
   const showComposer = Boolean(activeChatId) && isEntryChat;
-  const footer = showComposer ? composer : activeChatId ? readOnlyFooter : null;
+  const footer = showComposer ? composer : null;
 
   const degradedBanner = (
     <div className="px-3 py-1 text-xs font-mono text-sol-base1 border-b border-sol-base02 bg-sol-base03 shrink-0">
@@ -440,15 +432,7 @@ export default function ChatFallbackView({
           />
         </div>
       ) : (
-        <div
-          className="flex-1 flex flex-col items-center justify-center gap-2 p-4 text-center"
-          role="status"
-          aria-live="polite"
-        >
-          <p className="text-sm text-sol-base1 break-words max-w-xl">
-            {t("chat.shell.entryOnlyEmpty")}
-          </p>
-        </div>
+        <div className="flex-1" />
       )}
       {/* Expanded reading column (todo 4689): the composer follows the same
           measure as the chat module footer; its mx-4 inset stays inside. */}
