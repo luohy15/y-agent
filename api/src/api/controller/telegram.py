@@ -25,6 +25,7 @@ from storage.util import generate_id, generate_message_id, get_utc_iso8601_times
 from api.util.attachments import classify_document, save_attachment_bytes, MAX_ATTACHMENT_BYTES
 from api.util.gateway_voice import VoiceRejected, process_inbound_voice, voice_notice
 from api.util.images import resolve_message_image_paths, save_image_bytes
+from api.util.telegram_album import collect_album_update
 
 router = APIRouter(prefix="/telegram")
 
@@ -268,10 +269,24 @@ async def telegram_webhook(request: Request):
         logger.info("telegram webhook: ignoring non-private chat type={}", chat_type)
         return {"ok": True}
 
+    # A Telegram photo album arrives as one update per photo sharing a
+    # media_group_id. Merge the group in a shared spool before any download,
+    # record, or route; only one update becomes the finalizer.
+    album_messages = None
+    if message.get("photo") and message.get("media_group_id"):
+        album_messages = await collect_album_update(message)
+        if album_messages is None:
+            return {"ok": True}
+        message = album_messages[0]
+
     # Direct reply / selected quote only. Commands, route prefixes, and the
     # empty-text return below stay on the raw typed text; composition happens
     # at the three delivery hand-offs.
     reply_context = _reply_context(message)
+    if album_messages:
+        for item in album_messages[1:]:
+            if reply_context is None:
+                reply_context = _reply_context(item)
 
     telegram_chat_id = message["chat"]["id"]
     telegram_user_id = message["from"]["id"]
@@ -287,11 +302,24 @@ async def telegram_webhook(request: Request):
             return {"ok": True}
         if await _refuse_unapproved(telegram_chat_id, user):
             return {"ok": True}
-        text = message.get("caption", "").strip() or notice_text.notice(
-            "media_image", user_pref_service.get_language(user.id))
         from agent.config import resolve_vm_config
         vm_config = resolve_vm_config(user.id)
-        images = await _download_telegram_photos(message["photo"], vm_config=vm_config)
+        if album_messages:
+            captions = [
+                (item.get("caption") or "").strip()
+                for item in album_messages
+                if (item.get("caption") or "").strip()
+            ]
+            text = "\n".join(captions) or notice_text.notice(
+                "media_image", user_pref_service.get_language(user.id))
+            for item in album_messages:
+                images.extend(
+                    await _download_telegram_photos(item["photo"], vm_config=vm_config)
+                )
+        else:
+            text = message.get("caption", "").strip() or notice_text.notice(
+                "media_image", user_pref_service.get_language(user.id))
+            images = await _download_telegram_photos(message["photo"], vm_config=vm_config)
 
     # A private-chat document is one file. Albums arrive as separate updates.
     # Photos stay on the image path; a document is never sent as an image block.
