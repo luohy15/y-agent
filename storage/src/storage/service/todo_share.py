@@ -280,7 +280,12 @@ def save_share(owner_id: int, recipient_id: int, todo_id: str, share_id: str, it
     return share_repo.save_grant(owner_id, todo_id, recipient_id, share_id, items)
 
 
-def notify_share(recipient_id: int, owner_label: str, todo_name: str) -> bool:
+def notify_share(
+    recipient_id: int,
+    owner_label: str,
+    todo_name: str,
+    todo_id: Optional[str] = None,
+) -> bool:
     language = user_pref_service.get_language(recipient_id)
     who = owner_label or notice_text.notice("share_unknown_owner", language)
     name = todo_name or notice_text.notice("share_unknown_todo", language)
@@ -289,6 +294,7 @@ def notify_share(recipient_id: int, owner_label: str, todo_name: str) -> bool:
             recipient_id,
             notice_text.notice("share", language, who=who, name=name),
             message_type="todo_share",
+            todo_id=todo_id or None,
         ))
     except Exception:
         logger.exception("todo share notice failed user_id={}", recipient_id)

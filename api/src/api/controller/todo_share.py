@@ -264,6 +264,7 @@ async def create_share(req: ShareTodoRequest, request: Request):
     notified = await asyncio.to_thread(
         share_service.notify_share,
         prepared["recipient_id"], prepared["owner_label"], prepared["todo_name"],
+        prepared["todo_id"],
     )
     return {
         "share_id": saved["share_id"],

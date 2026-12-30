@@ -15,6 +15,8 @@ class SendBody(BaseModel):
     text: str = Field(min_length=1, max_length=120000)
     reply_chat: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{6}$")
     message_type: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    todo_id: Optional[str] = Field(default=None, pattern=r"^[0-9]+$")
+    chat_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{6}$")
 
 
 class ConfigBody(BaseModel):
@@ -45,13 +47,18 @@ async def send(body: SendBody, request: Request):
     text = body.text.strip()
     if not text:
         raise HTTPException(422, "text is required")
-    result = await run_in_threadpool(
-        gateway.send,
-        _user_id(request),
-        text,
-        body.reply_chat,
-        message_type=body.message_type or "manual",
-    )
+    try:
+        result = await run_in_threadpool(
+            gateway.send,
+            _user_id(request),
+            text,
+            body.reply_chat,
+            message_type=body.message_type or "manual",
+            todo_id=body.todo_id,
+            chat_id=body.chat_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
     if result.error == "chat_not_found":
         raise HTTPException(404, "chat not found")
     if not result:

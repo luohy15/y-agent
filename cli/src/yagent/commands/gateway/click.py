@@ -1,8 +1,45 @@
 import json
+import os
+import re
 
 import click
 
 from yagent.api_client import api_request, load_auth
+
+_TODO_ID_RE = re.compile(r"[0-9]+")
+_CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
+
+
+def _valid_todo_id(value):
+    return isinstance(value, str) and bool(_TODO_ID_RE.fullmatch(value))
+
+
+def _valid_chat_id(value):
+    return isinstance(value, str) and bool(_CHAT_ID_RE.fullmatch(value))
+
+
+def resolve_source_ids(todo_id, chat_id, reply_chat, env=None):
+    """Resolve source footer ids from explicit flags over process environment."""
+    env = os.environ if env is None else env
+    if todo_id is not None:
+        if not _valid_todo_id(todo_id):
+            raise click.UsageError("--todo-id must be all digits")
+        resolved_todo = todo_id
+    else:
+        env_todo = env.get("Y_TRACE_ID")
+        resolved_todo = env_todo if _valid_todo_id(env_todo) else None
+    if reply_chat is not None and not _valid_chat_id(reply_chat):
+        raise click.UsageError("--reply-chat must be 6 lowercase hex characters")
+    if chat_id is not None:
+        if not _valid_chat_id(chat_id):
+            raise click.UsageError("--chat-id must be 6 lowercase hex characters")
+        resolved_chat = chat_id
+    elif reply_chat:
+        resolved_chat = reply_chat
+    else:
+        env_chat = env.get("Y_CHAT_ID")
+        resolved_chat = env_chat if _valid_chat_id(env_chat) else None
+    return resolved_todo, resolved_chat
 
 
 @click.group("gateway")
@@ -14,15 +51,32 @@ def gateway_group():
 @click.option("-m", "--message", "text", required=True, help="Notification text")
 @click.option("--reply-chat", default=None, help="Chat id whose reply this prompt asks for")
 @click.option("--type", "message_type", default=None, help="Message type tag for delivery stats")
-def gateway_send(text, reply_chat, message_type):
+@click.option(
+    "--todo-id",
+    "todo_id",
+    default=None,
+    help="Source todo id for the output footer (default: $Y_TRACE_ID)",
+)
+@click.option(
+    "--chat-id",
+    "chat_id",
+    default=None,
+    help="Source chat id for the output footer (default: --reply-chat or $Y_CHAT_ID)",
+)
+def gateway_send(text, reply_chat, message_type, todo_id, chat_id):
     """Send text through the preferred channel (cross-channel fallback is opt-in)."""
     if not text.strip():
         raise click.UsageError("Provide a non-empty --message")
+    source_todo, source_chat = resolve_source_ids(todo_id, chat_id, reply_chat)
     body = {"text": text}
     if reply_chat:
         body["reply_chat"] = reply_chat
     if message_type:
         body["message_type"] = message_type
+    if source_todo:
+        body["todo_id"] = source_todo
+    if source_chat:
+        body["chat_id"] = source_chat
     payload = api_request("POST", "/api/gateway/send", json=body).json()
     if payload.get("fallback_from"):
         click.echo(

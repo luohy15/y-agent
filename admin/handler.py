@@ -90,7 +90,12 @@ def _check_reminders():
             text += f"\n{reminder.description}"
 
         try:
-            result = gateway_service.send(user_id, text, message_type="reminder")
+            result = gateway_service.send(
+                user_id,
+                text,
+                message_type="reminder",
+                todo_id=reminder.todo_id or None,
+            )
             if not result:
                 logger.warning(
                     "[check_reminders] skip reminder {}: no channel",

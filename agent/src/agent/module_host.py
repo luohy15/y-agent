@@ -2751,7 +2751,7 @@ def gateway_send(user_id: int, text: str, reply_chat: Optional[str] = None) -> d
     from storage.service import gateway as gateway_service
 
     return gateway_service.send(
-        user_id, text, reply_chat, message_type="checkin"
+        user_id, text, reply_chat, message_type="checkin", chat_id=reply_chat,
     ).to_dict()
 
 

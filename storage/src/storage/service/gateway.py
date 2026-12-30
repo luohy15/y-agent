@@ -1,6 +1,7 @@
 """Host notification gateway. WeChat-first by default; cross-channel fallback is opt-in."""
 
 import hashlib
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Optional
@@ -24,6 +25,44 @@ CHANNEL_KEY = "notify_channel"
 FALLBACK_KEY = "notify_fallback"
 CHANNELS = ("wechat", "telegram")
 CONTENT_PREVIEW_MAX = 120
+_TODO_ID_RE = re.compile(r"[0-9]+")
+_CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
+FOOTER_SEPARATOR = " · "
+
+
+def _validate_source_ids(todo_id, chat_id) -> None:
+    if todo_id is not None and not (
+        isinstance(todo_id, str) and _TODO_ID_RE.fullmatch(todo_id)
+    ):
+        raise ValueError("todo_id must be all digits")
+    if chat_id is not None and not (
+        isinstance(chat_id, str) and _CHAT_ID_RE.fullmatch(chat_id)
+    ):
+        raise ValueError("chat_id must be 6 lowercase hex characters")
+
+
+def format_source_footer(todo_id=None, chat_id=None) -> str:
+    """Format the fixed, non-clickable source footer for one outbound text."""
+    _validate_source_ids(todo_id, chat_id)
+    parts = []
+    if todo_id is not None:
+        parts.append(f"todo {todo_id}")
+    if chat_id is not None:
+        parts.append(f"chat {chat_id}")
+    if not parts:
+        return ""
+    return "[" + FOOTER_SEPARATOR.join(parts) + "]"
+
+
+def append_source_footer(text, todo_id=None, chat_id=None) -> str:
+    """Append the source footer on its own last line; idempotent."""
+    footer = format_source_footer(todo_id, chat_id)
+    if not footer:
+        return text if isinstance(text, str) else ""
+    body = (text if isinstance(text, str) else "").rstrip()
+    if body == footer or body.endswith("\n" + footer):
+        return body
+    return f"{body}\n{footer}" if body else footer
 
 
 @dataclass
@@ -273,14 +312,29 @@ def send(
     images=None,
     channel=None,
     entry_message_id=None,
+    todo_id=None,
+    chat_id=None,
 ) -> GatewayResult:
     from storage.service import entry_chat
 
+    _validate_source_ids(todo_id, chat_id)
     text_value = text if isinstance(text, str) else ""
     image_list = [str(image_path) for image_path in (images or []) if image_path]
     if channel is not None and channel not in CHANNELS:
         return GatewayResult(False, error="invalid_channel", status="failed")
     forced_channel = channel
+
+    if not text_value.strip() and not image_list:
+        return GatewayResult(False)
+    if reply_chat is not None:
+        try:
+            prefixed = format_chat_route(reply_chat, text_value)
+        except ValueError:
+            return GatewayResult(False, error="chat_not_found")
+        if not chat_exists(user_id, reply_chat):
+            return GatewayResult(False, error="chat_not_found")
+        text_value = prefixed
+    text_value = append_source_footer(text_value, todo_id=todo_id, chat_id=chat_id)
 
     def finish(result, outcome=None):
         status = result.status or ("sent" if result.ok else "failed")
@@ -322,16 +376,6 @@ def send(
                 logger.exception("entry chat gateway writeback failed user_id={}", user_id)
         return result
 
-    if not text_value.strip() and not image_list:
-        return GatewayResult(False)
-    if reply_chat is not None:
-        try:
-            prefixed = format_chat_route(reply_chat, text_value)
-        except ValueError:
-            return GatewayResult(False, error="chat_not_found")
-        if not chat_exists(user_id, reply_chat):
-            return GatewayResult(False, error="chat_not_found")
-        text_value = prefixed
     delivery_id = secrets.token_hex(16)
     sent_at_unix = get_unix_timestamp()
     try:
