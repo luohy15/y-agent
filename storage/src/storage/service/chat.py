@@ -11,7 +11,7 @@ from loguru import logger
 
 from storage.entity.dto import Chat, Message, trailing_user_messages
 from storage.repository import chat as chat_repo
-from storage.role import ENTRY_ROLE, ROOT_ROLE, effective_role
+from storage.role import COORDINATOR_ROLE, ENTRY_ROLE, ROOT_ROLE, effective_role
 from storage.service import resume_gate
 from storage.repository.chat import ChatSummary
 
@@ -98,6 +98,47 @@ def validate_manager_identity(user_id: int, identity: str) -> str:
             f"unknown manager tag: {identity!r}; register it in the tag vocabulary first (y tag create {identity})"
         )
     return identity
+
+
+def manager_creation_error(
+    *, source_present: bool, source_role: Optional[str], source_identity: str,
+    target_identity: str, source_is_routine: bool = False,
+) -> Optional[str]:
+    """Why a new Manager session may not be created, or None when allowed.
+
+    Pure predicate (no DB) evaluated before the Manager creation branch writes:
+    a request with no source chat (gateway / user entry / terminal) may create;
+    the active general Manager may create any identity; an active Manager may
+    recreate its own identity (the `--new` self handoff); leader, routine and
+    other child sessions, and tag Managers creating another identity, are denied.
+    """
+    if not source_present:
+        return None
+    if source_is_routine:
+        return "routine sessions cannot create a Manager session"
+    if source_role == ROOT_ROLE:
+        if source_identity == GENERAL_MANAGER_IDENTITY:
+            return None
+        if source_identity and source_identity == target_identity:
+            return None
+        return (
+            f"Manager {source_identity!r} cannot create Manager {target_identity!r}; "
+            "only the general Manager or the same identity's --new self restart may create a Manager"
+        )
+    if source_role == COORDINATOR_ROLE:
+        return "leader cannot create a Manager session; send to an existing Manager with --tag (no --new)"
+    return "only gateway, the general Manager, or the same identity's --new self restart may create a Manager session"
+
+
+def manager_handoff_target_may_create(
+    *, source_role: Optional[str], source_identity: str,
+) -> bool:
+    """Whether a Manager handoff may create a missing target session.
+
+    Only the active general Manager creates another Manager on demand; leader
+    and tag Manager sources reuse an existing active target or fail.
+    """
+    return source_role == ROOT_ROLE and source_identity == GENERAL_MANAGER_IDENTITY
 
 
 def _manager_skill(identity: str) -> Optional[str]:
@@ -850,15 +891,17 @@ def dispatch_handoff_source(
 async def handoff_manager_conversation(
     user_id: int, source_chat_id: Optional[str], target_identity: str, message: str,
 ) -> dict:
-    """One-way direct message from any Manager to another Manager.
+    """One-way direct message from any Manager or leader to another Manager.
 
-    Any active root Manager (general or tag) may hand off to `general` or any
-    registered tag in the owner's vocabulary, regardless of tag hierarchy.
-    Self-delivery is rejected (use `--new` to restart the same identity).
+    Any active root Manager (general or tag) or leader may hand off to `general`
+    or any registered tag in the owner's vocabulary, regardless of tag hierarchy.
+    Manager self-delivery is rejected (use `--new` to restart the same identity).
     Accepts interactive sources (web, Telegram, WeChat) but not routine chats.
-    Creates or reuses the target identity's active session and delivers the
-    message as an internal user message there; the user's page does not switch.
-    No todo/trace is created and nothing is sent back (todo 4959, 4967, 5079, 5190).
+    A missing target is created only by the general Manager source; leader and
+    tag Manager sources reuse an existing active target or fail without creating.
+    Delivers the message as an internal user message there; the user's page does
+    not switch. No todo/trace is created and nothing is sent back
+    (todo 4959, 4967, 5079, 5190, 5197).
     """
     if not isinstance(message, str) or not message.strip():
         raise ManagerHandoffError("handoff message must not be empty")
@@ -867,17 +910,29 @@ async def handoff_manager_conversation(
     source = await chat_repo.get_chat(user_id, source_chat_id)
     if source is None:
         raise LookupError(f"source chat {source_chat_id!r} not found")
+    source_role = effective_role(source.role, source.topic)
     source_identity = effective_manager_identity(source)
-    if not source_identity or effective_role(source.role, source.topic) != ROOT_ROLE:
-        raise ManagerHandoffError("handoff source must be an active Manager")
+    is_manager_source = source_role == ROOT_ROLE and bool(source_identity)
+    is_leader_source = source_role == COORDINATOR_ROLE
+    if not is_manager_source and not is_leader_source:
+        raise ManagerHandoffError("handoff source must be an active Manager or leader")
     if source.routine_id:
         raise ManagerHandoffError("handoff is not available from routine sessions")
     target_identity = validate_manager_identity(user_id, target_identity)
-    if target_identity == source_identity:
+    if is_manager_source and target_identity == source_identity:
         raise ManagerHandoffError(
             f"Manager {source_identity!r} cannot hand off to itself; use --new to start a new session"
         )
-    target = await ensure_manager_session(user_id, target_identity)
+    target = await asyncio.to_thread(chat_repo.find_active_manager, user_id, target_identity)
+    if target is None:
+        if not manager_handoff_target_may_create(
+            source_role=source_role, source_identity=source_identity,
+        ):
+            raise ManagerHandoffError(
+                f"Manager {target_identity!r} has no active session; "
+                "only the general Manager may create it"
+            )
+        target = await ensure_manager_session(user_id, target_identity)
     message = attach_handoff_source(message, source.id)
     delivered = await deliver_user_message(user_id, target, message, source="handoff")
     return {"from_chat_id": source.id, "to_chat_id": delivered.id}

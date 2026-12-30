@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
-from storage.role import ENTRY_ROLE, legacy_topic_to_role, validate_role
+from storage.role import ENTRY_ROLE, effective_role, legacy_topic_to_role, validate_role
 from storage.dto.chat import append_callback_marker, normalize_callback, validate_launch_env
 from sse_starlette.sse import EventSourceResponse
 
@@ -1011,9 +1011,10 @@ async def post_send_message(req: SendMessageRequest, request: Request):
     )
 
     # Manager tag identity without --new is a one-way internal message to
-    # another Manager (general or any registered tag, todo 4959, 5051, 5190):
-    # ensure/reuse that identity's active session and deliver the message
-    # without a dispatch trace prefix or callback target.
+    # another Manager (general or any registered tag, todo 4959, 5051, 5190,
+    # 5197): any active Manager or leader may send; reuse that identity's active
+    # session (creating it only for the general Manager source) and deliver the
+    # message without a dispatch trace prefix or callback target.
     if req.tag is not None and req.identity is not None:
         raise HTTPException(
             status_code=400,
@@ -1220,6 +1221,27 @@ async def post_send_message(req: SendMessageRequest, request: Request):
                     bot_name=req.bot_name, bot_tier=req.bot_tier,
                 )
                 return await deliver_existing(target)
+
+    # Manager creation permission gate (todo 5197): only gateway/user entry
+    # (no from_chat_id), the active general Manager, or the same identity's
+    # --new self restart may create a Manager session.
+    if role == "manager":
+        source = None
+        if req.from_chat_id:
+            source = await chat_service.get_chat(user_id, req.from_chat_id)
+            if source is None:
+                raise HTTPException(
+                    status_code=400, detail=f"source chat '{req.from_chat_id}' not found",
+                )
+        creation_error = chat_service.manager_creation_error(
+            source_present=bool(req.from_chat_id),
+            source_role=effective_role(source.role, source.topic) if source else None,
+            source_identity=chat_service.effective_manager_identity(source) if source else "",
+            target_identity=identity or chat_service.GENERAL_MANAGER_IDENTITY,
+            source_is_routine=bool(source and source.routine_id),
+        )
+        if creation_error:
+            raise HTTPException(status_code=400, detail=creation_error)
 
     # create_chat mints + inserts with race retry; rebuild the message so
     # to_chat: matches the final id.
