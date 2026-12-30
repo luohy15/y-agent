@@ -15,7 +15,7 @@ import { splitDevCallbackMarker } from "../../utils/devCallbackMarker";
 import HandoffTip from "./HandoffTip";
 import DevCallbackFooter from "./DevCallbackFooter";
 import { EntityReferenceChip, MarkdownFencedBlock, MarkdownImageReferenceProvider, MarkdownLinkText, MarkdownPathAnchor, MarkdownPathCode, type MarkdownImageReferenceRenderProps } from "../shell/MarkdownPathLink";
-import { CopyButton, TimestampLine, nodeText } from "./messageChrome";
+import { CopyButton, RoutePrefixChips, TimestampLine, nodeText } from "./messageChrome";
 import { ToolCallView, type GetPresentedContent, type LoadPresentedContent, type PresentedContentState } from "./toolCallView";
 
 export type ChatMessageRole = "user" | "assistant" | "tool_pending" | "tool_result" | "tool_denied" | "system";
@@ -60,6 +60,8 @@ export interface ChatMessagePresentationProps {
   voice?: PresentedVoice;
   links?: PresentedCitationLink[];
   dimmed?: boolean;
+  /** Entry chat left/right bubble layout (todo 5208); default timeline. */
+  bubble?: boolean;
   toolCallId?: string;
   contentTruncated?: boolean;
   contentLength?: number;
@@ -179,7 +181,7 @@ const renderChatImageReference = (props: MarkdownImageReferenceRenderProps) => (
   <ChatImageReference raw={props.raw} noteId={props.noteId} fallback={props.fallback} />
 );
 
-function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes, resolveFileReference, onOpenFile }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes" | "resolveFileReference" | "onOpenFile">) {
+function UserMessage({ content, images, files, voice, voiceControl, timestamp, onSelectChat, onSelectTrace, onOpenEntity, verifyEntity, entityTypes, resolveFileReference, onOpenFile, bubble }: Pick<ChatMessagePresentationProps, "content" | "images" | "files" | "voice" | "voiceControl" | "timestamp" | "onSelectChat" | "onSelectTrace" | "onOpenEntity" | "verifyEntity" | "entityTypes" | "resolveFileReference" | "onOpenFile" | "bubble">) {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [clamped, setClamped] = useState(false);
@@ -213,64 +215,72 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
     const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 16;
     setClamped(scrollHeight > lineHeight * USER_MSG_MAX_LINES + 1);
   }, [displayContent]);
+  const contentBody = (
+    <>
+      <div ref={contentRef} className={`y-chat-message-text ${bubble ? "text-sol-base2" : "text-sol-base1"} whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{contentParts.map((part, index) => {
+        if (part.entityType && part.id) {
+          const chip = (
+            <EntityReferenceChip
+              key={`ref-${index}`}
+              entityType={part.entityType}
+              id={part.id}
+              verifyEntity={verifyEntity}
+              onOpenEntity={onOpenEntity}
+              rejected={part.text
+                ? <span>{part.text}</span>
+                : part.entityType === "note" && isNotePathCandidate(part.id)
+                  ? <span>{part.label ?? part.id}</span>
+                  : undefined}
+            >
+              {part.label || part.id}
+            </EntityReferenceChip>
+          );
+          if (part.entityType === "note" && isChatImagePath(part.id)) {
+            return (
+              <ChatImageReference
+                key={`ref-${index}-${expanded ? "expanded" : "collapsed"}`}
+                raw={part.label}
+                noteId={part.id}
+                fallback={chip}
+              />
+            );
+          }
+          return chip;
+        }
+        return <span key={`text-${index}`}>{part.text ?? ""}</span>;
+      })}</div>
+      {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
+      {voice && voiceControl ? voiceControl(voice) : null}
+      <ChatMessageImages images={images} />
+      <ChatMessageFiles files={files} />
+      {callbackFooter && (
+        <DevCallbackFooter
+          callback={callbackFooter.callback}
+          rawLine={callbackFooter.rawLine}
+          resolveFileReference={resolveFileReference}
+          onOpenFile={onOpenFile}
+        />
+      )}
+    </>
+  );
   return (
-    <div data-testid="message-user">
+    <div data-testid="message-user" className={bubble ? "flex flex-col items-end min-w-0" : undefined}>
       <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} traceId={prefixInfo?.traceId} routine={prefixInfo?.routine} fromSkill={prefixInfo?.fromSkill} toSkill={prefixInfo?.toSkill} fromChatId={prefixInfo?.fromChatId} toChatId={prefixInfo?.toChatId} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} />
       <HandoffTip markers={markers} />
-      {hasBody && (
+      {hasBody && (bubble ? (
+        <div className="group/y-bubble y-chat-bubble y-chat-bubble-user min-w-0 max-w-full">
+          <CopyButton text={displayContent} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/y-bubble:opacity-100 focus:opacity-100" />
+          <div className="min-w-0">{contentBody}</div>
+        </div>
+      ) : (
         <div className="group relative bg-sol-base02/60 rounded px-2 py-1.5 -mx-2">
           <CopyButton text={displayContent} className="absolute right-1 top-1 opacity-0 transition-opacity group-hover:opacity-100" />
           <div className="flex items-baseline">
             <span className="text-sol-base1 font-mono y-chat-prompt-text mr-2 select-none shrink-0">&gt;</span>
-            <div className="min-w-0 flex-1">
-              <div ref={contentRef} className={`y-chat-message-text text-sol-base1 whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{contentParts.map((part, index) => {
-                if (part.entityType && part.id) {
-                  const chip = (
-                    <EntityReferenceChip
-                      key={`ref-${index}`}
-                      entityType={part.entityType}
-                      id={part.id}
-                      verifyEntity={verifyEntity}
-                      onOpenEntity={onOpenEntity}
-                      rejected={part.text
-                        ? <span>{part.text}</span>
-                        : part.entityType === "note" && isNotePathCandidate(part.id)
-                          ? <span>{part.label ?? part.id}</span>
-                          : undefined}
-                    >
-                      {part.label || part.id}
-                    </EntityReferenceChip>
-                  );
-                  if (part.entityType === "note" && isChatImagePath(part.id)) {
-                    return (
-                      <ChatImageReference
-                        key={`ref-${index}-${expanded ? "expanded" : "collapsed"}`}
-                        raw={part.label}
-                        noteId={part.id}
-                        fallback={chip}
-                      />
-                    );
-                  }
-                  return chip;
-                }
-                return <span key={`text-${index}`}>{part.text ?? ""}</span>;
-              })}</div>
-              {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
-              {voice && voiceControl ? voiceControl(voice) : null}
-              <ChatMessageImages images={images} />
-              <ChatMessageFiles files={files} />
-              {callbackFooter && (
-                <DevCallbackFooter
-                  callback={callbackFooter.callback}
-                  rawLine={callbackFooter.rawLine}
-                  resolveFileReference={resolveFileReference}
-                  onOpenFile={onOpenFile}
-                />
-              )}
-            </div>
+            <div className="min-w-0 flex-1">{contentBody}</div>
           </div>
         </div>
-      )}
+      ))}
       {!hasBody && callbackFooter && (
         <DevCallbackFooter
           callback={callbackFooter.callback}
@@ -310,7 +320,7 @@ function SourceDisclosure({ links, onShowSources, rawLinks }: { links: Normalize
 function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   const {
     role, content, images, files, voice, links, toolName, arguments: args, timestamp, dimmed, toolCallId,
-    contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
+    bubble, contentTruncated, contentLength, onLoadFullContent, getFullContent, onOpenFile, onShowSources,
     onSelectChat, onSelectTrace, resolveFileReference, verifyChat, verifyEntity, onOpenEntity,
     entityTypes, voiceControl,
   } = props;
@@ -333,7 +343,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       />
     );
   }
-  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} />;
+  if (role === "user") return <UserMessage content={content} images={images} files={files} voice={voice} voiceControl={voiceControl} timestamp={timestamp} onSelectChat={onSelectChat} onSelectTrace={onSelectTrace} onOpenEntity={onOpenEntity} verifyEntity={verifyEntity} entityTypes={entityTypes} resolveFileReference={resolveFileReference} onOpenFile={onOpenFile} bubble={bubble} />;
 
   const routePrefix = dimmed ? null : parseRoutePrefix(content);
   const markdownContent = preprocessCitationLinks(routePrefix ? routePrefix.cleanContent : content, links);
@@ -352,12 +362,9 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
   const remarkPlugins = entityTypes?.length
     ? [remarkGfm, remarkStripComments, [remarkEntityReferences, { extraTypes: entityTypes }]] as any
     : [remarkGfm, remarkStripComments, remarkEntityReferences];
-  return (
-    <div className="group relative" data-testid="message-assistant">
-      <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
-      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} />}
-      <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
-        <MarkdownImageReferenceProvider render={renderChatImageReference}>
+  const markdownBody = (
+    <>
+      <MarkdownImageReferenceProvider render={renderChatImageReference}>
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
           urlTransform={(url: string) => url.startsWith("cite://") || parseEntityHref(url) ? url : defaultUrlTransform(url)}
@@ -435,11 +442,42 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
             },
           } as any}
         >{markdownContent}</ReactMarkdown>
-        </MarkdownImageReferenceProvider>
-        <SourceDisclosure links={citationLinks} onShowSources={onShowSources} rawLinks={links} />
-        {voice && voiceControl ? voiceControl(voice) : null}
-        <ChatMessageImages images={images} />
-        <ChatMessageFiles files={files} />
+      </MarkdownImageReferenceProvider>
+      <SourceDisclosure links={citationLinks} onShowSources={onShowSources} rawLinks={links} />
+      {voice && voiceControl ? voiceControl(voice) : null}
+      <ChatMessageImages images={images} />
+      <ChatMessageFiles files={files} />
+    </>
+  );
+  if (bubble) {
+    return (
+      <div className="group relative flex flex-col items-start min-w-0" data-testid="message-assistant">
+        {!dimmed && <TimestampLine timestamp={timestamp} />}
+        <div className="group/y-bubble relative y-chat-bubble y-chat-bubble-recv min-w-0 max-w-full">
+          <CopyButton text={content} className="absolute right-1 top-1 z-10 opacity-0 transition-opacity group-hover/y-bubble:opacity-100 focus:opacity-100" />
+          {routePrefix?.tokens?.length ? (
+            <div className="flex flex-wrap items-center gap-1 mb-1.5" data-testid="route-prefix-line">
+              <RoutePrefixChips tokens={routePrefix.tokens} flush />
+            </div>
+          ) : null}
+          {routePrefix?.title ? (
+            <div data-testid="route-prefix-title" title={routePrefix.title} className="mb-1.5 max-w-full truncate text-[0.65rem] leading-snug text-sol-base01">
+              {routePrefix.title}
+            </div>
+          ) : null}
+          <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base2">
+            {markdownBody}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="group relative" data-testid="message-assistant">
+      <CopyButton text={content} className="absolute right-0 top-0 z-10 opacity-0 transition-opacity group-hover:opacity-100" />
+      {!dimmed && <TimestampLine timestamp={timestamp} routeTokens={routePrefix?.tokens} routeTitle={routePrefix?.title} />}
+      <div className="y-chat-message-text prose prose-sm max-w-none text-sol-base1">
+        {markdownBody}
       </div>
     </div>
   );

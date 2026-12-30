@@ -52,7 +52,7 @@ export function CopyButton({ text, className, label }: { text: string; className
   );
 }
 
-function RoutePrefixChip({ token, onCopied }: { token: string; onCopied: (token: string) => void }) {
+function RoutePrefixChip({ token, onCopied, flush }: { token: string; onCopied: (token: string) => void; flush?: boolean }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -75,7 +75,7 @@ function RoutePrefixChip({ token, onCopied }: { token: string; onCopied: (token:
           timerRef.current = window.setTimeout(() => setCopied(false), 1200);
         });
       }}
-      className={`group ml-1.5 inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-[1.2] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan ${copied ? "bg-sol-green/18 text-[#a3b73c] ring-1 ring-inset ring-sol-green/45" : "bg-sol-cyan/12 text-sol-cyan hover:bg-sol-cyan/22"}`}
+      className={`group${flush ? "" : " ml-1.5"} inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold leading-[1.2] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-cyan ${copied ? "bg-sol-green/18 text-[#a3b73c] ring-1 ring-inset ring-sol-green/45" : "bg-sol-cyan/12 text-sol-cyan hover:bg-sol-cyan/22"}`}
     >
       <span>{token}</span>
       {copied ? (
@@ -87,7 +87,7 @@ function RoutePrefixChip({ token, onCopied }: { token: string; onCopied: (token:
   );
 }
 
-function RoutePrefixChips({ tokens }: { tokens: readonly string[] }) {
+export function RoutePrefixChips({ tokens, flush }: { tokens: readonly string[]; flush?: boolean }) {
   const { t } = useI18n();
   const [toastToken, setToastToken] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -102,7 +102,7 @@ function RoutePrefixChips({ tokens }: { tokens: readonly string[] }) {
   return (
     <>
       {tokens.map((token) => (
-        <RoutePrefixChip key={token} token={token} onCopied={showToast} />
+        <RoutePrefixChip key={token} token={token} onCopied={showToast} flush={flush} />
       ))}
       {toastToken !== null && (
         <div

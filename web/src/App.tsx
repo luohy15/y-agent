@@ -137,6 +137,7 @@ import GitPanel from "./components/GitPanel";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { useI18n } from "./i18n";
 import ArtifactMount from "./host/ArtifactMount";
+import { EntryChatIdContext } from "./host/entryChat";
 import { loadArtifact } from "./host/loader";
 import { installHostRegistry } from "./host/registry";
 import {
@@ -357,6 +358,13 @@ export default function App() {
     auth.isLoggedIn ? `${API}/api/module/list` : null,
     jsonFetcher,
   );
+  // Entry chat id for the entry-only bubble layout (todo 5208). Shares the
+  // ChatList SWR key, so the sidebar pin and the chat surface agree.
+  const { data: entryChatData } = useSWR<{ chat_id: string }>(
+    auth.isLoggedIn ? `${API}/api/chat/entry` : null,
+    jsonFetcher,
+  );
+  const entryChatId = entryChatData?.chat_id ?? null;
   const handleUiArtifactRolledBack = useCallback(() => {
     void mutateUiArtifacts();
   }, [mutateUiArtifacts]);
@@ -2770,6 +2778,7 @@ export default function App() {
               </LazyActivity>
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
+              <EntryChatIdContext.Provider value={entryChatId}>
               <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-refresh-region="chat" data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
@@ -2806,6 +2815,7 @@ export default function App() {
                   />
                 )}
               </div>
+              </EntryChatIdContext.Provider>
             </div>
             {/* Bottom panel: Terminal (VS Code style) */}
             {!bottomPanelCollapsed && (

@@ -113,6 +113,7 @@ Rejected alternatives:
 ### Web entry surface
 
 - The web entry center reuses the existing chat view and the right-sidebar Entry row above the Manager group; message presentation stays channel-neutral. Source, reply route and delivery metadata remain stored for diagnosis without channel-specific UI.
+- The entry chat renders messages as left/right bubbles (todo 5208, approved visual spec `design-5208.html`): user-sent messages sit on the right in a solid base02 bubble, received messages sit on the left in a translucent bubble, and each bubble row is capped at 78% of the reading column (88% on narrow screens). Timestamps sit above each bubble. Received bubbles keep the route prefix chips, the truncated todo title line and Markdown rendering inside the bubble; user bubbles keep plain-text line wrapping. Only the live entry chat (`role=entry`, matching the `/api/chat/entry` id provided to the host turn list) uses this layout; every other chat, read-only snapshot and public share keeps the existing single-column timeline.
 - The entry chat supports the same composer capabilities as the existing chat surface (text, files, images, voice) through the gateway. Web-origin input is recorded as an entry inbound message and forwarded to the routed target; the inbound record keeps its `received` delivery state and no channel echo is sent automatically (only an explicit gateway send produces an output).
 
 ## Out of Scope
@@ -121,9 +122,9 @@ Rejected alternatives:
 - Agent-config wording itself: the explicit-reply contract is recorded here; the agent-config layer owns how it is stated.
 - Merging internal session contexts into a single model conversation.
 - Changing general Manager routing beyond the routing rules above; channel adapters' internal protocol details.
-- Underlying chat storage/role/list mechanics and chat view rendering: owned by [chat-core](chat-core.md) and the chat module.
+- Underlying chat storage/role/list mechanics and shared chat view rendering stay owned by [chat-core](chat-core.md) and the chat module; the entry-only bubble layout above is a gateway presentation rule applied through the host turn list.
 - Awaiting inbox semantics: owned by [todo-awaiting-inbox](todo-awaiting-inbox.md).
-- Redesigning the entry visual layout; todo 5193 already settled reusing the existing chat view.
+- Further entry visual layout redesign beyond the approved todo 5208 left/right bubble layout; non-entry chat views keep the existing single-column timeline.
 - Outbound WeChat images, attachments, and files (inbound WeChat images/files/voice use the shared inbound path).
 - Changing the shared inbound routing rules above or moving image delivery off Telegram.
 - Deleting the explicit Telegram send command/endpoint.

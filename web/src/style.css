@@ -250,6 +250,71 @@ body.y-panel-resizing iframe {
   line-height: calc(1 / 0.75);
 }
 
+/* Entry chat left/right bubbles (todo 5208, design-5208.html). Append-only
+ * host CSS contract: the chat module renders host ChatTurnList inside its
+ * scoped styles, so the entry-only bubble chrome lives here. User-sent
+ * messages sit on the right with a solid base02 bubble; received messages sit
+ * on the left with a translucent bubble. The row wrapper owns the 78% width
+ * cap (88% on narrow screens) so every bubble shares the same measure. */
+.y-chat-bubble-row {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 78%;
+}
+
+.y-chat-bubble-row-user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.y-chat-bubble-row-recv {
+  align-self: flex-start;
+  align-items: flex-start;
+}
+
+@media (max-width: 640px) {
+  .y-chat-bubble-row {
+    max-width: 88%;
+  }
+}
+
+.y-chat-bubble {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--radius);
+  border: 1px solid transparent;
+  padding: 8px 34px 8px 10px;
+  overflow-wrap: anywhere;
+}
+
+.y-chat-bubble-user {
+  background: var(--color-sol-base02);
+  border-color: color-mix(in srgb, var(--color-sol-cyan) 45%, transparent);
+  color: var(--color-sol-base2);
+  border-bottom-right-radius: 2px;
+}
+
+.y-chat-bubble-recv {
+  background: color-mix(in srgb, var(--color-sol-base02) 55%, transparent);
+  border-color: color-mix(in srgb, var(--color-sol-base01) 50%, transparent);
+  color: var(--color-sol-base2);
+  border-bottom-left-radius: 2px;
+}
+
+[data-theme="solarized-dark"] .y-chat-bubble-user {
+  border-color: color-mix(in srgb, var(--color-sol-cyan) 32%, transparent);
+}
+
+[data-theme="solarized-dark"] .y-chat-bubble-recv {
+  background: color-mix(in srgb, var(--color-sol-base02) 34%, transparent);
+}
+
+.y-chat-bubble .y-chat-message-text {
+  color: var(--color-sol-base2);
+}
+
 /* Chat message and Markdown-surface inline code (todo 5038, design-5038-
  * reference-chips variant D; todo 5052 shares the recipe with Markdown
  * previews): ordinary inline code keeps the neutral base01/15 pill recipe

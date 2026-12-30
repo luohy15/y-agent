@@ -1,5 +1,6 @@
 import { createElement, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../i18n";
+import { useIsEntryChat } from "../../host/entryChat";
 import { useReaderLayout } from "../../host/readerLayout";
 import { ChatImageScope } from "../ChatImage";
 import ChatMessagePresentation, {
@@ -59,12 +60,12 @@ export interface ChatTurnListProps {
 
 type Capabilities = Pick<ChatTurnListProps, "resolveFileReference" | "onOpenFile" | "onSelectChat" | "onSelectTrace" | "verifyChat" | "verifyEntity" | "onOpenEntity" | "entityTypes" | "onLoadFullContent" | "getFullContent" | "voiceControl">;
 
-const Bubble = memo(function Bubble({ message, caps, dimmed, messageIndex, onShowSources }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; messageIndex?: number; onShowSources?: ChatTurnListProps["onShowSources"] }) {
+const Bubble = memo(function Bubble({ message, caps, dimmed, messageIndex, onShowSources, bubble }: { message: ChatTurnMessage; caps: Capabilities; dimmed?: boolean; messageIndex?: number; onShowSources?: ChatTurnListProps["onShowSources"]; bubble?: boolean }) {
   const handleShowSources = useMemo(
     () => (onShowSources && messageIndex !== undefined ? (links: PresentedCitationLink[]) => onShowSources(links, messageIndex) : undefined),
     [onShowSources, messageIndex],
   );
-  return <ChatMessagePresentation role={message.role} content={message.content} images={message.images} files={message.files} voice={message.voice} links={message.links} toolName={message.toolName} arguments={message.arguments} timestamp={message.timestamp} dimmed={dimmed} toolCallId={message.toolCallId} contentTruncated={message.contentTruncated} contentLength={message.contentLength} onShowSources={handleShowSources} {...caps} />;
+  return <ChatMessagePresentation role={message.role} content={message.content} images={message.images} files={message.files} voice={message.voice} links={message.links} toolName={message.toolName} arguments={message.arguments} timestamp={message.timestamp} dimmed={dimmed} toolCallId={message.toolCallId} contentTruncated={message.contentTruncated} contentLength={message.contentLength} onShowSources={handleShowSources} bubble={bubble} {...caps} />;
 });
 
 function FileToolGroup({ kind, messages, startIndex, caps }: { kind: string; messages: ChatTurnMessage[]; startIndex: number; caps: Capabilities }) {
@@ -213,6 +214,9 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
   }, [messages, containerRef, inline]);
 
   const items = useMemo(() => groupTurns(messages), [messages]);
+  // Only the live entry chat switches to the left/right bubble layout (todo
+  // 5208); every other chat and public/share view keeps the timeline.
+  const entryChat = useIsEntryChat(scopeId);
   // The desktop "Maximize center" reading column (todo 4689) bounds the turn
   // list only while expanded; the scroller stays full width so its scrollbar
   // sits beside the ChatToc rail. `centered` keeps its own public/share measure.
@@ -230,7 +234,9 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
           return <div key={`ps-${item.index}`} className={selectMode ? "opacity-40 pointer-events-none" : undefined}><ProcessSummary toolCounts={item.toolCounts} roundMessages={item.roundMessages} roundStartIndex={item.roundStartIndex} defaultExpanded={showProgress} caps={caps} onShowSources={onShowSources} /></div>;
         }
         const isUser = item.message.role === "user";
-        const bubble = <Bubble message={item.message} caps={caps} messageIndex={item.index} onShowSources={onShowSources} />;
+        const bubbleMessage = entryChat && (isUser || item.message.role === "assistant");
+        const bubbleRowClass = bubbleMessage ? `y-chat-bubble-row ${isUser ? "y-chat-bubble-row-user" : "y-chat-bubble-row-recv"}` : "";
+        const bubble = <Bubble message={item.message} caps={caps} messageIndex={item.index} onShowSources={onShowSources} bubble={bubbleMessage} />;
         if (selectMode) {
           const selected = selectedIndices?.has(item.index) ?? false;
           return (
@@ -238,7 +244,7 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
               key={item.index}
               id={isUser ? `user-msg-${item.index}` : undefined}
               onClick={() => onToggleSelect?.(item.index)}
-              className={`relative cursor-pointer rounded -mx-2 px-2 py-1 transition-colors ${selected ? "bg-sol-cyan/10 ring-1 ring-sol-cyan/50" : "hover:bg-sol-base02/40"}`}
+              className={`relative cursor-pointer rounded -mx-2 px-2 py-1 transition-colors ${bubbleRowClass} ${selected ? "bg-sol-cyan/10 ring-1 ring-sol-cyan/50" : "hover:bg-sol-base02/40"}`}
             >
               <span className={`absolute right-1 top-1 z-10 inline-flex h-4 w-4 items-center justify-center rounded-full border text-[0.6rem] font-bold ${selected ? "bg-sol-cyan border-sol-cyan text-sol-base03" : "border-sol-base01 text-transparent"}`}>{"✓"}</span>
               <div className="pointer-events-none">{bubble}</div>
@@ -246,7 +252,7 @@ function ChatTurnList({ messages, scopeId, running, centered, inline, allowLocal
           );
         }
         return (
-          <div key={item.index} id={isUser ? `user-msg-${item.index}` : undefined}>
+          <div key={item.index} id={isUser ? `user-msg-${item.index}` : undefined} className={bubbleRowClass || undefined}>
             {bubble}
           </div>
         );
