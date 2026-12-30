@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from storage.repository.chat import find_chats_by_trace_id, find_chats_with_messages_by_trace_id
-from storage.role import COORDINATOR_ROLE
+from storage.service.trace_entry import resolve_entry_chat
 from storage.util import generate_id
 
 router = APIRouter(prefix="/trace")
@@ -87,46 +87,20 @@ def _associated_links(user_id: int, trace_id: str) -> list:
     return links
 
 
-def preferred_trace_chat(chats):
-    """Newest coordinator chat, or the newest chat overall.
-
-    ``chats`` is already newest-first. ``leader`` wins over an older ``dev``
-    chat because it appears first; a trace that only has ``dev`` still resolves
-    to that chat.
-    """
-    if not chats:
-        return None
-    coordinator = next((chat for chat in chats if chat.role == COORDINATOR_ROLE), None)
-    return coordinator or chats[0]
-
-
-def resolve_open_chat(chats, handle, todo_status):
-    """Prefer the handle only while it names a live chat on this trace.
-
-    The handle is the source of truth for who owns the conversation, but an
-    idle, non-attention chat cannot answer anymore. Opening such a todo must
-    land on a chat that can, so an ended handle falls back to the newest
-    coordinator chat, then the newest chat. An awaiting todo always opens its
-    handle: entering awaiting is itself the pointer write.
-    """
-    if handle:
-        held = next((chat for chat in chats if chat.chat_id == handle), None)
-        if held is not None and (
-            todo_status == "awaiting" or held.status == "running" or held.needs_attention
-        ):
-            return held
-    return preferred_trace_chat(chats)
+def resolve_open_chat(chats, todo_status):
+    """Derive the entry chat from the trace chats (handle_chat is retired)."""
+    return resolve_entry_chat(chats, todo_status)
 
 
 @router.get("/latest_chat")
 def get_latest_chat(request: Request, trace_id: str = Query(...)):
-    """Open the trace's held chat, falling back to coordinator/newest."""
-    from storage.service.todo import find_handle_state
+    """Open the trace's derived entry chat (leader or attention)."""
+    from storage.service.todo import find_status
 
     user_id = _get_user_id(request)
     chats = find_chats_by_trace_id(user_id, trace_id)
-    handle, status = find_handle_state(user_id, trace_id)
-    chosen = resolve_open_chat(chats, handle, status)
+    status = find_status(user_id, trace_id)
+    chosen = resolve_open_chat(chats, status)
     return {"chat_id": chosen.chat_id if chosen is not None else None}
 
 
@@ -190,8 +164,7 @@ def _load_trace_chats_sync(user_id: int, trace_id: str) -> dict:
             refresh_runtime_evidence(user_id)
         attach_runtime_evidence(user_id, [todo])
         attach_language(user_id, [todo])
-        open_chat = resolve_open_chat(
-            find_chats_by_trace_id(user_id, trace_id), todo.handle_chat, todo.status)
+        open_chat = resolve_open_chat(find_chats_by_trace_id(user_id, trace_id), todo.status)
         todo_info = {
             "todo_id": todo.todo_id,
             "name": todo.name,

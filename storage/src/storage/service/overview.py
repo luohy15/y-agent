@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from storage.repository import chat as chat_repo
 from storage.repository import todo as todo_repo
+from storage.service.trace_entry import resolve_entry_chat
 from storage.service.todo_history import awaiting_notice, latest_progress, summarize
 from storage.util import get_unix_timestamp
 
@@ -56,21 +57,27 @@ def _trace_item(todo, history, last_activity: int) -> dict:
         "name": todo.name or "",
         "status": todo.status,
         "leader_chat": todo.leader_chat,
-        "handle_chat": todo.handle_chat,
         "progress_unix": progress_unix,
         "progress_summary": summarize(progress_text, PROGRESS_CAP) if progress_text else "",
         "last_activity_unix": last_activity,
     }
 
 
-def _awaiting_item(todo, waiting_since: Optional[int], note: Optional[str]) -> dict:
+def _awaiting_item(todo, waiting_since: Optional[int], note: Optional[str],
+                   entry_chat: Optional[str]) -> dict:
     return {
         "todo_id": todo.todo_id,
         "name": todo.name or "",
-        "handle_chat": todo.handle_chat,
+        "handle_chat": entry_chat,
         "waiting_since_unix": waiting_since or todo.updated_at_unix,
         "note_summary": summarize(note, NOTICE_CAP) if note else "",
     }
+
+
+def _awaiting_entry_chat(user_id: int, todo_id: str) -> Optional[str]:
+    chats = chat_repo.find_chats_by_trace_id(user_id, todo_id)
+    entry = resolve_entry_chat(chats, "awaiting")
+    return entry.chat_id if entry is not None else None
 
 
 def _active_rows(user_id: int, wanted: List[str], since_cutoff: int, limit: int,
@@ -170,8 +177,11 @@ def build_overview(
         "limit": limit,
         "traces": [_trace_item(todo, histories.get(todo.todo_id) or [], last)
                    for todo, last in traces],
-        "awaiting": [_awaiting_item(todo, waiting_since, note)
-                     for todo, waiting_since, note in awaiting],
+        "awaiting": [
+            _awaiting_item(todo, waiting_since, note,
+                           _awaiting_entry_chat(user_id, todo.todo_id))
+            for todo, waiting_since, note in awaiting
+        ],
         "chats": chats,
         "stuck": [_trace_item(todo, histories.get(todo.todo_id) or [], last)
                   for todo, last in stuck_rows],

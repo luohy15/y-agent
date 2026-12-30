@@ -216,6 +216,7 @@ class SetHandleRequest(BaseModel):
 
 @router.post("/handle")
 async def set_handle(req: SetHandleRequest, request: Request):
+    """Retired (todo 5203): accepted for old callers as a no-op."""
     user_id = _get_user_id(request)
     try:
         todo = await asyncio.to_thread(todo_service.set_handle, user_id, req.todo_id, req.chat_id)

@@ -320,17 +320,7 @@ def _legacy_awaiting_rejected(fields) -> None:
         )
 
 
-def _pointer_chat(session, row, chat_id: str, field: str = "handle_chat") -> None:
-    from storage.entity.chat import ChatEntity
-    if not session.query(ChatEntity.id).filter_by(
-        user_id=row.user_id, chat_id=chat_id, trace_id=row.todo_id,
-    ).first():
-        raise ValueError(f"{field} must name a same-owner, same-todo chat")
-
-
 def _status_side_effects(row, fields, status: str) -> None:
-    if status in {"completed", "deleted"}:
-        fields["handle_chat"] = None
     if fields.get("status") == row.status:
         return
     fields["machine_wait"] = None
@@ -361,11 +351,6 @@ def _transition_locked(session, row, fields, *, action="updated", extra_note=Non
                 "no note was stored. Resume to active, then await with --note"
             )
         _status_side_effects(row, fields, status)
-    if "handle_chat" in fields:
-        if "status" not in fields and row.status in {"completed", "deleted"}:
-            raise ValueError("handle_chat is not writable on closed work")
-        if fields.get("handle_chat"):
-            _pointer_chat(session, row, fields["handle_chat"], "handle_chat")
     if "tags" in fields:
         fields["tags"] = tag_repo.require_known_tags(session, row.user_id, fields["tags"])
         tag_repo.sync_tags_locked(session, row.user_id, "todo", row.todo_id, fields["tags"])
@@ -452,15 +437,13 @@ def update_todo(user_id: int, todo_id: str, **fields) -> Optional[Todo]:
     return todo
 
 
-def find_handle_state(user_id: int, todo_id: str) -> Tuple[Optional[str], Optional[str]]:
-    return todo_repo.find_handle_state(user_id, todo_id)
+def find_status(user_id: int, todo_id: str) -> Optional[str]:
+    return todo_repo.find_status(user_id, todo_id)
 
 
 def set_handle(user_id: int, todo_id: str, chat_id: str) -> Optional[Todo]:
-    if not isinstance(chat_id, str) or not chat_id.strip():
-        raise ValueError("chat_id is required")
-    return todo_repo.mutate_todo(user_id, todo_id, lambda session, row: _transition_locked(
-        session, row, {"handle_chat": chat_id}))
+    """Retired (todo 5203): accept old callers without writing handle_chat."""
+    return todo_repo.get_todo(user_id, todo_id)
 
 
 def set_machine_wait(user_id: int, todo_id: str, on: str, chat_id: str,
@@ -596,6 +579,7 @@ def update_status(
         raise ValueError("Invalid todo status")
     if chat_id is not None and status != "awaiting":
         raise ValueError("chat_id is only valid when status is awaiting")
+    # chat_id is accepted for old callers but ignored: handle_chat is retired.
     if notice is not None and status != "awaiting":
         raise ValueError("notice is only valid when status is awaiting")
     if result is not None and status != "completed":
@@ -605,7 +589,7 @@ def update_status(
 
     def apply(session, row):
         if status == "awaiting":
-            return _await_locked(session, row, chat_id, notice=summary)
+            return _await_locked(session, row, notice=summary)
         fields = {"status": status}
         if closing:
             fields["progress"] = _append_progress_result(row.progress, closing)
@@ -623,14 +607,11 @@ def update_status(
 
 
 def _await_locked(
-    session, row, chat_id: Optional[str], *, extra_note: Optional[str] = None,
+    session, row, *, extra_note: Optional[str] = None,
     notice: Optional[str] = None,
 ) -> bool:
-    fields = {"status": "awaiting"}
-    if chat_id is not None:
-        fields["handle_chat"] = chat_id
     return _transition_locked(
-        session, row, fields, extra_note=extra_note, notice=notice,
+        session, row, {"status": "awaiting"}, extra_note=extra_note, notice=notice,
     )
 
 
@@ -673,13 +654,13 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
         outcome = recheck(session, row)
         if outcome is None:
             return False
-        detail, pointer_chat_id, user_blocked = outcome
+        detail, _pointer_chat_id, user_blocked = outcome
         if machine_wait_live(wait, get_unix_timestamp()) and not user_blocked:
             return False
         if wait and not user_blocked:
             lapsed = datetime.fromtimestamp(wait["until"] / 1000, tz=timezone.utc).isoformat()
             detail = fault_sentence("lapsed_wait", language, on=wait["on"], until=lapsed)
-        return _await_locked(session, row, pointer_chat_id, extra_note=detail)
+        return _await_locked(session, row, extra_note=detail)
 
     todo, changed = _mutate_transition(user_id, todo_id, apply)
     return todo, changed

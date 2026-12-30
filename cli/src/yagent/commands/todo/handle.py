@@ -1,13 +1,13 @@
 import click
-from yagent.api_client import api_request
 
 
 @click.command("handle")
 @click.argument("todo_id")
-@click.option("--chat", "chat_id", required=True, help="Same-owner same-todo conversation chat ID")
+@click.option("--chat", "chat_id", required=True, help="Retired; accepted for old callers")
 def todo_handle(todo_id, chat_id):
-    """Set the durable conversation handle for an open todo."""
-    todo = api_request("POST", "/api/todo/handle", json={
-        "todo_id": todo_id, "chat_id": chat_id,
-    }).json()
-    click.echo(f"Todo {todo['todo_id']}: handle {todo['handle_chat']}")
+    """Retired: the entry chat is derived from the trace's leader/attention chat."""
+    click.echo(
+        "warning: y todo handle is retired; the entry chat is derived and no handle is stored",
+        err=True,
+    )
+    click.echo(f"Todo {todo_id}: handle retired")
