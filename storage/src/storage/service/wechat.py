@@ -925,6 +925,7 @@ async def deliver_gateway_notices(notices):
                 user_id,
                 text,
                 message_type=notice.get("message_type") or "route_notice",
+                channel="wechat",
             )
         except Exception:
             logger.exception("wechat gateway notice failed user_id={}", user_id)

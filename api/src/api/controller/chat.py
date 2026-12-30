@@ -915,7 +915,7 @@ async def _deliver_entry_web_message(user_id: int, entry_chat_row, req: SendMess
         if tag_notice:
             notice = tag_notice
             status_code, failure_reason = 400, "route_not_found"
-        elif not body_text.strip():
+        elif not body_text.strip() and not has_media:
             notice = notice_text.notice("tag_usage", language, tag=normalized_tag)
             status_code, failure_reason = 400, "route_failed"
         else:

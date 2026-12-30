@@ -158,7 +158,8 @@ async def _send_message(chat_id, text: str, *, user_id: Optional[int] = None, so
     from storage.service import gateway as gateway_service
 
     result = await asyncio.to_thread(
-        gateway_service.send, user_id, text, message_type=source,
+        gateway_service.send, user_id, text,
+        message_type=source, channel="telegram",
     )
     if not result.ok:
         logger.warning("telegram route notice gateway send failed user_id={} error={}", user_id, result.error)
