@@ -68,7 +68,7 @@ async def persist_terminal(chat_id, proc, result, outcome="error"):
 
 
 def inbox_fault_detail(prefix: str, error_text: str) -> str:
-    """Owner-notice detail for the inbox arm: keep the structural prefix, drop a credential-shaped tail."""
+    """Inbox history detail for the fault arm: keep the structural prefix, drop a credential-shaped tail."""
     from storage.service import todo_notice
     excerpt = todo_notice.notice_excerpt(error_text)
     return f"{prefix} {excerpt}" if excerpt else prefix

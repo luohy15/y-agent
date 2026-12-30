@@ -346,7 +346,7 @@ def _transition_locked(session, row, fields, *, action="updated", extra_note=Non
     `extra_note` is bounded fault evidence (watchdog/death claims only) folded
     into the same history entry as the status change, never a separate reason
     field or a synthetic agent progress message. `notice` is a writer-supplied
-    awaiting summary, labelled separately so the DM's content is auditable.
+    awaiting summary, labelled separately so the inbox/detail note is auditable.
     `auto_tag` records the server-side routing tag added on this transition.
     """
     fields = dict(fields)
@@ -357,8 +357,8 @@ def _transition_locked(session, row, fields, *, action="updated", extra_note=Non
             raise ValueError("Invalid todo status")
         if status == "awaiting" and notice and row.status == "awaiting":
             raise ValueError(
-                "notice is only sent when a todo newly enters awaiting; "
-                "no new notice was sent. Resume to active, then await with --note"
+                "notice is only accepted when a todo newly enters awaiting; "
+                "no note was stored. Resume to active, then await with --note"
             )
         _status_side_effects(row, fields, status)
     if "handle_chat" in fields:
@@ -394,14 +394,16 @@ def _transition_locked(session, row, fields, *, action="updated", extra_note=Non
 
 def awaiting_notice_text(todo: Todo, extra: Optional[str] = None,
                          language: str = DEFAULT_LANGUAGE) -> str:
-    """Plain-text owner DM for a new awaiting inbox entry.
+    """Plain-text awaiting note wording for an explicit sender.
 
-    The heading carries only the todo id; the stored name is not rendered.
-    `extra` is bounded context from the triggering event: a writer-supplied
-    summary, or a watchdog/death claim's localized sentence plus an optional
-    raw error tail. It is never read back from a persisted reason field. The
-    heading follows the recipient's language; `extra` is already in that
-    language when a fault catalog produced it.
+    Status writes no longer send this automatically (todo 5197): the awaiting
+    `--note` is stored in the inbox/detail view and history only. The heading
+    carries only the todo id; the stored name is not rendered. `extra` is
+    bounded context from the triggering event: a writer-supplied summary, or a
+    watchdog/death claim's localized sentence plus an optional raw error tail.
+    It is never read back from a persisted reason field. The heading follows
+    the recipient's language; `extra` is already in that language when a fault
+    catalog produced it.
     """
     lines = [notice_heading(todo.todo_id, language)]
     if extra:
@@ -409,41 +411,15 @@ def awaiting_notice_text(todo: Todo, extra: Optional[str] = None,
     return "\n".join(lines)
 
 
-def _maybe_notice(user_id: int, todo_id: str, todo: Optional[Todo], entered: bool,
-                  *, extra: Optional[str] = None,
-                  language: Optional[str] = None) -> Optional[Todo]:
-    if todo and entered:
-        try:
-            # The mutated row's own task language wins, else the owner's account
-            # preference (todo 4687); the notice follows the task it is about.
-            lang = language or user_pref_service.resolve_language(user_id, todo.language)
-            result = gateway_service.send(
-                user_id, awaiting_notice_text(todo, extra, lang), message_type="todo_awaiting",
-            )
-            if not result.ok:
-                logger.warning(
-                    "todo awaiting notice undelivered: user_id={} todo_id={} channel={} preference={}",
-                    user_id, todo_id, result.channel, result.preference,
-                )
-        except Exception:
-            logger.exception(
-                "todo awaiting notice failed: user_id={} todo_id={}", user_id, todo_id,
-            )
-    return todo
-
-
-def _mutate_transition(user_id: int, todo_id: str, mutate, *, lock_tags: bool = False) -> Tuple[Optional[Todo], bool, bool]:
-    entered = False
+def _mutate_transition(user_id: int, todo_id: str, mutate, *, lock_tags: bool = False) -> Tuple[Optional[Todo], bool]:
     changed = False
 
     def apply(session, row):
-        nonlocal entered, changed
-        before = row.status
+        nonlocal changed
         changed = bool(mutate(session, row))
-        entered = changed and before != "awaiting" and row.status == "awaiting"
         return changed
 
-    return todo_repo.mutate_todo(user_id, todo_id, apply, lock_tags=lock_tags), entered, changed
+    return todo_repo.mutate_todo(user_id, todo_id, apply, lock_tags=lock_tags), changed
 
 
 def update_todo(user_id: int, todo_id: str, **fields) -> Optional[Todo]:
@@ -472,8 +448,8 @@ def update_todo(user_id: int, todo_id: str, **fields) -> Optional[Todo]:
         return _transition_with_auto_tag(session, row, transition_fields, auto_tag)
 
     lock_tags = "tags" in fields or fields.get("status") == "active"
-    todo, entered, _changed = _mutate_transition(user_id, todo_id, apply, lock_tags=lock_tags)
-    return _maybe_notice(user_id, todo_id, todo, entered)
+    todo, _changed = _mutate_transition(user_id, todo_id, apply, lock_tags=lock_tags)
+    return todo
 
 
 def find_handle_state(user_id: int, todo_id: str) -> Tuple[Optional[str], Optional[str]]:
@@ -640,10 +616,10 @@ def update_status(
                 fields["tags"] = [*(row.tags or []), auto_tag]
         return _transition_with_auto_tag(session, row, fields, auto_tag)
 
-    todo, entered, _changed = _mutate_transition(
+    todo, _changed = _mutate_transition(
         user_id, todo_id, apply, lock_tags=status == "active",
     )
-    return _maybe_notice(user_id, todo_id, todo, entered, extra=summary)
+    return todo
 
 
 def _await_locked(
@@ -679,8 +655,9 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
     `recheck(session, row)` re-validates the fault against the locked row and
     returns `(detail_text, pointer_chat_id, user_blocked)` to claim with, or `None` to abort
     without mutation. `detail_text` is bounded fault evidence folded into the
-    same history entry as the status change and into the owner notice; it is
-    never read back from a persisted reason field. Only an `active` row with
+    same history entry as the status change; the claim sends no notification
+    automatically (todo 5197). It is never read back from a persisted reason
+    field. Only an `active` row with
     the expected `updated_at_unix` is eligible, so intervening progress/status
     writes invalidate a stale claim attempt before `recheck` even runs.
     `language` lets the caller resolve the trace's effective language once
@@ -688,7 +665,6 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
     this trace's task language or the owner's preference is read here.
     """
     language = language or user_pref_service.resolve_trace_language(user_id, todo_id)
-    claimed = {}
 
     def apply(session, row):
         if row.status != "active" or row.updated_at_unix != expected_updated_at_unix:
@@ -703,13 +679,10 @@ def claim_fault(user_id: int, todo_id: str, *, expected_updated_at_unix: int, re
         if wait and not user_blocked:
             lapsed = datetime.fromtimestamp(wait["until"] / 1000, tz=timezone.utc).isoformat()
             detail = fault_sentence("lapsed_wait", language, on=wait["on"], until=lapsed)
-        claimed["detail"] = detail
         return _await_locked(session, row, pointer_chat_id, extra_note=detail)
 
-    todo, entered, changed = _mutate_transition(user_id, todo_id, apply)
-    return _maybe_notice(
-        user_id, todo_id, todo, entered, extra=claimed.get("detail"), language=language,
-    ), changed
+    todo, changed = _mutate_transition(user_id, todo_id, apply)
+    return todo, changed
 
 
 def bulk_update_todos(

@@ -3,7 +3,8 @@ todo 4077).
 
 Observation plus one conditional transition. An `active` trace with no live
 machine evidence becomes `awaiting` once, with a bounded fault detail folded
-into the shared owner-notice history entry. A trace that already has chats
+into the history entry; the claim sends no notification automatically, and any
+user-visible fault notice requires an explicit gateway send. A trace that already has chats
 needs no extra idle duration; a zero-chat trace still waits out the 24-hour
 backstop. The pass only claims `active` todos (the query already excludes
 anything already in the awaiting inbox); it never touches progress or chats,
@@ -112,8 +113,8 @@ def claim_idle_trace(user_id: int, todo, reason: str, observed_after_ms: int) ->
     `{"outcome": claimed|suppressed|failed, "evidence": <named suppressor or
     None>, "runtime_state": <derived state or None>, "rechecked": <recheck
     ran>, "chat_id": <newest chat or None>}` so a caller can persist why it did
-    not claim. The owner notice is sent by the shared post-commit hook on
-    entry.
+    not claim. The claim writes state and history only; it sends no
+    notification automatically.
     """
     todo_id = todo.todo_id
     language = None

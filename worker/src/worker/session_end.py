@@ -44,7 +44,7 @@ async def reconcile_session_end(user_id: int, chat) -> dict:
         return {"status": "skip", "reason": "no todo"}
     if todo.status != "active":
         # An explicit awaiting by the session (or any other non-active state)
-        # wins; it already notified.
+        # wins; it already wrote the awaiting state and history.
         return {"status": "skip", "reason": "not active"}
 
     try:
