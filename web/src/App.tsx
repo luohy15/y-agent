@@ -130,7 +130,7 @@ import {
 import { clearUserViewCaches } from "./utils/userViewCache";
 import { closeTabShortcutLabel, isApplePlatform } from "./utils/platform";
 import { isHtmlPreviewFindShortcut, openActiveHtmlPreviewFind } from "./utils/htmlPreviewFindTargets";
-import { setPreviewShortcutState } from "./utils/previewShortcutPolicy";
+import { isFilePreviewToggleShortcut, isFilePreviewToggleablePath, setPreviewShortcutState } from "./utils/previewShortcutPolicy";
 import FileSearchDialog from "./components/FileSearchDialog";
 import { publishNoteIntent, todoIdFromPayload, usePublishNoteIntent } from "./utils/noteHost";
 import GitPanel from "./components/GitPanel";
@@ -541,6 +541,10 @@ export default function App() {
   // (todo 5158): Ctrl+R bumps the active tab's counter; FileViewer forwards it
   // through detailContext so the module calls its own refresh() (keeps edits).
   const [detailRefreshNonces, setDetailRefreshNonces] = useState<Record<string, number>>({});
+  // Per-tab preview/edit toggle counters (todo 5219): Cmd/Ctrl+Shift+V bumps the
+  // active ordinary file tab's counter; FileViewer forwards it through
+  // detailContext so the File module flips its preview state (keeps edits).
+  const [detailPreviewToggleNonces, setDetailPreviewToggleNonces] = useState<Record<string, number>>({});
   const [fileSearchOpen, setFileSearchOpen] = useState(false);
   const [fileSearchContext, setFileSearchContext] = useState<{ vmName: string | null; workDir: string | null }>({
     vmName: null,
@@ -837,6 +841,10 @@ export default function App() {
   const [workspaceVisible, setWorkspaceVisible] = useState(
     () => !auth.isLoggedIn || initialWorkspaceOwnerMatches,
   );
+  const workspaceActiveRef = useRef(workspaceActive);
+  workspaceActiveRef.current = workspaceActive;
+  const workspaceVisibleRef = useRef(workspaceVisible);
+  workspaceVisibleRef.current = workspaceVisible;
   const lastWorkspacePayloadRef = useRef<string | null>(null);
   const touchWorkspace = useCallback(() => {
     workspaceTouchedRef.current = true;
@@ -2114,6 +2122,23 @@ export default function App() {
         toggleCenterMaximized();
         return;
       }
+      // Preview/edit toggle for ordinary Markdown, CSV and HTML file tabs
+      // (todo 5219): Cmd+Shift+V on Apple, Ctrl+Shift+V elsewhere. Applies
+      // regardless of input/editor focus; other contexts keep the browser
+      // default. Only visible file workspace ordinary previewable tabs match.
+      if (
+        isFilePreviewToggleShortcut(e, isApplePlatform())
+        && workspaceActiveRef.current
+        && workspaceVisibleRef.current
+      ) {
+        const tabKey = activeFileRef.current;
+        const tab = tabKey ? fileTabsRef.current[tabKey] : undefined;
+        if (tabKey && tab && isFilePreviewToggleablePath(tab.path)) {
+          e.preventDefault();
+          setDetailPreviewToggleNonces((prev) => ({ ...prev, [tabKey]: (prev[tabKey] ?? 0) + 1 }));
+          return;
+        }
+      }
       // Ctrl+<number> switches FileViewer tabs (1-8 by position, 9 = last tab,
       // browser convention). Only when the FileViewer panel is active (chat hidden)
       // and more than one tab is open. Ctrl-only to avoid clashing with the Mac
@@ -2801,7 +2826,7 @@ export default function App() {
               <LazyActivity active={workspaceActive}>
                 <div className="absolute inset-0" data-refresh-region="center-tab">
                   <ErrorBoundary label={t("shell.panel")}>
-                    <FileViewer visible={workspaceActive} openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} detailRefreshNonces={detailRefreshNonces} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
+                    <FileViewer visible={workspaceActive} openFiles={workspaceVisible ? openFiles : EMPTY_OPEN_FILES} activeFile={workspaceVisible ? activeFile : null} onSelectFile={handleSelectFile} onCloseFile={handleCloseFile} onReorderFiles={handleReorderFiles} workDir={effectiveWorkDir} defaultWorkDir={defaultWorkDir} diffWorkDirs={diffWorkDirs} onOpenDiffList={handleOpenDiffList} sharedItemTabs={sharedItemTabs} fileTabs={workspaceVisible ? fileTabs : EMPTY_FILE_TABS} linkTabMeta={linkTabMeta} fileDirty={fileDirty} fileFocus={fileFocus} detailRefreshNonces={detailRefreshNonces} detailPreviewToggleNonces={detailPreviewToggleNonces} uiArtifacts={mountedUiArtifacts} uiArtifactsLoaded={!auth.isLoggedIn || !uiArtifactsLoading} onUiArtifactRolledBack={handleUiArtifactRolledBack} onSelectChat={handleViewerSelectChat} previewFile={workspaceVisible ? previewFile : null} onPinFile={handlePinFile} fileHistory={fileHistory} onFileBack={handleFileBack} onFileForward={handleFileForward} tabRefreshChrome={fileTabRefreshChrome} hideTabStrip={mobileCompactLayout} />
                   </ErrorBoundary>
                 </div>
               </LazyActivity>

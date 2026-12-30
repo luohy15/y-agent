@@ -6,6 +6,30 @@ export interface PreviewShortcutState {
   numberTabs: boolean;
 }
 
+/** Keyboard event fields consumed by the File preview/edit toggle shortcut
+ * policy (todo 5219). */
+export type PreviewShortcutEvent = Pick<
+  KeyboardEvent,
+  "code" | "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "repeat" | "isComposing" | "defaultPrevented"
+>;
+
+/** Apple platforms use Cmd+Shift+V, others Ctrl+Shift+V; modifiers must not be
+ * mixed and key repeat, IME composition and already-handled events are ignored
+ * (todo 5219). */
+export function isFilePreviewToggleShortcut(event: PreviewShortcutEvent, apple: boolean): boolean {
+  if (event.code !== "KeyV" || !event.shiftKey || event.altKey) return false;
+  if (event.repeat || event.isComposing || event.defaultPrevented) return false;
+  return apple
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
+}
+
+/** Extensions the File preview/edit toggle applies to (todo 5219); shared with
+ * the File module so the host never swallows the shortcut for other files. */
+export function isFilePreviewToggleablePath(path: string): boolean {
+  return /\.(md|csv|html|htm)$/i.test(path);
+}
+
 let state: PreviewShortcutState = { numberTabs: false };
 const listeners = new Set<(state: PreviewShortcutState) => void>();
 

@@ -53,6 +53,9 @@ interface FileViewerProps {
   // Per-tab manual refresh counters (todo 5158): Ctrl+R bumps the active tab's
   // counter and the detail context forwards it to the file/link module detail.
   detailRefreshNonces?: Record<string, number>;
+  // Per-tab preview/edit toggle counters (todo 5219): the host shortcut bumps
+  // the active ordinary file's counter and the detail context forwards it.
+  detailPreviewToggleNonces?: Record<string, number>;
   uiArtifacts?: MountableModule[];
   uiArtifactsLoaded?: boolean;
   onUiArtifactRolledBack?: () => void;
@@ -222,7 +225,7 @@ function PublicFileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, on
   );
 }
 
-export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, detailRefreshNonces = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, visible = true, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
+export default function FileViewer({ openFiles, activeFile, onSelectFile, onCloseFile, onReorderFiles, vmName, workDir, defaultWorkDir, diffWorkDirs, onOpenDiffList, sharedItemTabs = {}, fileTabs = {}, linkTabMeta = {}, fileDirty = {}, fileFocus = {}, detailRefreshNonces = {}, detailPreviewToggleNonces = {}, uiArtifacts = [], uiArtifactsLoaded = true, onUiArtifactRolledBack, onSelectChat, previewFile, onPinFile, fileHistory = {}, onFileBack, onFileForward, tabRefreshChrome: tabRefreshChromeProp, hideTabStrip = false, visible = true, mode, noteMeta, traceData, shareId, sharePassword, onOpenNote }: FileViewerProps) {
   const { t, language } = useI18n();
   const { opening: ensuringManager, open: openManagerChat, prefetch: prefetchManagerChat } = useOpenModuleManagerChat();
   // One refresh registry, remount nonce, and spin flag per open module tab
@@ -290,6 +293,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
           fileFocus[ordinaryTab.id],
           { nonce: detailRefreshNonces[filePath] ?? 0 },
           { back: !!tabHistory && tabHistory.back.length > 0, forward: !!tabHistory && tabHistory.forward.length > 0 },
+          { nonce: detailPreviewToggleNonces[filePath] ?? 0 },
         );
       } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && linkId) {
         contexts[filePath] = {
@@ -313,7 +317,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       }
     }
     return contexts;
-  }, [openFiles, fileTabs, activeFile, visible, fileFocus, fileHistory, linkTabMeta, detailRefreshNonces, vmName, workDir, defaultWorkDir]);
+  }, [openFiles, fileTabs, activeFile, visible, fileFocus, fileHistory, linkTabMeta, detailRefreshNonces, detailPreviewToggleNonces, vmName, workDir, defaultWorkDir]);
 
   if (mode === "public") {
     return (
