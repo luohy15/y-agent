@@ -366,13 +366,13 @@ export default function FileSearchDialog({
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh] sm:px-0 sm:pt-[15vh]" onClick={onClose}>
       <div
         className="w-full max-w-lg bg-sol-base03 border border-sol-base01/55 rounded shadow-float overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleDialogKeyDown}
       >
-        <div className="flex items-center gap-3 h-11 px-3.5 border-b border-sol-base01/30 bg-sol-base02/[0.42]">
+        <div className="flex items-center gap-3 h-12 px-4 border-b border-sol-base01/30 bg-sol-base02/[0.42] sm:h-11 sm:px-3.5">
           <input
             ref={inputRef}
             type="text"
@@ -387,7 +387,7 @@ export default function FileSearchDialog({
             }}
             onKeyDown={handleKeyDown}
             placeholder="Search tabs, modules, or files..."
-            className="flex-1 min-w-0 bg-transparent text-[13px] text-sol-base1 outline-none placeholder:text-sol-base01"
+            className="flex-1 min-w-0 bg-transparent text-[15px] text-sol-base1 outline-none placeholder:text-sol-base01 sm:text-[13px]"
           />
           {loading && <span className="text-sol-base01 text-xs shrink-0">...</span>}
           <span className="shrink-0 text-[11px] text-sol-base01 whitespace-nowrap select-none max-[560px]:hidden">
