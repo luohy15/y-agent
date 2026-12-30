@@ -2,6 +2,7 @@
 # Install/refresh the persistent y-agent control plane on EC2 (todo 5093, 5105).
 # Creates the blue/green slots, nginx 8080 proxy/static site directory, and slot-scoped systemd units.
 # Usage: sudo scripts/control-plane-install.sh install
+#        sudo scripts/control-plane-install.sh host-config  (2GB swap, sysctl tuning, CloudWatch agent)
 
 set -euo pipefail
 
@@ -18,7 +19,7 @@ ENV_DIR="/etc/y-agent"
 ENV_FILE="${ENV_DIR}/control-plane.env"
 NGINX_CONF="/etc/nginx/conf.d/y-agent-api.conf"
 NGINX_UPSTREAM="/etc/nginx/y-agent-api-upstream.conf"
-UNITS=(y-agent-api@.service y-agent-worker@.service y-agent-monitor@.service y-agent-scheduler.service y-agent-file-relay.service)
+UNITS=(y-agent-api@.service y-agent-worker@.service y-agent-monitor@.service y-agent-scheduler.service y-agent-file-relay.service y-agent-host-metrics.service y-agent-host-metrics.timer)
 SLOTS=(blue green)
 LEGACY_UNITS=(y-agent-api.service y-agent-worker.service)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -26,7 +27,7 @@ REPO_DIR="$(cd "${SCRIPT_DIR}/.." && pwd -P)"
 SOURCE_PATHS=(api worker admin storage agent cli scripts pyproject.toml uv.lock)
 
 usage() {
-  echo "Usage: sudo $0 install" >&2
+  echo "Usage: sudo $0 install|host-config" >&2
 }
 
 require_root() {
@@ -209,9 +210,53 @@ rollback_to_legacy() {
   systemctl start y-agent-worker.service 2>/dev/null || true
 }
 
+
+host_config() {
+  local swapfile="/swapfile" swap_size_mb=2048
+  if [ ! -f "$swapfile" ]; then
+    if ! fallocate -l "${swap_size_mb}M" "$swapfile" 2>/dev/null; then
+      dd if=/dev/zero of="$swapfile" bs=1M count="$swap_size_mb" status=none
+    fi
+    chmod 0600 "$swapfile"
+    mkswap "$swapfile" >/dev/null
+    echo "created ${swapfile} (${swap_size_mb}MB)"
+  fi
+  chmod 0600 "$swapfile"
+  if ! swapon --show=NAME --noheadings 2>/dev/null | grep -qx "$swapfile"; then
+    swapon "$swapfile"
+    echo "enabled swap ${swapfile}"
+  fi
+  if ! grep -Eq "^${swapfile}[[:space:]]" /etc/fstab; then
+    printf '%s none swap sw 0 0\n' "$swapfile" >> /etc/fstab
+    echo "added ${swapfile} to /etc/fstab"
+  fi
+  install -d -m 0755 /etc/sysctl.d
+  cat > /etc/sysctl.d/99-y-agent-memory.conf <<'SYSCTL'
+vm.swappiness=10
+vm.vfs_cache_pressure=50
+SYSCTL
+  sysctl -p /etc/sysctl.d/99-y-agent-memory.conf >/dev/null
+  echo "applied vm.swappiness=10 vm.vfs_cache_pressure=50"
+
+  if ! command -v amazon-cloudwatch-agent >/dev/null 2>&1 && [ ! -x /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent ]; then
+    command -v dnf >/dev/null 2>&1 || {
+      echo "ERROR: amazon-cloudwatch-agent is missing and dnf is unavailable" >&2
+      exit 1
+    }
+    dnf install -y amazon-cloudwatch-agent
+  fi
+  install -d -m 0755 /opt/aws/amazon-cloudwatch-agent/etc
+  install -m 0644 -o root -g root "${SCRIPT_DIR}/control-plane-cloudwatch-agent.json" \
+    /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+  systemctl enable amazon-cloudwatch-agent >/dev/null 2>&1 || true
+  systemctl restart amazon-cloudwatch-agent
+  systemctl is-active --quiet amazon-cloudwatch-agent
+  echo "configured amazon-cloudwatch-agent (mem/swap/disk/procstat RSS)"
+}
+
 cmd="${1:-}"
 case "$cmd" in
-  install) ;;
+  install|host-config) ;;
   *)
     usage
     exit 1
@@ -219,6 +264,12 @@ case "$cmd" in
 esac
 
 require_root
+
+if [ "$cmd" = "host-config" ]; then
+  host_config
+  echo "host-config applied: 2GB swap, sysctl memory tuning, amazon-cloudwatch-agent"
+  exit 0
+fi
 
 if ! id -u "$SERVICE_USER" >/dev/null 2>&1; then
   echo "ERROR: service user ${SERVICE_USER} does not exist" >&2
@@ -302,6 +353,8 @@ write_upstream "$active_slot" "$(slot_port "$active_slot")"
 nginx -t
 
 install_units
+systemctl enable y-agent-host-metrics.timer
+systemctl restart y-agent-host-metrics.timer
 
 if [ "$migration" -eq 1 ]; then
   legacy_revision=""

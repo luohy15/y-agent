@@ -20,6 +20,9 @@ Restart=always
 RestartSec=3
 TimeoutStopSec=45
 NoNewPrivileges=true
+MemoryHigh=300M
+MemoryMax=400M
+OOMPolicy=continue
 
 [Install]
 WantedBy=multi-user.target

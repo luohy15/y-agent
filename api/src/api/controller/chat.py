@@ -2045,7 +2045,10 @@ def _validate_codex_import_request(req: ImportCodexChatRequest) -> None:
 def _import_codex_chat_sync(user_id: int, req: ImportCodexChatRequest) -> dict:
     from agent.codex_desktop import convert_codex_desktop_export
     from agent.codex_desktop_import import (
+        MAX_EXPORT_COMPRESSED_BYTES,
+        ExportLoadError,
         parse_export_bytes,
+        read_export_stream,
         resolve_title,
         resolve_todo,
         upsert_archive,
@@ -2060,13 +2063,26 @@ def _import_codex_chat_sync(user_id: int, req: ImportCodexChatRequest) -> dict:
 
     try:
         obj = _codex_import_s3_client().get_object(Bucket=bucket, Key=req.s3_key)
-        raw = obj["Body"].read()
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "")
         if code in {"NoSuchKey", "404", "NotFound"}:
             raise HTTPException(status_code=404, detail="Codex export object not found") from exc
         logger.warning("codex import S3 read failed key={} code={}", req.s3_key, code)
         raise HTTPException(status_code=503, detail="Codex export is temporarily unavailable") from exc
+    content_length = obj.get("ContentLength")
+    if isinstance(content_length, int) and content_length > MAX_EXPORT_COMPRESSED_BYTES:
+        obj["Body"].close()
+        raise HTTPException(
+            status_code=400,
+            detail=f"Export exceeds the {MAX_EXPORT_COMPRESSED_BYTES} byte compressed limit",
+        )
+    body = obj["Body"]
+    try:
+        raw = read_export_stream(body, req.s3_key)
+    except ExportLoadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        body.close()
 
     try:
         payload = parse_export_bytes(raw, req.s3_key)

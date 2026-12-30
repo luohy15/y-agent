@@ -1,0 +1,11 @@
+[Unit]
+Description=y-agent control plane local memory metrics timer (every 10s)
+
+[Timer]
+OnBootSec=10s
+OnUnitActiveSec=10s
+AccuracySec=1s
+Unit=y-agent-host-metrics.service
+
+[Install]
+WantedBy=timers.target

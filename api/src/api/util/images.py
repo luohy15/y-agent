@@ -18,6 +18,10 @@ IMAGE_ASSETS_DIR = Path(os.environ.get("Y_AGENT_IMAGE_DIR", "/Users/roy/luohy15/
 _ALLOWED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 _ALLOWED_IMAGE_FORMATS = {"JPEG": ".jpg", "MPO": ".jpg", "PNG": ".png", "GIF": ".gif", "WEBP": ".webp"}
 _MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
+# Reject images whose decoded dimensions could expand into hundreds of MB
+# (todo 5232), before any full pixel decode.
+MAX_IMAGE_PIXELS = 25_000_000
+MAX_IMAGE_EDGE = 10_000
 CHAT_IMAGES_SUBDIR = "chat"
 MAX_CHAT_IMAGE_BYTES = _MAX_IMAGE_UPLOAD_BYTES
 
@@ -235,6 +239,15 @@ def normalize_image_bytes(content: bytes, *, max_bytes: int = _MAX_IMAGE_UPLOAD_
     Image = _load_pil()
     try:
         with Image.open(io.BytesIO(content)) as image:
+            width, height = image.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > MAX_IMAGE_EDGE
+                or height > MAX_IMAGE_EDGE
+                or width * height > MAX_IMAGE_PIXELS
+            ):
+                raise ImageRejected("too_large")
             image_format = (image.format or "").upper()
             if image_format in _ALLOWED_IMAGE_FORMATS:
                 image.verify()
@@ -245,6 +258,8 @@ def normalize_image_bytes(content: bytes, *, max_bytes: int = _MAX_IMAGE_UPLOAD_
             converted = image.convert("RGB")
     except ImageRejected:
         raise
+    except Image.DecompressionBombError:
+        raise ImageRejected("too_large") from None
     except Exception:
         raise ImageRejected("unsupported_type") from None
     buffer = io.BytesIO()

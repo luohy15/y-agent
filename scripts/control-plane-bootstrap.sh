@@ -27,7 +27,7 @@ PROFILE_NAME="y-agent-control-plane-profile"
 POLICY_NAME="control-plane-runtime"
 SG_NAME="y-agent-control-plane-sg"
 INSTANCE_NAME="y-agent-control-plane"
-INSTANCE_TYPE="t3.medium"
+INSTANCE_TYPE="t3.large"
 VPC_ID="vpc-04b58946c3617aa84"
 SUBNET_ID="subnet-0e04602e80146c73a"
 DEFAULT_NODE_SG="sg-03d4742d244d92efb"
@@ -182,6 +182,12 @@ build_role_policy() {
             Effect: "Allow",
             Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:DeleteItem", "dynamodb:Query", "dynamodb:Scan"],
             Resource: $table_arn
+          },
+          {
+            Sid: "CloudWatchMetrics",
+            Effect: "Allow",
+            Action: ["cloudwatch:PutMetricData"],
+            Resource: "*"
           }
         ]
         + (if $link_bucket != "" then [{
@@ -417,10 +423,133 @@ ensure_security_group() {
   ensure_sg_ingress "$RDS_PROXY_SG" "$perm_rds" "${RDS_PROXY_PORT} on RDS proxy SG ${RDS_PROXY_SG} from control plane SG ${SECURITY_GROUP_ID}"
 }
 
+resize_instance() {
+  local original_type="$1" applied_type
+  echo "resizing EC2 instance ${INSTANCE_ID} from ${original_type} to ${INSTANCE_TYPE} (stop -> modify -> start)"
+  if [ "$INSTANCE_STATE" != "stopped" ]; then
+    if ! aws_cli ec2 stop-instances --instance-ids "$INSTANCE_ID" >/dev/null; then
+      echo "ERROR: unable to stop EC2 instance ${INSTANCE_ID} before resize; original type ${original_type} kept" >&2
+      return 1
+    fi
+    aws_cli ec2 wait instance-stopped --instance-ids "$INSTANCE_ID"
+  fi
+  if ! aws_cli ec2 modify-instance-attribute \
+    --instance-id "$INSTANCE_ID" \
+    --instance-type "{\"Value\":\"${INSTANCE_TYPE}\"}"; then
+    echo "ERROR: unable to resize EC2 instance ${INSTANCE_ID} to ${INSTANCE_TYPE}; original type ${original_type} kept" >&2
+    if [ "$INSTANCE_STATE" = "running" ]; then
+      aws_cli ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null || true
+      aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID" || true
+    fi
+    return 1
+  fi
+  if ! aws_cli ec2 start-instances --instance-ids "$INSTANCE_ID" >/dev/null; then
+    echo "ERROR: resized EC2 instance ${INSTANCE_ID} failed to start with type ${INSTANCE_TYPE}" >&2
+    return 1
+  fi
+  if ! aws_cli ec2 wait instance-running --instance-ids "$INSTANCE_ID"; then
+    echo "ERROR: resized EC2 instance ${INSTANCE_ID} did not reach running" >&2
+    return 1
+  fi
+  if ! aws_cli ec2 wait instance-status-ok --instance-ids "$INSTANCE_ID"; then
+    echo "ERROR: resized EC2 instance ${INSTANCE_ID} did not reach status ok (2/2)" >&2
+    return 1
+  fi
+  applied_type="$(aws_cli ec2 describe-instances \
+    --instance-ids "$INSTANCE_ID" \
+    --query 'Reservations[0].Instances[0].InstanceType' --output text | tr -d '\r')"
+  if [ "$applied_type" != "$INSTANCE_TYPE" ]; then
+    echo "ERROR: EC2 instance ${INSTANCE_ID} type is ${applied_type} after resize, expected ${INSTANCE_TYPE}" >&2
+    return 1
+  fi
+  echo "resized EC2 instance ${INSTANCE_ID} to ${INSTANCE_TYPE}"
+}
+
+resolve_root_volume() {
+  ROOT_VOLUME_ID=""
+  [ -n "$INSTANCE_ID" ] || return 0
+  ROOT_VOLUME_ID="$(aws_cli ec2 describe-instances \
+    --instance-ids "$INSTANCE_ID" \
+    --query "Reservations[0].Instances[0].BlockDeviceMappings[?DeviceName=='/dev/xvda'].Ebs.VolumeId | [0]" \
+    --output text 2>/dev/null | tr -d '\r')"
+  case "$ROOT_VOLUME_ID" in None|"") ROOT_VOLUME_ID="" ;; esac
+}
+
+ensure_cloudwatch_alarms() {
+  local mem_threshold=$((400 * 1024 * 1024))
+  local ebs_threshold=$((2 * 1024 * 1024 * 1024))
+  if [ "$MODE" = "dry-run" ]; then
+    echo "would ensure CloudWatch alarms (no notification actions): mem_available<400MB for 2 minutes, swap_used_percent>80%, EBS VolumeReadBytes>2GB per 5 minutes${ROOT_VOLUME_ID:+ on volume ${ROOT_VOLUME_ID}}"
+    return 0
+  fi
+  if [ -z "$INSTANCE_ID" ]; then
+    echo "ERROR: no control-plane instance available for CloudWatch alarms" >&2
+    exit 1
+  fi
+  if [ -z "$ROOT_VOLUME_ID" ]; then
+    echo "ERROR: unable to resolve root volume id for EC2 instance ${INSTANCE_ID}" >&2
+    exit 1
+  fi
+  aws_cli cloudwatch put-metric-alarm \
+    --alarm-name "y-agent-control-plane-mem-available-low" \
+    --alarm-description "Control-plane MemAvailable below 400MB for 2 minutes (todo 5232)" \
+    --namespace "y-agent/ControlPlane" \
+    --metric-name "mem_available" \
+    --statistic "Average" \
+    --period 60 \
+    --threshold "$mem_threshold" \
+    --comparison-operator "LessThanThreshold" \
+    --evaluation-periods 2 \
+    --datapoints-to-alarm 2 \
+    --treat-missing-data "notBreaching" \
+    --dimensions "Name=InstanceId,Value=${INSTANCE_ID}" >/dev/null
+  aws_cli cloudwatch put-metric-alarm \
+    --alarm-name "y-agent-control-plane-swap-high" \
+    --alarm-description "Control-plane swap usage above 80% (todo 5232)" \
+    --namespace "y-agent/ControlPlane" \
+    --metric-name "swap_used_percent" \
+    --statistic "Average" \
+    --period 60 \
+    --threshold 80 \
+    --comparison-operator "GreaterThanThreshold" \
+    --evaluation-periods 2 \
+    --datapoints-to-alarm 2 \
+    --treat-missing-data "notBreaching" \
+    --dimensions "Name=InstanceId,Value=${INSTANCE_ID}" >/dev/null
+  aws_cli cloudwatch put-metric-alarm \
+    --alarm-name "y-agent-control-plane-ebs-read-burst" \
+    --alarm-description "Control-plane root volume VolumeReadBytes above 2GB per 5 minutes (todo 5232)" \
+    --namespace "AWS/EBS" \
+    --metric-name "VolumeReadBytes" \
+    --statistic "Sum" \
+    --period 300 \
+    --threshold "$ebs_threshold" \
+    --comparison-operator "GreaterThanThreshold" \
+    --evaluation-periods 1 \
+    --datapoints-to-alarm 1 \
+    --treat-missing-data "notBreaching" \
+    --dimensions "Name=VolumeId,Value=${ROOT_VOLUME_ID}" >/dev/null
+  echo "ensured CloudWatch alarms: mem-available-low, swap-high, ebs-read-burst (no notification actions)"
+}
+
 ensure_instance() {
   resolve_instance
   if [ -n "$INSTANCE_ID" ]; then
     echo "reuse EC2 instance ${INSTANCE_ID} (${INSTANCE_STATE})"
+    local current_type
+    current_type="$(aws_cli ec2 describe-instances \
+      --instance-ids "$INSTANCE_ID" \
+      --query 'Reservations[0].Instances[0].InstanceType' --output text | tr -d '\r')"
+    if [ "$current_type" != "$INSTANCE_TYPE" ]; then
+      if [ "$MODE" = "dry-run" ]; then
+        echo "would resize EC2 instance ${INSTANCE_ID} from ${current_type} to ${INSTANCE_TYPE}: stop -> modify-instance-attribute -> start, wait status ok/2/2"
+        return 0
+      fi
+      resize_instance "$current_type" || return 1
+      resolve_instance
+      INSTANCE_STATE="running"
+      return 0
+    fi
     if [ "$MODE" = "dry-run" ]; then
       return 0
     fi
@@ -659,6 +788,9 @@ main() {
     ensure_instance_profile
     ensure_security_group
     ensure_instance
+    resolve_instance
+    resolve_root_volume
+    ensure_cloudwatch_alarms
     echo "dry-run complete: no AWS resources were modified"
     exit 0
   fi
@@ -669,6 +801,9 @@ main() {
   ensure_instance_profile
   ensure_security_group
   ensure_instance
+  resolve_instance
+  resolve_root_volume
+  ensure_cloudwatch_alarms
   init_instance_users
   verify_roy_ssh
   write_env_file

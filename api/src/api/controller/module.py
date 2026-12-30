@@ -89,9 +89,10 @@ DISPATCH_SCOPES = {"maintainer", "authenticated"}
 VALID_SURFACES = {"panel", "detail", "shell"}
 
 # Upper bound on a single uploaded half, guarding the API process from
-# unbounded buffers (review finding 3). Generous for real bundles; the API
-# zip is also validated member-by-member at load time before extraction.
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+# unbounded buffers (review finding 3, tightened under todo 5232). Generous
+# for real bundles; the API zip is also validated member-by-member at load
+# time before extraction.
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
 # D13: management endpoints below live on this router (registered before the
 # raw-ASGI module dispatcher mounted at /api/module), so a slug matching one
@@ -323,6 +324,23 @@ def _is_upload(value) -> bool:
     return value is not None and hasattr(value, "read") and callable(value.read)
 
 
+def validate_upload_bytes(content: bytes, label: str) -> None:
+    """Reject an uploaded bundle half over MAX_UPLOAD_BYTES (shared, DB-free)."""
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} exceeds the {MAX_UPLOAD_BYTES} byte upload limit",
+        )
+
+
+async def _read_limited_upload(upload: UploadFile, label: str) -> bytes:
+    """Read at most MAX_UPLOAD_BYTES + 1 bytes so an oversized upload is rejected
+    before the full body is buffered in memory."""
+    content = await upload.read(MAX_UPLOAD_BYTES + 1)
+    validate_upload_bytes(content, label)
+    return content
+
+
 @router.post("/publish")
 async def publish(
     request: Request,
@@ -418,12 +436,7 @@ async def publish(
     ui_actual: Optional[str] = None
     ui_storage_key: Optional[str] = None
     if ui_upload is not None:
-        ui_content = await ui_upload.read()
-        if len(ui_content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"UI bundle exceeds the {MAX_UPLOAD_BYTES} byte upload limit",
-            )
+        ui_content = await _read_limited_upload(ui_upload, "UI bundle")
         if not ui_content:
             # Empty upload is treated as "no UI half" only when the client also
             # omitted sha256; a claimed hash for empty bytes is still checked.
@@ -445,12 +458,7 @@ async def publish(
     api_actual: Optional[str] = None
     api_storage_key: Optional[str] = None
     if api_upload is not None:
-        api_content = await api_upload.read()
-        if len(api_content) > MAX_UPLOAD_BYTES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"API bundle exceeds the {MAX_UPLOAD_BYTES} byte upload limit",
-            )
+        api_content = await _read_limited_upload(api_upload, "API bundle")
         if not api_content:
             if api_sha256:
                 api_actual = hashlib.sha256(api_content).hexdigest()

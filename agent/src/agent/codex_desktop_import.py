@@ -8,6 +8,7 @@ plus its chat-todo link.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import zlib
 from typing import Optional, Tuple
@@ -33,13 +34,23 @@ from storage.util import get_unix_timestamp, get_utc_iso8601_timestamp
 
 __all__ = [
     "ExportLoadError",
+    "MAX_EXPORT_COMPRESSED_BYTES",
+    "MAX_EXPORT_DECOMPRESSED_BYTES",
     "TodoNotFoundError",
     "load_export",
     "parse_export_bytes",
+    "read_export_stream",
     "resolve_title",
     "resolve_todo",
     "upsert_archive",
 ]
+
+
+# Bounds on an inbound Codex Desktop export so one import cannot hold an
+# unbounded compressed or decompressed buffer in the API process (todo 5232).
+MAX_EXPORT_COMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_EXPORT_DECOMPRESSED_BYTES = 100 * 1024 * 1024
+_READ_CHUNK_BYTES = 1024 * 1024
 
 
 class ExportLoadError(ValueError):
@@ -50,9 +61,54 @@ class TodoNotFoundError(ValueError):
     """The explicitly requested todo does not exist or was deleted."""
 
 
-def parse_export_bytes(raw: bytes, source: str = "export") -> dict:
+def read_export_stream(stream, source: str = "export") -> bytes:
+    """Read a compressed export stream with a bounded total size."""
+    chunks = []
+    total = 0
+    while True:
+        chunk = stream.read(_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_EXPORT_COMPRESSED_BYTES:
+            raise ExportLoadError(
+                f"Export {source} exceeds the {MAX_EXPORT_COMPRESSED_BYTES} byte compressed limit"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _decompress_limited(raw: bytes, source: str) -> bytes:
+    chunks = []
+    total = 0
     try:
-        payload = json.loads(gzip.decompress(raw).decode("utf-8"))
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as stream:
+            while True:
+                chunk = stream.read(_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > MAX_EXPORT_DECOMPRESSED_BYTES:
+                    raise ExportLoadError(
+                        f"Export {source} exceeds the {MAX_EXPORT_DECOMPRESSED_BYTES} byte decompressed limit"
+                    )
+                chunks.append(chunk)
+    except ExportLoadError:
+        raise
+    except (OSError, ValueError, EOFError, zlib.error) as exc:
+        raise ExportLoadError(f"Failed to read export {source}: {exc}") from exc
+    return b"".join(chunks)
+
+
+def parse_export_bytes(raw: bytes, source: str = "export") -> dict:
+    if len(raw) > MAX_EXPORT_COMPRESSED_BYTES:
+        raise ExportLoadError(
+            f"Export {source} exceeds the {MAX_EXPORT_COMPRESSED_BYTES} byte compressed limit"
+        )
+    try:
+        payload = json.loads(_decompress_limited(raw, source).decode("utf-8"))
+    except ExportLoadError:
+        raise
     except (OSError, ValueError, EOFError, zlib.error) as exc:
         raise ExportLoadError(f"Failed to read export {source}: {exc}") from exc
     if not isinstance(payload, dict):

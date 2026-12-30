@@ -153,7 +153,7 @@ app_dir="/opt/y-agent/app"
 current_link="/opt/y-agent/current"
 nginx_upstream="/etc/nginx/y-agent-api-upstream.conf"
 nginx_conf="/etc/nginx/conf.d/y-agent-api.conf"
-unit_templates=(y-agent-api@ y-agent-worker@ y-agent-monitor@ y-agent-scheduler y-agent-file-relay)
+unit_templates=(y-agent-api@ y-agent-worker@ y-agent-monitor@ y-agent-scheduler y-agent-file-relay y-agent-host-metrics)
 source_paths=(api worker admin storage agent cli scripts pyproject.toml uv.lock)
 mode="${1:-}"
 
@@ -262,7 +262,7 @@ nginx_upstream_slot() {
 }
 
 refresh_units() {
-  local slot="$1" changed=0 unit src dst
+  local slot="$1" changed=0 unit src dst suffix
   for unit in "${unit_templates[@]}"; do
     src="$(slot_dir "$slot")/scripts/${unit}.service"
     dst="/etc/systemd/system/${unit}.service"
@@ -273,10 +273,15 @@ refresh_units() {
       echo "ERROR: missing unit template ${src}" >&2
       return 1
     fi
-    if ! cmp -s "$src" "$dst" 2>/dev/null; then
-      sudo -n install -m 0644 -o root -g root "$src" "$dst"
-      changed=1
-    fi
+    for suffix in .service .timer; do
+      src="$(slot_dir "$slot")/scripts/${unit}${suffix}"
+      dst="/etc/systemd/system/${unit}${suffix}"
+      [ -f "$src" ] || continue
+      if ! cmp -s "$src" "$dst" 2>/dev/null; then
+        sudo -n install -m 0644 -o root -g root "$src" "$dst"
+        changed=1
+      fi
+    done
   done
   if [ "$changed" -eq 1 ]; then
     sudo -n systemctl daemon-reload
@@ -591,6 +596,12 @@ deploy_candidate() {
   fi
 
   refresh_units "$target"
+  if ! sudo -n "${slot_dir "$target"}/scripts/control-plane-install.sh" host-config; then
+    echo "ERROR: host-config failed for target slot ${target}" >&2
+    return 1
+  fi
+  sudo -n systemctl enable y-agent-host-metrics.timer >/dev/null 2>&1 || true
+  sudo -n systemctl restart y-agent-host-metrics.timer || true
   if [ "$venv_ok" != "yes" ] || [ "$before_locks" != "$(lock_hash_slot "$target")" ]; then
     uv_sync_slot "$target"
     lock_changed=1
@@ -881,6 +892,10 @@ case "$mode" in
     ensure_dirs
     if ! sudo -n "${app_dir}/scripts/control-plane-install.sh" install; then
       echo "ERROR: initial install failed; legacy or installed state kept; fix the failure and rerun --initial-install" >&2
+      exit 1
+    fi
+    if ! sudo -n "${app_dir}/scripts/control-plane-install.sh" host-config; then
+      echo "ERROR: host-config failed during initial install" >&2
       exit 1
     fi
     write_file "$(slot_dir blue)/REVISION" "$candidate"

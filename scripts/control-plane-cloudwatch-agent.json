@@ -1,0 +1,83 @@
+{
+  "agent": {
+    "metrics_collection_interval": 60,
+    "run_as_user": "root"
+  },
+  "metrics": {
+    "namespace": "y-agent/ControlPlane",
+    "append_dimensions": {
+      "InstanceId": "${aws:InstanceId}"
+    },
+    "metrics_collected": {
+      "mem": {
+        "measurement": [
+          "mem_available",
+          "mem_available_percent",
+          "mem_used_percent"
+        ],
+        "metrics_collection_interval": 30
+      },
+      "swap": {
+        "measurement": [
+          "swap_used_percent"
+        ],
+        "metrics_collection_interval": 30
+      },
+      "disk": {
+        "measurement": [
+          "used_percent",
+          "inodes_free"
+        ],
+        "resources": [
+          "/"
+        ],
+        "metrics_collection_interval": 60
+      },
+      "procstat": {
+        "metrics_collection_interval": 30,
+        "procstat": [
+          {
+            "measurement": [
+              "memory_rss",
+              "memory_vms",
+              "cpu_usage"
+            ],
+            "systemd_unit": "y-agent-api@*.service"
+          },
+          {
+            "measurement": [
+              "memory_rss",
+              "memory_vms",
+              "cpu_usage"
+            ],
+            "systemd_unit": "y-agent-worker@*.service"
+          },
+          {
+            "measurement": [
+              "memory_rss",
+              "memory_vms",
+              "cpu_usage"
+            ],
+            "systemd_unit": "y-agent-monitor@*.service"
+          },
+          {
+            "measurement": [
+              "memory_rss",
+              "memory_vms",
+              "cpu_usage"
+            ],
+            "systemd_unit": "y-agent-scheduler.service"
+          },
+          {
+            "measurement": [
+              "memory_rss",
+              "memory_vms",
+              "cpu_usage"
+            ],
+            "systemd_unit": "y-agent-file-relay.service"
+          }
+        ]
+      }
+    }
+  }
+}

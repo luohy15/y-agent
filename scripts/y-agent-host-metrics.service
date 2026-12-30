@@ -1,0 +1,7 @@
+[Unit]
+Description=y-agent control plane local memory metrics (PSI + top RSS)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env /bin/bash /opt/y-agent/current/scripts/control-plane-host-metrics.sh
