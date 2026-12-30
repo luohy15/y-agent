@@ -257,6 +257,9 @@ class Chat:
     # Root-only write-once identity: 'general' or a module slug (todo 4959).
     manager_identity: Optional[str] = None
     skill: Optional[str] = None  # capability the session loads (independent of role)
+    # JSON-only SHA-256 of the active skill's SKILL.md recorded after the last
+    # successful launch (todo 5222); a resumed launch reloads on mismatch.
+    loaded_skill_sha: Optional[str] = None
     trace_id: Optional[str] = None
     routine_id: Optional[str] = None  # set when chat was fired by a routine
     work_dir: Optional[str] = None
@@ -336,6 +339,7 @@ class Chat:
             role=data.get('role'),
             manager_identity=data.get('manager_identity'),
             skill=data.get('skill'),
+            loaded_skill_sha=data.get('loaded_skill_sha'),
             trace_id=data.get('trace_id'),
             routine_id=data.get('routine_id'),
             work_dir=data.get('work_dir'),
@@ -406,6 +410,8 @@ class Chat:
             result['topic'] = self.topic
         if self.skill is not None:
             result['skill'] = self.skill
+        if self.loaded_skill_sha is not None:
+            result['loaded_skill_sha'] = self.loaded_skill_sha
         if self.trace_id is not None:
             result['trace_id'] = self.trace_id
         if self.routine_id is not None:

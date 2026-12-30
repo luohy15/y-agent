@@ -2083,6 +2083,14 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
     input_ids = params["input_ids"]
     launch_uuid = native_input_uuid(chat_id, f"launch:{chat.run_seq}:{input_ids[-1] if input_ids else 'none'}")
     mcp_material = None
+    skill_name = chat_service.canonical_skill_name(chat.skill)
+    skill_launch = {
+        "skill": skill_name,
+        "loaded_skill_sha": chat.loaded_skill_sha,
+        "resume": bool(params.get("resume")),
+        "agents_view": _agents_view_root(),
+        "skill_sha_out": {},
+    }
     if effective_backend == "codex":
         from agent.codex import start_detached_codex_ssh
         session_id = await start_detached_codex_ssh(
@@ -2102,6 +2110,10 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             exam_isolation=bool(params.get("exam_isolation")),
             agents_view=_agents_view_root(),
             kernel_version_root=_agents_root(),
+            skill=skill_name,
+            loaded_skill_sha=chat.loaded_skill_sha,
+            resume=bool(params.get("resume")),
+            skill_sha_out=skill_launch["skill_sha_out"],
         )
     elif effective_backend == "pi":
         from agent.pi_cli import start_detached_pi_ssh
@@ -2110,6 +2122,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"), provider=params["provider"],
             input_uuid=launch_uuid, kernel_version_root=_agents_root(),
+            **skill_launch,
         )
     elif effective_backend == "agy":
         from agent.agy import start_detached_agy_ssh
@@ -2117,6 +2130,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             cmd=params["cmd"], prompt=params["prompt"], cwd=cwd, chat_id=chat_id,
             node=node, env=params["env"], images=params.get("images"),
             unset_env=params.get("unset_env"),
+            **skill_launch,
         )
     elif effective_backend == "dsh":
         from agent.dsh import start_detached_dsh_ssh
@@ -2132,6 +2146,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
             started_at=params.get("patch_started_at"),
             kernel_version_root=_agents_root(),
             backend_version=params.get("backend_version"),
+            **skill_launch,
         )
         if params.get("backend_version"):
             from storage.repository import chat as chat_repo
@@ -2158,6 +2173,7 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                 mcp_material=mcp_material,
                 unset_env=params.get("unset_env"),
                 kernel_version_root=_agents_root(),
+                **skill_launch,
             )
         except Exception:
             mcp_launch.end(mcp_material)
@@ -2172,6 +2188,14 @@ async def _start_detached(chat, chat_id: str, user_id: int, bot_config,
                     timestamp=get_utc_iso8601_timestamp(), unix_timestamp=get_unix_timestamp(),
                 ))
         chat_repo.mutate_chat_locked(chat_id, warn_mcp, user_id=user_id)
+
+    new_skill_sha = skill_launch["skill_sha_out"].get("loaded_skill_sha")
+    if new_skill_sha and new_skill_sha != (chat.loaded_skill_sha or None):
+        from storage.repository import chat as chat_repo
+        def record_skill_sha(current):
+            if current.running and current.run_seq == chat.run_seq:
+                current.loaded_skill_sha = new_skill_sha
+        chat_repo.mutate_chat_locked(chat_id, record_skill_sha, user_id=user_id)
 
     logger.info("_start_detached: tmux started chat_id={} session_id={}", chat_id, session_id)
 

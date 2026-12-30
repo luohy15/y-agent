@@ -1287,6 +1287,10 @@ async def start_detached_codex_ssh(
     exam_isolation: bool = False,
     agents_view: Optional[str] = None,
     kernel_version_root: Optional[str] = None,
+    skill: Optional[str] = None,
+    loaded_skill_sha: Optional[str] = None,
+    resume: bool = False,
+    skill_sha_out: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """Start one detached Codex turn in a tmux session on the chat's node.
 
@@ -1346,6 +1350,11 @@ async def start_detached_codex_ssh(
                 images=images,
                 ssh_client=client,
                 unset_env=unset_env,
+                skill=skill,
+                loaded_skill_sha=loaded_skill_sha,
+                resume=resume,
+                agents_view=agents_view,
+                skill_sha_out=skill_sha_out,
             )
     return await _start_detached_tmux(
         cmd=cmd,
@@ -1358,6 +1367,11 @@ async def start_detached_codex_ssh(
         images=images,
         ssh_client=ssh_client,
         unset_env=unset_env,
+        skill=skill,
+        loaded_skill_sha=loaded_skill_sha,
+        resume=resume,
+        agents_view=agents_view,
+        skill_sha_out=skill_sha_out,
     )
 
 

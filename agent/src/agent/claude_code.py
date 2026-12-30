@@ -1180,6 +1180,11 @@ async def start_detached_ssh(
     mcp_material=None,
     unset_env: Optional[List[str]] = None,
     kernel_version_root: Optional[str] = None,
+    skill: Optional[str] = None,
+    loaded_skill_sha: Optional[str] = None,
+    resume: bool = False,
+    agents_view: Optional[str] = None,
+    skill_sha_out: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """Start `claude -p` in a detached tmux session on remote host.
 
@@ -1205,6 +1210,11 @@ async def start_detached_ssh(
         images=images,
         ssh_client=ssh_client,
         unset_env=unset_env,
+        skill=skill,
+        loaded_skill_sha=loaded_skill_sha,
+        resume=resume,
+        agents_view=agents_view,
+        skill_sha_out=skill_sha_out,
     )
 
 

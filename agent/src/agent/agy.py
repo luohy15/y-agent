@@ -574,6 +574,11 @@ async def start_detached_agy_ssh(
     images: Optional[List[str]] = None,
     ssh_client=None,
     unset_env: Optional[List[str]] = None,
+    skill: Optional[str] = None,
+    loaded_skill_sha: Optional[str] = None,
+    resume: bool = False,
+    agents_view: Optional[str] = None,
+    skill_sha_out: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """Start `agy -p` in a detached tmux session on the chat's node.
 
@@ -591,6 +596,11 @@ async def start_detached_agy_ssh(
         images=images,
         ssh_client=ssh_client,
         unset_env=unset_env,
+        skill=skill,
+        loaded_skill_sha=loaded_skill_sha,
+        resume=resume,
+        agents_view=agents_view,
+        skill_sha_out=skill_sha_out,
     )
 
 

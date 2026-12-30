@@ -597,6 +597,11 @@ async def _start_detached_tmux(
     images: Optional[List[str]] = None,
     ssh_client=None,
     unset_env: Optional[List[str]] = None,
+    skill: Optional[str] = None,
+    loaded_skill_sha: Optional[str] = None,
+    resume: bool = False,
+    agents_view: Optional[str] = None,
+    skill_sha_out: Optional[Dict[str, str]] = None,
 ) -> Optional[str]:
     """Shared skeleton for starting a detached tmux session over SSH.
 
@@ -634,6 +639,22 @@ async def _start_detached_tmux(
             )
             if prefix:
                 prompt = f"{prefix}\n\n{prompt}"
+
+        # The active skill's SKILL.md hash comes from the node's combined view.
+        # A fresh session records it silently; a resumed session whose hash is
+        # empty or stale gets the reload instruction before its user prompt
+        # (todo 5222). A missing file skips the check and keeps the old hash.
+        skill_decision = None
+        if skill and agents_view:
+            from agent.skill_refresh import decide_launch, read_skill_sha, skill_path
+
+            path = skill_path(agents_view, skill)
+            current_sha = read_skill_sha(client, path)
+            skill_decision = decide_launch(
+                skill, path, loaded_skill_sha, current_sha, resume,
+            )
+            if skill_decision.instruction:
+                prompt = f"{skill_decision.instruction}\n\n{prompt}"
 
         # Everything that touches this chat's shared paths runs only after the
         # lock is confirmed: the host-wide reaper, the stale-session teardown,
@@ -783,6 +804,8 @@ async def _start_detached_tmux(
                 if spec.cleanup:
                     _ssh_exec(client, spec.cleanup())
                 raise
+        if skill_decision is not None and skill_decision.sha and skill_sha_out is not None:
+            skill_sha_out["loaded_skill_sha"] = skill_decision.sha
         return initial_id
 
 
