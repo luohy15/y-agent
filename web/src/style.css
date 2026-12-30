@@ -255,8 +255,8 @@ body.y-panel-resizing iframe {
  * scoped styles, so the entry-only bubble chrome lives here. User-sent
  * messages sit on the right with a solid base02 bubble; received messages sit
  * on the left with a translucent bubble. The row wrapper owns the 78% width
- * cap (88% on narrow screens) for media messages; pure-text rows get the
- * narrower cap below. */
+ * cap (92% on narrow screens) for media messages; pure-text rows get the
+ * narrower cap below (85% on narrow screens). */
 /* Entry chat reading column (todo 5208, design-5208.html): the message area
  * centers an 820px column; each bubble row then takes at most 78% of it. */
 .y-entry-chat-column {
@@ -307,16 +307,25 @@ body.y-panel-resizing iframe {
   width: 100%;
 }
 
+/* Narrow screens (<=640px) use wider Telegram-mobile caps: a slim gutter keeps
+ * the left/right alignment readable while using most of the screen width. */
 @media (max-width: 640px) {
   .y-chat-bubble-row {
-    max-width: 88%;
+    max-width: 92%;
   }
 }
 
-/* Pure-text bubbles (both sides) follow the Telegram-style 65% column cap;
- * images/files/voice keep the default 78% row measure above (88% narrow). */
+/* Pure-text bubbles (both sides) follow the Telegram-style 65% column cap on
+ * desktop (85% narrow); images/files/voice keep the default 78% row measure
+ * above (92% narrow). */
 .y-chat-bubble-row-text {
   max-width: 65%;
+}
+
+@media (max-width: 640px) {
+  .y-chat-bubble-row-text {
+    max-width: 85%;
+  }
 }
 
 .y-chat-bubble {
@@ -361,7 +370,7 @@ body.y-panel-resizing iframe {
 
 /* Entry media layout (todo 5208 media grid): images sit above the text inside
  * entry bubbles. Multi-image messages use a Telegram-style 2-column grid of
- * equal-width square cropped cells filling the bubble's 78% row measure; a
+ * equal-width square cropped cells filling the bubble's 78% row measure (92% narrow); a
  * trailing odd image spans both columns at the same row height. Single images
  * and non-entry chats keep the default flex-wrap layout. */
 .y-chat-media-grid {
