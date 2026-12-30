@@ -497,7 +497,7 @@ export function ChatImage({ src, alt, width, height, className, title }: ChatIma
   );
 }
 
-export function ChatMessageImages({ images }: { images?: string[] }) {
+export function ChatMessageImages({ images, grid }: { images?: string[]; grid?: boolean }) {
   const controller = useChatImageController();
   const [lightbox, setLightbox] = useState(-1);
   const paths = images || [];
@@ -515,11 +515,22 @@ export function ChatMessageImages({ images }: { images?: string[] }) {
     return entry ? controller?.get(entry.key)?.displayUrl || "" : "";
   });
 
+  // Entry chat bubbles (todo 5208 media grid) lay multi-image messages out as
+  // a Telegram-style 2-column grid; single images and other chats keep the
+  // default flex-wrap row.
+  const gridLayout = Boolean(grid && paths.length >= 2);
   return (
-    <div className="mt-2 flex flex-wrap gap-2">
-      {paths.map((path, index) => (
-        <ChatMessageImageSlot key={`${path}:${index}`} path={path} onOpen={() => setLightbox(index)} />
-      ))}
+    <div className={grid ? (gridLayout ? "y-chat-media-grid" : "y-chat-media-single") : "mt-2 flex flex-wrap gap-2"}>
+      {paths.map((path, index) => {
+        if (!gridLayout) {
+          return <ChatMessageImageSlot key={`${path}:${index}`} path={path} onOpen={() => setLightbox(index)} />;
+        }
+        return (
+          <div key={`${path}:${index}`} className="y-chat-media-cell">
+            <ChatMessageImageSlot path={path} onOpen={() => setLightbox(index)} />
+          </div>
+        );
+      })}
       <ImageLightbox
         images={display}
         index={lightbox}

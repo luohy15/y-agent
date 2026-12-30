@@ -215,8 +215,10 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
     const lineHeight = parseFloat(getComputedStyle(el).lineHeight) || 16;
     setClamped(scrollHeight > lineHeight * USER_MSG_MAX_LINES + 1);
   }, [displayContent]);
+  const mediaBlock = <ChatMessageImages images={images} grid={bubble} />;
   const contentBody = (
     <>
+      {bubble ? mediaBlock : null}
       <div ref={contentRef} className={`y-chat-message-text ${bubble ? "text-sol-base2" : "text-sol-base1"} whitespace-pre-wrap break-words min-w-0${!expanded && clamped ? " line-clamp-3" : ""}`}>{contentParts.map((part, index) => {
         if (part.entityType && part.id) {
           const chip = (
@@ -251,7 +253,7 @@ function UserMessage({ content, images, files, voice, voiceControl, timestamp, o
       })}</div>
       {clamped && <button type="button" onClick={() => setExpanded(!expanded)} className="text-sol-blue text-xs mt-0.5 hover:underline cursor-pointer">{expanded ? t("chat.message.showLess") : t("chat.message.showMore")}</button>}
       {voice && voiceControl ? voiceControl(voice) : null}
-      <ChatMessageImages images={images} />
+      {bubble ? null : mediaBlock}
       <ChatMessageFiles files={files} />
       {callbackFooter && (
         <DevCallbackFooter
@@ -364,6 +366,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
     : [remarkGfm, remarkStripComments, remarkEntityReferences];
   const markdownBody = (
     <>
+      {bubble ? <ChatMessageImages images={images} grid /> : null}
       <MarkdownImageReferenceProvider render={renderChatImageReference}>
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
@@ -445,7 +448,7 @@ function ChatMessagePresentation(props: ChatMessagePresentationProps) {
       </MarkdownImageReferenceProvider>
       <SourceDisclosure links={citationLinks} onShowSources={onShowSources} rawLinks={links} />
       {voice && voiceControl ? voiceControl(voice) : null}
-      <ChatMessageImages images={images} />
+      {bubble ? null : <ChatMessageImages images={images} />}
       <ChatMessageFiles files={files} />
     </>
   );

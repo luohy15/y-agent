@@ -359,6 +359,74 @@ body.y-panel-resizing iframe {
   line-height: 1.45;
 }
 
+/* Entry media layout (todo 5208 media grid): images sit above the text inside
+ * entry bubbles. Multi-image messages use a Telegram-style 2-column grid of
+ * equal-width square cropped cells filling the bubble's 78% row measure; a
+ * trailing odd image spans both columns at the same row height. Single images
+ * and non-entry chats keep the default flex-wrap layout. */
+.y-chat-media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.y-chat-media-single {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.y-chat-media-grid .y-chat-media-cell {
+  position: relative;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius);
+  border: 1px solid var(--color-sol-base02);
+  background: var(--color-sol-base02);
+}
+
+.y-chat-media-grid .y-chat-media-cell:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+  aspect-ratio: 2 / 1;
+}
+
+.y-chat-media-grid .y-chat-media-cell > span {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  min-width: 0;
+}
+
+.y-chat-media-grid .y-chat-media-cell > span > button,
+.y-chat-media-grid .y-chat-media-cell > span > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.y-chat-media-grid .y-chat-media-cell img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  object-fit: cover;
+  object-position: center;
+  border: 0;
+  border-radius: 0;
+}
+
 /* Chat message and Markdown-surface inline code (todo 5038, design-5038-
  * reference-chips variant D; todo 5052 shares the recipe with Markdown
  * previews): ordinary inline code keeps the neutral base01/15 pill recipe
