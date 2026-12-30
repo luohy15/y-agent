@@ -32,7 +32,11 @@ Rejected alternatives:
 ### Interaction and routing
 
 - The web center is one continuous conversation stream: the user does not perceive session switching. Internal routing and session organization (general Manager, tag Managers, todo/trace chats, session tree) stay as they are; model contexts are not merged.
-- Input routing keeps the existing `/<chat_id>` and `/<todo_id>` prefix logic; `@tag` routing is not supported, and the web reply-selection UI is not built in this round. Otherwise input defaults to the general Manager.
+- Input routing keeps the existing `/<chat_id>` and `/<todo_id>` prefix logic; `@tag` routing is not supported, and the web reply-selection UI is not built in this round. Input defaults to the general Manager.
+- Tag routing uses the explicit prefix `/tag <tag> <message>`. It applies wherever the shared slash-prefix parser runs: Telegram private chat, WeChat active peer (including voice captions/transcripts and leading-quote handling), and web entry input. The explicit `/tag` keyword avoids ambiguity with 6-hex chat ids, all-digit todo ids, and existing commands; `/<tag> <message>` without the keyword is not supported.
+- The tag token is normalized like other tag input (trim, lowercase, `_` to `-`) and looked up exactly in the owner's tag vocabulary, with no fuzzy match, no parent-tag fallback, and no auto-creation. `general` is reserved and rejected; use no prefix for the general Manager.
+- Missing tag or an empty message replies with a localized usage notice (`/tag <tag> <message>`). An unknown or invalid tag replies with a localized unknown-tag notice naming the tag and its registration path, creates no vocabulary entry or Manager session, and routes nothing. The inbound message itself is still recorded in the entry chat as a gateway inbound message.
+- A valid tag resolves to that tag's active root Manager session (`role=manager`, manager identity equal to the tag). If none is active, the tag Manager session is ensured empty and idle the same way as the Manager-ensure path, then the message is delivered to it. The routed target is recorded as the reply route.
 - Other session views stay unchanged for now. If the entry center later covers all user needs, the web input boxes of other sessions can be removed because the entry center suffices. That removal is future work, not part of the current scope.
 
 ### Permission reduction
@@ -48,7 +52,7 @@ Rejected alternatives:
 ## Out of Scope
 
 - Removing the web input boxes of other sessions (future step after the entry center covers all needs).
-- `@tag` input routing and the web reply-selection UI (deferred this round).
+- `@tag` mention routing and the web reply-selection UI (deferred this round).
 - Agent-config wording itself: the explicit-reply contract is recorded here; the agent-config layer owns how it is stated.
 - Merging internal session contexts into a single model conversation.
 - Changing general Manager routing beyond the routing rules above; channel adapters' internal protocol details.
