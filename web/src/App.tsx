@@ -1674,6 +1674,12 @@ export default function App() {
         return;
       }
     });
+    const unregisterFileHistoryStep = registerHostCommand("file.historyStep", (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const { direction } = payload as { direction?: unknown };
+      if (direction !== "back" && direction !== "forward") return;
+      if (direction === "back") handleFileBack(); else handleFileForward();
+    });
     const unregisterFileSearch = registerHostCommand("file.search", (payload) => {
       const { vmName, workDir } = fileSearchPayload(payload);
       setFileSearchContext({ vmName, workDir });
@@ -1707,13 +1713,14 @@ export default function App() {
       unregisterFileOpen();
       unregisterSharedItem();
       unregisterFileClose();
+      unregisterFileHistoryStep();
       unregisterFileSearch();
       unregisterFileDirty();
       unregisterFileRemap();
       unregisterFileRemove();
       unregisterFileReveal();
     };
-  }, [applyOrdinaryOpen, handleCloseFile, handleRemapOrdinaryFiles, handleRemoveOrdinaryFiles, openHostWorkspaceTab, uiArtifactBySlug]);
+  }, [applyOrdinaryOpen, handleCloseFile, handleFileBack, handleFileForward, handleRemapOrdinaryFiles, handleRemoveOrdinaryFiles, openHostWorkspaceTab, uiArtifactBySlug]);
 
   // ---- Persisted host view selection (todo 4468) ----
   // Centre mode, selected chat and trace filter persist as one additive
@@ -2801,7 +2808,7 @@ export default function App() {
               {/* Chat stays mounted while hidden. The shell module owns the live
                   view; ChatFallbackView covers a disabled or failed module. */}
               <EntryChatIdContext.Provider value={entryChatId}>
-              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-refresh-region="chat" data-mobile-fullscreen={mobileCompactLayout ? "true" : undefined}>
+              <div className={`absolute inset-0 flex flex-col ${chatHide || chatNavGateActive ? "hidden" : ""}`} data-refresh-region="chat">
                 {shellSlot === "loading" ? (
                   <div className="flex-1 flex items-center justify-center text-sol-base01 text-xs font-mono">
                     {t("shell.loadingChatSurface")}

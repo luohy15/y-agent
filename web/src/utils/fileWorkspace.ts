@@ -684,6 +684,7 @@ export function fileDetailContext(
   active: boolean,
   focus?: FocusRequest,
   refresh?: { nonce: number },
+  history?: { back: boolean; forward: boolean },
 ): {
   tabId: string;
   path: string;
@@ -692,6 +693,7 @@ export function fileDetailContext(
   active: boolean;
   focus?: FocusRequest;
   refresh?: { nonce: number };
+  history?: { back: boolean; forward: boolean };
 } {
   return {
     tabId: tab.id,
@@ -701,6 +703,7 @@ export function fileDetailContext(
     active,
     ...(focus ? { focus } : {}),
     ...(refresh ? { refresh } : {}),
+    ...(history ? { history } : {}),
   };
 }
 

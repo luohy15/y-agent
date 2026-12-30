@@ -283,11 +283,13 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       const todoId = parseTodoTab(filePath);
       const isActive = visible && filePath === activeFile;
       if (ordinaryTab) {
+        const tabHistory = fileHistory[filePath];
         contexts[filePath] = fileDetailContext(
           ordinaryTab,
           isActive,
           fileFocus[ordinaryTab.id],
           { nonce: detailRefreshNonces[filePath] ?? 0 },
+          { back: !!tabHistory && tabHistory.back.length > 0, forward: !!tabHistory && tabHistory.forward.length > 0 },
         );
       } else if (!isDiffTab(filePath) && !sharedItem && !fileUiArtifactSlug && linkId) {
         contexts[filePath] = {
@@ -311,7 +313,7 @@ export default function FileViewer({ openFiles, activeFile, onSelectFile, onClos
       }
     }
     return contexts;
-  }, [openFiles, fileTabs, activeFile, visible, fileFocus, linkTabMeta, detailRefreshNonces, vmName, workDir, defaultWorkDir]);
+  }, [openFiles, fileTabs, activeFile, visible, fileFocus, fileHistory, linkTabMeta, detailRefreshNonces, vmName, workDir, defaultWorkDir]);
 
   if (mode === "public") {
     return (
