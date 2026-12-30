@@ -25,7 +25,7 @@ Files and database records are read and written as work needs them. They aren't 
 
 ## Gateway
 
-Telegram and WeChat are channels into the same agent, not separate bots: inbound messages and media become a normal turn in the same workspace, and proactive text (routine alerts, reminders, todo awaiting and SLA notices) goes out through the same path. Each user binds their own Telegram account or WeChat bot. Delivery prefers the configured channel and falls back to the other when the preferred one is unavailable; proactive replies can be routed back to a specific chat. `y telegram send` remains the explicit Telegram escape hatch for images and diagnostics. Images and files arrive as attachments on a turn; a voice note is transcribed into the message body and kept in the user's Voice archive. WeChat notifications are text-only. See the [channel gateway](docs/prd/channel-gateway.md) and [notification gateway](docs/prd/notify-gateway.md) PRDs.
+Telegram and WeChat are channels into the same agent, not separate bots: inbound messages and media become a normal turn in the same workspace, and proactive text (routine alerts, reminders, todo awaiting and SLA notices) goes out through the same path. Each user binds their own Telegram account or WeChat bot. Delivery prefers the configured channel and falls back to the other when the preferred one is unavailable; proactive replies can be routed back to a specific chat. `y telegram send` remains the explicit Telegram escape hatch for images and diagnostics. Images and files arrive as attachments on a turn; a voice note is transcribed into the message body and kept in the user's Voice archive. WeChat notifications are text-only. See the [gateway](docs/prd/gateway.md) PRD.
 
 ## Backends and models
 

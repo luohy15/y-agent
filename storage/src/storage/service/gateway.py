@@ -14,7 +14,7 @@ from storage.repository.chat import chat_exists
 from storage.service import user_preference as user_pref_service
 from storage.service import wechat as wechat_service
 from storage.service import telegram as telegram_service
-from storage.service.reply_route import format_chat_route
+from storage.service.reply_route import format_chat_route, format_outbound_route
 from storage.service.telegram import resolve_target
 from storage.util import (
     TelegramSendResult,
@@ -27,7 +27,6 @@ CHANNELS = ("wechat", "telegram")
 CONTENT_PREVIEW_MAX = 120
 _TODO_ID_RE = re.compile(r"[0-9]+")
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
-FOOTER_SEPARATOR = " · "
 
 
 def _validate_source_ids(todo_id, chat_id) -> None:
@@ -39,30 +38,6 @@ def _validate_source_ids(todo_id, chat_id) -> None:
         isinstance(chat_id, str) and _CHAT_ID_RE.fullmatch(chat_id)
     ):
         raise ValueError("chat_id must be 6 lowercase hex characters")
-
-
-def format_source_footer(todo_id=None, chat_id=None) -> str:
-    """Format the fixed, non-clickable source footer for one outbound text."""
-    _validate_source_ids(todo_id, chat_id)
-    parts = []
-    if todo_id is not None:
-        parts.append(f"todo {todo_id}")
-    if chat_id is not None:
-        parts.append(f"chat {chat_id}")
-    if not parts:
-        return ""
-    return "[" + FOOTER_SEPARATOR.join(parts) + "]"
-
-
-def append_source_footer(text, todo_id=None, chat_id=None) -> str:
-    """Append the source footer on its own last line; idempotent."""
-    footer = format_source_footer(todo_id, chat_id)
-    if not footer:
-        return text if isinstance(text, str) else ""
-    body = (text if isinstance(text, str) else "").rstrip()
-    if body == footer or body.endswith("\n" + footer):
-        return body
-    return f"{body}\n{footer}" if body else footer
 
 
 @dataclass
@@ -327,14 +302,18 @@ def send(
     if not text_value.strip() and not image_list:
         return GatewayResult(False)
     if reply_chat is not None:
-        try:
-            prefixed = format_chat_route(reply_chat, text_value)
-        except ValueError:
+        if not (isinstance(reply_chat, str) and _CHAT_ID_RE.fullmatch(reply_chat)):
             return GatewayResult(False, error="chat_not_found")
         if not chat_exists(user_id, reply_chat):
             return GatewayResult(False, error="chat_not_found")
-        text_value = prefixed
-    text_value = append_source_footer(text_value, todo_id=todo_id, chat_id=chat_id)
+    route_chat_id = chat_id if chat_id is not None else reply_chat
+    if route_chat_id is not None:
+        try:
+            text_value = format_chat_route(route_chat_id, text_value, todo_id=todo_id)
+        except ValueError:
+            return GatewayResult(False, error="chat_not_found")
+    elif todo_id is not None:
+        text_value = format_outbound_route(text_value, todo_id=todo_id)
 
     def finish(result, outcome=None):
         status = result.status or ("sent" if result.ok else "failed")

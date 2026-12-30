@@ -19,7 +19,7 @@ def _valid_chat_id(value):
 
 
 def resolve_source_ids(todo_id, chat_id, reply_chat, env=None):
-    """Resolve source footer ids from explicit flags over process environment."""
+    """Resolve outbound route prefix ids from explicit flags over process environment."""
     env = os.environ if env is None else env
     if todo_id is not None:
         if not _valid_todo_id(todo_id):
@@ -55,13 +55,13 @@ def gateway_group():
     "--todo-id",
     "todo_id",
     default=None,
-    help="Source todo id for the output footer (default: $Y_TRACE_ID)",
+    help="Source todo id for the outbound /todo prefix (default: $Y_TRACE_ID)",
 )
 @click.option(
     "--chat-id",
     "chat_id",
     default=None,
-    help="Source chat id for the output footer (default: --reply-chat or $Y_CHAT_ID)",
+    help="Source chat id for the outbound /chat prefix (default: --reply-chat or $Y_CHAT_ID)",
 )
 def gateway_send(text, reply_chat, message_type, todo_id, chat_id):
     """Send text through the preferred channel (cross-channel fallback is opt-in)."""

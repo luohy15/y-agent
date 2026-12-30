@@ -726,7 +726,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
     if route.kind == "chat":
         reply_route = {"kind": "chat", "chat_id": route.ref}
         if not defer_empty and not route_body.strip():
-            notice = f"Usage: /{route.ref} <message>"
+            notice = f"Usage: /chat {route.ref} <message>"
         else:
             target = await chat_repo.get_chat(active.user_id, route.ref)
             if target is None:
@@ -791,7 +791,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
             if route.kind == "chat":
                 reply_route = {"kind": "chat", "chat_id": route.ref}
                 if not route_body.strip():
-                    notice = f"Usage: /{route.ref} <message>"
+                    notice = f"Usage: /chat {route.ref} <message>"
                 else:
                     target = await chat_repo.get_chat(active.user_id, route.ref)
                     if target is None:
@@ -820,7 +820,7 @@ async def inbound(db, account, message_id, peer, text, context_token, media,
         elif normalized_tag:
             target = await chats.ensure_manager_session(active.user_id, normalized_tag)
     if route.kind in ("chat", "todo") and notice is None and not body.strip():
-        notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /{route.ref} <message>"
+        notice = usage_notice(route.ref) if route.kind == "todo" else f"Usage: /chat {route.ref} <message>"
 
     entry_content = text_value if text_value.strip() else (
         transcript or _media_caption(text_value, images, files, language)

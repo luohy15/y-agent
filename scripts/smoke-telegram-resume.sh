@@ -8,7 +8,7 @@
 #      /Users/roy/luohy15/code/TradingAgents) via `y chat -m ... --work-dir ...`.
 #   2. Wait briefly for the worker to register the process.
 #   3. POST a fake Telegram webhook update targeting that chat
-#      (using /<chat_id> routing).
+#      (using /chat <chat_id> routing).
 #   4. Assert that the DynamoDB process row for the chat reports
 #      work_dir == chat.work_dir (proves _handle_routed_message forwarded
 #      the override) instead of falling back to the user's default VM dir.
@@ -51,7 +51,7 @@ echo "    chat_id=$CHAT_ID"
 echo "[2/4] Waiting 8s for worker to register the detached process..."
 sleep 8
 
-echo "[3/4] POST fake Telegram webhook routed to /$CHAT_ID"
+echo "[3/4] POST fake Telegram webhook routed to /chat $CHAT_ID"
 TG_PAYLOAD=$(cat <<EOF
 {
   "update_id": 1,
@@ -60,7 +60,7 @@ TG_PAYLOAD=$(cat <<EOF
     "from": {"id": $TELEGRAM_USER_ID, "is_bot": false, "first_name": "smoke"},
     "chat": {"id": $TELEGRAM_USER_ID, "type": "private"},
     "date": $(date +%s),
-    "text": "/$CHAT_ID smoke followup"
+    "text": "/chat $CHAT_ID smoke followup"
   }
 }
 EOF
