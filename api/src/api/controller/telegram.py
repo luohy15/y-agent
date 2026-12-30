@@ -25,7 +25,7 @@ from storage.util import generate_id, generate_message_id, get_utc_iso8601_times
 from api.util.attachments import classify_document, save_attachment_bytes, MAX_ATTACHMENT_BYTES
 from api.util.gateway_voice import VoiceRejected, process_inbound_voice, voice_notice
 from api.util.images import resolve_message_image_paths, save_image_bytes
-from api.util.telegram_album import collect_album_update
+from api.util.telegram_album import enqueue_album_update, wait_for_album_update
 
 router = APIRouter(prefix="/telegram")
 
@@ -242,6 +242,24 @@ def _telegram_inbound_content(message: dict, user) -> str:
     return "[attachment]"
 
 
+_album_tasks: set[asyncio.Task] = set()
+
+
+def _schedule_album_batch(message: dict) -> None:
+    task = asyncio.create_task(_run_album_batch(message))
+    _album_tasks.add(task)
+    task.add_done_callback(_album_tasks.discard)
+
+
+async def _run_album_batch(message: dict) -> None:
+    try:
+        album_messages = await wait_for_album_update(message)
+        if album_messages:
+            await _process_message(album_messages[0], album_messages=album_messages)
+    except Exception:
+        logger.exception("telegram album processing failed")
+
+
 @router.post("/webhook")
 async def telegram_webhook(request: Request):
     """Handle incoming Telegram updates."""
@@ -270,15 +288,18 @@ async def telegram_webhook(request: Request):
         return {"ok": True}
 
     # A Telegram photo album arrives as one update per photo sharing a
-    # media_group_id. Merge the group in a shared spool before any download,
-    # record, or route; only one update becomes the finalizer.
-    album_messages = None
+    # media_group_id. Spool the update and acknowledge the webhook immediately;
+    # waiting for the quiet window in the response would serialize Telegram's
+    # next album update and split the group. One background task becomes the
+    # finalizer and merges the group before download, record, and route.
     if message.get("photo") and message.get("media_group_id"):
-        album_messages = await collect_album_update(message)
-        if album_messages is None:
-            return {"ok": True}
-        message = album_messages[0]
+        if enqueue_album_update(message):
+            _schedule_album_batch(message)
+        return {"ok": True}
+    return await _process_message(message)
 
+
+async def _process_message(message: dict, *, album_messages=None):
     # Direct reply / selected quote only. Commands, route prefixes, and the
     # empty-text return below stay on the raw typed text; composition happens
     # at the three delivery hand-offs.
@@ -321,7 +342,7 @@ async def telegram_webhook(request: Request):
                 "media_image", user_pref_service.get_language(user.id))
             images = await _download_telegram_photos(message["photo"], vm_config=vm_config)
 
-    # A private-chat document is one file. Albums arrive as separate updates.
+    # A private-chat document is one file; photo albums are merged upstream.
     # Photos stay on the image path; a document is never sent as an image block.
     document = message.get("document") if not message.get("photo") else None
     if isinstance(document, dict):

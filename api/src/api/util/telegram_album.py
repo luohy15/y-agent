@@ -88,25 +88,16 @@ def _message_id_key(message: dict) -> str:
     return str(message.get("message_id"))
 
 
-async def collect_album_update(
-    message: dict,
-    *,
-    quiet_seconds: float = 1.0,
-    poll_seconds: float = 0.05,
-):
-    """Add one album update to the spool and wait for the quiet window.
+def enqueue_album_update(message: dict) -> bool:
+    """Add one album update to the shared spool without waiting.
 
-    Returns the merged updates ordered by ``message_id`` for the single
-    finalizer, or ``None`` for concurrent siblings (and when the message has
-    no ``media_group_id`` or ``message_id``).
+    Returns ``True`` when the message was added, or ``False`` when it has no
+    ``media_group_id`` or ``message_id``.
     """
     if not message.get("media_group_id") or message.get("message_id") is None:
-        return None
+        return False
     directory = _spool_dir()
-    key = _group_key(message)
-    path = _state_path(directory, key)
-    token = uuid.uuid4().hex
-
+    path = _state_path(directory, _group_key(message))
     with _locked(directory):
         now = time.time()
         _cleanup(directory, now)
@@ -114,6 +105,27 @@ async def collect_album_update(
         state["items"][_message_id_key(message)] = message
         state["last_update"] = now
         _write_state(path, state)
+    return True
+
+
+async def wait_for_album_update(
+    message: dict,
+    *,
+    quiet_seconds: float = 1.0,
+    poll_seconds: float = 0.05,
+):
+    """Wait for the quiet window and return the merged album updates.
+
+    Returns the merged updates ordered by ``message_id`` for the single
+    finalizer, or ``None`` for concurrent siblings (and when the message has
+    no ``media_group_id`` or ``message_id``). The update must already have
+    been added with ``enqueue_album_update``.
+    """
+    if not message.get("media_group_id") or message.get("message_id") is None:
+        return None
+    directory = _spool_dir()
+    path = _state_path(directory, _group_key(message))
+    token = uuid.uuid4().hex
 
     while True:
         await asyncio.sleep(poll_seconds)
@@ -138,3 +150,17 @@ async def collect_album_update(
                 key=lambda pair: int(pair[0]) if pair[0].lstrip("-").isdigit() else pair[0],
             )
             return [item for _key, item in ordered]
+
+
+async def collect_album_update(
+    message: dict,
+    *,
+    quiet_seconds: float = 1.0,
+    poll_seconds: float = 0.05,
+):
+    """Add one album update to the spool and wait for the quiet window."""
+    if not enqueue_album_update(message):
+        return None
+    return await wait_for_album_update(
+        message, quiet_seconds=quiet_seconds, poll_seconds=poll_seconds,
+    )
