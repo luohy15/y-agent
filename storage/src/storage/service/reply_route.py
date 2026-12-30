@@ -8,7 +8,7 @@ from storage.repository.entity_tag import normalize_tag
 _CHAT_ID_RE = re.compile(r"[0-9a-f]{6}")
 _TODO_ID_RE = re.compile(r"[0-9]+")
 _CHAT_ROUTE_RE = re.compile(r"/([0-9a-f]{6})(?:\s+|$)")
-_TYPED_TAG_ROUTE_RE = re.compile(r"(?:/tag\s+|tag:)([^\s/]+)\s+")
+_TYPED_TAG_ROUTE_RE = re.compile(r"tag:([^\s/]+)\s+")
 _SLASH_TOKEN_RE = re.compile(r"/([^\s/]+)(?=\s|$)")
 _TODO_TOKEN_RE = re.compile(r"/(\d+)(?=\s|$)")
 _CHAT_TOKEN_RE = re.compile(r"/([0-9a-f]{6})(?=\s|$)")
@@ -101,8 +101,9 @@ def split_inbound_route(text, skip_leading_quotes=False):
     rules are unchanged: a 6-hex chat id wins over an all-decimal todo id, and
     both numeric slash routes win over a tag candidate; `chat` and `todo` are
     ordinary tag words (the old `/chat <id>` and `/todo <id>` keyword forms do
-    not route by id). Typed `/tag <tag>` and `tag:<tag>` forms remain tag
-    routes. A tag token is normalized like other tag input (trim,
+    not route by id). The only typed tag alias is `tag:<tag>`; there are no
+    reserved slash tag words (`/tag <message>` routes to the `tag` tag like any
+    other `/<tag>`). A tag token is normalized like other tag input (trim,
     lowercase, `_` to `-`) and returned as the ref without vocabulary
     validation. Extra `/...` words in the body stay in the body. With
     `skip_leading_quotes`, leading `>` lines are skipped while looking for the
