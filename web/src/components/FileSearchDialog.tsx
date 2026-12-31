@@ -57,7 +57,6 @@ type PaletteRow =
 
 const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
 const REFERENCE_ICON_PATH = "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 5v3l2 1.5";
-const CHAT_ICON_PATH = "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H7l-3 2.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z";
 
 export default function FileSearchDialog({
   open,
@@ -184,14 +183,12 @@ export default function FileSearchDialog({
     return entry.kind === "tab" ? entry.moduleSlug ?? null : null;
   };
 
-  const moduleIconOf = (slug: string) => {
-    const icon = modules.find((module) => module.slug === slug)?.icon ?? null;
+  const moduleIconOf = (slug: string, fallback: string | null = null) => {
+    const icon = modules.find((module) => module.slug === slug)?.icon ?? fallback;
     return artifactIcon(icon, 14);
   };
-  const tagModuleIcon = artifactIcon(
-    modules.find((module) => module.slug === "tag")?.icon ?? "tag",
-    14,
-  );
+  const tagModuleIcon = moduleIconOf("tag", "tag");
+  const chatModuleIcon = moduleIconOf("chat", "message");
 
   const handleSelect = (entry: PaletteEntry) => {
     if (entry.kind === "entry") {
@@ -515,15 +512,9 @@ export default function FileSearchDialog({
           onPointerEnter={isChat ? () => onPrefetchModuleChat?.(row.tag) : undefined}
           className={rowClass}
         >
-          {isChat ? (
-            <svg className="shrink-0 w-3.5 h-3.5 text-sol-blue opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-              <path d={CHAT_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          ) : (
-            <span className={`shrink-0 inline-flex items-center justify-center ${selected ? "text-sol-base1" : "text-sol-base01"}`}>
-              {tagModuleIcon}
-            </span>
-          )}
+          <span className={`shrink-0 inline-flex items-center justify-center ${selected ? "text-sol-base1" : "text-sol-base01"}`}>
+            {isChat ? chatModuleIcon : tagModuleIcon}
+          </span>
           <span className="flex-1 min-w-0 truncate font-semibold">
             {renderHighlighted(row.tag, selected)}
           </span>

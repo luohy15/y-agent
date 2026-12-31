@@ -2,6 +2,7 @@ import { cloneElement, isValidElement, type ReactElement, type ReactNode } from 
 import type { Language, TFunction } from "../i18n";
 import DOMPurify from "dompurify";
 import { artifactLabel, artifactLabelZhs, artifactPanelKey, isDetailOnlyArtifact, mountableUiArtifacts, type Module } from "../host/artifacts";
+import { scaleInlineSvgStroke } from "../utils/iconSvg";
 
 export interface PanelItem<Key extends string = string> {
   key: Key;
@@ -79,9 +80,17 @@ function iconSizeClass(size: number): string {
 
 function sizedIcon(node: ReactNode, size: number): ReactNode {
   if (!isValidElement(node)) return node;
+  const props: { width: number; height: number; strokeWidth?: number } = {
+    width: size,
+    height: size,
+  };
+  if (size !== 18) {
+    // Keep the rendered stroke weight the same as the 18px activity-bar icons.
+    props.strokeWidth = Math.round((2 * 18 / size) * 100) / 100;
+  }
   return cloneElement(
-    node as ReactElement<{ width?: number; height?: number }>,
-    { width: size, height: size },
+    node as ReactElement<{ width?: number; height?: number; strokeWidth?: number }>,
+    props,
   );
 }
 
@@ -91,11 +100,12 @@ export function artifactIcon(icon?: string | null, size = 18): ReactNode {
     const cached = inlineIconCache.get(cacheKey);
     if (cached) return cached;
     const clean = sanitizeModuleIcon(icon);
-    const node = clean
+    const scaled = scaleInlineSvgStroke(clean, size);
+    const node = scaled
       ? (
         <span
           className={iconSizeClass(size)}
-          dangerouslySetInnerHTML={{ __html: clean }}
+          dangerouslySetInnerHTML={{ __html: scaled }}
         />
       )
       : sizedIcon(DEFAULT_MODULE_ICON, size);

@@ -178,8 +178,10 @@ export async function fetchTagVocabulary(): Promise<TagVocabularyItem[]> {
   return parseTagVocabulary(await res.json());
 }
 
-/** Tags matching a query over tag name, ranked exact -> prefix -> substring
- * and bounded to `limit` (todo 5240). Empty queries return no tag rows. */
+/** Tags matching a query over tag name, ranked shorter name first (length
+ * ascending) and then exact -> prefix -> substring, usage count and
+ * lexicographic, bounded to `limit` (todo 5240). Empty queries return no tag
+ * rows. */
 export function matchTagVocabulary(
   items: readonly TagVocabularyItem[],
   query: string,
@@ -187,14 +189,15 @@ export function matchTagVocabulary(
 ): TagVocabularyItem[] {
   const needle = query.trim().toLowerCase();
   if (!needle) return [];
-  const ranked: Array<{ item: TagVocabularyItem; rank: number }> = [];
+  const ranked: Array<{ item: TagVocabularyItem; rank: number; length: number }> = [];
   for (const item of items) {
     const tag = item.tag.toLowerCase();
     if (!tag.includes(needle)) continue;
     const rank = tag === needle ? 0 : tag.startsWith(needle) ? 1 : 2;
-    ranked.push({ item, rank });
+    ranked.push({ item, rank, length: item.tag.length });
   }
-  ranked.sort((a, b) => a.rank - b.rank
+  ranked.sort((a, b) => a.length - b.length
+    || a.rank - b.rank
     || b.item.count - a.item.count
     || a.item.tag.localeCompare(b.item.tag));
   return ranked.slice(0, limit).map((entry) => entry.item);
