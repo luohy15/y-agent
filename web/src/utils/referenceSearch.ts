@@ -30,11 +30,15 @@ export type ReferenceSearchResult =
 export interface ParsedReferenceQuery {
   entityType: string;
   query: string;
+  /** Set for the whole-query shorthands (`#5236`, 6-character chat id). */
+  shorthand?: "todo" | "chat";
 }
 
 export interface SearchReferenceOptions {
   signal?: AbortSignal;
   vmName?: string | null;
+  /** Return only an exact id match (used by the 6-character chat shorthand). */
+  exactId?: boolean;
 }
 
 let typesPromise: Promise<ReferenceTypeInfo[]> | null = null;
@@ -118,10 +122,10 @@ export function parseReferenceQuery(
   const registered = new Set(types.map((info) => info.entity_type));
   const todoShorthand = TODO_SHORTHAND_RE.exec(text);
   if (todoShorthand && registered.has("todo")) {
-    return { entityType: "todo", query: todoShorthand[1] };
+    return { entityType: "todo", query: todoShorthand[1], shorthand: "todo" };
   }
   if (CHAT_SHORTHAND_RE.test(text) && registered.has("chat")) {
-    return { entityType: "chat", query: lower };
+    return { entityType: "chat", query: lower, shorthand: "chat" };
   }
   return null;
 }
@@ -301,5 +305,10 @@ export async function searchReferenceObjects(
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const { items, total } = normalizeReferenceSearchPayload(await res.json(), limit);
+  if (options.exactId) {
+    const wanted = query.trim().toLowerCase();
+    const exact = items.filter((item) => item.id.toLowerCase() === wanted);
+    return { kind: "objects", items: exact, total: exact.length };
+  }
   return { kind: "objects", items, total };
 }

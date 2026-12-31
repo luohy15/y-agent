@@ -124,12 +124,21 @@ export default function FileSearchDialog({
     return () => window.removeEventListener("keydown", handleEscape);
   }, [open, onClose]);
 
+  const tagModulePresent = modules.some((module) => module.slug === "tag");
+  const rawTagMatches = !selectedType && query.trim() && tagModulePresent
+    ? matchTagVocabulary(tagVocabulary, query)
+    : [];
   const parsed = parseReferenceQuery(query, types);
-  const parsedType = parsed
-    ? types.find((info) => info.entity_type === parsed.entityType) ?? null
+  // A 6-character chat id shorthand must not hide matching tag/chat rows:
+  // when the full input still matches tags, stay in the ordinary query layer.
+  const keepTagRows = parsed?.shorthand === "chat" && rawTagMatches.length > 0;
+  const effectiveParsed = keepTagRows ? null : parsed;
+  const parsedType = effectiveParsed
+    ? types.find((info) => info.entity_type === effectiveParsed.entityType) ?? null
     : null;
   const activeType = parsedType ?? selectedType;
-  const objectQuery = parsed ? parsed.query : query.trim();
+  const objectQuery = effectiveParsed ? effectiveParsed.query : query.trim();
+  const exactChatId = activeType?.entity_type === "chat" && effectiveParsed?.shorthand === "chat";
 
   // Debounced single-type object search; the note type reads the note inventory.
   useEffect(() => {
@@ -150,7 +159,7 @@ export default function FileSearchDialog({
     setObjectLoading(true);
     setObjectError(false);
     const timer = window.setTimeout(() => {
-      searchReferenceObjects(activeType.entity_type, objectQuery, 20, { signal: ac.signal, vmName })
+      searchReferenceObjects(activeType.entity_type, objectQuery, 20, { signal: ac.signal, vmName, exactId: exactChatId })
         .then((result) => {
           if (ac.signal.aborted) return;
           if (result.kind === "note") {
@@ -176,7 +185,7 @@ export default function FileSearchDialog({
       window.clearTimeout(timer);
       ac.abort();
     };
-  }, [open, activeType, objectQuery, vmName]);
+  }, [open, activeType, objectQuery, vmName, exactChatId]);
 
   const moduleSlugOf = (entry: PaletteEntry): string | null => {
     if (entry.kind === "module") return entry.slug;
@@ -274,9 +283,7 @@ export default function FileSearchDialog({
   const typeMatches = !activeType && query.trim()
     ? matchReferenceTypes(types, query, (info) => t(`reference.type.${info.entity_type}`, {}, info.entity_type))
     : [];
-  const tagMatches = !activeType && query.trim() && modules.some((module) => module.slug === "tag")
-    ? matchTagVocabulary(tagVocabulary, query)
-    : [];
+  const tagMatches = !activeType ? rawTagMatches : [];
   const displayList: PaletteRow[] = [
     ...localEntries.map((entry): PaletteRow => ({
       key: `palette:${entry.kind}:${entry.kind === "tab" ? entry.path : entry.kind === "module" ? entry.slug : "entry"}`,
