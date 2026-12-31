@@ -287,34 +287,48 @@ export default function FileSearchDialog({
     ? matchReferenceTypes(types, query, labelOf)
     : [];
   const tagMatches = !activeType ? rawTagMatches : [];
-  const displayList: PaletteRow[] = [
-    ...localEntries.map((entry): PaletteRow => ({
-      key: `palette:${entry.kind}:${entry.kind === "tab" ? entry.path : entry.kind === "module" ? entry.slug : "entry"}`,
-      kind: "palette",
-      entry,
-    })),
-    ...tagMatches.flatMap((item): PaletteRow[] => [
-      { key: `tag:${item.tag}`, kind: "tag", tag: item.tag },
-      { key: `tag-chat:${item.tag}`, kind: "tag-chat", tag: item.tag },
-    ]),
-    ...typeMatches.map((info): PaletteRow => ({
-      key: `type:${info.entity_type}`,
-      kind: "type",
-      info,
-    })),
-    ...(activeType?.entity_type === "note"
-      ? noteKeys.map((contentKey): PaletteRow => ({
-          key: `note:${contentKey}`,
-          kind: "note",
-          contentKey,
-        }))
-      : objectItems.map((item): PaletteRow => ({
-          key: `object:${activeType?.entity_type ?? ""}:${item.id}`,
-          kind: "object",
-          entityType: activeType?.entity_type ?? "",
-          item,
-        }))),
-  ];
+  const localRows: PaletteRow[] = localEntries.map((entry) => ({
+    key: `palette:${entry.kind}:${entry.kind === "tab" ? entry.path : entry.kind === "module" ? entry.slug : "entry"}`,
+    kind: "palette",
+    entry,
+  }));
+  const tagRows = tagMatches.flatMap((item): PaletteRow[] => [
+    { key: `tag:${item.tag}`, kind: "tag", tag: item.tag },
+    { key: `tag-chat:${item.tag}`, kind: "tag-chat", tag: item.tag },
+  ]);
+  const typeRows = typeMatches.map((info): PaletteRow => ({
+    key: `type:${info.entity_type}`,
+    kind: "type",
+    info,
+  }));
+  const objectRows = activeType?.entity_type === "note"
+    ? noteKeys.map((contentKey): PaletteRow => ({
+        key: `note:${contentKey}`,
+        kind: "note",
+        contentKey,
+      }))
+    : objectItems.map((item): PaletteRow => ({
+        key: `object:${activeType?.entity_type ?? ""}:${item.id}`,
+        kind: "object",
+        entityType: activeType?.entity_type ?? "",
+        item,
+      }));
+  const isPinnedRow = (row: PaletteRow) =>
+    row.kind === "palette" && row.entry.kind === "entry";
+  const isModuleRow = (row: PaletteRow) =>
+    row.kind === "palette" && row.entry.kind !== "entry" && moduleSlugOf(row.entry) !== null;
+  // With a query, module/tag/chat/type rows come before the file list
+  // (files, recent entries and open tabs), preserving relative order in each group.
+  const displayList: PaletteRow[] = query.trim()
+    ? [
+        ...localRows.filter(isPinnedRow),
+        ...localRows.filter(isModuleRow),
+        ...tagRows,
+        ...typeRows,
+        ...localRows.filter((row) => !isPinnedRow(row) && !isModuleRow(row)),
+        ...objectRows,
+      ]
+    : [...localRows, ...tagRows, ...typeRows, ...objectRows];
   const activeIndex = Math.min(selectedIndex, Math.max(0, displayList.length - 1));
   const chatShortcut = moduleChatShortcutLabel();
   const showGroups = !activeType && !query.trim();
