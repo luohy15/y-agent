@@ -438,6 +438,13 @@ Todo 5250 bumps 69 to 70: `GET /api/reference/types` adds `label` and
 version's published `label` / `label_zhs` for module carriers) so reference
 surfaces share one localized display-name source. Deploy this host v70 before
 publishing the chat module that declares `min_backend_version: 70`.
+Todo 5267 bumps 70 to 71: owner-bound, read-only `calendar_events(user_id, *,
+tag=None, from_=None, to=None, limit=200)` returns `{events, truncated}` for
+the owner's active calendar events, reusing the calendar list semantics (tag
+descendant expansion, `from`/`to` date filtering) with a 1..500 limit and a
+whitelisted event dict without `user_id`. Deploy this host v71 before
+publishing the Travel module that declares `min_backend_version: 71`; roll
+Travel back before lowering the host below v71.
 """
 
 from __future__ import annotations
@@ -458,7 +465,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 70
+BACKEND_CONTRACT_VERSION = 71
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -2776,3 +2783,75 @@ def gateway_delivery_status(user_id: int, delivery_id: str) -> Optional[dict[str
 
     return delivery_service.get_delivery(user_id, delivery_id.strip())
 
+
+
+# ---------------------------------------------------------------------------
+# Calendar event read surface (v71, todo 5267)
+#
+# Owner-bound, read-only projection of host calendar events for modules that
+# render related schedules (Travel daily plans). Reuses the calendar service
+# list query; never writes and never exposes `user_id` or internal columns.
+# ---------------------------------------------------------------------------
+
+
+CALENDAR_EVENTS_DEFAULT_LIMIT = 200
+CALENDAR_EVENTS_MAX_LIMIT = 500
+
+CALENDAR_EVENT_FIELDS = (
+    "event_id",
+    "summary",
+    "description",
+    "start_time",
+    "end_time",
+    "timezone",
+    "all_day",
+    "status",
+    "source",
+    "todo_id",
+)
+
+
+def _require_calendar_owner(user_id: int) -> None:
+    owner = _request_owner.get()
+    if owner is None or owner != user_id:
+        raise ModuleHostAuthError(
+            f"calendar event read for user_id={user_id} does not match the "
+            f"authenticated request owner (bound={owner}); calendar access is request-bound"
+        )
+
+
+def calendar_events(
+    user_id: int,
+    *,
+    tag: Optional[str] = None,
+    from_: Optional[str] = None,
+    to: Optional[str] = None,
+    limit: int = CALENDAR_EVENTS_DEFAULT_LIMIT,
+) -> dict[str, Any]:
+    """Read one owner's active calendar events as plain dictionaries.
+
+    `tag` expands to descendant tags (same semantics as the calendar list
+    route); `from_` / `to` filter the event `start_time` by the configured
+    timezone date boundary. `limit` must be an int in 1..500. Returns
+    `{"events": [...], "truncated": bool}`; each event carries only the
+    public fields (`event_id`, `summary`, `description`, `start_time`,
+    `end_time`, `timezone`, `all_day`, `status`, `source`, `todo_id`).
+    """
+    _require_calendar_owner(user_id)
+    if type(limit) is not int or not 1 <= limit <= CALENDAR_EVENTS_MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {CALENDAR_EVENTS_MAX_LIMIT}")
+    for label, value in (("tag", tag), ("from_", from_), ("to", to)):
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError(f"{label} must be a non-empty string or None")
+    from storage.service import calendar_event as calendar_service
+
+    rows = calendar_service.list_events(
+        user_id, tag=tag, from_=from_, to=to, limit=limit + 1,
+    )
+    return {
+        "events": [
+            {field: getattr(event, field) for field in CALENDAR_EVENT_FIELDS}
+            for event in rows[:limit]
+        ],
+        "truncated": len(rows) > limit,
+    }
