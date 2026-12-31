@@ -445,6 +445,11 @@ descendant expansion, `from`/`to` date filtering) with a 1..500 limit and a
 whitelisted event dict without `user_id`. Deploy this host v71 before
 publishing the Travel module that declares `min_backend_version: 71`; roll
 Travel back before lowering the host below v71.
+Todo 5274 bumps 71 to 72: `chat_list` accepts optional
+`include_entry_history`; with `role="entry"` it returns every historical entry
+row (ordered by updated_at desc) instead of only the latest one, while the
+default stays latest-only and other roles ignore the flag. Deploy this host v72
+before publishing the chat module that declares `min_backend_version: 72`.
 """
 
 from __future__ import annotations
@@ -465,7 +470,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 71
+BACKEND_CONTRACT_VERSION = 72
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0
@@ -860,6 +865,7 @@ async def chat_list(
     offset: int = 0,
     trace_id: Optional[str] = None,
     include_linked: Optional[bool] = None,
+    include_entry_history: Optional[bool] = None,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -894,7 +900,9 @@ async def chat_list(
     backs both, so they are not separate filters. `identity` (v56, tag-unified
     in v63) filters a Manager tag identity's rows (active and historical).
     `include_linked` (v58) with `trace_id` also returns chats linked to that
-    todo through `chat_todo_link`.
+    todo through `chat_todo_link`. `include_entry_history` (v72) with
+    `role="entry"` returns every historical entry row instead of only the
+    latest one; ignored for other roles.
     """
     _require_chat_owner(user_id)
     from storage.service import chat as chat_service
@@ -908,6 +916,7 @@ async def chat_list(
         offset,
         trace_id,
         bool(include_linked),
+        bool(include_entry_history),
         topic,
         role,
         skill,
@@ -941,6 +950,7 @@ async def chat_list(
             offset=offset,
             trace_id=trace_id,
             include_linked=bool(include_linked),
+            include_entry_history=bool(include_entry_history),
             topic=topic,
             role=role,
             skill=skill,

@@ -290,6 +290,7 @@ def _list_chats_sync(
     offset: int = 0,
     trace_id: Optional[str] = None,
     include_linked: bool = False,
+    include_entry_history: bool = False,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -374,9 +375,10 @@ def _list_chats_sync(
             q = q.filter(effective_role_expr(role))
         else:
             q = q.filter(default_chat_list_filter())
-        if role == ENTRY_ROLE:
+        if role == ENTRY_ROLE and not include_entry_history:
             # Entry chats may split into historical rows; every entry surface
             # exposes only the latest one (updated_at desc, deterministic id tiebreak).
+            # Opt-in (todo 5274) include_entry_history returns every entry row.
             latest_entry_id = (
                 session.query(ChatEntity.id)
                 .filter_by(user_id=user_id)
@@ -530,6 +532,7 @@ async def list_chats(
     offset: int = 0,
     trace_id: Optional[str] = None,
     include_linked: bool = False,
+    include_entry_history: bool = False,
     topic: Optional[str] = None,
     role: Optional[str] = None,
     skill: Optional[str] = None,
@@ -562,6 +565,7 @@ async def list_chats(
         offset=offset,
         trace_id=trace_id,
         include_linked=include_linked,
+        include_entry_history=include_entry_history,
         topic=topic,
         role=role,
         skill=skill,
