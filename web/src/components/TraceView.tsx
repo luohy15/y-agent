@@ -540,16 +540,12 @@ export default function TraceView({
                   });
                 }}
                 className={st(
-                  `inline-flex items-center gap-[3px] px-[5px] py-px rounded-[3px] font-mono font-medium shrink-0 whitespace-nowrap text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "bg-sol-blue/20 text-sol-green" : "bg-sol-blue/20 text-sol-blue"}`,
-                  `inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-blue bg-sol-base02/50 font-mono font-medium shrink-0 whitespace-nowrap text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "text-sol-green" : "text-sol-base1"}`,
+                  `inline-flex items-center gap-[3px] px-[5px] py-px rounded-[3px] font-mono font-medium shrink-0 whitespace-nowrap text-[11px] cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "bg-sol-base02/50 text-sol-green" : "bg-sol-base02/50 text-sol-base1"}`,
+                  `inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-sol-base02 bg-sol-base02/50 font-mono font-medium shrink-0 whitespace-nowrap text-xs cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "text-sol-green" : "text-sol-base1"}`,
                 )}
                 title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
                 aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
               >
-                <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
                 {todoIdCopied ? t("trace.copied") : `#${todoInfo?.todo_id || selectedTraceId}`}
               </button>
               <span className="text-sol-base1 text-sm font-medium min-w-0 flex-1 break-words">
