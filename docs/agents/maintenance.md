@@ -24,7 +24,7 @@ Reference PRDs and rules: [module-system.md](../prd/module-system.md), [todo-adm
 - [ ] Every active PRD has front matter plus `## Motivation` and `## Decisions`, and its `Out of Scope` is current.
 - [ ] `AGENTS.md` is within its size budget; `README.md` still matches user-visible capabilities and deployment constraints.
 - [ ] Relative links across repo docs resolve.
-- [ ] The trigger table and owner PRDs still name the right owner after cross-cutting changes (awaiting inbox, language preference, provider cache routing, chat steer, session tree recovery, web refresh, filetree navigation, learning, media, design language).
+- [ ] The trigger table and owner PRDs still name the right owner after cross-cutting changes (awaiting inbox, language preference, provider cache routing, chat steer, session tree recovery, web refresh, filetree navigation, learning, media). Design language is owned by the separate `y-design` project (`/Users/roy/luohy15/code/y-design`).
 
 ## Role Transition (todo 4091)
 

@@ -9,7 +9,8 @@ const SRCDOC_BASE_HREF = "about:srcdoc";
 
 export type PreviewTheme = "solarized-light" | "solarized-dark";
 
-/** Design-language scrollbar recipe (docs/prd/design-language.html), injected
+/** Design-language scrollbar recipe owned by the y-design project
+ * (`/Users/roy/luohy15/code/y-design`), injected
  * into the sandboxed preview document because it does not inherit host CSS.
  * The host posts its current polarity through the theme bridge; the default
  * tokens are Solarized Light, matching the host's `:root` default. */

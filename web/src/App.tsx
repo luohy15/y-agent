@@ -293,7 +293,7 @@ function chatNavTargetLabel(target: ChatTarget): string {
 // is open. The offset matches the bar height: 1px top border + pt-1.5 + h-9
 // button + bottom safe-area padding.
 const MOBILE_FULLSCREEN_BAR_OFFSET = "calc(1px + 2.625rem + max(0.375rem, env(safe-area-inset-bottom)))";
-// Quiet bottom bar controls per design-language.md: base03 surface, base02
+// Quiet bottom bar controls per the y-design design language: base03 surface, base02
 // hairline border, base01 icon color; every button shares this dim look with
 // no active or highlighted state.
 const MOBILE_FULLSCREEN_BUTTON_CLASS = "w-9 h-9 rounded border flex items-center justify-center cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-sol-blue focus-visible:outline-offset-2 transition-colors";
