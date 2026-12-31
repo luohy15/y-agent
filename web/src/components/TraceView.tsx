@@ -529,9 +529,25 @@ export default function TraceView({
           <div className="mb-4">
             <div className="flex items-center gap-2 mb-1 pt-1 min-w-0">
               {headerBack}
-              <span className={st("text-[0.7rem] font-mono text-sol-base01 shrink-0", "text-xs font-mono text-sol-base1 shrink-0")}>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(todoInfo?.todo_id || selectedTraceId || "").then(() => {
+                    if (!todoIdCopiedMountedRef.current) return;
+                    setTodoIdCopied(true);
+                    if (todoIdCopiedTimerRef.current !== null) window.clearTimeout(todoIdCopiedTimerRef.current);
+                    todoIdCopiedTimerRef.current = window.setTimeout(() => setTodoIdCopied(false), 1200);
+                  });
+                }}
+                className={st(
+                  `text-[0.7rem] font-mono shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "text-sol-green" : "text-sol-base01 hover:text-sol-base0"}`,
+                  `text-xs font-mono shrink-0 cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue ${todoIdCopied ? "text-sol-green" : "text-sol-base1 hover:text-sol-base2"}`,
+                )}
+                title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
+                aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
+              >
                 #{todoInfo?.todo_id || selectedTraceId}
-              </span>
+              </button>
               <span className="text-sol-base1 text-sm font-medium min-w-0 flex-1 break-words">
                 {todoName || selectedTraceId}
               </span>
@@ -578,31 +594,6 @@ export default function TraceView({
                     refresh={() => Promise.all([mutateTrace(), mutateMyShare(), mutateGrants()])} />
                 }
               />}
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(todoInfo?.todo_id || selectedTraceId || "").then(() => {
-                    if (!todoIdCopiedMountedRef.current) return;
-                    setTodoIdCopied(true);
-                    if (todoIdCopiedTimerRef.current !== null) window.clearTimeout(todoIdCopiedTimerRef.current);
-                    todoIdCopiedTimerRef.current = window.setTimeout(() => setTodoIdCopied(false), 1200);
-                  });
-                }}
-                className={publicMode ? "shrink-0 cursor-pointer text-sol-base1 hover:text-sol-base2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue" : `shrink-0 cursor-pointer ${todoIdCopied ? "text-sol-green" : "text-sol-base01 hover:text-sol-base0"}`}
-                title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
-                aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
-              >
-                {todoIdCopied ? (
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <polyline points="20 6 9 17 4 12" />
-                  </svg>
-                ) : (
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                  </svg>
-                )}
-              </button>
             </div>
 
             {/* Todo detail section */}
