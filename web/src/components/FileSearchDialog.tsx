@@ -23,6 +23,7 @@ import {
 } from "../utils/referenceSearch";
 import { entryShortcutLabel, moduleChatShortcutLabel } from "../utils/platform";
 import { roleLabel } from "./badges";
+import { artifactIcon } from "./panelCatalog";
 import type { RecentOpenedEntry } from "../utils/fileWorkspace";
 
 interface FileSearchDialogProps {
@@ -56,7 +57,6 @@ type PaletteRow =
 
 const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
 const REFERENCE_ICON_PATH = "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 5v3l2 1.5";
-const TAG_ICON_PATH = "M2.2 2.5h5.1l6 6-4.8 4.8-6-6V2.5ZM5.1 5.2a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8Z";
 const CHAT_ICON_PATH = "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H7l-3 2.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z";
 
 export default function FileSearchDialog({
@@ -184,6 +184,15 @@ export default function FileSearchDialog({
     return entry.kind === "tab" ? entry.moduleSlug ?? null : null;
   };
 
+  const moduleIconOf = (slug: string) => {
+    const icon = modules.find((module) => module.slug === slug)?.icon ?? null;
+    return artifactIcon(icon, 14);
+  };
+  const tagModuleIcon = artifactIcon(
+    modules.find((module) => module.slug === "tag")?.icon ?? "tag",
+    14,
+  );
+
   const handleSelect = (entry: PaletteEntry) => {
     if (entry.kind === "entry") {
       onSelectEntry?.();
@@ -238,6 +247,11 @@ export default function FileSearchDialog({
     } else {
       onSelectFile(entry.path);
     }
+    onClose();
+  };
+
+  const handleOpenModuleTag = (slug: string) => {
+    onSelectTag?.(slug);
     onClose();
   };
 
@@ -409,12 +423,9 @@ export default function FileSearchDialog({
           onClick={() => handleSelect(entry)}
           className={rowClass}
         >
-          <svg className="shrink-0 w-3.5 h-3.5 text-sol-cyan opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">
-            <rect x="2.2" y="2.2" width="4.8" height="4.8" />
-            <rect x="9" y="2.2" width="4.8" height="4.8" />
-            <rect x="2.2" y="9" width="4.8" height="4.8" />
-            <rect x="9" y="9" width="4.8" height="4.8" />
-          </svg>
+          <span className={`shrink-0 inline-flex items-center justify-center ${selected ? "text-sol-base1" : "text-sol-base01"}`}>
+            {moduleIconOf(slug)}
+          </span>
           <span className="shrink-0 max-w-[48%] truncate">
             {renderHighlighted(entry.label, selected)}
           </span>
@@ -426,11 +437,24 @@ export default function FileSearchDialog({
               type="button"
               onClick={(e) => { e.stopPropagation(); handleOpenModuleFullView(entry, slug); }}
               onFocus={() => setSelectedIndex(i)}
-              title={t("shell.openFullView", { label: entry.label })}
+              title={t("module.moduleButtonShortcut")}
+              aria-keyshortcuts="Enter"
               className="shrink-0 cursor-pointer rounded-[3px] border border-sol-base01/30 bg-sol-base02/45 px-1.5 py-0.5 text-[10px] leading-[1.4] whitespace-nowrap text-sol-base0 hover:text-sol-base1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
             >
-              {t("module.fullViewButton")}
+              {t("module.moduleButton")}
             </button>
+            {onSelectTag && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); handleOpenModuleTag(slug); }}
+                onFocus={() => setSelectedIndex(i)}
+                title={t("module.tagButtonShortcut")}
+                aria-keyshortcuts="Shift+Enter"
+                className="shrink-0 cursor-pointer rounded-[3px] border border-sol-base01/30 bg-sol-base02/45 px-1.5 py-0.5 text-[10px] leading-[1.4] whitespace-nowrap text-sol-base0 hover:text-sol-base1 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-sol-blue"
+              >
+                {t("module.tagButton")}
+              </button>
+            )}
             {onOpenModuleChat && (
               <button
                 type="button"
@@ -496,9 +520,9 @@ export default function FileSearchDialog({
               <path d={CHAT_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           ) : (
-            <svg className="shrink-0 w-3.5 h-3.5 text-sol-green opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-              <path d={TAG_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <span className={`shrink-0 inline-flex items-center justify-center ${selected ? "text-sol-base1" : "text-sol-base01"}`}>
+              {tagModuleIcon}
+            </span>
           )}
           <span className="flex-1 min-w-0 truncate font-semibold">
             {renderHighlighted(row.tag, selected)}
@@ -569,9 +593,9 @@ export default function FileSearchDialog({
       e.preventDefault();
       setSelectedIndex((activeIndex - 1 + (displayList.length || 1)) % (displayList.length || 1));
     } else if (e.key === "Enter") {
-      // Cmd/Ctrl+Enter is the selected module row's Chat shortcut, handled on
-      // the dialog so it works from any focus inside the dialog.
-      if (e.metaKey || e.ctrlKey) return;
+      // Modified Enter shortcuts (Shift+Enter for tag, Cmd/Ctrl+Enter for chat)
+      // are handled on the dialog so they work from any focus inside it.
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
       e.preventDefault();
       if (displayList.length > 0) {
         handleSelectRow(displayList[activeIndex]);
@@ -580,7 +604,10 @@ export default function FileSearchDialog({
   };
 
   const handleDialogKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.repeat) return;
+    if (e.key !== "Enter" || e.altKey || e.repeat) return;
+    const isChatShortcut = (e.metaKey || e.ctrlKey) && !e.shiftKey;
+    const isTagShortcut = e.shiftKey && !e.metaKey && !e.ctrlKey;
+    if (!isChatShortcut && !isTagShortcut) return;
     // Resolve the row that owns the keyboard focus (a row's action button) so
     // the shortcut always targets the row the user is focused on; fall back to
     // the selected row when focus is in the search input or dialog chrome.
@@ -588,9 +615,16 @@ export default function FileSearchDialog({
     const row = displayList[activeIndex];
     const entry = row?.kind === "palette" ? row.entry : null;
     const slug = focusedSlug || (entry ? moduleSlugOf(entry) : null);
-    if (!slug || !onOpenModuleChat || openingModuleChat) return;
+    if (!slug) return;
+    if (isChatShortcut) {
+      if (!onOpenModuleChat || openingModuleChat) return;
+      e.preventDefault();
+      handleOpenModuleChat(slug);
+      return;
+    }
+    if (!onSelectTag) return;
     e.preventDefault();
-    handleOpenModuleChat(slug);
+    handleOpenModuleTag(slug);
   };
 
   if (!open) return null;

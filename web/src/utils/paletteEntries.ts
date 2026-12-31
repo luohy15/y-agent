@@ -4,6 +4,7 @@ import type { RecentOpenedEntry } from "./fileWorkspace";
 export interface PaletteModule {
   slug: string;
   label: string;
+  icon?: string | null;
 }
 
 /** Optional per-tab display/search metadata the host owns for a special tab.

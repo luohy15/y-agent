@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react";
 import type { Language, TFunction } from "../i18n";
 import DOMPurify from "dompurify";
 import { artifactLabel, artifactLabelZhs, artifactPanelKey, isDetailOnlyArtifact, mountableUiArtifacts, type Module } from "../host/artifacts";
@@ -73,23 +73,36 @@ function sanitizeModuleIcon(svg: string): string {
   });
 }
 
-export function artifactIcon(icon?: string | null): ReactNode {
+function iconSizeClass(size: number): string {
+  return size === 14 ? "[&>svg]:w-3.5 [&>svg]:h-3.5" : "[&>svg]:w-[18px] [&>svg]:h-[18px]";
+}
+
+function sizedIcon(node: ReactNode, size: number): ReactNode {
+  if (!isValidElement(node)) return node;
+  return cloneElement(
+    node as ReactElement<{ width?: number; height?: number }>,
+    { width: size, height: size },
+  );
+}
+
+export function artifactIcon(icon?: string | null, size = 18): ReactNode {
   if (icon && icon.startsWith("<svg")) {
-    const cached = inlineIconCache.get(icon);
+    const cacheKey = `${size}:${icon}`;
+    const cached = inlineIconCache.get(cacheKey);
     if (cached) return cached;
     const clean = sanitizeModuleIcon(icon);
     const node = clean
       ? (
         <span
-          className="[&>svg]:w-[18px] [&>svg]:h-[18px]"
+          className={iconSizeClass(size)}
           dangerouslySetInnerHTML={{ __html: clean }}
         />
       )
-      : DEFAULT_MODULE_ICON;
-    inlineIconCache.set(icon, node);
+      : sizedIcon(DEFAULT_MODULE_ICON, size);
+    inlineIconCache.set(cacheKey, node);
     return node;
   }
-  return (icon && MODULE_ICONS[icon]) || DEFAULT_MODULE_ICON;
+  return sizedIcon((icon && MODULE_ICONS[icon]) || DEFAULT_MODULE_ICON, size);
 }
 
 export function buildModulePanelItems(artifacts: Module[]): PanelItem<`artifact:${string}`>[] {

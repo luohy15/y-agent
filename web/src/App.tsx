@@ -383,6 +383,7 @@ export default function App() {
     () => allModules.map((module) => ({
       slug: module.slug,
       label: moduleLabel(module),
+      icon: module.active_version?.icon ?? null,
     })),
     [allModules, moduleLabel],
   );
