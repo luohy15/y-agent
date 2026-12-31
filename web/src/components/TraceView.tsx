@@ -546,7 +546,7 @@ export default function TraceView({
                 title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
                 aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
               >
-                #{todoInfo?.todo_id || selectedTraceId}
+                {todoIdCopied ? `✅ ${t("trace.copied")}` : `#${todoInfo?.todo_id || selectedTraceId}`}
               </button>
               <span className="text-sol-base1 text-sm font-medium min-w-0 flex-1 break-words">
                 {todoName || selectedTraceId}
