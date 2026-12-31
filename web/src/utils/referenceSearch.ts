@@ -85,9 +85,14 @@ function typeKeywords(types: readonly ReferenceTypeInfo[]): Array<[string, strin
   return [...map.entries()].sort((a, b) => b[0].length - a[0].length);
 }
 
+const TODO_SHORTHAND_RE = /^#(\d+)$/;
+const CHAT_SHORTHAND_RE = /^[A-Za-z0-9]{6}$/;
+
 /** Parse an explicit type prefix (`todo #5228`, `todo:5228`, `待办 5228`,
- * `photo <id>`) into its registered entity type and remaining query. Plain
- * words, unknown types and a bare keyword without a query return null. */
+ * `photo <id>`) or the palette shorthands (`#5236` for todo, a standalone
+ * 6-character alphanumeric chat id for chat) into its registered entity type
+ * and remaining query. Plain words, unknown types, unregistered shorthand
+ * targets and a bare keyword without a query return null. */
 export function parseReferenceQuery(
   raw: string,
   types: readonly ReferenceTypeInfo[],
@@ -103,6 +108,14 @@ export function parseReferenceQuery(
     const query = rest.slice(separator[0].length).trim();
     if (!query) continue;
     return { entityType, query };
+  }
+  const registered = new Set(types.map((info) => info.entity_type));
+  const todoShorthand = TODO_SHORTHAND_RE.exec(text);
+  if (todoShorthand && registered.has("todo")) {
+    return { entityType: "todo", query: todoShorthand[1] };
+  }
+  if (CHAT_SHORTHAND_RE.test(text) && registered.has("chat")) {
+    return { entityType: "chat", query: lower };
   }
   return null;
 }
