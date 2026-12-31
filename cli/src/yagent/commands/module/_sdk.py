@@ -78,7 +78,6 @@ def ensure_sdk(*, force: bool = False, install: bool = True) -> Path:
     required = [
         "build.mjs",
         "package.json",
-        "theme.css",
         "y-host.d.ts",
         "shims/react.cjs",
         "contract.json",
