@@ -32,6 +32,8 @@ import { translate, useI18n } from "../../i18n";
 import { parseLocalFileReference, type LocalFileReference } from "../../utils/localFileLinks";
 import { chatIdFromInlineCode, isChatId, parseChatHref } from "../../utils/chatLinks";
 import { isChatImagePath, isNotePathCandidate, parseEntityHref } from "../../utils/entityLinks";
+import { hostReferenceTypeLabel, referenceTypeLabel } from "../../utils/referenceSearch";
+import { useReferenceTypeInfo } from "../../hooks/useReferenceTypeInfo";
 
 /** Marks the `<code>` elements rendered inside a fenced block. A fenced block
  * may have no language class (` ``` `), so the class alone cannot tell inline
@@ -210,26 +212,35 @@ export function EntityReferenceChip({
   onOpenEntity?: MarkdownEntityOpener;
   rejected?: ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const target = useMemo(() => ({ entityType, id }), [entityType, id]);
   const state = useVerifiedTargetState(
     target,
     `${entityType}:${id}`,
     verifyEntity ? (value) => verifyEntity(value.entityType, value.id) : undefined,
   );
+  const typeInfo = useReferenceTypeInfo(entityType, Boolean(onOpenEntity && verifyEntity));
+  const typeLabel = typeInfo
+    ? referenceTypeLabel(typeInfo, t, language)
+    : hostReferenceTypeLabel(entityType, t);
   const label = entityChildrenText(children);
   const typeKey = `reference.type.${entityType}`;
+  const moduleLabels = typeInfo?.source === "module"
+    ? [typeInfo.label, typeInfo.label_zhs]
+    : [];
   const strippedLabel = stripEntityTypePrefix(label, [
-    t(typeKey, {}, entityType),
-    translate("en", typeKey, {}, entityType),
-    translate("zhs", typeKey, {}, entityType),
+    typeLabel,
+    ...moduleLabels,
+    t(typeKey, {}, ""),
+    translate("en", typeKey, {}, ""),
+    translate("zhs", typeKey, {}, ""),
     entityType,
-  ]);
+  ].filter((prefix): prefix is string => Boolean(prefix && prefix.trim())));
   const tooltipTarget = entityReferenceTarget(entityType, id, label, strippedLabel);
-  const title = `${entityType} · ${tooltipTarget}`;
+  const title = `${typeLabel} · ${tooltipTarget}`;
   const openTitle = entityType === "note" && label
     ? (label.includes("/") ? label : id.includes("/") ? id : label)
-    : label || `${entityType} ${id}`;
+    : label || `${typeLabel} ${id}`;
   const display = entityReferenceDisplay(entityType, id, label, strippedLabel);
   if (onOpenEntity && verifyEntity) {
     if (state === "ok") {
@@ -641,7 +652,7 @@ export function MarkdownPathAnchor({
     if (!onOpenChat || !verifyChat) return <span>{children}</span>;
     const chatLabel = `#${chatId}`;
     if (!chatUsable) {
-      const title = `chat · ${chatLabel}`;
+      const title = `${hostReferenceTypeLabel("chat", t)} · ${chatLabel}`;
       return (
         <span className={`${ENTITY_REF_CLASSES} ${ENTITY_REF_INERT_CLASSES}`} title={title} aria-label={title}>
           <span>{chatId}</span>

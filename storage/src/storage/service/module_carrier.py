@@ -155,6 +155,47 @@ def carrier_map(rows) -> dict:
     return found
 
 
+def _clean_label(value) -> Optional[str]:
+    text = value.strip() if isinstance(value, str) else ""
+    return text or None
+
+
+def declared_carriers_with_labels(
+    session: Session, user_id: int, *, enabled_only: bool = False
+) -> dict:
+    """Map carrier type -> {slug, label, label_zhs} for active versions.
+
+    `label` / `label_zhs` come from the active version's published module
+    manifest so reference surfaces can show the module's display name without
+    falling back to the raw carrier type (todo 5250).
+    """
+    query = (
+        session.query(
+            ModuleEntity.slug,
+            ModuleVersionEntity.tag_carriers,
+            ModuleVersionEntity.label,
+            ModuleVersionEntity.label_zhs,
+        )
+        .join(
+            ModuleVersionEntity,
+            (ModuleVersionEntity.user_id == ModuleEntity.user_id)
+            & (ModuleVersionEntity.version_id == ModuleEntity.active_version_id),
+        )
+        .filter(ModuleEntity.user_id == user_id)
+    )
+    if enabled_only:
+        query = query.filter(ModuleEntity.enabled.is_(True))
+    found = {}
+    for slug, raw, label, label_zhs in query.all():
+        for name in carriers_from_stored(raw):
+            found.setdefault(name, {
+                "slug": slug,
+                "label": _clean_label(label),
+                "label_zhs": _clean_label(label_zhs),
+            })
+    return found
+
+
 def is_known_module_carrier(entity_type: str) -> bool:
     """Reserve trusted historical identities on writes, without granting a route.
 

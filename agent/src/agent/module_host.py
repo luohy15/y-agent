@@ -433,6 +433,11 @@ that date, and new owner-bound `flat_subscription_starts` returns
 `{source: started_at}` for configured entries so the Provider page can prorate
 cost and filter speed rows. Deploy this host v69 before publishing the Bot
 module that declares `min_backend_version: 69`.
+Todo 5250 bumps 69 to 70: `GET /api/reference/types` adds `label` and
+`label_zhs` to every type row (null for host types; the active module
+version's published `label` / `label_zhs` for module carriers) so reference
+surfaces share one localized display-name source. Deploy this host v70 before
+publishing the chat module that declares `min_backend_version: 70`.
 """
 
 from __future__ import annotations
@@ -453,7 +458,7 @@ from storage.util.singleflight import coalesce
 if TYPE_CHECKING:
     from storage.dto.bot import BotConfig
 
-BACKEND_CONTRACT_VERSION = 69
+BACKEND_CONTRACT_VERSION = 70
 
 # Wall-clock budget for the wake="nowait" readiness check (todo 3777).
 NOWAIT_BUDGET_SECONDS = 1.0

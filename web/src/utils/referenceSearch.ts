@@ -4,12 +4,17 @@
 // `/api/reference/search`) plus the note module inventory for the note type,
 // which returns only content_key paths (same matching as the note sidebar).
 import { API, authFetch } from "../api";
+import { translate, type TFunction } from "../i18n";
 import { TYPE_KEYWORDS } from "./entityLinks";
 
 export interface ReferenceTypeInfo {
   entity_type: string;
   source: string;
   module: string | null;
+  /** Published module `label` (English); null for host types (todo 5250). */
+  label: string | null;
+  /** Published module `label_zhs` (Simplified Chinese); null for host types. */
+  label_zhs: string | null;
 }
 
 export interface ReferenceObjectItem {
@@ -42,6 +47,28 @@ export interface SearchReferenceOptions {
 }
 
 let typesPromise: Promise<ReferenceTypeInfo[]> | null = null;
+let resolvedTypes: ReferenceTypeInfo[] | null = null;
+const typeSubscribers = new Set<() => void>();
+
+function publishTypes(list: ReferenceTypeInfo[]): void {
+  resolvedTypes = list;
+  for (const listener of typeSubscribers) listener();
+}
+
+/** Latest successfully fetched reference types, or null before the first load.
+ * Lets synchronous surfaces (entity reference chips) read module labels. */
+export function getReferenceTypesSnapshot(): ReferenceTypeInfo[] | null {
+  return resolvedTypes;
+}
+
+export function subscribeReferenceTypes(listener: () => void): () => void {
+  typeSubscribers.add(listener);
+  return () => { typeSubscribers.delete(listener); };
+}
+
+function cleanLabel(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
 
 function parseTypes(raw: unknown): ReferenceTypeInfo[] {
   if (!raw || typeof raw !== "object") return [];
@@ -60,9 +87,39 @@ function parseTypes(raw: unknown): ReferenceTypeInfo[] {
       entity_type: entityType,
       source: typeof obj.source === "string" ? obj.source : "host",
       module: typeof obj.module === "string" ? obj.module : null,
+      label: cleanLabel(obj.label),
+      label_zhs: cleanLabel(obj.label_zhs),
     });
   }
   return out;
+}
+
+/** Host entity-type display name from the host i18n catalog (`reference.type.<type>`),
+ * falling back to the English catalog entry, never to the raw type when a
+ * translation exists. */
+export function hostReferenceTypeLabel(entityType: string, t: TFunction): string {
+  const key = `reference.type.${entityType}`;
+  const english = translate("en", key, {}, "");
+  return t(key, {}, english || entityType);
+}
+
+/** Unified display name for a reference type (todo 5250). Host types use the
+ * host i18n catalog; module carriers prefer the active version's published
+ * `label_zhs` / `label` for the account language, then the host `module.<slug>`
+ * dictionary, then the module slug. The raw `entity_type` is never shown for a
+ * registered type. */
+export function referenceTypeLabel(
+  info: ReferenceTypeInfo,
+  t: TFunction,
+  language: string,
+): string {
+  if (info.source !== "module") return hostReferenceTypeLabel(info.entity_type, t);
+  const en = info.label?.trim();
+  const zhs = info.label_zhs?.trim();
+  const slug = info.module ?? "";
+  const dict = slug ? t(`module.${slug}`, {}, "") : "";
+  if (language === "zhs") return zhs || en || dict || slug || info.entity_type;
+  return en || dict || zhs || slug || info.entity_type;
 }
 
 /** Cached reference type list; a failed fetch is evicted for the next attempt. */
@@ -71,7 +128,9 @@ export function fetchReferenceTypes(): Promise<ReferenceTypeInfo[]> {
     const pending = (async () => {
       const res = await authFetch(`${API}/api/reference/types`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return parseTypes(await res.json());
+      const parsed = parseTypes(await res.json());
+      publishTypes(parsed);
+      return parsed;
     })();
     typesPromise = pending.catch((err) => {
       if (typesPromise === pending) typesPromise = null;
@@ -81,7 +140,10 @@ export function fetchReferenceTypes(): Promise<ReferenceTypeInfo[]> {
   return typesPromise;
 }
 
-function typeKeywords(types: readonly ReferenceTypeInfo[]): Array<[string, string]> {
+function typeKeywords(
+  types: readonly ReferenceTypeInfo[],
+  labelOf?: (info: ReferenceTypeInfo) => string,
+): Array<[string, string]> {
   const map = new Map<string, string>();
   const registered = new Set(types.map((info) => info.entity_type));
   for (const [entityType, keywords] of Object.entries(TYPE_KEYWORDS)) {
@@ -91,6 +153,10 @@ function typeKeywords(types: readonly ReferenceTypeInfo[]): Array<[string, strin
   for (const info of types) {
     const key = info.entity_type.toLowerCase();
     if (!map.has(key)) map.set(key, info.entity_type);
+  }
+  for (const info of types) {
+    const label = labelOf?.(info)?.trim().toLowerCase();
+    if (label && !map.has(label)) map.set(label, info.entity_type);
   }
   return [...map.entries()].sort((a, b) => b[0].length - a[0].length);
 }
@@ -106,11 +172,12 @@ const CHAT_SHORTHAND_RE = /^[A-Za-z0-9]{6}$/;
 export function parseReferenceQuery(
   raw: string,
   types: readonly ReferenceTypeInfo[],
+  labelOf?: (info: ReferenceTypeInfo) => string,
 ): ParsedReferenceQuery | null {
   const text = raw.trim();
   if (!text) return null;
   const lower = text.toLowerCase();
-  for (const [keyword, entityType] of typeKeywords(types)) {
+  for (const [keyword, entityType] of typeKeywords(types, labelOf)) {
     if (!lower.startsWith(keyword)) continue;
     const rest = text.slice(keyword.length);
     const separator = /^\s*(?:#|:|：)\s*/.exec(rest) ?? /^\s+/.exec(rest);

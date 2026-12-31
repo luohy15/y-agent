@@ -13,9 +13,11 @@ import {
 import {
   fetchReferenceTypes,
   fetchTagVocabulary,
+  hostReferenceTypeLabel,
   matchReferenceTypes,
   matchTagVocabulary,
   parseReferenceQuery,
+  referenceTypeLabel,
   searchReferenceObjects,
   type ReferenceObjectItem,
   type ReferenceTypeInfo,
@@ -79,6 +81,7 @@ export default function FileSearchDialog({
   onSelectEntry,
 }: FileSearchDialogProps) {
   const { t, language } = useI18n();
+  const labelOf = (info: ReferenceTypeInfo) => referenceTypeLabel(info, t, language);
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [types, setTypes] = useState<ReferenceTypeInfo[]>([]);
@@ -128,7 +131,7 @@ export default function FileSearchDialog({
   const rawTagMatches = !selectedType && query.trim() && tagModulePresent
     ? matchTagVocabulary(tagVocabulary, query)
     : [];
-  const parsed = parseReferenceQuery(query, types);
+  const parsed = parseReferenceQuery(query, types, labelOf);
   // A 6-character chat id shorthand must not hide matching tag/chat rows:
   // when the full input still matches tags, stay in the ordinary query layer.
   const keepTagRows = parsed?.shorthand === "chat" && rawTagMatches.length > 0;
@@ -269,7 +272,7 @@ export default function FileSearchDialog({
   const handleBackToTypes = () => {
     if (!activeType) return;
     setSelectedType(null);
-    setQuery(activeType.entity_type);
+    setQuery(labelOf(activeType));
     setSelectedIndex(0);
     inputRef.current?.focus();
   };
@@ -281,7 +284,7 @@ export default function FileSearchDialog({
     ? (query.trim() ? buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened, pinnedEntry) : [])
     : buildPaletteEntries(openFiles, modules, query, tabMeta, recentOpened, pinnedEntry);
   const typeMatches = !activeType && query.trim()
-    ? matchReferenceTypes(types, query, (info) => t(`reference.type.${info.entity_type}`, {}, info.entity_type))
+    ? matchReferenceTypes(types, query, labelOf)
     : [];
   const tagMatches = !activeType ? rawTagMatches : [];
   const displayList: PaletteRow[] = [
@@ -532,10 +535,10 @@ export default function FileSearchDialog({
       );
     }
     if (row.kind === "type") {
-      const label = t(`reference.type.${row.info.entity_type}`, {}, row.info.entity_type);
+      const label = labelOf(row.info);
       const fallbackDesc = row.info.source === "module"
         ? t("reference.type.moduleDesc", {}, "")
-        : row.info.entity_type;
+        : "";
       const desc = t(`reference.type.${row.info.entity_type}.desc`, {}, fallbackDesc);
       return (
         <div key={row.key} onClick={() => handleSelectRow(row)} className={rowClass}>
@@ -547,9 +550,6 @@ export default function FileSearchDialog({
           </span>
           <span className={`flex-1 min-w-0 truncate text-[11.5px] ${selected ? "text-sol-base0" : "text-sol-base01"}`}>
             {desc}
-          </span>
-          <span className="shrink-0 text-[10.5px] text-sol-base01 font-mono">
-            {row.info.entity_type}
           </span>
         </div>
       );
@@ -567,7 +567,10 @@ export default function FileSearchDialog({
         </div>
       );
     }
-    const typeLabel = t(`reference.type.${row.entityType}`, {}, row.entityType);
+    const rowInfo = types.find((info) => info.entity_type === row.entityType) ?? null;
+    const typeLabel = rowInfo
+      ? labelOf(rowInfo)
+      : hostReferenceTypeLabel(row.entityType, t);
     return (
       <div key={row.key} onClick={() => handleSelectRow(row)} className={rowClass}>
         <span className="shrink-0 inline-flex items-center px-1.5 py-0.5 rounded border border-sol-blue/35 bg-sol-blue/10 text-sol-blue text-[9.5px] tracking-[0.02em] whitespace-nowrap">
@@ -627,9 +630,7 @@ export default function FileSearchDialog({
 
   if (!open) return null;
 
-  const activeTypeLabel = activeType
-    ? t(`reference.type.${activeType.entity_type}`, {}, activeType.entity_type)
-    : "";
+  const activeTypeLabel = activeType ? labelOf(activeType) : "";
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[12vh] sm:px-0 sm:pt-[15vh]" onClick={onClose}>
@@ -647,7 +648,7 @@ export default function FileSearchDialog({
               const next = e.target.value;
               setQuery(next);
               setSelectedIndex(0);
-              if (selectedType && parseReferenceQuery(next, types)) setSelectedType(null);
+              if (selectedType && parseReferenceQuery(next, types, labelOf)) setSelectedType(null);
             }}
             onKeyDown={handleKeyDown}
             placeholder="Search tabs, modules, or files..."
@@ -669,7 +670,6 @@ export default function FileSearchDialog({
               {t("palette.backToTypes")}
             </button>
             <span className="truncate text-sol-base0">{activeTypeLabel}</span>
-            <span className="truncate font-mono">{activeType.entity_type}</span>
           </div>
         )}
         {displayList.length > 0 && (

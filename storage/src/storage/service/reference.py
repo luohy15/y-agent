@@ -32,7 +32,7 @@ from storage.entity.reminder import ReminderEntity
 from storage.entity.routine import RoutineEntity
 from storage.entity.rss_feed import RssFeedEntity
 from storage.entity.todo import TodoEntity
-from storage.service.module_carrier import declared_carriers
+from storage.service.module_carrier import declared_carriers, declared_carriers_with_labels
 
 # Stable display order for the host's ten taggable entity types.
 HOST_REFERENCE_TYPES: Tuple[str, ...] = (
@@ -104,6 +104,11 @@ def _carrier_map(user_id: int) -> Dict[str, str]:
         return declared_carriers(session, user_id, enabled_only=True)
 
 
+def _carrier_info_map(user_id: int) -> Dict[str, Dict[str, Any]]:
+    with get_db() as session:
+        return declared_carriers_with_labels(session, user_id, enabled_only=True)
+
+
 def _search_module(user_id: int, entity_type: str, slug: str, needle: str, limit: int) -> Dict[str, Any]:
     from agent.module_host import published_module_json
 
@@ -139,16 +144,25 @@ def _search_module(user_id: int, entity_type: str, slug: str, needle: str, limit
 
 
 def list_types(user_id: int) -> List[Dict[str, Any]]:
-    carriers = _carrier_map(user_id)
+    carriers = _carrier_info_map(user_id)
     result: List[Dict[str, Any]] = [
-        {"entity_type": entity_type, "source": "host", "module": None}
+        {
+            "entity_type": entity_type,
+            "source": "host",
+            "module": None,
+            "label": None,
+            "label_zhs": None,
+        }
         for entity_type in HOST_REFERENCE_TYPES
     ]
     for entity_type in sorted(carriers):
+        info = carriers[entity_type]
         result.append({
             "entity_type": entity_type,
             "source": "module",
-            "module": carriers[entity_type],
+            "module": info["slug"],
+            "label": info["label"],
+            "label_zhs": info["label_zhs"],
         })
     return result
 
