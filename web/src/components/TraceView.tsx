@@ -546,7 +546,14 @@ export default function TraceView({
                 title={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
                 aria-label={todoIdCopied ? t("trace.copied") : t("trace.copyTodoId")}
               >
-                {todoIdCopied ? t("trace.copied") : `#${todoInfo?.todo_id || selectedTraceId}`}
+                {todoIdCopied ? (
+                  <>
+                    <svg className="w-2.5 h-2.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <polyline points="20 6 9 17 4 12" />
+                    </svg>
+                    {t("trace.copied")}
+                  </>
+                ) : `#${todoInfo?.todo_id || selectedTraceId}`}
               </button>
               <span className="text-sol-base1 text-sm font-medium min-w-0 flex-1 break-words">
                 {todoName || selectedTraceId}
