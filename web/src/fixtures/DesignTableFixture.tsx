@@ -13,10 +13,10 @@ import {
   TableRow,
   TableSortHeader,
   type DateRange,
-} from "@y/design";
+} from "@y/ui";
 
 /**
- * Host consumption fixture for @y/design (todo 3657, extended 0.2.0 in
+ * Host consumption fixture for @y/ui (todo 3657, extended 0.2.0 in
  * todo 3666, Combobox in 0.3.0, freeText in 0.4.0 / todo 3695). Not mounted by any route.
  * Exists so the host Vite/Tailwind build actually resolves the package and
  * emits utilities that live only inside dist (uppercase, tracking-wide,

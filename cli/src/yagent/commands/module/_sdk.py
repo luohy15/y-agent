@@ -129,14 +129,14 @@ def _copy_sdk_tree(src: Path, dest: Path) -> None:
 
 
 def _pinned_design_version(dest: Path) -> str | None:
-    """Version string from the SDK's package.json @y/design pin, if any."""
+    """Version string from the SDK's package.json @y/ui pin, if any."""
     spec = json.loads((dest / "package.json").read_text(encoding="utf-8"))
-    raw = (spec.get("dependencies") or {}).get("@y/design")
+    raw = (spec.get("dependencies") or {}).get("@y/ui")
     if not isinstance(raw, str) or not raw.startswith("file:"):
         return None
     tarball = (dest / raw.removeprefix("file:")).resolve()
     if not tarball.is_file():
-        raise RuntimeError(f"@y/design tarball missing: {tarball}")
+        raise RuntimeError(f"@y/ui tarball missing: {tarball}")
     # npm file: deps install the version inside the tarball, not the filename.
     import tarfile
 
@@ -146,19 +146,19 @@ def _pinned_design_version(dest: Path) -> str | None:
             None,
         )
         if member is None:
-            raise RuntimeError(f"@y/design tarball has no package.json: {tarball}")
+            raise RuntimeError(f"@y/ui tarball has no package.json: {tarball}")
         payload = archive.extractfile(member)
         if payload is None:
-            raise RuntimeError(f"@y/design tarball has no package.json: {tarball}")
+            raise RuntimeError(f"@y/ui tarball has no package.json: {tarball}")
         pinned = json.loads(payload.read().decode("utf-8"))
     version = pinned.get("version")
     if not isinstance(version, str) or not version:
-        raise RuntimeError(f"@y/design tarball has no version: {tarball}")
+        raise RuntimeError(f"@y/ui tarball has no version: {tarball}")
     return version
 
 
 def _installed_design_version(dest: Path) -> str | None:
-    pkg = dest / "node_modules" / "@y" / "design" / "package.json"
+    pkg = dest / "node_modules" / "@y" / "ui" / "package.json"
     if not pkg.is_file():
         return None
     try:
@@ -187,9 +187,9 @@ def _ensure_npm_install(dest: Path) -> None:
     ):
         return
     # Same tarball filename keeps the same lockfile integrity, so npm install
-    # reports "up to date" and leaves a stale node_modules/@y/design in place.
+    # reports "up to date" and leaves a stale node_modules/@y/ui in place.
     if not design_matches:
-        shutil.rmtree(dest / "node_modules" / "@y" / "design", ignore_errors=True)
+        shutil.rmtree(dest / "node_modules" / "@y" / "ui", ignore_errors=True)
     if not shutil.which("npm"):
         raise RuntimeError(
             "npm is required to bootstrap the UI SDK (need @tailwindcss/cli + esbuild)"

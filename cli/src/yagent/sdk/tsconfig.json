@@ -17,7 +17,7 @@
       "swr": ["./y-host.d.ts"],
       "recharts": ["./y-host.d.ts"],
       "lightweight-charts": ["./y-host.d.ts"],
-      "@y/design": ["./node_modules/@y/design/dist/index.d.ts"]
+      "@y/ui": ["./node_modules/@y/ui/dist/index.d.ts"]
     }
   },
   "include": ["../*.tsx", "../*/**/*.tsx", "../*/**/*.ts", "./y-host.d.ts"]

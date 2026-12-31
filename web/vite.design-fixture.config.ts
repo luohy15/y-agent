@@ -3,7 +3,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 
 /**
- * Host consumption check for @y/design (todo 3657). Not the app build.
+ * Host consumption check for @y/ui (todo 3657). Not the app build.
  * Uses the same Tailwind/React plugins, with the fixture as the only entry.
  */
 export default defineConfig({

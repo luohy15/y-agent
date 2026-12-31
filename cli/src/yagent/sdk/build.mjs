@@ -50,24 +50,24 @@ if (!fs.existsSync(tsxPath)) {
 const contract = JSON.parse(fs.readFileSync(contractPath, "utf8"));
 const minHostVersion = Number(contract.version) || 1;
 
-// @y/design is inlined at build time (todo 3657). It is not a runtime
+// @y/ui is inlined at build time (todo 3657). It is not a runtime
 // external. Resolve from the SDK node_modules so the importer can live
 // under y-module and still hit the locked package. Root entry only.
 function resolveDesignPackage() {
-  const pkgJsonPath = path.join(here, "node_modules", "@y", "design", "package.json");
+  const pkgJsonPath = path.join(here, "node_modules", "@y", "ui", "package.json");
   if (!fs.existsSync(pkgJsonPath)) {
     throw new Error(
-      `@y/design is not installed in ${path.join(here, "node_modules")}; run npm install in the SDK dir`,
+      `@y/ui is not installed in ${path.join(here, "node_modules")}; run npm install in the SDK dir`,
     );
   }
   const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, "utf8"));
   const entryRel = pkg.exports?.["."]?.import || pkg.module || pkg.main;
   if (!entryRel || typeof entryRel !== "string") {
-    throw new Error(`@y/design package.json has no ESM entry: ${pkgJsonPath}`);
+    throw new Error(`@y/ui package.json has no ESM entry: ${pkgJsonPath}`);
   }
   const entry = path.resolve(path.dirname(pkgJsonPath), entryRel);
   if (!fs.existsSync(entry)) {
-    throw new Error(`@y/design entry not found: ${entry}`);
+    throw new Error(`@y/ui entry not found: ${entry}`);
   }
   const distDir = path.dirname(entry);
   const distFiles = fs
@@ -88,11 +88,11 @@ const designPkg = resolveDesignPackage();
 fs.mkdirSync(outDir, { recursive: true });
 
 // Stage dist JS under .cache so esbuild's path comment does not contain the
-// bare specifier `@y/design`. The alias points at this copy. node_modules
+// bare specifier `@y/ui`. The alias points at this copy. node_modules
 // stays the digest input. .cache is not part of the SDK content digest.
 const cacheDir = path.join(here, ".cache");
 fs.mkdirSync(cacheDir, { recursive: true });
-const designStage = path.join(cacheDir, "y-design");
+const designStage = path.join(cacheDir, "y-ui");
 fs.rmSync(designStage, { recursive: true, force: true });
 fs.mkdirSync(designStage, { recursive: true });
 for (const file of designPkg.distFiles) {
@@ -118,7 +118,7 @@ try {
     // runs this script with cwd=sdk dir; absWorkingDir is belt-and-suspenders.
     absWorkingDir: here,
     alias: {
-      "@y/design": designEntry,
+      "@y/ui": designEntry,
       react: shim("react.cjs"),
       "react-dom": shim("react-dom.cjs"),
       "react-dom/client": shim("react-dom-client.cjs"),
@@ -181,7 +181,7 @@ if (fs.existsSync(sharedUiDir)) {
     `@source "${sharedRel.startsWith(".") ? sharedRel : `./${sharedRel}`}/**/*.{tsx,ts}";`,
   );
 }
-// Explicit source of the staged @y/design dist JS. Only when this module
+// Explicit source of the staged @y/ui dist JS. Only when this module
 // or shared/ui imports the package, so other modules do not gain its
 // utilities. The list is the staged copies of designPkg.distFiles, the same
 // bytes source_digest hashes. Do not scan node_modules or leftover stage files.
@@ -297,7 +297,7 @@ const bundle = `${js}\nexport const css = ${JSON.stringify(css)};\nexport const 
 // this field. The bundle sha256 stays the integrity control, while source_digest
 // reflects whether any source input changed.
 function sourceImportsDesign(entryPath, partsDirPath, extraDirs = []) {
-  const spec = /(?:from\s+|import\s*\(?)\s*["']@y\/design["']/;
+  const spec = /(?:from\s+|import\s*\(?)\s*["']@y\/ui["']/;
   const files = [entryPath, ...collectPartFiles(partsDirPath)];
   for (const extra of extraDirs) files.push(...collectPartFiles(extra));
   return files.some((file) => spec.test(fs.readFileSync(file, "utf8")));
@@ -334,7 +334,7 @@ function computeSourceDigest(entryPath, partsDirPath, extraDirs = [], design = n
   // Package identity + dist JS only. Paths are basenames so the digest does
   // not embed the machine's SDK directory.
   if (design) {
-    hash.update("@y/design");
+    hash.update("@y/ui");
     hash.update("\0");
     hash.update(String(design.version));
     hash.update("\0");
