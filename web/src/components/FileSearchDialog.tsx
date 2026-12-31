@@ -12,11 +12,14 @@ import {
 } from "../utils/paletteEntries";
 import {
   fetchReferenceTypes,
+  fetchTagVocabulary,
   matchReferenceTypes,
+  matchTagVocabulary,
   parseReferenceQuery,
   searchReferenceObjects,
   type ReferenceObjectItem,
   type ReferenceTypeInfo,
+  type TagVocabularyItem,
 } from "../utils/referenceSearch";
 import { entryShortcutLabel, moduleChatShortcutLabel } from "../utils/platform";
 import { roleLabel } from "./badges";
@@ -27,6 +30,7 @@ interface FileSearchDialogProps {
   onClose: () => void;
   onSelectFile: (path: string) => void;
   onSelectReference?: (entityType: string, item: { id: string; title?: string }) => void;
+  onSelectTag?: (tag: string) => void;
   vmName?: string | null;
   workDir?: string;
   openFiles?: string[];
@@ -44,18 +48,23 @@ interface FileSearchDialogProps {
 
 type PaletteRow =
   | { key: string; kind: "palette"; entry: PaletteEntry }
+  | { key: string; kind: "tag"; tag: string }
+  | { key: string; kind: "tag-chat"; tag: string }
   | { key: string; kind: "type"; info: ReferenceTypeInfo }
   | { key: string; kind: "object"; entityType: string; item: ReferenceObjectItem }
   | { key: string; kind: "note"; contentKey: string };
 
 const FILE_ICON_PATH = "M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5M9 2.5l-2 11";
 const REFERENCE_ICON_PATH = "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11ZM8 5v3l2 1.5";
+const TAG_ICON_PATH = "M2.2 2.5h5.1l6 6-4.8 4.8-6-6V2.5ZM5.1 5.2a.9.9 0 1 0 0 1.8.9.9 0 0 0 0-1.8Z";
+const CHAT_ICON_PATH = "M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H7l-3 2.5V11H4a1.5 1.5 0 0 1-1.5-1.5v-6Z";
 
 export default function FileSearchDialog({
   open,
   onClose,
   onSelectFile,
   onSelectReference,
+  onSelectTag,
   vmName,
   workDir,
   openFiles = [],
@@ -74,6 +83,7 @@ export default function FileSearchDialog({
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [types, setTypes] = useState<ReferenceTypeInfo[]>([]);
+  const [tagVocabulary, setTagVocabulary] = useState<TagVocabularyItem[]>([]);
   const [selectedType, setSelectedType] = useState<ReferenceTypeInfo | null>(null);
   const [objectItems, setObjectItems] = useState<ReferenceObjectItem[]>([]);
   const [noteKeys, setNoteKeys] = useState<string[]>([]);
@@ -95,6 +105,9 @@ export default function FileSearchDialog({
       fetchReferenceTypes()
         .then((list) => { if (!cancelled) setTypes(list); })
         .catch(() => { if (!cancelled) setTypes([]); });
+      fetchTagVocabulary()
+        .then((list) => { if (!cancelled) setTagVocabulary(list); })
+        .catch(() => { if (!cancelled) setTagVocabulary([]); });
       setTimeout(() => inputRef.current?.focus(), 0);
       return () => { cancelled = true; };
     }
@@ -199,6 +212,15 @@ export default function FileSearchDialog({
       inputRef.current?.focus();
       return;
     }
+    if (row.kind === "tag") {
+      onSelectTag?.(row.tag);
+      onClose();
+      return;
+    }
+    if (row.kind === "tag-chat") {
+      handleOpenModuleChat(row.tag);
+      return;
+    }
     if (row.kind === "note") {
       const base = workDir ? workDir.replace(/\/+$/, "") : "";
       onSelectFile(base ? `${base}/${row.contentKey}` : row.contentKey);
@@ -241,12 +263,19 @@ export default function FileSearchDialog({
   const typeMatches = !activeType && query.trim()
     ? matchReferenceTypes(types, query, (info) => t(`reference.type.${info.entity_type}`, {}, info.entity_type))
     : [];
+  const tagMatches = !activeType && query.trim() && modules.some((module) => module.slug === "tag")
+    ? matchTagVocabulary(tagVocabulary, query)
+    : [];
   const displayList: PaletteRow[] = [
     ...localEntries.map((entry): PaletteRow => ({
       key: `palette:${entry.kind}:${entry.kind === "tab" ? entry.path : entry.kind === "module" ? entry.slug : "entry"}`,
       kind: "palette",
       entry,
     })),
+    ...tagMatches.flatMap((item): PaletteRow[] => [
+      { key: `tag:${item.tag}`, kind: "tag", tag: item.tag },
+      { key: `tag-chat:${item.tag}`, kind: "tag-chat", tag: item.tag },
+    ]),
     ...typeMatches.map((info): PaletteRow => ({
       key: `type:${info.entity_type}`,
       kind: "type",
@@ -453,6 +482,33 @@ export default function FileSearchDialog({
         ? "bg-sol-base02 text-sol-base1 before:absolute before:left-0 before:top-[5px] before:bottom-[5px] before:w-[2px] before:rounded-r-[2px] before:bg-sol-cyan"
         : "text-sol-base0 hover:bg-sol-base02/60"
     }`;
+    if (row.kind === "tag" || row.kind === "tag-chat") {
+      const isChat = row.kind === "tag-chat";
+      return (
+        <div
+          key={row.key}
+          onClick={() => handleSelectRow(row)}
+          onPointerEnter={isChat ? () => onPrefetchModuleChat?.(row.tag) : undefined}
+          className={rowClass}
+        >
+          {isChat ? (
+            <svg className="shrink-0 w-3.5 h-3.5 text-sol-blue opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+              <path d={CHAT_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            <svg className="shrink-0 w-3.5 h-3.5 text-sol-green opacity-85" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+              <path d={TAG_ICON_PATH} strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+          <span className="flex-1 min-w-0 truncate font-semibold">
+            {renderHighlighted(row.tag, selected)}
+          </span>
+          <span className="shrink-0 text-[10.5px] text-sol-base01 font-mono">
+            {isChat ? "chat" : "tag"}
+          </span>
+        </div>
+      );
+    }
     if (row.kind === "type") {
       const label = t(`reference.type.${row.info.entity_type}`, {}, row.info.entity_type);
       const fallbackDesc = row.info.source === "module"

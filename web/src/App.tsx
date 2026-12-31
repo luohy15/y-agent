@@ -2456,6 +2456,11 @@ export default function App() {
     if (window.innerWidth < 768) applySurface(surfaceActionForHostNavigation("tag-navigate"));
   }, [handleOpenFile, handlePreviewFile, applyChatTraceFilter, defaultWorkDir, applySurface, recordChatSelection, updateChatNav, t]);
 
+  const handleTagSelect = useCallback((tag: string) => {
+    setArtifactIntent("tag", { kind: "select-tag", tag, nonce: Date.now() });
+    handleOpenFile(artifactTabKey("tag"));
+  }, [handleOpenFile]);
+
   const openModulesPanel = useCallback(() => {
     if (!uiArtifactBySlug.has("module")) return;
     setSidebarPanel("artifact:module");
@@ -3033,6 +3038,7 @@ export default function App() {
         onClose={() => setFileSearchOpen(false)}
         onSelectFile={(path) => handlePreviewFile(path, undefined, fileSearchContext.vmName, fileSearchContext.workDir)}
         onSelectReference={handleTagNavigate}
+        onSelectTag={handleTagSelect}
         vmName={fileSearchContext.vmName}
         workDir={fileSearchContext.workDir ?? undefined}
         openFiles={openFiles.map((key) => fileTabs[key]?.path ?? key)}

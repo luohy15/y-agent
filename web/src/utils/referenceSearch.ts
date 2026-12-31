@@ -17,6 +17,12 @@ export interface ReferenceObjectItem {
   title: string;
 }
 
+export interface TagVocabularyItem {
+  tag: string;
+  count: number;
+  parent: string | null;
+}
+
 export type ReferenceSearchResult =
   | { kind: "note"; contentKeys: string[] }
   | { kind: "objects"; items: ReferenceObjectItem[]; total: number };
@@ -145,6 +151,53 @@ export function matchReferenceTypes(
     }
   }
   return out;
+}
+
+/** Normalize the tag module vocabulary rows (`/api/module/tag/list`). */
+export function parseTagVocabulary(payload: unknown): TagVocabularyItem[] {
+  const rows = Array.isArray(payload) ? payload : [];
+  const seen = new Set<string>();
+  const items: TagVocabularyItem[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const obj = row as Record<string, unknown>;
+    const tag = typeof obj.tag === "string" ? obj.tag.trim() : "";
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    const count = typeof obj.count === "number" && Number.isFinite(obj.count) ? obj.count : 0;
+    const parent = typeof obj.parent === "string" && obj.parent.trim() ? obj.parent.trim() : null;
+    items.push({ tag, count, parent });
+  }
+  return items;
+}
+
+/** Fetch the owner's tag vocabulary for direct palette search (todo 5240). */
+export async function fetchTagVocabulary(): Promise<TagVocabularyItem[]> {
+  const res = await authFetch(`${API}/api/module/tag/list`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return parseTagVocabulary(await res.json());
+}
+
+/** Tags matching a query over tag name, ranked exact -> prefix -> substring
+ * and bounded to `limit` (todo 5240). Empty queries return no tag rows. */
+export function matchTagVocabulary(
+  items: readonly TagVocabularyItem[],
+  query: string,
+  limit = 6,
+): TagVocabularyItem[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  const ranked: Array<{ item: TagVocabularyItem; rank: number }> = [];
+  for (const item of items) {
+    const tag = item.tag.toLowerCase();
+    if (!tag.includes(needle)) continue;
+    const rank = tag === needle ? 0 : tag.startsWith(needle) ? 1 : 2;
+    ranked.push({ item, rank });
+  }
+  ranked.sort((a, b) => a.rank - b.rank
+    || b.item.count - a.item.count
+    || a.item.tag.localeCompare(b.item.tag));
+  return ranked.slice(0, limit).map((entry) => entry.item);
 }
 
 /** Normalize a `/api/reference/search` payload, dropping malformed and duplicate
