@@ -882,7 +882,7 @@
   "library.status.want": "Want",
   "library.status.inProgress": "In progress",
   "library.status.done": "Done",
-  "library.status.dropped": "Dropped",
+  "library.status.shelved": "Shelved",
   "library.panel.typeLabel": "Type",
   "library.panel.filterStatus": "Filter by status",
   "library.panel.add": "+ Add",

@@ -882,7 +882,7 @@
   "library.status.want": "想看",
   "library.status.inProgress": "进行中",
   "library.status.done": "已完成",
-  "library.status.dropped": "已弃",
+  "library.status.shelved": "吃灰",
   "library.panel.typeLabel": "类型",
   "library.panel.filterStatus": "按状态筛选",
   "library.panel.add": "+ 添加",
