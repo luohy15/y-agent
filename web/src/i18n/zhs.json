@@ -283,6 +283,8 @@
   "shell.loadingModule": "正在加载{label}…",
   "git.sourceControl": "源代码管理",
   "git.noChanges": "没有改动",
+  "git.selectTodo": "选择一个待办查看变更",
+  "git.noWorktree": "该待办没有活跃 worktree",
   "file.copyPath": "复制路径",
   "file.unknownTab": "未知标签。",
   "diff.loading": "正在加载差异...",

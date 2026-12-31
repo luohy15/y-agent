@@ -198,6 +198,9 @@ interface ArtifactMountProps {
   // the host can offer the "open full view" affordance only when there is a
   // distinct view to open. Fires once per successful load.
   onDetailAvailable?: (hasDetail: boolean) => void;
+  // Fires after the loaded module component has committed (child layout
+  // effects already ran), once per load/refresh remount.
+  onMounted?: () => void;
   // Optional host content under a FailureCard (V4 shell-slot: when a shell
   // claimant's bundle fails, keep ChatFallbackView readable/sendable beneath
   // the rollback card instead of an empty center column).
@@ -230,6 +233,7 @@ function ArtifactMount({
   surface = "panel",
   onRolledBack,
   onDetailAvailable,
+  onMounted,
   fallback,
   panelLocation,
   detailContext,
@@ -246,6 +250,8 @@ function ArtifactMount({
   // load effect on every host re-render.
   const onDetailAvailableRef = useRef(onDetailAvailable);
   onDetailAvailableRef.current = onDetailAvailable;
+  const onMountedRef = useRef(onMounted);
+  onMountedRef.current = onMounted;
   const stateRef = useRef(state);
   stateRef.current = state;
 
@@ -274,6 +280,11 @@ function ArtifactMount({
       cancelled = true;
     };
   }, [version.version_id, version.ui_sha256, version.min_host_version, loadNonce]);
+
+  const loadedArtifact = state.status === "loaded" ? state.artifact : null;
+  useEffect(() => {
+    if (loadedArtifact) onMountedRef.current?.();
+  }, [loadedArtifact, refreshNonce]);
 
   // A render throw replaces the whole body with the FailureCard, so the nonce
   // `key` below cannot reach it. Re-running the load is what clears that state;

@@ -41,10 +41,11 @@ def list_worktrees(
     request: Request,
     status: Optional[str] = Query(None),
     limit: Optional[int] = Query(None),
+    todo_id: Optional[str] = Query(None),
 ):
     user_id = _get_user_id(request)
     try:
-        worktrees = wt_service.list_worktrees(user_id, status=status, limit=limit)
+        worktrees = wt_service.list_worktrees(user_id, status=status, limit=limit, todo_id=todo_id)
     except DevWorktreeRequestError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     return [w.to_dict() for w in worktrees]

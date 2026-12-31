@@ -283,6 +283,8 @@
   "shell.loadingModule": "Loading {label}…",
   "git.sourceControl": "Source Control",
   "git.noChanges": "No changes",
+  "git.selectTodo": "Select a todo to view changes",
+  "git.noWorktree": "No active worktree for this todo",
   "file.copyPath": "Copy path",
   "file.unknownTab": "Unknown tab.",
   "diff.loading": "Loading diff...",

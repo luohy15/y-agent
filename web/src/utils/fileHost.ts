@@ -92,17 +92,13 @@ export function publishFileRefresh(): void {
 
 /** Host -> file artifact directory reveal. Keeps the list refresh nonce. The
  * reveal nonce is strictly increasing so two clicks in the same millisecond
- * still count as two reveals. A right reveal may carry a workDir root (todo
- * 4787): retarget the right location's context before publishing so a todo
- * artifact path under the workspace resolves against its own root. */
+ * still count as two reveals. The right location keeps its todo-scoped root
+ * (todo 5247): a right reveal never retargets `lastRight.workDir` to the
+ * caller's workspace root. */
 export function publishFileReveal(
   path: string,
   location: FileRevealLocation = "left",
-  workDir?: string | null,
 ): void {
-  if (location === "right" && typeof workDir === "string" && workDir.length > 0) {
-    lastRight = { ...lastRight, workDir };
-  }
   const now = Date.now();
   const prev = lastReveal?.nonce ?? 0;
   lastReveal = { path, location, nonce: now > prev ? now : prev + 1 };

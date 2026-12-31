@@ -124,6 +124,7 @@ export function usePublishSelectedChatIntent(
   pending?: ChatTarget | null,
   error?: ChatTargetError | null,
   targetTodoId?: string | null,
+  republishKey?: number,
 ): void {
   useLayoutEffect(() => {
     publishSelectedChatIntent(
@@ -137,7 +138,7 @@ export function usePublishSelectedChatIntent(
       error,
       targetTodoId,
     );
-  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory, pending, error, targetTodoId]);
+  }, [selectedChatId, botName, traceId, refreshKey, todoOpenRefreshKey, chatHistory, pending, error, targetTodoId, republishKey]);
 }
 
 /** Parse `{ chatId }` from a host-command payload; undefined means malformed. */

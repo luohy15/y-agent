@@ -25,11 +25,18 @@ def _entity_to_dto(entity: DevWorktreeEntity) -> DevWorktree:
     )
 
 
-def list_worktrees(user_id: int, status: Optional[str] = None, limit: Optional[int] = 50) -> List[DevWorktree]:
+def list_worktrees(
+    user_id: int,
+    status: Optional[str] = None,
+    limit: Optional[int] = 50,
+    todo_id: Optional[str] = None,
+) -> List[DevWorktree]:
     with get_db() as session:
         query = session.query(DevWorktreeEntity).filter_by(user_id=user_id)
         if status:
             query = query.filter_by(status=status)
+        if todo_id:
+            query = query.filter_by(todo_id=todo_id)
         query = query.order_by(DevWorktreeEntity.updated_at.desc())
         if limit is not None:
             query = query.limit(limit)

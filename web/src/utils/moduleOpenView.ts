@@ -8,12 +8,11 @@
 
 import { artifactPanelKey, artifactTabKey } from "../host/artifacts";
 
-/** Enabled UI whose detail needs a record picked from that module's sidebar. */
-// Todo 4797: `rss` retired into `link`, so it is no longer a selection surface.
-export const MODULE_OPEN_VIEW_SELECTION_SLUGS = ["email", "entity", "link", "mcp"] as const;
-
-/** Enabled UI with no detail export. Files is separate: it has a per-file detail and must never open `ui:file`. */
-export const MODULE_OPEN_VIEW_PANEL_SLUGS = ["note", "reminder", "routine"] as const;
+/** Enabled UI with no detail export (todo 5247: the selection-dependent
+ * modules moved their list/selector into the center detail, so enabled UI with
+ * a detail export opens detail-only). Files is separate: it has a per-file
+ * detail and must never open `ui:file`. */
+export const MODULE_OPEN_VIEW_PANEL_SLUGS = ["note", "reminder", "routine", "gateway"] as const;
 
 export const MODULE_OPEN_VIEW_EXPLANATION = {
   disabled: "This module is disabled, so its version history is open instead of a full view.",
@@ -34,7 +33,7 @@ export type ModuleOpenViewDecision =
   | { kind: "none" }
   | {
       kind: "view";
-      mode: "detail" | "detail-and-sidebar" | "sidebar";
+      mode: "detail" | "sidebar";
       slug: string;
       tab: `ui:${string}` | null;
       sidebar: `artifact:${string}` | null;
@@ -81,15 +80,6 @@ export function resolveModuleOpenView(input: {
 
   if (slug === "file" || (MODULE_OPEN_VIEW_PANEL_SLUGS as readonly string[]).includes(slug)) {
     return { kind: "view", mode: "sidebar", slug, tab: null, sidebar: artifactPanelKey(slug) };
-  }
-  if ((MODULE_OPEN_VIEW_SELECTION_SLUGS as readonly string[]).includes(slug)) {
-    return {
-      kind: "view",
-      mode: "detail-and-sidebar",
-      slug,
-      tab: artifactTabKey(slug),
-      sidebar: artifactPanelKey(slug),
-    };
   }
   return { kind: "view", mode: "detail", slug, tab: artifactTabKey(slug), sidebar: null };
 }
@@ -150,16 +140,6 @@ export function moduleOpenViewEffects(
       sidebarPanel: decision.sidebar,
       mobileSidebar: viewport === "mobile" ? "open" : "unchanged",
       desktopSidebar: "open",
-    };
-  }
-  if (decision.mode === "detail-and-sidebar") {
-    return {
-      tab: decision.tab,
-      sidebarPanel: decision.sidebar,
-      mobileSidebar: viewport === "mobile" ? "open" : "unchanged",
-      desktopSidebar: "open",
-      showCentreFiles: true,
-      management: null,
     };
   }
   return {

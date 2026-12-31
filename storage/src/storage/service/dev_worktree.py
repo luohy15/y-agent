@@ -41,9 +41,18 @@ def _canonical_todo_id(user_id: int, todo_id: Optional[str]) -> Optional[str]:
     return todo.todo_id if todo is not None else todo_id
 
 
-def list_worktrees(user_id: int, status: Optional[str] = None, limit: Optional[int] = None) -> List[DevWorktree]:
+def list_worktrees(
+    user_id: int,
+    status: Optional[str] = None,
+    limit: Optional[int] = None,
+    todo_id: Optional[str] = None,
+) -> List[DevWorktree]:
+    canonical_todo_id = _canonical_todo_id(user_id, todo_id) if todo_id else None
     return wt_repo.list_worktrees(
-        user_id, status=status, limit=resolve_list_limit(status, limit)
+        user_id,
+        status=status,
+        limit=resolve_list_limit(status, limit),
+        todo_id=canonical_todo_id,
     )
 
 

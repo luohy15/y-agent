@@ -73,6 +73,15 @@ import {
   publishFileReveal,
   usePublishFileContext,
 } from "./utils/fileHost";
+import {
+  adaptRightRevealPath,
+  buildAssetsListUrl,
+  isPathUnderRoot,
+  buildTodoWorktreesUrl,
+  pickActiveWorktree,
+  pickTodoAssetsDir,
+  resolveTodoRightRoots,
+} from "./utils/todoRightContext";
 import { isSharedItemTabKey, parseOpenSharedItem, parseSharedItemTab } from "./utils/sharedItemTabs";
 import {
   diffTabKey,
@@ -718,6 +727,16 @@ export default function App() {
   }, [markViewSelectionLocal]);
   const [chatListRoutineName, setChatListRoutineName] = useState<string | null>(localStorage.getItem("chatListRoutineName") || null);
   const [chatListRoutineOnly, setChatListRoutineOnly] = useState<boolean>(() => localStorage.getItem("chatListRoutineOnly") === "true");
+  // A routine-filter intent replaces the chat artifact intent wholesale, so the
+  // host re-publishes the selected intent once the left Chat panel has consumed
+  // the filter (todo 5247 repair). The right Chat/Link panels keep the todo
+  // trace lock throughout.
+  const chatPanelMountedRef = useRef(false);
+  const chatRoutineRestorePendingRef = useRef(false);
+  const [chatIntentRestoreTick, setChatIntentRestoreTick] = useState(0);
+  useEffect(() => {
+    if (artifactSlugFromPanel(sidebarPanel) !== "chat") chatPanelMountedRef.current = false;
+  }, [sidebarPanel]);
   const [bottomPanelCollapsed, setBottomPanelCollapsed] = useState(() => localStorage.getItem("bottomPanelCollapsed") === "true");
   const [bottomPanelHeight, setBottomPanelHeight] = useState(() => {
     const saved = localStorage.getItem("bottomPanelHeight");
@@ -731,6 +750,41 @@ export default function App() {
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(() => localStorage.getItem("chatListCollapsed") === "true");
   const [rightPanel, setRightPanel] = useState<RightPanel>(() => restoreRightPanel(localStorage.getItem("rightPanel")) as RightPanel);
   const rightPanelResizingRef = useRef(false);
+  // Right-panel todo scope (todo 5247): every right panel follows the host's
+  // selected todo (`chatListTraceId`). File/Diff roots resolve from the todo's
+  // active worktree (latest updated when several), else File falls back to its
+  // workspace `assets/<todo-id>-*` directory; Diff shows no-worktree notice.
+  const rightTodoId = chatListTraceId;
+  const { data: rightWorktreeRows, isLoading: rightWorktreeLoading } = useSWR<unknown>(
+    auth.isLoggedIn ? buildTodoWorktreesUrl(rightTodoId) : null,
+    jsonFetcher,
+    { revalidateOnFocus: false },
+  );
+  const rightWorktree = useMemo(() => pickActiveWorktree(rightWorktreeRows), [rightWorktreeRows]);
+  const needsTodoAssets = !!rightTodoId && !rightWorktreeLoading && !rightWorktree && uiArtifactBySlug.has("file");
+  const { data: rightAssetsListing } = useSWR<unknown>(
+    auth.isLoggedIn && needsTodoAssets ? buildAssetsListUrl(defaultWorkDir ?? null) : null,
+    jsonFetcher,
+    { revalidateOnFocus: false },
+  );
+  const rightAssetsDir = useMemo(
+    () => pickTodoAssetsDir(
+      rightAssetsListing && typeof rightAssetsListing === "object"
+        ? (rightAssetsListing as { entries?: unknown }).entries
+        : null,
+      rightTodoId,
+    ),
+    [rightAssetsListing, rightTodoId],
+  );
+  const rightRoots = useMemo(
+    () => resolveTodoRightRoots({
+      todoId: rightTodoId,
+      worktree: rightWorktree,
+      assetsDir: rightAssetsDir,
+      workspaceDir: defaultWorkDir ?? null,
+    }),
+    [rightTodoId, rightWorktree, rightAssetsDir, defaultWorkDir],
+  );
   // Switching the centre between files and chat closes the mobile drawers so
   // the switched centre opens unobstructed (todo 5090), but leaves the desktop
   // panes alone: collapsing both of them is the explicit full-view state, so a
@@ -1163,6 +1217,16 @@ export default function App() {
       setChatListRoutineName(routineName);
       setChatListRoutineOnly(routineOnly);
       setArtifactIntent("chat", { kind: "routine-filter", routineName, routineOnly, nonce: Date.now() });
+      chatRoutineRestorePendingRef.current = true;
+      if (chatPanelMountedRef.current) {
+        // Already mounted: the Chat panel consumes the routine filter in its
+        // layout effect on this commit; restore the selected intent afterwards.
+        window.setTimeout(() => {
+          if (!chatRoutineRestorePendingRef.current) return;
+          chatRoutineRestorePendingRef.current = false;
+          setChatIntentRestoreTick((n) => n + 1);
+        }, 0);
+      }
       setSidebarPanel("artifact:chat");
       if (window.innerWidth < 768) {
         applySurface({ type: "open", surface: "left" });
@@ -1633,8 +1697,9 @@ export default function App() {
   // C1: publish retained per-location VM/work-directory context for the
   // Files module panel — no node picker in the host header (todo 4656), so
   // both locations use the default node; left follows the default work dir,
-  // right the selected chat's.
-  usePublishFileContext(null, defaultWorkDir ?? null, null, effectiveWorkDir ?? null);
+  // right the selected todo root (todo 5247; null without a selected todo so
+  // the panel shows its selection prompt instead of a global root).
+  usePublishFileContext(null, defaultWorkDir ?? null, null, rightRoots.fileRoot);
 
   // Plan 3084 H3/H4: ordinary file.open opens a host tab; search opens the host
   // dialog with the caller's VM/work-dir context; remap/remove/dirty are
@@ -1656,13 +1721,39 @@ export default function App() {
     });
     // Plan 3906 H1: reveal a directory in the left Files tree; todo 4787 adds
     // the right Files panel (with its own workDir root) for todo artifacts.
+    // Todo 5247 keeps the right root todo-scoped and adapts the reveal path to
+    // it instead of retargeting the root to the note workspace.
     // Pins stay untouched. No Files artifact means the command is a no-op.
     const unregisterFileReveal = registerHostCommand("file.reveal", (payload) => {
       const parsed = fileRevealPayload(payload);
       if (!parsed) return;
       if (!uiArtifactBySlug.has("file")) return;
-      publishFileReveal(parsed.path, parsed.location, parsed.workDir);
+      const revealInLeftFiles = (path: string) => {
+        publishFileReveal(path, "left");
+        setSidebarPanel("artifact:file");
+        if (window.innerWidth < 768) {
+          applySurface({ type: "open", surface: "left" });
+        } else {
+          setDesktopSidebarOpen(true);
+        }
+      };
       if (parsed.location === "right") {
+        const adapted = adaptRightRevealPath({
+          path: parsed.path,
+          root: rightRoots.fileRoot,
+          projectPath: rightRoots.projectPath,
+          workspaceDir: parsed.workDir ?? defaultWorkDir ?? null,
+        });
+        // The right Files root stays fixed to the todo's active worktree (or
+        // assets dir). A workspace path outside that root (for example
+        // `assets/...` or `journals/...` in a note DIR) cannot be revealed in
+        // the right tree, so route it to the workspace-rooted left Files panel
+        // instead: files open as a middle file tab there, directories expand.
+        if (rightRoots.fileRoot && !isPathUnderRoot(adapted, rightRoots.fileRoot)) {
+          revealInLeftFiles(adapted);
+          return;
+        }
+        publishFileReveal(adapted, "right");
         setRightPanel("artifact:file");
         setRightPanelCollapsed(false);
         if (window.innerWidth < 768) {
@@ -1670,12 +1761,7 @@ export default function App() {
         }
         return;
       }
-      setSidebarPanel("artifact:file");
-      if (window.innerWidth < 768) {
-        applySurface({ type: "open", surface: "left" });
-      } else {
-        setDesktopSidebarOpen(true);
-      }
+      revealInLeftFiles(parsed.path);
     });
     const unregisterFileClose = registerHostCommand("file.close", (payload) => {
       if (payload && typeof payload === "object" && typeof (payload as { tabId?: unknown }).tabId === "string") {
@@ -1729,7 +1815,7 @@ export default function App() {
       unregisterFileRemove();
       unregisterFileReveal();
     };
-  }, [applyOrdinaryOpen, handleCloseFile, handleFileBack, handleFileForward, handleRemapOrdinaryFiles, handleRemoveOrdinaryFiles, openHostWorkspaceTab, uiArtifactBySlug]);
+  }, [applyOrdinaryOpen, defaultWorkDir, handleCloseFile, handleFileBack, handleFileForward, handleRemapOrdinaryFiles, handleRemoveOrdinaryFiles, openHostWorkspaceTab, rightRoots, uiArtifactBySlug]);
 
   // ---- Persisted host view selection (todo 4468) ----
   // Centre mode, selected chat and trace filter persist as one additive
@@ -1898,6 +1984,7 @@ export default function App() {
     chatNav.pending,
     chatNav.error,
     chatNav.targetTodoId,
+    chatIntentRestoreTick,
   );
   // Plan H2 (pages/plan-3071-note-module.md decision 7): publish the note
   // trace-scope intent and per-location VM/work-directory context. Both
@@ -2565,7 +2652,13 @@ export default function App() {
         />
       );
     }
-    return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={effectiveWorkDir} onSelectFile={(path) => { handleOpenDiffFile(path, effectiveWorkDir ?? null); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
+    if (!rightTodoId) {
+      return <p className="text-sol-base01 italic text-xs p-3">{t("git.selectTodo")}</p>;
+    }
+    if (!rightRoots.diffRoot) {
+      return <p className="text-sol-base01 italic text-xs p-3">{t("git.noWorktree")}</p>;
+    }
+    return <GitPanel isLoggedIn={auth.isLoggedIn} workDir={rightRoots.diffRoot} onSelectFile={(path) => { handleOpenDiffFile(path, rightRoots.diffRoot); closeMobile(); }} refreshKey={rightPanelRefreshKey} />;
   };
   // Mobile has no non-fullscreen mode (todo 5074): the three top header rows
   // stay hidden and the bottom bar carries the mobile actions. Desktop keeps
@@ -2732,6 +2825,13 @@ export default function App() {
                     panelLocation="left"
                     onRolledBack={handleUiArtifactRolledBack}
                     onDetailAvailable={handleSidebarDetailAvailable}
+                    onMounted={() => {
+                      if (sidebarArtifact.slug !== "chat") return;
+                      chatPanelMountedRef.current = true;
+                      if (!chatRoutineRestorePendingRef.current) return;
+                      chatRoutineRestorePendingRef.current = false;
+                      setChatIntentRestoreTick((n) => n + 1);
+                    }}
                     refreshRegistry={sidebarRefreshChrome.registryFor(sidebarRefreshKey)}
                     refreshNonce={sidebarRefreshChrome.nonceFor(sidebarRefreshKey)}
                   />
