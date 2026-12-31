@@ -184,6 +184,21 @@ def list_todos(
             has_running = trace_chats.filter(ChatEntity.status == "running").exists().label("has_running")
             effective_updated = func.coalesce(max_updated, TodoEntity.updated_at_unix)
             q = session.query(TodoEntity, max_updated, has_running)
+        elif sort in {"todo_id", "sla_due_at"}:
+            # These explicit sorts never order by effective_updated, so skip the
+            # chat aggregation entirely.
+            effective_updated = TodoEntity.updated_at_unix
+            q = session.query(TodoEntity)
+        elif query:
+            # Correlated per-row max instead of aggregating every chat row.
+            trace_chats = (session.query(ChatEntity)
+                           .filter(ChatEntity.user_id == user_id,
+                                   ChatEntity.trace_id == TodoEntity.todo_id)
+                           .correlate(TodoEntity))
+            max_updated = (trace_chats.with_entities(func.max(ChatEntity.updated_at_unix))
+                           .scalar_subquery().label("max_updated"))
+            effective_updated = func.coalesce(max_updated, TodoEntity.updated_at_unix)
+            q = session.query(TodoEntity)
         else:
             chat_max = (
                 session.query(
