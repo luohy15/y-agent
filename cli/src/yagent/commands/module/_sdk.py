@@ -78,6 +78,7 @@ def ensure_sdk(*, force: bool = False, install: bool = True) -> Path:
     required = [
         "build.mjs",
         "package.json",
+        "tsconfig.json",
         "y-host.d.ts",
         "shims/react.cjs",
         "contract.json",
@@ -153,6 +154,11 @@ def _pinned_design_version(dest: Path) -> str | None:
     version = pinned.get("version")
     if not isinstance(version, str) or not version:
         raise RuntimeError(f"@y/ui tarball has no version: {tarball}")
+    exports = pinned.get("exports")
+    if not isinstance(exports, dict) or "." not in exports or "./charts" not in exports:
+        raise RuntimeError(
+            f"@y/ui tarball is missing the root or charts export: {tarball}"
+        )
     return version
 
 

@@ -52,7 +52,8 @@ const minHostVersion = Number(contract.version) || 1;
 
 // @y/ui is inlined at build time (todo 3657). It is not a runtime
 // external. Resolve from the SDK node_modules so the importer can live
-// under y-module and still hit the locked package. Root entry only.
+// under y-module and still hit the locked package. Both the root and
+// `@y/ui/charts` entries are resolved when the package exports them.
 function resolveDesignPackage() {
   const pkgJsonPath = path.join(here, "node_modules", "@y", "ui", "package.json");
   if (!fs.existsSync(pkgJsonPath)) {
@@ -69,25 +70,41 @@ function resolveDesignPackage() {
   if (!fs.existsSync(entry)) {
     throw new Error(`@y/ui entry not found: ${entry}`);
   }
+  const chartsEntryRel = pkg.exports?.["./charts"]?.import;
+  let chartsEntry = null;
+  if (chartsEntryRel && typeof chartsEntryRel === "string") {
+    chartsEntry = path.resolve(path.dirname(pkgJsonPath), chartsEntryRel);
+    if (!fs.existsSync(chartsEntry)) {
+      throw new Error(`@y/ui charts entry not found: ${chartsEntry}`);
+    }
+  }
   const distDir = path.dirname(entry);
-  const distFiles = fs
-    .readdirSync(distDir)
-    .filter((name) => name.endsWith(".js"))
-    .map((name) => path.join(distDir, name))
-    .sort();
-  const cssFiles = fs
-    .readdirSync(distDir)
-    .filter((name) => name.endsWith(".css"))
-    .map((name) => path.join(distDir, name))
-    .sort();
-  const themeCss = cssFiles.find((file) => path.basename(file) === "theme.css");
+  const collect = (dir, ext, prefix = "") => {
+    const out = [];
+    for (const dirent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${dirent.name}` : dirent.name;
+      if (dirent.isDirectory()) {
+        out.push(...collect(path.join(dir, dirent.name), ext, rel));
+      } else if (dirent.name.endsWith(ext)) {
+        out.push(rel);
+      }
+    }
+    return out.sort();
+  };
+  const distFiles = collect(distDir, ".js");
+  const cssFiles = collect(distDir, ".css");
+  const themeCss = cssFiles.find((file) => file === "theme.css");
   if (!themeCss) {
     throw new Error(`@y/ui dist is missing theme.css: ${distDir}`);
   }
   return {
     version: String(pkg.version || ""),
     pkgJsonPath,
-    entry,
+    distDir,
+    entryRel: path.relative(distDir, entry).split(path.sep).join("/"),
+    chartsEntryRel: chartsEntry
+      ? path.relative(distDir, chartsEntry).split(path.sep).join("/")
+      : null,
     distFiles,
     cssFiles,
     themeCss,
@@ -106,10 +123,15 @@ fs.mkdirSync(cacheDir, { recursive: true });
 const designStage = path.join(cacheDir, "y-ui");
 fs.rmSync(designStage, { recursive: true, force: true });
 fs.mkdirSync(designStage, { recursive: true });
-for (const file of [...designPkg.distFiles, ...designPkg.cssFiles]) {
-  fs.copyFileSync(file, path.join(designStage, path.basename(file)));
+for (const rel of [...designPkg.distFiles, ...designPkg.cssFiles]) {
+  const target = path.join(designStage, rel);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.copyFileSync(path.join(designPkg.distDir, rel), target);
 }
-const designEntry = path.join(designStage, path.basename(designPkg.entry));
+const designEntry = path.join(designStage, designPkg.entryRel);
+const designChartsEntry = designPkg.chartsEntryRel
+  ? path.join(designStage, designPkg.chartsEntryRel)
+  : null;
 
 // ---------------------------------------------------------------- 1. esbuild
 const shim = (f) => path.join(here, "shims", f);
@@ -130,6 +152,7 @@ try {
     absWorkingDir: here,
     alias: {
       "@y/ui": designEntry,
+      ...(designChartsEntry ? { "@y/ui/charts": designChartsEntry } : {}),
       react: shim("react.cjs"),
       "react-dom": shim("react-dom.cjs"),
       "react-dom/client": shim("react-dom-client.cjs"),
@@ -199,8 +222,8 @@ if (fs.existsSync(sharedUiDir)) {
 const designExtraDirs = fs.existsSync(sharedUiDir) ? [sharedUiDir] : [];
 const usesDesign = sourceImportsDesign(tsxPath, partsDir, designExtraDirs);
 if (usesDesign) {
-  for (const file of designPkg.distFiles) {
-    const staged = path.join(designStage, path.basename(file));
+  for (const rel of designPkg.distFiles) {
+    const staged = path.join(designStage, rel);
     const distRel = path.relative(cacheDir, staged).split(path.sep).join("/");
     sourceLines.push(`@source "${distRel.startsWith(".") ? distRel : `./${distRel}`}";`);
   }
@@ -308,7 +331,7 @@ const bundle = `${js}\nexport const css = ${JSON.stringify(css)};\nexport const 
 // this field. The bundle sha256 stays the integrity control, while source_digest
 // reflects whether any source input changed.
 function sourceImportsDesign(entryPath, partsDirPath, extraDirs = []) {
-  const spec = /(?:from\s+|import\s*\(?)\s*["']@y\/ui["']/;
+  const spec = /(?:from\s+|import\s*\(?)\s*["']@y\/ui(?:\/charts)?["']/;
   const files = [entryPath, ...collectPartFiles(partsDirPath)];
   for (const extra of extraDirs) files.push(...collectPartFiles(extra));
   return files.some((file) => spec.test(fs.readFileSync(file, "utf8")));
@@ -342,8 +365,8 @@ function computeSourceDigest(entryPath, partsDirPath, extraDirs = [], design = n
     hash.update(fs.readFileSync(file));
     if (design) hash.update("\0");
   }
-  // Package identity + dist JS and CSS artifacts only. Paths are basenames
-  // so the digest does not embed the machine's SDK directory.
+  // Package identity + dist JS and CSS artifacts only. Paths are relative
+  // to dist so the digest does not embed the machine's SDK directory.
   if (design) {
     hash.update("@y/ui");
     hash.update("\0");
@@ -351,10 +374,10 @@ function computeSourceDigest(entryPath, partsDirPath, extraDirs = [], design = n
     hash.update("\0");
     hash.update(fs.readFileSync(design.pkgJsonPath));
     hash.update("\0");
-    for (const file of [...design.distFiles, ...design.cssFiles]) {
-      hash.update(path.basename(file));
+    for (const rel of [...design.distFiles, ...design.cssFiles]) {
+      hash.update(rel);
       hash.update("\0");
-      hash.update(fs.readFileSync(file));
+      hash.update(fs.readFileSync(path.join(design.distDir, rel)));
       hash.update("\0");
     }
   }

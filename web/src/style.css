@@ -8,13 +8,20 @@
 /*
  * @y/ui ships complete utility strings in dist JS (todo 3657).
  * Tailwind v4 does not scan node_modules, so point at the resolved
- * package entry explicitly. Do not scan node_modules broadly.
- * 0.3.0 puts Combobox classes in dist/combobox.js, which index.js only
- * re-exports (todo 3695). The SDK build scans every dist JS file; the
- * host has to name this one too.
+ * package entries explicitly. Do not scan node_modules broadly.
+ * index.js only re-exports the component modules, so each consumed dist
+ * JS file must be named; 0.7.0 adds controls plus the charts entry and
+ * its charts/ modules (todo 5275).
  */
 @source "../node_modules/@y/ui/dist/index.js";
 @source "../node_modules/@y/ui/dist/combobox.js";
+@source "../node_modules/@y/ui/dist/select.js";
+@source "../node_modules/@y/ui/dist/tabs.js";
+@source "../node_modules/@y/ui/dist/segmented.js";
+@source "../node_modules/@y/ui/dist/search-input.js";
+@source "../node_modules/@y/ui/dist/table-scroll-pane.js";
+@source "../node_modules/@y/ui/dist/charts.js";
+@source "../node_modules/@y/ui/dist/charts/**/*.js";
 
 /* Host-only product styles below. Theme tokens and the append-only
  * host-to-module CSS contract are imported from @y/ui above. */

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Segmented } from "@y/ui";
 import { API, authFetch } from "../api";
 import { formatDate, useI18n, type Language } from "../i18n";
 import type { ExistingShare } from "./SharePopover";
@@ -166,11 +167,14 @@ export default function TodoSharePanel({ todoId, publicShare, grants, options, r
         <button type="button" className="text-[11px] text-sol-blue" onClick={() => openNew(publicShare ? "private" : "public")}>+ Share with someone or create a public link</button>
       </div>
     </> : <>
-      <div role="tablist" aria-label="Share audience" className="mx-3 mt-2 flex shrink-0 gap-0.5 rounded-sm bg-sol-base02 p-0.5">
-        {(["public", "private"] as const).map(next =>
-          <button key={next} type="button" role="tab" aria-selected={next === audience}
-            className={`flex-1 rounded-sm px-0.5 py-1.5 text-[11.5px] ${next === audience ? "bg-sol-base03 font-semibold text-sol-base2 shadow-[0_0_0_1px_var(--color-sol-base02)]" : "text-sol-base0"}`}
-            onClick={() => next !== audience && openNew(next)}>{next === "public" ? "Public link" : "Specific user"}</button>)}
+      <div className="mx-3 mt-2 shrink-0">
+        <Segmented<Audience>
+          ariaLabel="Share audience"
+          value={audience}
+          onChange={(next) => { if (next !== audience) openNew(next); }}
+          options={[["public", "Public link"], ["private", "Specific user"]]}
+          itemClassName="flex-1 px-0.5 py-1.5"
+        />
       </div>
       <div data-share-scroll className="min-h-0 overflow-auto px-3 pt-2.5 pb-1.5">
         {audience === "private" ? <div>

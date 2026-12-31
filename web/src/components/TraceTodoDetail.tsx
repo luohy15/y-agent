@@ -3,6 +3,7 @@ import useSWR from "swr";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { API, jsonFetcher } from "../api";
+import { Select } from "@y/ui";
 import { actionBadgeClass, actionLabel, priorityColorClass, priorityLabel, statusLabel } from "./badges";
 import { DEFAULT_LANGUAGE, formatDateTime, translate, useI18n, type Language } from "../i18n";
 import TagsEditor from "./TagsEditor";
@@ -354,16 +355,14 @@ export default function TraceTodoDetail({
                   className={inputClass}
                 />
 
-                <span className={`${labelCls} pt-1`}>{t("todoDetail.status")}</span>
-                <select
-                  value={statusValue}
-                  onChange={(e) => handleStatus(e.target.value)}
-                  className={inputClass}
-                >
-                  {STATUS_OPTIONS.map((s) => (
-                    <option key={s} value={s}>{statusLabel(s, language)}</option>
-                  ))}
-                </select>
+                <div className="col-span-2">
+                  <Select
+                    label={t("todoDetail.status")}
+                    value={statusValue}
+                    options={STATUS_OPTIONS.map((s) => ({ value: s, label: statusLabel(s, language) }))}
+                    onValueChange={handleStatus}
+                  />
+                </div>
 
                 {wakeupText && (
                   <>
@@ -390,29 +389,25 @@ export default function TraceTodoDetail({
                 />
 
 
-                <span className={`${labelCls} pt-1`}>{t("todoDetail.priority")}</span>
-                <select
-                  value={priorityValue || "none"}
-                  onChange={(e) => handlePriority(e.target.value)}
-                  className={inputClass}
-                >
-                  {PRIORITY_OPTIONS.map((p) => (
-                    <option key={p} value={p}>{priorityLabel(p, language)}</option>
-                  ))}
-                </select>
+                <div className="col-span-2">
+                  <Select
+                    label={t("todoDetail.priority")}
+                    value={priorityValue || "none"}
+                    options={PRIORITY_OPTIONS.map((p) => ({ value: p, label: priorityLabel(p, language) }))}
+                    onValueChange={handlePriority}
+                  />
+                </div>
 
-                <span className={`${labelCls} pt-1`}>{t("todoDetail.language")}</span>
-                <div className="flex items-center gap-1 min-w-0">
-                  <select
+                <div className="col-span-2 flex items-end gap-1 min-w-0">
+                  <Select
+                    label={t("todoDetail.language")}
                     value={languageValue}
-                    onChange={(e) => handleLanguage(e.target.value)}
-                    className={`${inputClass} shrink-0`}
-                  >
-                    <option value="">{t("todoDetail.languageInherit")}</option>
-                    {LANGUAGE_OPTIONS.filter((v) => v).map((v) => (
-                      <option key={v} value={v}>{v}</option>
-                    ))}
-                  </select>
+                    options={[
+                      { value: "", label: t("todoDetail.languageInherit") },
+                      ...LANGUAGE_OPTIONS.filter((v) => v).map((v) => ({ value: v, label: v })),
+                    ]}
+                    onValueChange={handleLanguage}
+                  />
                   <span className={st("text-[0.6rem] text-sol-base01 truncate", "text-xs text-sol-base1 truncate")}>
                     {languageEffective ? `${languageEffective} (${languageLabel})` : `(${languageLabel})`}
                   </span>

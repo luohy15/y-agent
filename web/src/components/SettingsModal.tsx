@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
+import { Select } from "@y/ui";
 import { MODES, type Mode, type ThemePrefs } from "../utils/theme";
 import { LANGUAGES, useI18n, type Language } from "../i18n";
 import { listAudioInputs, readInputDeviceId, writeInputDeviceId, type AudioInput } from "../utils/voiceInput";
@@ -47,24 +48,20 @@ function MicrophoneField() {
   const known = devices.some((device) => device.deviceId === deviceId);
   return (
     <div>
-      <label htmlFor="settings-microphone" className="block text-[13px] font-medium leading-snug text-sol-base1">{t("settings.microphone")}</label>
-      <select
-        id="settings-microphone"
-        aria-label={t("settings.microphone")}
+      <Select
+        label={t("settings.microphone")}
         value={deviceId}
-        onChange={(event) => {
-          const next = event.target.value;
+        options={[
+          { value: "", label: t("settings.microphoneDefault") },
+          ...devices.map((device) => ({ value: device.deviceId, label: device.label })),
+          ...(deviceId && !known ? [{ value: deviceId, label: t("settings.microphoneSaved") }] : []),
+        ]}
+        onValueChange={(next) => {
           writeInputDeviceId(window.localStorage, next);
           setDeviceId(next);
         }}
-        className="y-field mt-2 min-h-9 w-full rounded px-2 py-1.5 text-[15px] leading-snug"
-      >
-        <option value="">{t("settings.microphoneDefault")}</option>
-        {devices.map((device) => (
-          <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
-        ))}
-        {deviceId && !known ? <option value={deviceId}>{t("settings.microphoneSaved")}</option> : null}
-      </select>
+        className="w-full"
+      />
       <p className="mt-1.5 text-[13px] leading-snug text-sol-base01">
         {unavailable
           ? t("settings.microphoneUnavailable")
@@ -161,18 +158,13 @@ export default function SettingsModal({ open, prefs, onModeChange, onClose }: Se
             </div>
           </div>
           <div>
-            <label htmlFor="settings-language" className="block text-[13px] font-medium leading-snug text-sol-base1">{t("settings.language")}</label>
-            <select
-              id="settings-language"
-              aria-label={t("settings.language")}
+            <Select
+              label={t("settings.language")}
               value={language}
-              onChange={(event) => setLanguage(event.target.value as Language)}
-              className="y-field mt-2 min-h-9 w-full rounded px-2 py-1.5 text-[15px] leading-snug"
-            >
-              {LANGUAGES.map((value) => (
-                <option key={value} value={value}>{t(`settings.language.${value}`)}</option>
-              ))}
-            </select>
+              options={LANGUAGES.map((value) => ({ value, label: t(`settings.language.${value}`) }))}
+              onValueChange={(next) => setLanguage(next as Language)}
+              className="w-full"
+            />
             <p className="mt-1.5 text-[13px] leading-snug text-sol-base01">{t("settings.languageHint")}</p>
           </div>
           <DiffWrapField />
